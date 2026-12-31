@@ -12,8 +12,7 @@ import org.json.JSONObject
  * Native construction contracts, not the catalogue, decide applicability. */
 internal object NexusMethodologyCooperators {
     data class Choice(val uri:Uri,val title:String)
-    fun choices(c:Context,receiver:NexusPrivateReviewSource.Binding,signal:CancellationSignal):List<Choice>{
-        require(receiver.kind=="knowledge"&&receiver.profile in setOf("K02","K03","K04","K05","K06"))
+    fun executableChoices(c:Context,signal:CancellationSignal):List<Choice>{
         val results=mutableListOf<Choice>()
         for(i in 1..9){
             signal.throwIfCanceled()
@@ -32,6 +31,11 @@ internal object NexusMethodologyCooperators {
                 results+=Choice(NexusPrivateReviewSource.uri(c,pin),NexusInitialBaselines.profiles.getValue(profile)+" · "+pin.revision.take(10))
             }
         }
+        return results
+    }
+    fun choices(c:Context,receiver:NexusPrivateReviewSource.Binding,signal:CancellationSignal):List<Choice>{
+        require(receiver.kind=="knowledge"&&receiver.profile in setOf("K02","K03","K04","K05","K06"))
+        val results=executableChoices(c,signal).toMutableList()
         for(row in NexusKnowledgeFiles.entries(c,signal)){
             val pin=NexusKnowledgeFiles.binding(row)
             if(pin.namespace==receiver.namespace||pin.profile=="K07")continue

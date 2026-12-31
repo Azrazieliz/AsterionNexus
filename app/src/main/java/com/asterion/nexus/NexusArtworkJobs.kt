@@ -63,7 +63,8 @@ internal object NexusArtworkJobs {
                 q.optString("originalInitiative")==initiative&&q.optString("originalRepairOf")==repairOf.orEmpty()}}.singleOrNull()
     }
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
-                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null,val subordinateStylePin:JSONObject?=null,val direction:String?=null)
+                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null,val subordinateStylePin:JSONObject?=null,val direction:String?=null,
+                         val originals:List<E04Original> = emptyList(),val referenceLayout:Boolean=false)
     /** Recover the exact authored run rather than guess which selections or
      * noise produced its PNG. A variation may retain the historical signed
      * edition even when a new edition is active; current authority is checked. */
@@ -86,19 +87,25 @@ internal object NexusArtworkJobs {
         }
         val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"),request.optBoolean("packedTexture"))
         return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"),
-            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches),request.optJSONObject("subordinateStylePin"),request.optString("authoredDirection").takeIf{it.isNotBlank()})
+            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches),request.optJSONObject("subordinateStylePin"),request.optString("authoredDirection").takeIf{it.isNotBlank()},
+            request.optJSONArray("ownerReferences")?.let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}?:emptyList(),request.optBoolean("ownerReferenceLayout"))
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,
-                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null,requiredArtworkHead:String?=null,authoredDirection:String?=null):String{
+                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null,requiredArtworkHead:String?=null,authoredDirection:String?=null,
+                              originals:List<E04Original> = emptyList(),referenceLayout:Boolean=false):String{
         require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
         require((originalInitiative==null)==(originalBrief==null))
         require(originalInitiative==null||authoredDirection==null)
+        require(originals.distinctBy{it.sha}.size==originals.size&&(!referenceLayout||originals.isNotEmpty()))
+        require(originals.isEmpty()||plan.renderingProtocol=="coverage-native/2")
+        for(original in originals){signal.throwIfCanceled();require(E04Original.reopenExact(c,original.sha,original.bytes,signal)==original)}
         if(originalInitiative!=null)require(p.uuid.matches(originalInitiative)&&!originalBrief.isNullOrBlank()&&privateReview==null&&variation==null)
         if(requiredArtworkHead!=null)require(originalInitiative!=null&&requiredArtworkHead.isNotBlank())
         originalRepairOf?.let{parentId->
             require(p.sha.matches(parentId)&&originalInitiative!=null)
             val parent=checkNotNull(read(c,parentId));val q=parent.getJSONObject("request")
+            require((q.optJSONArray("ownerReferences")?.let{p.canonical(it)}?:"[]")==p.canonical(JSONArray(originals.map{it.json()}))&&q.optBoolean("ownerReferenceLayout")==referenceLayout){"The retained repair has different selected references"}
             require(parent.getString("state")=="blocked"&&parent.has("technicalFailure")&&q.optString("originalInitiative")==originalInitiative&&
                 q.optString("project")==project.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,pin).toString())
             val before=NexusSceneGoals.parse(q.getString("originalBrief"));val after=NexusSceneGoals.parse(checkNotNull(originalBrief))
@@ -130,6 +137,7 @@ internal object NexusArtworkJobs {
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
             .also{if(grid.packedTexture)it.put("packedTexture",true)}
         authoredDirection?.takeIf{it.isNotBlank()}?.let{request.put("authoredDirection",it)}
+        if(originals.isNotEmpty())request.put("ownerReferences",JSONArray(originals.map{it.json()})).put("ownerReferenceLayout",referenceLayout)
         originalInitiative?.let{request.put("originalInitiative",it).put("originalBrief",checkNotNull(originalBrief))
             .put("originalSelection",NexusArtworkOriginalSelection.PROTOCOL)}
         originalRepairOf?.let{request.put("originalRepairOf",it)}
@@ -340,7 +348,9 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(NexusCorpusProtocol.sha::matches),subordinateStylePin=q.optJSONObject("subordinateStylePin"),
                     originalInitiative=initiative,originalSelection=q.optString("originalSelection").takeIf{it.isNotBlank()},onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
-                    onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->
+                    onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null,
+                    ownerReferences=q.optJSONArray("ownerReferences")?.let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}?:emptyList(),
+                    ownerReferenceLayout=q.optBoolean("ownerReferenceLayout")){message->
                     signal.throwIfCanceled()
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(now-last>1000L){
@@ -361,7 +371,13 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             initiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
             if(q.has("originalRepairOf"))NexusArtworkJobs.verifyOriginalRepair(c,id,generation,complete,signal)
             val delivery=NexusArtworkLibrary.publish(c,complete,signal)
-            NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",token)
+            val referenceNote=if((q.optJSONArray("ownerReferences")?.length()?:0)>0){
+                val evidence=runCatching{NexusArtworkLibrary.comparisonSource(c,complete,signal).native.optJSONObject("artworkOwnerReferenceUse")}.getOrNull()
+                if(evidence?.optBoolean("materialPhaseAdmitted")==false)" · reference appearance refinement withheld to preserve construction"
+                else if(evidence?.optLong("changedLatentCodes")==0L)" · references observed; no supported appearance change" else ""
+            }else ""
+            val message=if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library"
+            NexusArtworkJobs.update(c,id,generation,"complete",message+referenceNote,token)
             Result.success()
         }catch(e:Exception){
             if(isStopped||NexusArtworkJobs.current(c,id,generation)==null)Result.success()

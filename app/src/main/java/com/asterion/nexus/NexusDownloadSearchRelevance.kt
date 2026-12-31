@@ -111,6 +111,21 @@ internal object NexusDownloadSearchRelevance {
         return listOf(n,tokens(query).joinToString(" "),compact(query))
             .filter{it.isNotBlank()&&it!=query.trim()}.distinct()
     }
+    /** The path of an actual selected creator profile is identity evidence,
+     * unlike an arbitrary transport or media URL. The caller must pass the
+     * source's typed author/creator URL or a unique rel=author link. */
+    fun creatorProfileHandle(workUrl:String,profileUrl:String):String?=runCatching {
+        val work=URI(workUrl);val profile=URI(profileUrl)
+        if(profile.scheme?.lowercase(Locale.ROOT) !in setOf("http","https")||
+            profile.host.isNullOrBlank()||!profile.host.equals(work.host,true)||
+            profile.rawUserInfo!=null||profile.rawQuery!=null||profile.rawFragment!=null)return@runCatching null
+        val path=profile.rawPath.orEmpty().trimEnd('/')
+        if(path.isBlank()||path==work.rawPath.orEmpty().trimEnd('/'))return@runCatching null
+        val last=URLDecoder.decode(path.substringAfterLast('/').replace("+","%2B"),"UTF-8").removePrefix("@")
+        if(last.isBlank()||last.lowercase(Locale.ROOT) in setOf("author","authors","creator","creators","profile","profiles","user","users","about","index","index.html")||
+            !last.matches(Regex("[\\p{L}\\p{N}\\p{M}_.-]+"))||
+            last.endsWith(".html",true)||last.endsWith(".php",true))null else last
+    }.getOrNull()
     /** Aliases must be attached to a single selected publisher identity.
      * A matched title or tag does not authorize exploring an unrelated
      * creator simply because both appear on the same work. */

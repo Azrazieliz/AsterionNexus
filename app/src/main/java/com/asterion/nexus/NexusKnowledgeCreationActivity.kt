@@ -27,6 +27,12 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val DEVELOP="nexus.independent-knowledge-study"
         private const val ORDINARY_REFERENCE="nexus.ordinary-reference-study"
         private const val CATALOG_CHARACTER="nexus.catalog-character"
+        private const val DIRECT_AUTHOR="nexus.direct-authoring-mode"
+        internal fun directAuthor(c:Context,type:String,project:String,source:String):Intent{
+            require((type to source) in setOf("K01" to "character","K03" to "concept","K03" to "references",
+                "K04" to "references","K05" to "references","K06" to "concept"))
+            return intent(c,type).putExtra(DIRECT_AUTHOR,source).putExtra("project",project)
+        }
         internal fun catalogCharacter(c:Context,name:String,series:String,canonicalId:String)=
             Intent(c,NexusKnowledgeCreationActivity::class.java).putExtra(CATALOG_CHARACTER,canonicalId)
                 .putExtra("characterName",name).putExtra("characterSeries",series)
@@ -56,6 +62,18 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val requested=intent.getStringExtra(TYPE)
+        if(intent.hasExtra(DIRECT_AUTHOR)){
+            val source=intent.getStringExtra(DIRECT_AUTHOR)
+            val project=intent.getStringExtra("project").orEmpty()
+            if(intent.data!=null||intent.hasExtra(NexusMeasuredProduction.EXTRA)){finish();return}
+            when(requested to source){
+                "K01" to "character"->setContent{NexusSkin{NexusDirectCharacterScreen(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
+                "K03" to "concept","K06" to "concept"->setContent{NexusSkin{NexusDirectConceptCreatorScreen(this@NexusKnowledgeCreationActivity,checkNotNull(requested),null,project){finish()}}}
+                "K03" to "references","K04" to "references","K05" to "references"->setContent{NexusSkin{NexusDirectReferenceCreatorScreen(this@NexusKnowledgeCreationActivity,checkNotNull(requested),null,project){finish()}}}
+                else->finish()
+            }
+            return
+        }
         if(intent.hasExtra(CATALOG_CHARACTER)){
             val id=intent.getStringExtra(CATALOG_CHARACTER).orEmpty()
             val name=intent.getStringExtra("characterName").orEmpty()

@@ -604,9 +604,14 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,tr
 /// Existing learned and authored raster routes retain their exact sampled
 /// STEP contract. Only independently qualified source-transfer tracks may
 /// opt into continuous glTF interpolation.
-fn append_tracks_checked(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,
+fn append_tracks_checked(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,tracks:Vec<Track>,
     linear:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,
     readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>)->Result<Vec<u8>>{
+    append_tracks_named(raw,doc,json,bin,rig,tracks,linear,b,c,readback,"Asterion E04 observed motion")
+}
+fn append_tracks_named(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,
+    linear:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,
+    readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>,clip_name:&str)->Result<Vec<u8>>{
     let source_scene=&json["scenes"][rig.scene];let mut output=json.clone();
     let reservation=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(reservation)?;
     if tracks.iter().any(|t|t.node==usize::MAX){
@@ -653,7 +658,7 @@ fn append_tracks_checked(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig
         let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"}}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
     }
     if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
-    animations.push(json!({"name":"Asterion E04 observed motion","samplers":samplers,"channels":channels}));
+    animations.push(json!({"name":clip_name,"samplers":samplers,"channels":channels}));
     output["buffers"][0]["byteLength"]=json!(binary.len());let mut encoded=serde_json::to_vec(&output)?;while encoded.len()%4!=0{encoded.push(b' ');}
     let total=28usize.checked_add(encoded.len()).and_then(|v|v.checked_add(binary.len())).ok_or("E_LIMIT: actual portable rig output bytes")?;
     let total32=u32::try_from(total)?;b.reserve(total as u64)?;let mut result=Vec::with_capacity(total);
@@ -829,6 +834,125 @@ fn produce_direct_once(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,
         "untargetedJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}});
     if let Some((_,clock))=joined{witness["motion"]["authoredActionClock"]=clock;}
     Ok((output,witness))
+}
+const AUTHORED_E03_KEYS:&str="asterion.e03-authored-editable-keys/1";
+/// Explicitly authored joint poses are an E03 editable construction, not
+/// learned E04 inference or a hidden Motion Knowledge dependency. Observe
+/// the actual receiver's joint identities, retain all other tracks and
+/// original surface bytes, and reject collapsed sampled skin.
+fn authored_pose_keys(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if frames==0||fps==0||plan["schema"]!=AUTHORED_E03_KEYS||plan["frames"]!=frames as u64||plan["fps"]!=fps as u64{
+        return Err("E_CLOCK: exact authored E03 model motion".into());
+    }
+    let source=format!("{:x}",Sha256::digest(raw));
+    if plan["sourceSha256"]!=source{return Err("E_BINDING: authored E03 model changed".into());}
+    let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: authored E03 embedded GLB")?;
+    let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    let rig=Rig::read(&doc,&j,bin,b,c)?;
+    let contexts=direct_joint_contexts(&rig,&doc);
+    if plan["rigDigest"]!=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?{
+        return Err("E_BINDING: authored E03 receiver joint roster changed".into());
+    }
+    let mut keys=BTreeMap::<usize,Vec<(usize,Quat)>>::new();
+    for row in rows(&plan["tracks"])?{
+        let node=index(&row["node"])?;
+        let slot=rig.joint_index.get(node).copied().flatten().ok_or("E_SCOPE: authored actual editable joint")?;
+        if keys.contains_key(&slot){return Err("E_BINDING: duplicate authored joint track".into());}
+        let mut curve=Vec::<(usize,Quat)>::new();
+        for key in rows(&row["keys"])?{
+            b.charge(96,c)?;
+            let frame=index(&key["frame"])?;
+            if frame>=frames||curve.last().is_some_and(|(previous,_)|*previous>=frame){return Err("E_CLOCK: authored key is outside or unordered on exact film clock".into());}
+            let values=rows(&key["rotation"])?;
+            if values.len()!=4{return Err("E_SHAPE: authored local quaternion".into());}
+            let q=[finite(&values[0])?,finite(&values[1])?,finite(&values[2])?,finite(&values[3])?];
+            let length=q.iter().fold(0f64,|sum,v|sum.hypot(*v));
+            if (length-1.).abs()>1e-5{return Err("E_NUMERIC: authored unit quaternion".into());}
+            curve.push((frame,qnormalize(q)?));
+        }
+        if curve.is_empty(){return Err("E_EVIDENCE: authored joint requires a key".into());}
+        // Unauthored beginning holds rest and an unauthored tail holds
+        // the last actual selected pose; no guessed endpoint is inserted.
+        if curve[0].0!=0{curve.insert(0,(0,QID));}
+        if curve.last().unwrap().0!=frames-1{curve.push((frames-1,curve.last().unwrap().1));}
+        if closed{
+            let first=curve[0].1;let last=curve.last().unwrap().1;
+            if (0..4).map(|i|first[i]*last[i]).sum::<f64>().abs()<1.-1e-8{return Err("E_CLOCK: authored loop endpoints do not close".into());}
+        }
+        keys.insert(slot,curve);
+    }
+    if keys.is_empty(){return Err("E_EVIDENCE: no authored editable joint selection".into());}
+    let count=keys.len()as u64;
+    let key_count=keys.values().try_fold(0u64,|total,curve|total.checked_add(curve.len()as u64).ok_or("E_LIMIT: authored key roster"))?;
+    b.reserve(key_count.checked_mul(64).and_then(|n|n.checked_add(count.checked_mul(frames as u64)?.checked_mul(32)?)).ok_or("E_LIMIT: authored editable animation tracks")?)?;
+    let bank=skin_quality::SkinQuality::read_with_static_morphs(&rig,&doc,bin,&BTreeSet::new(),b,c)?
+        .ok_or("E_EVIDENCE: actual skin samples unavailable for authored E03 pose validation")?;
+    let rest=vec![QID;rig.joints.len()];
+    let mut tracks=keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
+    let mut changed=false;
+    for frame in 0..frames{
+        b.charge(count.checked_mul(96).ok_or("E_LIMIT: authored joint sample work")?,c)?;
+        let mut pose=rest.clone();
+        for ((&slot,curve),track) in keys.iter().zip(tracks.iter_mut()){
+            let upper=curve.partition_point(|(at,_)|*at<=frame);
+            let lower=upper.saturating_sub(1);
+            let (at,a)=curve[lower];
+            let delta=if at==frame||upper==curve.len(){a}else{
+                let (next,mut z)=curve[upper];
+                let t=(frame-at)as f64/(next-at)as f64;
+                let mut dot=(0..4).map(|i|a[i]*z[i]).sum::<f64>();
+                if dot<0.{z=z.map(|v|-v);dot=-dot;}
+                if dot>0.9995{qnormalize(std::array::from_fn(|i|a[i]*(1.-t)+z[i]*t))?}
+                else{
+                    let angle=dot.clamp(-1.,1.).acos();let denominator=angle.sin();
+                    qnormalize(std::array::from_fn(|i|(a[i]*((1.-t)*angle).sin()+z[i]*(t*angle).sin())/denominator))?
+                }
+            };
+            changed|=delta[3].abs()<1.-1e-10;
+            pose[slot]=delta;
+            let target=qnormalize(qmul(delta,rig.animated[rig.joints[slot]].unwrap().rotation))?;
+            track.push(frame,fps,&target.map(|v|v as f32),frame+1==frames)?;
+        }
+        if !bank.nonworse(&rig,&rest,&rig,&pose,b,c)?{
+            return Err("E_EVIDENCE: authored E03 pose introduced an unresolved actual skinned-face collapse or exceeded pose check resources".into());
+        }
+    }
+    if !changed{return Err("E_EVIDENCE: authored track leaves every joint at its original rest rotation".into());}
+    let mut expected=BTreeMap::new();
+    for track in &tracks{
+        b.charge((track.times.len()+track.values.len())as u64*4,c)?;
+        let mut hash=Sha256::new();
+        for value in track.times.iter().chain(track.values.iter()){hash.update(value.to_le_bytes());}
+        expected.insert(track.node,(track.times.len(),format!("{:x}",hash.finalize())));
+    }
+    let bytes=append_tracks_named(raw,&doc,&j,bin,&rig,tracks,&BTreeSet::new(),b,c,|actual,actual_bin,numeric,cancel|{
+        let clip=actual.animations().last().ok_or("E_INTEGRITY: reopened authored E03 clip")?;
+        if clip.channels().len()!=expected.len(){return Err("E_INTEGRITY: authored output omitted an exact joint channel".into());}
+        let mut seen=BTreeSet::new();
+        for channel in clip.channels(){
+            use gltf::animation::{Property,Interpolation,util::ReadOutputs};
+            let node=channel.target().node().index();
+            let (times,digest)=expected.get(&node).ok_or("E_INTEGRITY: unexpected authored joint channel")?;
+            if !seen.insert(node)||channel.target().property()!=Property::Rotation||channel.sampler().interpolation()!=Interpolation::Step{
+                return Err("E_INTEGRITY: reopened authored channel semantics changed".into());
+            }
+            let reader=channel.reader(|buffer|if buffer.index()==0{Some(actual_bin)}else{None});
+            let mut hash=Sha256::new();let mut n=0usize;
+            for time in reader.read_inputs().ok_or("E_INTEGRITY: reopened authored timestamps")?{numeric.charge(4,cancel)?;hash.update(time.to_le_bytes());n+=1;}
+            let mut values=0usize;
+            if let Some(ReadOutputs::Rotations(rotations))=reader.read_outputs(){
+                for row in rotations.into_f32(){numeric.charge(16,cancel)?;for value in row{hash.update(value.to_le_bytes());}values+=1;}
+            }else{return Err("E_INTEGRITY: reopened authored quaternion output".into());}
+            if n!=*times||values!=*times||format!("{:x}",hash.finalize())!=*digest{return Err("E_INTEGRITY: reopened actual authored key samples differ".into());}
+        }
+        Ok(())
+    },"Asterion E03 authored local keyframes")?;
+    Ok((bytes,json!({"rig":rig.description(),"motion":{"schema":AUTHORED_E03_KEYS,
+        "sourceSha256":source,"rigDigest":plan["rigDigest"],"actualCheckedSkinSamples":frames,
+        "authoredTrackCount":count,"authoredKeyCount":key_count,"explicitKeyframes":true,
+        "sourceBoundAuthoredLocalRotations":true,"untargetedJointsRetained":true,
+        "originalGeometryMaterialAndBindPreserved":true,"interpolation":"shortest-quaternion-spherical",
+        "continuousSweptContactEstablished":false,"independentMotionQualityVerified":false}})))
 }
 const SIGNED_K06_MOTION:&str="asterion.e04-signed-k06-local-motion/1";
 const RELATIVE_REST_TRAVEL:&str="asterion.measured-nonroot-rest-travel/1";
@@ -1504,7 +1628,13 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 },_=>return Err("E_BINDING: exact K06 responsive descriptor and metadata".into()),
             };
             let mut donor_handle=None;
-            let (bytes,witness)=if let Some(meta)=q.get("motionSource"){
+            let (bytes,witness)=if let Some(plan)=q.get("authoredGeometryMotion"){
+                if visibility.is_some()||responsive.is_some()||q.get("motionSource").is_some()||q.get("motionSourceFd").is_some()||
+                    q.get("directLearnedMotion").is_some()||q.get("signedK06Motion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
+                    return Err("E_SCOPE: authored E03 model keys cannot silently replace a separate motion source".into());
+                }
+                authored_pose_keys(&raw,plan,frames,fps,closed,&mut numeric,c)?
+            }else if let Some(meta)=q.get("motionSource"){
                 if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q.get("signedK06Motion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
                     return Err("E_SCOPE: authored rig motion transfer is independent of learned or K06 programs".into());
                 }
@@ -1618,6 +1748,35 @@ mod tests{
         }
         let mut bad=plan.clone();bad["tracks"][0]["domain"]["parent"]=json!("another-parent");
         assert!(produce_signed_k06(&raw,&bad,3,2,false,&mut b,&cancelled).is_err());
+        Ok(())
+    }
+    #[test]fn authored_e03_local_keys_reopen_actual_skin_and_exact_samples()->Result<()>{
+        let raw=original()?;let cancelled=AtomicBool::new(false);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let mut b=Numeric::new(1<<28,1<<34);
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&cancelled)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancelled)?;
+        let contexts=direct_joint_contexts(&rig,&doc);
+        let node=rows(&contexts)?.iter().find(|r|r["joint"]["joint"]=="root").unwrap()["node"].clone();
+        let turn=qstep([0.,1.,0.],0.1);
+        let plan=json!({"schema":AUTHORED_E03_KEYS,"sourceSha256":format!("{:x}",Sha256::digest(&raw)),
+            "rigDigest":crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?,"frames":3,"fps":2,
+            "tracks":[{"node":node,"keys":[{"frame":0,"rotation":QID},{"frame":2,"rotation":turn}]}]});
+        let (output,witness)=authored_pose_keys(&raw,&plan,3,2,false,&mut b,&cancelled)?;
+        assert_eq!(witness["motion"]["actualCheckedSkinSamples"],3);
+        assert_eq!(witness["motion"]["explicitKeyframes"],true);
+        let actual=gltf::binary::Glb::from_slice(&output)?;let actual_bin=actual.bin.as_deref().unwrap();
+        assert!(actual_bin.starts_with(bin));
+        let document=gltf::Gltf::from_slice(&output)?.document;
+        let clip=document.animations().last().unwrap();assert_eq!(clip.name(),Some("Asterion E03 authored local keyframes"));
+        let ch=clip.channels().next().unwrap();
+        let reader=ch.reader(|_|Some(actual_bin));
+        assert_eq!(reader.read_inputs().unwrap().collect::<Vec<_>>(),vec![0.,0.5,1.]);
+        let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Rotations(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("expected authored local rotation")};
+        assert_eq!(values.len(),3);assert_ne!(values.first(),values.last());
+        let mut bad=plan.clone();bad["rigDigest"]=json!("0".repeat(64));
+        assert!(authored_pose_keys(&raw,&bad,3,2,false,&mut b,&cancelled).is_err());
+        assert!(authored_pose_keys(&raw,&plan,3,2,true,&mut b,&cancelled).is_err());
         Ok(())
     }
     fn original()->Result<Vec<u8>>{

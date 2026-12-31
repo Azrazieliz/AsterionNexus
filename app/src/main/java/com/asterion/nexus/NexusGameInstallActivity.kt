@@ -15,6 +15,8 @@ import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
 import com.openlocal.office.core.FgPermanentStorage
 import java.io.File
 import java.security.MessageDigest
@@ -23,10 +25,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** An install is an explicit device action, not an acquisition, production
  * operation, or permission to replace any cloud work. Only a current,
- * independently verified, single complete APK is eligible. Bundles and
- * ambiguous split sets must not be renamed into APKs or partly installed. */
+ * independently verified APK or publisher-declared exact base+required
+ * split roster is eligible. Bundles and ambiguous variants must not be
+ * renamed into APKs or partly installed. */
 internal object NexusGameInstall {
-    data class Admission(val id:String,val member:String,val receipt:NexusDownloadV11Contract.Receipt)
+    data class Part(val member:String,val receipt:NexusDownloadV11Contract.Receipt)
+    data class Admission(val id:String,val parts:List<Part>){
+        init{require(parts.isNotEmpty()&&parts.map{it.member}.distinct().size==parts.size)}
+        val receipt get()=parts.first().receipt
+        val rosterSha:String get()=NexusCorpusProtocol.digest(JSONArray(parts.map{p->
+            JSONArray().put(p.member).put(p.receipt.account).put(p.receipt.remoteId)
+                .put(p.receipt.path).put(p.receipt.sha256).put(p.receipt.bytes).put(p.receipt.checksum)
+        }).toString())
+    }
     private const val APK="application/vnd.android.package-archive"
     private val stageBusy=AtomicBoolean(false)
 
@@ -39,6 +50,43 @@ internal object NexusGameInstall {
                 it.mime.lowercase(java.util.Locale.ROOT) in setOf(APK,"application/octet-stream","application/zip","application/x-zip-compressed")
         }
 
+    /** No filename/ABI selection heuristic: the publisher's already
+     * resolved exact package dependencies must coincide with all non-base
+     * APKs in the complete selected roster. A mixed descriptor, duplicate,
+     * alternative variant, unbound dependency or OBB cannot qualify. */
+    internal fun packageRoster(work:NexusDownloadV11Contract.Work):List<NexusDownloadV11Contract.Member>?{
+        standaloneMember(work)?.let{return listOf(it)}
+        if(work.module!="Games"||!work.completeInventory||work.members.size<2)return null
+        val fact=runCatching{JSONObject(work.metadata)}.getOrNull()?:return null
+        if(!fact.optBoolean("dependencyDeclarationsResolved"))return null
+        val members=work.members
+        if(members.any{m->
+                m.destinationModule!=null&&m.destinationModule!="Games"||
+                !m.name.endsWith(".apk",true)||!m.relativePath.endsWith(".apk",true)||
+                m.mime.lowercase(java.util.Locale.ROOT) !in setOf(APK,"application/octet-stream","application/zip","application/x-zip-compressed")||
+                m.sha256?.matches(Regex("[0-9a-f]{64}"))!=true||m.bytes?.let{it>0}!=true
+            })return null
+        if(members.map{it.id}.distinct().size!=members.size||
+            members.map{it.sha256}.distinct().size!=members.size||
+            members.map{it.name.lowercase(java.util.Locale.ROOT)}.distinct().size!=members.size)return null
+        val base=members.singleOrNull{m->m.name.equals("base.apk",true)&&
+            m.relativePath.substringAfterLast('/').equals("base.apk",true)}?:return null
+        val splits=members.filter{it.id!=base.id}.associateBy{it.id}
+        val deps=fact.optJSONArray("resolvedDependencies")?:return null
+        if(deps.length()!=splits.size)return null
+        val observed=hashSetOf<String>()
+        for(i in 0 until deps.length()){
+            val dep=deps.optJSONObject(i)?:return null
+            val member=splits[dep.optString("memberId")]?:return null
+            if(dep.optString("scope")!="package"||!dep.optBoolean("requiredRelativePath")||
+                dep.optBoolean("optional")||dep.optBoolean("alternative")||
+                dep.has("required")&&!dep.optBoolean("required")||
+                dep.optString("sha256")!=member.sha256||!observed.add(member.id))return null
+        }
+        if(observed!=splits.keys)return null
+        return listOf(base)+splits.values.sortedBy{it.relativePath}
+    }
+
     internal fun exact(member:NexusDownloadV11Contract.Member,receipt:NexusDownloadV11Contract.Receipt,account:String):Boolean =
         account.isNotBlank()&&receipt.account==account&&receipt.remoteId>0&&receipt.bytes>0&&
             receipt.path.endsWith(".apk",true)&&receipt.sha256.matches(Regex("[0-9a-f]{64}"))&&
@@ -50,11 +98,15 @@ internal object NexusGameInstall {
         if(account.isBlank())return null
         return NexusDownloadV11Store(c).use{store->
             val work=store.work(id)?:return@use null
-            val member=standaloneMember(work)?:return@use null
+            val members=packageRoster(work)?:return@use null
             if(store.status(id).state!="complete")return@use null
-            val receipt=store.memberReceipts(id,member.id).singleOrNull()?:return@use null
-            if(!exact(member,receipt,account))return@use null
-            Admission(id,member.id,receipt)
+            val parts=members.map{member->
+                val receipt=store.memberReceipts(id,member.id).singleOrNull()?:return@use null
+                if(!exact(member,receipt,account))return@use null
+                Part(member.id,receipt)
+            }
+            if(parts.map{it.receipt.remoteId}.distinct().size!=parts.size)return@use null
+            Admission(id,parts)
         }
     }
 
@@ -76,7 +128,7 @@ internal object NexusGameInstall {
     fun open(c:Context,admission:Admission){
         c.startActivity(Intent(c,NexusGameInstallActivity::class.java)
             .putExtra("work",admission.id).putExtra("sha",admission.receipt.sha256)
-            .putExtra("remote",admission.receipt.remoteId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            .putExtra("remote",admission.receipt.remoteId).putExtra("roster",admission.rosterSha).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** Stage exact cloud bytes with the current account and recheck the
@@ -95,19 +147,33 @@ internal object NexusGameInstall {
             val dir=root(c)
             if(dir.exists())check(dir.deleteRecursively()){"Could not release previous temporary installation files"}
             check(dir.mkdirs()||dir.isDirectory)
-            val apk=File(dir,"verified.apk").canonicalFile.also{require(it.parentFile==dir)}
-            temporary=apk
-            require(admission.receipt.bytes<=NexusPhoneBudget.spendable(dir)/2){"Not enough temporary storage to prepare this Android package"}
-            NexusDownloadV11Publication.restore(c,admission.receipt,apk,stop)
-            active()
-            require(apk.isFile&&apk.length()==admission.receipt.bytes)
-            check(NexusGameInstall.admission(c,admission.id)==admission){"Game receipt changed while preparing"}
+            temporary=dir
+            val total=admission.parts.fold(0L){n,p->Math.addExact(n,p.receipt.bytes)}
+            require(total<=NexusPhoneBudget.spendable(dir)/2){"Not enough temporary storage to prepare this Android package"}
+            // Flat staging names do not affect the publisher's original
+            // paths or Android split identities (which come from manifests).
+            // Preserve all actual members, never select a guessed subset.
+            val apks=admission.parts.mapIndexed{index,part->
+                active()
+                val name=if(index==0)"base.apk" else "split-$index.apk"
+                val apk=File(dir,name).canonicalFile.also{require(it.parentFile==dir)}
+                NexusDownloadV11Publication.restore(c,part.receipt,apk,stop)
+                active()
+                require(apk.isFile&&apk.length()==part.receipt.bytes)
+                check(NexusGameInstall.admission(c,admission.id)==admission){"Game receipt changed while preparing"}
+                apk
+            }
             @Suppress("DEPRECATION")
             val flags=PackageManager.GET_META_DATA or (if(Build.VERSION.SDK_INT>=28)
                 PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
             @Suppress("DEPRECATION")
-            val info=checkNotNull(c.packageManager.getPackageArchiveInfo(apk.absolutePath,flags)){
-                "Android could not read this APK. The retained original was not changed."
+            // Current Android can parse a cluster. If that platform
+            // cannot independently parse the complete directory, refuse
+            // a split installation rather than falling back to the base.
+            require(dir.listFiles()?.toSet()==apks.toSet()){"Unexpected package staging member"}
+            val archive=if(apks.size==1)apks.single()else dir
+            val info=checkNotNull(c.packageManager.getPackageArchiveInfo(archive.absolutePath,flags)){
+                "Android could not validate the complete APK package. No partial installation was attempted."
             }
             @Suppress("DEPRECATION")
             val signed=if(Build.VERSION.SDK_INT>=28)info.signingInfo?.apkContentsSigners?.isNotEmpty()==true
@@ -115,33 +181,38 @@ internal object NexusGameInstall {
             require(signed&&info.packageName.isNotBlank()&&info.packageName!=c.packageName){
                 "Not a signed independent application package"
             }
-            require(info.splitNames.isNullOrEmpty()&&info.applicationInfo?.metaData?.getBoolean("com.android.vending.splits.required",false)!=true){
-                "The package requires additional APK splits. No partial installation was attempted."
+            val splits=info.splitNames.orEmpty()
+            require(splits.size==apks.size-1&&splits.toSet().size==splits.size&&
+                (apks.size>1||info.applicationInfo?.metaData?.getBoolean("com.android.vending.splits.required",false)!=true)){
+                "Android did not validate the complete unique split roster. No partial installation was attempted."
             }
             val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 .apply{
                     setAppPackageName(info.packageName)
-                    setSize(admission.receipt.bytes)
+                    setSize(total)
                     if(Build.VERSION.SDK_INT>=31)setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
             val id=installer.createSession(params);sessionId=id
             installer.openSession(id).use{session->
-                session.openWrite("base.apk",0,admission.receipt.bytes).use{output->
-                    val digest=MessageDigest.getInstance("SHA-256")
-                    var count=0L
-                    apk.inputStream().use{input->
-                        val buffer=ByteArray(128*1024)
-                        while(true){
-                            active()
-                            val n=input.read(buffer);if(n<0)break
-                            count=Math.addExact(count,n.toLong());require(count<=admission.receipt.bytes)
-                            output.write(buffer,0,n);digest.update(buffer,0,n)
+                for((index,apk) in apks.withIndex()){
+                    val receipt=admission.parts[index].receipt
+                    session.openWrite(apk.name,0,receipt.bytes).use{output->
+                        val digest=MessageDigest.getInstance("SHA-256")
+                        var count=0L
+                        apk.inputStream().use{input->
+                            val buffer=ByteArray(128*1024)
+                            while(true){
+                                active()
+                                val n=input.read(buffer);if(n<0)break
+                                count=Math.addExact(count,n.toLong());require(count<=receipt.bytes)
+                                output.write(buffer,0,n);digest.update(buffer,0,n)
+                            }
                         }
+                        require(count==receipt.bytes&&digest.digest().joinToString(""){"%02x".format(it)}==receipt.sha256){
+                            "APK bytes changed during staging"
+                        }
+                        session.fsync(output)
                     }
-                    require(count==admission.receipt.bytes&&digest.digest().joinToString(""){"%02x".format(it)}==admission.receipt.sha256){
-                        "APK bytes changed during staging"
-                    }
-                    session.fsync(output)
                 }
             }
             active()
@@ -239,11 +310,12 @@ class NexusGameInstallActivity:Activity(){
         val work=intent.getStringExtra("work").orEmpty()
         val sha=intent.getStringExtra("sha").orEmpty()
         val remote=intent.getLongExtra("remote",-1L)
+        val roster=intent.getStringExtra("roster").orEmpty()
         val app=applicationContext
         worker=Thread({
             try{
-                val admitted=checkNotNull(NexusGameInstall.admission(app,work)){"No current verified standalone Android APK"}
-                require(admitted.receipt.sha256==sha&&admitted.receipt.remoteId==remote){"The verified game changed. Reopen its current entry."}
+                val admitted=checkNotNull(NexusGameInstall.admission(app,work)){"No current verified Android APK package"}
+                require(admitted.receipt.sha256==sha&&admitted.receipt.remoteId==remote&&admitted.rosterSha==roster){"The verified game changed. Reopen its current entry."}
                 val prepared=NexusGameInstall.prepare(app,admitted){stopped.get()||Thread.currentThread().isInterrupted}
                 runOnUiThread{
                     if(stopped.get()||isFinishing){

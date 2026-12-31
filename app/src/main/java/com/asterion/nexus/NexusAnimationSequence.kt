@@ -788,7 +788,7 @@ internal object NexusAnimationSequence {
                         if(take.shotMotion)source.put("motionClock",if(take.studioMotionTimeline)
                             JSONObject().put("schema",E04Take.FILM_MOTION_CLOCK).put("offset",Math.addExact(first,offset)).put("frames",total)
                                 .put("fps",take.fps).put("shotOffset",offset).put("shotFrames",shot.frames)
-                                .put("directionRemaining",direction.end-offset).put("closedPlayback",take.studioLoop)
+                                .put("directionRemaining",minOf(direction.end-offset,if(closureStart>=0&&offset<closureStart)closureStart-offset else Int.MAX_VALUE)).put("closedPlayback",take.studioLoop)
                             else JSONObject().put("offset",offset).put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}
                         if(characterAnchors.length()>0)source.put("characterAnchors",characterAnchors)

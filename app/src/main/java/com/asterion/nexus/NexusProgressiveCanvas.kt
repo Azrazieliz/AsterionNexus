@@ -427,8 +427,11 @@ internal object NexusProgressiveCanvas {
             checkSignedConditioning:((JSONArray)->Unit)?=null,artwork:NexusArtworkPlan?=null,
             privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
             subjectLocalizerDigest:String?=null,originalInitiative:String?=null,originalSelection:String?=null,
-            onTechnicalFailure:((JSONObject)->Unit)?=null,subordinateStylePin:JSONObject?=null,progress:(String)->Unit){
+            onTechnicalFailure:((JSONObject)->Unit)?=null,subordinateStylePin:JSONObject?=null,
+            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
+        require(ownerReferences.isEmpty()||artwork!=null&&uri==null&&rect==null&&retainedEdit==null&&measurement==null&&signedTask==null&&artwork.renderingProtocol=="coverage-native/2")
+        require(!ownerReferenceLayout||ownerReferences.isNotEmpty())
         originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&artwork!=null&&privateReview==null&&signedTask==null&&measurement==null&&pin.kind=="integrated")}
         require(onTechnicalFailure==null||originalInitiative!=null)
         require(originalSelection==null||originalInitiative!=null&&originalSelection==NexusArtworkOriginalSelection.PROTOCOL)
@@ -546,10 +549,6 @@ internal object NexusProgressiveCanvas {
             if(artwork.themeRelativeLight&&artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&
                 nativePlan.construction.optJSONObject("themeRasterSource")?.optJSONArray("relations")?.let{rows->(0 until rows.length()).any{rows.getJSONObject(it).optString("kind")=="light-ratio"}}==true)
                 record.put("artworkLightRegistrationProtocol",NexusArtworkGlobalField.LIGHT_FIELD)
-            if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&
-                nativePlan.construction.optJSONObject("styleReferenceAuthority")!=null&&
-                nativePlan.construction.optJSONObject("themeRasterSource")?.optJSONArray("regions")?.let{rows->(0 until rows.length()).any{rows.getJSONObject(it).optJSONObject("styleRegion")!=null}}==true)
-                record.put("artworkStyleRegistrationProtocol",NexusArtworkGlobalField.STYLE_FIELD)
             if(nativePlan.visualReferences.length()>0)record.put("artworkIdentityReferenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                 .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences)).also{
                     if(artwork.renderingProtocol=="coverage-native/2")it.put("artworkFineReferenceProtocol",NexusArtworkIdentityReference.FINE)}
@@ -573,6 +572,8 @@ internal object NexusProgressiveCanvas {
             record.put("artworkCorrection",true).put("artworkHead",checkNotNull(approved?.grid?.artworkHead))
                 .put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
         }
+        if(ownerReferences.isNotEmpty())record.put("artworkOwnerReferenceRoster",NexusArtworkOwnerReferences.manifest(ownerReferences))
+            .put("artworkOwnerReferenceCount",ownerReferences.size).put("artworkOwnerReferenceLayoutSelected",ownerReferenceLayout)
         privateReview?.let{record.put("privateArtworkReviewJob",it.job).put("privateArtworkReviewGrant",it.targetGrantPin)}
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
@@ -705,6 +706,14 @@ internal object NexusProgressiveCanvas {
                         }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
+                    val acquiredOwnerReferences=if(ownerReferences.isEmpty())null else NexusArtworkOwnerReferences.prepare(c,dir,ownerReferences,ownerReferenceLayout,pin.revision,
+                        spec.getString("artworkHead"),spec.getInt("width"),spec.getInt("height"),signal,{q->
+                            q.put("method","nativeCanvas").put("artworkStudio",true).put("artworkHead",spec.getString("artworkHead"))
+                                .put("expected",pin.revision).put("maximumWireBytes",JNI_REQUEST_BYTES)
+                            require(p.utf8(q.toString()).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact selected reference projection transport"}
+                            JSONObject(native.request(q.toString()))
+                        },progress)
+                    var ownerReferenceWindows=0L;var ownerChangedCodes=0L;var ownerLayoutObserved=false
                     val compositionControls=if(artwork?.completeDirection==true&&record.has("artworkCompleteDirectionProtocol")&&
                         source==null&&measurement==null)NexusArtworkCompositionControls.requested(scene.getString("text"),spec.optJSONObject("artworkCompositionControls"))
                     else emptyList()
@@ -1324,6 +1333,8 @@ internal object NexusProgressiveCanvas {
                             val phase=if(mode=="layout")"foundation"
                                 else (currentPhase?.takeUnless{it==NexusArtworkPlan.Phase.FOUNDATION}?:NexusArtworkPlan.Phase.IDENTITY_GEOMETRY).wire
                             q.put("artworkPhase",phase)
+                            if(phase=="foundation"&&mode=="layout")acquiredOwnerReferences?.layout?.let{q.put("artworkOwnerReferenceLayout",it)}
+                            if(phase=="material-light"&&!textureCodec)acquiredOwnerReferences?.let{q.put("artworkOwnerReferenceBank",it.bank)}
                             if(record.has("artworkMatchedStyleDetailProtocol")){
                                 q.put("artworkStyleDetail","asterion.k04-coarse-matched-detail/1")
                                 subordinateStyle?.let{q.put("artworkSubordinateStyleLaw",it.rule)}
@@ -1387,6 +1398,24 @@ internal object NexusProgressiveCanvas {
                         if(q.has("artworkTentativeSubjectSupport")&&p.utf8(q.toString()).size.toLong()>JNI_REQUEST_BYTES){
                             q.remove("artworkTentativeSubjectSupport");q.remove("artworkTentativeParentSha256")
                         }
+                        fun ownerReferenceProof():AtomicFile?=if(q.has("artworkOwnerReferenceLayout")||q.has("artworkOwnerReferenceBank"))
+                            AtomicFile(File(dir,"owner-reference-window-${p.digest(q)}.signed"))else null
+                        fun observeOwnerReference(proof:JSONObject){
+                            if(q.has("artworkOwnerReferenceLayout")){
+                                val expected=q.getJSONObject("artworkOwnerReferenceLayout")
+                                require(proof.getString("schema")==NexusArtworkOwnerReferences.LAYOUT&&proof.getString("originalSha256")==expected.getString("originalSha256")&&
+                                    proof.getString("projectionSha256")==expected.getString("projectionSha256")&&p.sha.matches(proof.getString("latentSha256"))&&
+                                    proof.getBoolean("sourceEncoderExecuted")&&proof.getBoolean("sourceConditionedFlowExecuted")&&proof.getBoolean("nativeDecoderExecuted")&&
+                                    !proof.getBoolean("rawSourcePixelsPasted"))
+                            }else{
+                                val expected=q.getJSONObject("artworkOwnerReferenceBank")
+                                require(proof.getString("schema")==NexusArtworkOwnerReferences.BANK&&proof.getString("bankId")==expected.getString("bankId")&&
+                                    proof.getInt("sourceCount")==expected.getInt("sourceCount")&&p.sha.matches(proof.getString("momentInputDigest"))&&proof.getLong("changedLatentCodes")>=0&&
+                                    proof.getDouble("absoluteLatentDelta").let{it.isFinite()&&it>=0.0}&&proof.getBoolean("spatialCodeOrderRetained")&&
+                                    proof.getBoolean("sourceConditionedFlowExecuted")&&proof.getBoolean("nativeDecoderExecuted")&&!proof.getBoolean("rawSourcePixelsPasted")&&
+                                    !proof.getBoolean("canonicalIdentityEstablished"))
+                            }
+                        }
                         fun execute():ByteArray=journal.next(q.toString()){wire->
                             val r=JSONObject(native.request(wire))
                             require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
@@ -1395,6 +1424,11 @@ internal object NexusProgressiveCanvas {
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
+                            ownerReferenceProof()?.let{sidecar->
+                                val field=if(q.has("artworkOwnerReferenceLayout"))"artworkOwnerReferenceLayout" else "artworkOwnerReferenceBank"
+                                val proof=r.getJSONObject(field);observeOwnerReference(proof)
+                                NexusPhoneReview.save(sidecar,JSONObject().put("request",p.digest(q)).put("proof",proof))
+                            }
                             verifyLiteralDirection(q,r)
                             verifyRelationalContext(q.has("artworkRelationalContext"),r)
                             observeLatentDetail(q,r);observeIndependentDetail(q,r)
@@ -1681,6 +1715,13 @@ internal object NexusProgressiveCanvas {
                         if(q.has("artworkPhysicalDetail"))physicalDetailRequests++
                         if(q.has("artworkStyleRankFrame"))styleWindows++
                         if(q.has("artworkIdentityReferencePlans"))identityRequests++
+                        ownerReferenceProof()?.let{sidecar->
+                            val retained=checkNotNull(NexusPhoneReview.load(sidecar)){"Missing exact retained owner-reference flow proof"}
+                            require(retained.getString("request")==p.digest(q))
+                            val proof=retained.getJSONObject("proof");observeOwnerReference(proof)
+                            if(q.has("artworkOwnerReferenceLayout"))ownerLayoutObserved=true
+                            else{ownerReferenceWindows++;ownerChangedCodes=Math.addExact(ownerChangedCodes,proof.getLong("changedLatentCodes"))}
+                        }
                         return checkNotNull(result)
                     }
                     RandomAccessFile(windows,"rw").use{f->
@@ -2109,7 +2150,7 @@ internal object NexusProgressiveCanvas {
                                 JSONObject().put("schema","nexus.artwork-continuous-foundation/1").put("work",workId).put("seed",layoutSeed).put("route",route))}
                             val retainedRoute=savedRoute?.optString("route")
                             val latticeStarted=File(dir,"artwork-lattice-state.bin").exists()||File(dir,"artwork-lattice-state.bin.bak").exists()
-                            val initial=if(artwork!=null&&!record.has("artworkPhysicalFoundationProtocol")&&retainedRoute!="ordinary"){
+                            val initial=if(artwork!=null&&!ownerReferenceLayout&&!record.has("artworkPhysicalFoundationProtocol")&&retainedRoute!="ordinary"){
                                 if(retainedRoute=="lattice"||latticeStarted){
                                     checkNotNull(latticeFoundation(layoutSeed,null)){"E_RESOURCE_EXHAUSTED: the retained foundation lattice is pending"}.also{pinFoundation("lattice")}
                                 }else if(retainedRoute=="analytic"){
@@ -2140,7 +2181,7 @@ internal object NexusProgressiveCanvas {
                             .also{row->selectedFrame?.let{row.put("framing",it)}
                                 retainedSpecialistWinner?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)}})
                         if(artwork==null)record.put("options",solutions)
-                        if(artwork!=null&&source==null&&record.has("artworkPhysicalFoundationProtocol")){
+                        if(artwork!=null&&source==null&&!ownerReferenceLayout&&record.has("artworkPhysicalFoundationProtocol")){
                             physicalFoundation(layoutSeed,layer,observation)?.let{physical->layer=physical.layer;observation=physical.observed;selectedFrame=physical.framing
                                 retainedSpecialistWinner=finishSpecialistCandidate(layoutSeed,rasterDigest(layer,signal))
                                 solutions.getJSONObject(0).put("observation",observation).put("framing",selectedFrame).also{proof->
@@ -2342,7 +2383,7 @@ internal object NexusProgressiveCanvas {
                                         else{independentDetailActive=false;physicalPackedPhase}
                                     }else physicalPackedPhase
                                     beginPhysicalDetail(physicalFine)
-                                    val contextScale=if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&
+                                    val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))1.5 else null
                                     // Preserve the local/wider alternative. The third existing
                                     // candidate can see the same full-scene native representation
@@ -2352,7 +2393,7 @@ internal object NexusProgressiveCanvas {
                                     val registerLight=phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkLightRegistrationProtocol")
                                     // Use separate existing candidates for authored illumination and
                                     // held Style treatment, never increase the five-pass candidate count.
-                                    val registerStyle=phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkStyleRegistrationProtocol")&&physical==null&&!registerLight
+                                    val registerStyle=false // K04 remains a native construction rule, not a separate style correction.
                                     // Use the otherwise uncommitted third alternative in late passes.
                                     // No additional candidate, and no replacement of actual regional
                                     // Character or physical source hypotheses. The full parent is
@@ -2373,7 +2414,7 @@ internal object NexusProgressiveCanvas {
                                         }else null
                                     }else null
                                     val registered=whole?.whole?.let{it.has("sceneRegistration")||it.has("lightRegistration")||it.has("styleRegistration")}==true
-                                    val structure=if(record.optString("artworkParentStructureProtocol")==NexusArtworkStructuralLattice.SCHEMA&&
+                                    val structure=if(!(acquiredOwnerReferences!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT)&&record.optString("artworkParentStructureProtocol")==NexusArtworkStructuralLattice.SCHEMA&&
                                         NexusArtworkStructuralLattice.eligible(phase,1,identityPlans!=null,physical!=null||physicalFine!=null,registered)){
                                         val relation=record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT
                                         val spatial=relation&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT
@@ -2539,12 +2580,22 @@ internal object NexusProgressiveCanvas {
                                         .put("parentFullRaster",checkNotNull(parentRasterAudit))
                                         else if(detailRanking)row.put("parentFullRaster",checkNotNull(parentRasterAudit))}
                                     .also{row->row.put("retainedObservedAppearanceRegression",referenceTieRegression).put("retainedPhysicalAppearanceRegression",physicalRegression);retainedPhysicalFeedback?.let{row.put("retainedPhysicalObservedAppearance",it)};retainedIdentityFeedback?.let{row.put("retainedK01ObservedAppearance",it)};retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("rasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
+                                if(phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&acquiredOwnerReferences!=null){
+                                    require(ownerReferenceWindows>0){"The selected originals did not reach actual material-light source conditioning"}
+                                    record.put("artworkOwnerReferenceUse",JSONObject().put("schema",NexusArtworkOwnerReferences.BANK)
+                                        .put("sourceCount",ownerReferences.size).put("sourceRoster",acquiredOwnerReferences.sourceRoster)
+                                        .put("receiptRoster",acquiredOwnerReferences.receiptRoster).put("bankId",acquiredOwnerReferences.bank.getString("bankId"))
+                                        .put("actualNativeWindows",ownerReferenceWindows).put("changedLatentCodes",ownerChangedCodes)
+                                        .put("materialPhaseAdmitted",use).put("layoutFlowObserved",ownerLayoutObserved)
+                                        .put("canonicalIdentityEstablished",false).put("artisticAcceptance","unreviewed"))
+                                }
                                 procedurePhase(phase.wire,layer,artworkPhases.getJSONObject(artworkPhases.length()-1).getString("rasterSha256"))
                             }
                             // Final coherence closes the same continuous construction.
                             // The full-resolution current raster is the sole published artwork.
                             val selectedAudit=auditArtwork(layer,false,captureStyle=globalStyleRule!=null)
                             selectedAudit.remove("styleRankObservation")
+                            if(ownerReferenceLayout)require(ownerLayoutObserved){"The selected composition reference did not reach the native foundation source flow"}
                             record.put("artworkFullRaster",preferenceObservation(layer,selectedAudit))
                             retainedPhysicalFeedback?.takeIf{it.getString("candidateRasterSha256")==selectedAudit.getString("rgbaSha256")}?.let{record.put("artworkFinalPhysicalObservedAppearance",it)}
                             retainedIdentityFeedback?.takeIf{rows->(0 until rows.length()).all{rows.getJSONObject(it).getString("rasterSha256")==selectedAudit.getString("rgbaSha256")}}

@@ -2621,7 +2621,8 @@ internal object NexusOriginalInitiative {
         val job=when(profile){
             "E01","E02"->NexusArtworkJobs.forOriginal(c,project,profile,id)?.getString("id")
                 ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,1536,2048,id,project,NexusArtworkPlan(themeVersion=composition?.getString("version")),signal,
-                    originalInitiative=id,originalBrief=brief,requiredArtworkHead=w.optJSONObject("specialistProposal")?.optJSONObject("composition")?.getString("head"))
+                    originalInitiative=id,originalBrief=brief,requiredArtworkHead=w.optJSONObject("specialistProposal")?.optJSONObject("composition")?.getString("head"),
+                    originals=reference,referenceLayout=composition!=null&&reference.isNotEmpty())
             "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originals=reference,originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource)
             "E04"->NexusAnimationStudioJobs.enqueue(c,project,if(rig!=null)NexusAnimationStudioPlan.Mode.RIG else if(screen!=null)NexusAnimationStudioPlan.Mode.REFERENCE else NexusAnimationStudioPlan.Mode.PLANNED,brief,
                     rigCycleRow?.let{motion->if(finiteClock!=null)listOf(motion)else (knowledge.filter{it.optString("profile")!="K06"}+motion).distinctBy{it.getString("namespace")}}?:screenRow?.let{listOf(it)}?:knowledge,reference,
@@ -2649,8 +2650,9 @@ internal object NexusOriginalInitiative {
                 require((0 until actual.length()).any{n->actual.getJSONObject(n).let{it.getString("uri")==exact.getString("uri")&&it.getString("manifest")==exact.getString("manifestChunk")}})
             }
         }
-        if(reference.isNotEmpty()&&composition==null)requireReferenceJob(c,profile,selected,admitted,reference.single())
-        if(authoredSource!=null)require(request.getString("authoredReferenceSource")==authoredSource)
+        if(reference.isNotEmpty()&&(profile !in setOf("E01","E02")||composition==null||request.has("ownerReferences")))
+            requireReferenceJob(c,profile,selected,admitted,reference.single()) // historical exact K03 jobs retain their original admission
+        if(authoredSource!=null&&profile in setOf("E03","E04"))require(request.getString("authoredReferenceSource")==authoredSource)
         w.optJSONObject("projectRigSource")?.let{requireRigJob(c,admitted,it)}
         screen?.let{require(p.same(request.getJSONObject("authoredScreenSource"),it))}
         dialogue?.let{require(p.same(request.getJSONObject("authoredDialogueClock"),it))}
@@ -2666,7 +2668,10 @@ internal object NexusOriginalInitiative {
     }
     private fun requireReferenceJob(c:Context,profile:String,selected:NexusPrivateReviewSource.Binding,job:JSONObject,source:E04Original){
         val request=job.getJSONObject("request")
-        if(profile=="E03"){
+        if(profile in setOf("E01","E02")){
+            val refs=request.getJSONArray("ownerReferences")
+            require(refs.length()==1&&p.same(refs.getJSONObject(0),source.json()))
+        }else if(profile=="E03"){
             val refs=request.getJSONArray("originalReferences")
             require(refs.length()==1&&p.same(refs.getJSONObject(0),source.json()))
         }else{
@@ -2727,7 +2732,8 @@ internal object NexusOriginalInitiative {
             job.getJSONObject("request").getString("producer")==w.getString("producer"))
         w.optJSONObject("projectVisualSource")?.let{proof->
             val source=E04Original.read(w.getJSONObject("referenceOriginal"));val original=proof.getJSONObject("output")
-            require(source.sha==original.getString("sha")&&source.bytes==original.getLong("bytes")&&job.getJSONObject("request").getString("authoredReferenceSource")==p.digest(proof))
+            require(source.sha==original.getString("sha")&&source.bytes==original.getLong("bytes"))
+            if(profile in setOf("E03","E04"))require(job.getJSONObject("request").getString("authoredReferenceSource")==p.digest(proof))
             requireReferenceJob(c,profile,binding(c,w,"producer"),job,source)
         }
         w.optJSONObject("projectRigSource")?.let{requireRigJob(c,job,it)}
@@ -2802,6 +2808,17 @@ internal object NexusOriginalInitiative {
         var finalOutput=saved
         val item=when(profile){
             "E01","E02"->{
+                job.getJSONObject("request").optJSONArray("ownerReferences")?.let{refs->
+                    val sources=(0 until refs.length()).map{E04Original.read(refs.getJSONObject(it))}
+                    val review=NexusArtworkLibrary.review(c,saved,signal).native
+                    val use=review.optJSONObject("artworkOwnerReferenceUse")
+                    if(sources.isEmpty()||use==null||use.optString("sourceRoster")!=NexusArtworkOwnerReferences.manifest(sources)||
+                        use.optInt("sourceCount")!=sources.size||use.optLong("actualNativeWindows")<=0L){
+                        failure(c,w,"artwork-required-original-not-consumed",JSONObject().put("job",id).put("output",saved.sha))
+                        phase(c,w,"unfinished","Selected original source conditioning was not independently retained; private output preserved")
+                        return true
+                    }
+                }
                 w.optJSONObject("compositionTheme")?.let{proof->
                     if(!NexusExactCompositionReference.consumed(c,saved,proof,signal)){
                         failure(c,w,"artwork-required-composition-not-consumed",JSONObject().put("job",id).put("output",saved.sha))

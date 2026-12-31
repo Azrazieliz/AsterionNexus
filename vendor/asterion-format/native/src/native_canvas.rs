@@ -671,7 +671,7 @@ impl NativeSession{
         let packed_selection=q.get("artworkTextureSpecialists");
         if packed_selection.is_some()&&!packed_requested{return Err("E_SCOPE: packed Artwork specialist selection requires acquired packed enhancement".into());}
         if packed_requested&&(!texture_requested||!packed_available){return Err("E_UNAVAILABLE: acquired packed Artwork detail specialist".into());}
-        if texture_requested&&(!texture_available||!creative_coverage||correction||artwork!=Some(ArtworkPhase::Enhancement)||q["mode"]!="refine"||q.get("artworkOverview").is_some()){
+        if texture_requested&&(!texture_available||!creative_coverage||correction||!matches!(artwork,Some(ArtworkPhase::Enhancement|ArtworkPhase::FineConstruction))||q["mode"]!="refine"||q.get("artworkOverview").is_some()){
             return Err("E_SCOPE: acquired same-original Artwork texture codec requires a creative enhancement window".into());
         }
         let mut config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision(),
@@ -1054,6 +1054,38 @@ impl NativeSession{
             answer["fittedRegion"]=q["fittedRegion"].clone();
             b.output(&answer)?;return Ok(answer)
         }
+        if q["mode"]=="artworkOwnerReferenceEncode"{
+            if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
+                return Err("E_SCOPE: exact owner reference encoder grid".into())
+            }
+            let original=operative::field(q,"originalSha256")?;
+            if original.len()!=64||!original.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){return Err("E_INTEGRITY: exact owner original identity".into());}
+            let pixels=w.checked_mul(h).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: owner reference raster")?;
+            let _held=self.reserve_external((pixels as u64).checked_mul(12).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: reference encoder workspace")?)?;
+            let raw=bytes(operative::field(q,"rgba")?,pixels)?;
+            let projection=global_reference::sha(&raw);
+            if q["projectionSha256"]!=projection{return Err("E_INTEGRITY: exact owner reference projection".into());}
+            let values=(0..channels).flat_map(|k|raw.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+            let mut observed=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":{"shape":[1,channels,h,w],"values":values}}}),b,cancel.clone())?;
+            self.check_output_retention(&observed["dependencies"],"export",&cancel)?;
+            if observed["namespace"]!=self.source.namespace()||observed["revision"]!=self.source.revision(){return Err("E_STALE: exact owner reference encoder".into());}
+            let latent=observed["result"]["outputs"]["latent"].take();
+            if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: owner reference latent".into());}
+            let cells=lh.checked_mul(lw).ok_or("E_LIMIT: reference latent cells")?;
+            let values=latent["values"].as_array().filter(|v|v.len()==lc*cells).ok_or("E_SHAPE: owner reference latent values")?;
+            let mut means=Vec::with_capacity(lc);let mut squares=Vec::with_capacity(lc);
+            for k in 0..lc{b.check()?;let mut sum=0.;let mut sq=0.;
+                for value in &values[k*cells..(k+1)*cells]{let v=sample(value)?;sum+=v;sq+=v*v;}
+                means.push(sum/cells as f64);squares.push(sq/cells as f64);
+            }
+            b.charge((values.len()as u64).checked_mul(24).ok_or("E_LIMIT: acquired owner reference moments")?,0)?;
+            let wire=lattice_wire(&latent,lc,lh,lw,b)?;
+            let result=json!({"schema":"asterion.artwork-owner-reference-encoder/1","revision":self.source.revision(),"artworkHead":label,
+                "originalSha256":original,"projectionSha256":projection,"nativeShape":[1,lc,lh,lw],
+                "latentSha256":global_reference::sha(wire.as_bytes()),"channelMean":means,"channelSquareMean":squares,
+                "actualSourceEncoder":true,"canonicalIdentityEstablished":false,"artisticAcceptance":"unreviewed"});
+            b.output(&result)?;return Ok(result)
+        }
         if q["mode"]=="artworkPreferenceObservation"{
             if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
                 return Err("E_SCOPE: exact acquired Artwork encoder observation".into());
@@ -1139,6 +1171,16 @@ impl NativeSession{
                 return Err("E_SCOPE: acquired analytic Artwork foundation alternative".into());
             }
             return self.artwork_analytic_foundation(q,label,w,h,b,&cancel);
+        }
+        let owner_layout=q.get("artworkOwnerReferenceLayout");
+        if owner_layout.is_some()&&(!studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||
+            stage!="layout"||q.get("artworkLattice").is_some()||q.get("artworkOverview").is_some()||q.get("artworkPhysicalFoundation").is_some()||x!=0||y!=0){
+            return Err("E_SCOPE: owner-selected layout reference belongs to the single foundation flow".into());
+        }
+        let owner_bank=q.get("artworkOwnerReferenceBank");
+        if owner_bank.is_some()&&(!studio||!creative_coverage||correction||texture_requested||
+            artwork!=Some(ArtworkPhase::MaterialLight)||stage!="refine"||q.get("artworkLattice").is_some()||q.get("artworkParentStructure").is_some()){
+            return Err("E_SCOPE: actual owner reference appearance belongs to material-light refinement".into());
         }
         let physical_foundation=q.get("artworkPhysicalFoundation");
         if physical_foundation.is_some()&&(!studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||
@@ -1408,7 +1450,7 @@ impl NativeSession{
             crate::native_artwork_texture::serving_input(&tensor,&valid,&json!(scale),&json!(global_reference::sha(raster)),b)
         };
         let mut relation_receipt=Value::Null;let mut literal_receipt=Value::Null;let mut scoped_receipt=Value::Null;
-        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut _global_latent_copy=None;
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut owner_layout_receipt=None;let mut owner_bank_receipt=None;let mut _global_latent_copy=None;
         let mut physical_packed_input=None::<(Vec<u8>,Vec<f32>,Vec<[f64;4]>,memory::Reservation)>;
         let fine_reference=q["artworkFineReference"]==true;
         let reference_phase=if fine_reference{ArtworkPhase::FineConstruction}else{ArtworkPhase::IdentityGeometry};
@@ -1701,7 +1743,22 @@ impl NativeSession{
         let mut args=json!({"native":primary["native"],"native_mask":primary["native_mask"],
             "state":{"shape":[1,lc,lh,lw],"values":noise},"time":{"shape":[1],"values":[0]}});
         drop(noise);
-        if let Some(view)=physical_foundation{
+        if let Some(view)=owner_layout{
+            let original=operative::field(view,"originalSha256")?;
+            let raw=bytes(operative::field(view,"rgba")?,n*4)?;
+            let projection=global_reference::sha(&raw);
+            if view["schema"]!="asterion.artwork-owner-layout/1"||view["projectionSha256"]!=projection||
+                view["width"]!=json!(w)||view["height"]!=json!(h)||original.len()!=64||!original.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){
+                return Err("E_INTEGRITY: exact owner layout projection".into());
+            }
+            let values=(0..channels).flat_map(|k|raw.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+            let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
+            args["source"]=encoded["outputs"]["latent"].take();
+            if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: owner layout encoder latent".into());}
+            let wire=lattice_wire(&args["source"],lc,lh,lw,b)?;
+            owner_layout_receipt=Some(json!({"schema":"asterion.artwork-owner-layout/1","originalSha256":original,
+                "projectionSha256":projection,"latentSha256":global_reference::sha(wire.as_bytes()),"sourceEncoderExecuted":true,"rawSourcePixelsPasted":false}));
+        }else if let Some(view)=physical_foundation{
             let receipt=physical_reference::verify(&q["artworkConstruction"],view,self.source.revision(),label,cw,ch)?;
             let u=axis(&view["width"],w)?;let v=axis(&view["height"],h)?;
             let raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
@@ -1848,6 +1905,41 @@ impl NativeSession{
             }
             source=Some(rgba);
         }
+        if let Some(bank)=owner_bank{
+            if bank["schema"]!="asterion.artwork-owner-reference-bank/1"||bank["revision"]!=self.source.revision()||bank["artworkHead"]!=label||
+                bank["nativeShape"]!=json!([1,lc,lh,lw])||bank["sourceCount"].as_u64().unwrap_or(0)==0{
+                return Err("E_SCOPE: exact owner reference appearance bank".into());
+            }
+            let identity=operative::field(bank,"bankId")?;
+            if identity.len()!=64||!identity.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){return Err("E_INTEGRITY: owner reference bank identity".into());}
+            let means=bank["channelMean"].as_array().filter(|v|v.len()==lc).ok_or("E_SHAPE: reference mean extent")?;
+            let squares=bank["channelSquareMean"].as_array().filter(|v|v.len()==lc).ok_or("E_SHAPE: reference square mean extent")?;
+            let moment_digest=operative::digest_metered("artwork-owner-reference-input/1",bank,&mut |n|b.charge(n,0))?;
+            let cells=lh.checked_mul(lw).ok_or("E_LIMIT: owner reference latent cells")?;
+            let parent=args["source"]["values"].as_array_mut().filter(|v|v.len()==lc*cells).ok_or("E_SHAPE: actual parent source latent")?;
+            let mut changed=0u64;let mut amount=0f64;
+            for k in 0..lc{
+                b.check()?;let ref_mean=sample(&means[k])?;let ref_square=sample(&squares[k])?;
+                if ref_square+1e-8<ref_mean*ref_mean{return Err("E_NUMERIC: owner reference moment variance".into());}
+                let mut sum=0.;let mut sq=0.;let start=k*cells;let end=start+cells;
+                for value in &parent[start..end]{let v=sample(value)?;sum+=v;sq+=v*v;}
+                let mean=sum/cells as f64;
+                let sigma=libm::sqrt((sq/cells as f64-mean*mean).max(0.));
+                let ref_sigma=libm::sqrt((ref_square-ref_mean*ref_mean).max(0.));
+                let gain=if sigma>1e-8{(ref_sigma/sigma).clamp(0.5,2.)}else{1.};
+                for value in &mut parent[start..end]{
+                    let v=sample(value)?;let delta=(ref_mean-mean)+(gain-1.)*(v-mean);
+                    let adjusted=(v+0.25*delta)as f32;
+                    if !adjusted.is_finite(){return Err("E_NUMERIC: actual owner reference conditioning".into());}
+                    if adjusted.to_bits()!=(v as f32).to_bits(){changed+=1;amount+=(adjusted as f64-v).abs();}
+                    *value=json!(adjusted);
+                }
+            }
+            b.charge((parent.len()as u64).checked_mul(48).ok_or("E_LIMIT: actual reference conditioning work")?,0)?;
+            owner_bank_receipt=Some(json!({"schema":"asterion.artwork-owner-reference-bank/1","bankId":identity,
+                "sourceCount":bank["sourceCount"],"momentInputDigest":moment_digest,"changedLatentCodes":changed,"absoluteLatentDelta":amount,
+                "spatialCodeOrderRetained":true,"canonicalIdentityEstablished":false,"rawSourcePixelsPasted":false}));
+        }
         // Use the runtime's signed flow integration control, not a
         // caller-supplied graph. The kernel bounds steps by its own program.
         if steps.is_some()||!construction_pages.is_empty()||global_weight.is_some()||specialist_selection.is_some()||scoped_weights.is_some(){
@@ -1958,7 +2050,7 @@ impl NativeSession{
             }
             args=json!({"tensors":args,"controls":controls});
         }
-        let mut evolved=call(if overview&&physical_foundation.is_none(){"flow"}else{"flow-source"},args,b)?;
+        let mut evolved=call(if overview&&physical_foundation.is_none()&&owner_layout.is_none(){"flow"}else{"flow-source"},args,b)?;
         if matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"))&&evolved["artworkGlobalFrameExecuted"]!=true{
             return Err("E_INTEGRITY: aligned wider Artwork field was not executed".into());
         }
@@ -2294,6 +2386,8 @@ impl NativeSession{
             if q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().any(|r|r.get("overlapSupport").is_some()){answer["artworkIdentityReference"]["observedOverlapChangedCells"]=json!(actual.overlap_cells);}
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
         }
+        if let Some(mut proof)=owner_layout_receipt{proof["sourceConditionedFlowExecuted"]=json!(true);proof["nativeDecoderExecuted"]=json!(true);answer["artworkOwnerReferenceLayout"]=proof;}
+        if let Some(mut proof)=owner_bank_receipt{proof["sourceConditionedFlowExecuted"]=json!(true);proof["nativeDecoderExecuted"]=json!(true);answer["artworkOwnerReferenceBank"]=proof;}
         if let Some(mut proof)=physical_foundation_receipt{proof["sourceConditionedFlowExecuted"]=json!(true);proof["nativeDecoderExecuted"]=json!(true);answer["artworkPhysicalFoundation"]=proof;}
         if let Some(mut detail)=physical_detail_receipt{detail["preparedSceneRetained"]=json!(self.artwork_physical_detail_cache.borrow().is_some());answer["artworkPhysicalDetail"]=detail;}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}

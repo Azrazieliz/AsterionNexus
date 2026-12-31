@@ -33,7 +33,7 @@ internal object NexusEpisodeSubtitleAssembly {
                                  val model:String,val location:Long,val track:Int,val sourceOriginUs:Long,val durationUs:Long)
     private data class Input(val videoSha:String,val videoPath:String,val key:String,val row:FgTeraboxSearchIndex.HomeMedia?,
                              val embedded:Embedded?=null,val scope:String?=null,val mime:String=MIME,
-                             val generated:Generated?=null,val silentLocation:Long?=null)
+                             val generated:Generated?=null,val silentLocation:Long?=null,val rejected:List<JSONObject> = emptyList())
     private data class Plan(val browser:String,val parent:String,val inputs:List<Input>)
     private data class Cue(val from:Long,val until:Long,val text:List<String>)
     private val clock=Regex("""(\d+):([0-5]\d):([0-5]\d),(\d{3}) --> (\d+):([0-5]\d):([0-5]\d),(\d{3})""")
@@ -53,6 +53,7 @@ internal object NexusEpisodeSubtitleAssembly {
         else if(input.silentLocation!=null)p.put("scope",input.scope).put("silentSourceLocation",input.silentLocation)
         else{val embedded=checkNotNull(input.embedded);p.put("scope",input.scope).put("embeddedTrack",embedded.track)
             .put("language",embedded.language).put("mime",embedded.mime).put("sourceLocation",embedded.source.item.locationId)}
+        if(input.rejected.isNotEmpty())p.put("rejectedCompatibleInputs",JSONArray(input.rejected))
     }
     @JvmStatic fun plainTimedText(mime:String?)=mime in setOf("text/3gpp","application/x-quicktime-tx3g")
     private fun embedded(source:NexusVideoExport.Source):List<Embedded>{
@@ -102,18 +103,22 @@ internal object NexusEpisodeSubtitleAssembly {
         // An unrelated language/version cannot veto that rendition.
         fun priority(input:Input)=when(input.key){"ovest"->0;"en","eng"->1;else->2}
         val chosen=ids.mapNotNull{sha->
-            val candidates=all.filter{it.videoSha==sha}
-            val existing=candidates.minWithOrNull(compareBy<Input>({priority(it)},{if(it.mime==MIME)0 else 1},
+            val candidates=all.filter{it.videoSha==sha}.sortedWith(compareBy<Input>({priority(it)},{if(it.mime==MIME)0 else 1},
                 {it.row?.path.orEmpty()},{it.embedded?.track?:-1}))
-            if(existing!=null)return@mapNotNull existing
+            val rejected=mutableListOf<JSONObject>()
+            val existing=candidates.firstOrNull{input->
+                if(stop())throw InterruptedIOException("Subtitle selection interrupted")
+                existingUsable(c,input,stop).also{if(!it)rejected.add(pin(input))}
+            }
+            if(existing!=null)return@mapNotNull existing.copy(rejected=rejected)
             if(!generate)return@mapNotNull null
             val (source,remote)=admitted[sha]?:throw IOException("Missing exact episode subtitle source")
             if(source.audioTracks.isEmpty())
-                return@mapNotNull Input(sha,remote.path,"silent",null,scope=remote.account,silentLocation=source.item.locationId)
+                return@mapNotNull Input(sha,remote.path,"silent",null,scope=remote.account,silentLocation=source.item.locationId,rejected=rejected)
             val generated=generateInput(c,source,sourceDurations.getValue(sha),stop)
-            Input(sha,remote.path,"eng.generated",null,scope=remote.account,generated=generated)
+            Input(sha,remote.path,"eng.generated",null,scope=remote.account,generated=generated,rejected=rejected)
         }
-        if(chosen.isEmpty()||chosen.all{it.silentLocation!=null})return null
+        if(chosen.isEmpty()||chosen.all{it.silentLocation!=null&&it.rejected.isEmpty()})return null
         return Plan(folder.first,folder.second,chosen)
     }
     /** Called before the renderer. Unknown inventories/unsupported companion
@@ -123,9 +128,8 @@ internal object NexusEpisodeSubtitleAssembly {
         val result=linkedMapOf<String,MutableSet<Int>>()
         for(input in selected.inputs){
             val text=input.embedded?:continue
-            // A real complete parser run is required before the renderer is
-            // authorised to export this particular source track as a sidecar.
-            readEmbedded(text){}
+            // plan() already parsed the same exact embedded source and
+            // admitted its complete cue roster. Do not decode it twice.
             result.getOrPut(input.videoSha){linkedSetOf()}.add(text.track)
         }
         return result
@@ -347,6 +351,47 @@ internal object NexusEpisodeSubtitleAssembly {
             runCatching{NexusOvestOffline.release(c,source.item.sha256,track,originUs,durationUs)}
             return Generated(target,digest,bytes,count,duration,model,source.item.locationId,track,originUs,durationUs)
         }finally{staged.delete()}
+    }
+
+    private val checkedExisting=android.util.LruCache<String,Boolean>(256)
+    /** A higher-priority but malformed subtitle must not starve a valid
+     * lower-priority source. Only positively verified format defects can
+     * be skipped. Interrupted transport, changed checksum or missing bytes
+     * remain retryable and never masquerade as an absent translation. */
+    private fun existingUsable(c:Context,input:Input,stop:()->Boolean):Boolean{
+        val key=NexusCorpusProtocol.digest(pin(input))
+        checkedExisting.get(key)?.let{return it}
+        fun malformed(e:Exception)=e is IllegalArgumentException||e is IllegalStateException||
+            e is ArithmeticException||e is java.nio.charset.CharacterCodingException
+        val row=input.row
+        val usable=if(row==null){
+            try{readEmbedded(checkNotNull(input.embedded)){};true}
+            catch(e:Exception){if(stop()||Thread.currentThread().isInterrupted||!malformed(e))throw e;false}
+        }else{
+            val hash=MessageDigest.getInstance("MD5");var bytes=0L
+            val source=c.contentResolver.openInputStream(row.uri())?:throw IOException("Subtitle original unavailable")
+            val counted=object:FilterInputStream(source){
+                override fun read():Int=super.read().also{if(it>=0)bytes++}
+                override fun read(b:ByteArray,off:Int,len:Int):Int=super.read(b,off,len).also{if(it>0)bytes+=it}
+            }
+            DigestInputStream(counted,hash).use{verified->
+                // The parser closes its reader; retain the exact stream to
+                // finish verification even if parsing stopped at a bad cue.
+                val reader=object:FilterInputStream(verified){override fun close()=Unit}
+                val parsed=try{readCues(input.mime,reader){};true}
+                    catch(e:Exception){if(stop()||Thread.currentThread().isInterrupted||!malformed(e))throw e;false}
+                val buffer=ByteArray(64*1024)
+                while(true){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Subtitle selection interrupted")
+                    val n=verified.read(buffer);if(n<0)break;if(n==0)continue
+                }
+                if(bytes!=row.size||!hex(hash.digest()).equals(row.checksum,true))
+                    throw IOException("Subtitle original changed during selection")
+                parsed
+            }
+        }
+        checkedExisting.put(key,usable)
+        return usable
     }
 
     private fun verifiedRead(c:Context,input:Input,receive:(Cue)->Unit):Long{
@@ -752,15 +797,26 @@ internal object NexusEpisodeSubtitleAssembly {
                     remote.fsId,remote.length,remote.sha256,remote.md5),stop)
         }
     }.getOrDefault(false)
-    fun covers(c:Context,output:NexusRegistry.Item,browser:String,path:String):Boolean{
-        val rows=FgVideoSubtitles.assemblyCompanions(c,browser,path)
-        val saved=receipt(c,output)?:return rows.none{row->
+    fun covers(c:Context,output:NexusRegistry.Item,browser:String,path:String):Boolean=
+        coversInputs(receipt(c,output),browser,path,FgVideoSubtitles.assemblyCompanions(c,browser,path))
+
+    internal fun coversInputs(saved:JSONObject?,browser:String,path:String,rows:List<FgTeraboxSearchIndex.HomeMedia>):Boolean{
+        if(saved==null)return rows.none{row->
             val mime=if(row.name.endsWith(".vtt",true))VTT_MIME else MIME
             FgVideoSubtitles.assemblyTextKey(path,row.name,mime) in setOf("en","eng","ovest","en.embedded","eng.embedded")
         }
         val pins=saved.getJSONArray("inputs")
-        val selected=(0 until pins.length()).map{pins.getJSONObject(it)}.filter{it.has("path")&&it.getString("scope")==browser&&it.getString("videoPath")==path}
-        return selected.all{p->rows.count{row->p.getString("path")==row.path&&p.getString("id")==row.objectId&&
-            p.getLong("size")==row.size&&p.getLong("modified")==row.modified&&p.getString("md5")==row.checksum}==1}
+        val selected=(0 until pins.length()).map{pins.getJSONObject(it)}.filter{it.optString("scope")==browser&&it.optString("videoPath")==path}.singleOrNull()
+            ?:return false
+        fun same(p:JSONObject,row:FgTeraboxSearchIndex.HomeMedia)=p.has("path")&&p.getString("path")==row.path&&p.getString("id")==row.objectId&&
+            p.getLong("size")==row.size&&p.getLong("modified")==row.modified&&p.getString("md5")==row.checksum
+        if(selected.has("path"))return rows.count{same(selected,it)}==1
+        val rejected=selected.optJSONArray("rejectedCompatibleInputs")?:JSONArray()
+        // Generated, embedded and silent sources do not regard a newly
+        // appearing external English edition as already incorporated.
+        return rows.filter{row->
+            val mime=if(row.name.endsWith(".vtt",true))VTT_MIME else MIME
+            FgVideoSubtitles.assemblyTextKey(path,row.name,mime) in setOf("en","eng","ovest","en.embedded","eng.embedded")
+        }.all{row->(0 until rejected.length()).any{same(rejected.getJSONObject(it),row)}}
     }
 }

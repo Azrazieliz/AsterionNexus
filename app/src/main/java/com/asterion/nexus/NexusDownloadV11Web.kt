@@ -665,10 +665,24 @@ internal object NexusDownloadV11Web : Adapter {
                     objects(first.opt(field)).flatMap{person->strings(person.opt("alternateName"))}
                 }).filter(String::isNotBlank).distinct()
             if(aliases.isNotEmpty())put("aliases",JSONArray(aliases))
-            val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName")))+
-                listOf("creator","author","byArtist","actor","performer").flatMap{field->
-                    objects(first.opt(field)).map{person->listOfNotNull(opt(person,"name"))+strings(person.opt("alternateName"))}
-                }).map{it.filter(String::isNotBlank).distinct()}.filter{it.size>1}
+            val typedAliases=listOf("creator","author","byArtist","actor","performer").flatMap{field->
+                objects(first.opt(field)).map{person->
+                    val names=listOfNotNull(opt(person,"name"))+strings(person.opt("alternateName"))
+                    val profile=listOfNotNull(opt(person,"url"),opt(person,"@id")).mapNotNull{stable(doc.location(),it)}
+                        .mapNotNull{NexusDownloadSearchRelevance.creatorProfileHandle(doc.location(),it)}.distinct()
+                    if(names.isEmpty()||profile.size>1)names else names+profile
+                }
+            }
+            // A unique explicit author link, backed by an actual selected
+            // creator name, may identify a blog/profile handle when the
+            // display name is in a different script. No media link, generic
+            // navigation or transport slug is accepted as creator evidence.
+            val authoredLinks=doc.select("a[rel=author], link[rel=author]").mapNotNull{el->stable(doc.location(),el.attr("href"))}.distinct()
+            val relAuthor=if(!creator.isNullOrBlank()&&authoredLinks.size==1)
+                NexusDownloadSearchRelevance.creatorProfileHandle(doc.location(),authoredLinks.single())?.let{listOf(creator,it)}
+                else null
+            val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName")))+typedAliases+listOfNotNull(relAuthor))
+                .map{it.filter(String::isNotBlank).distinct()}.filter{it.size>1}
             if(aliasGroups.isNotEmpty())put("searchIdentityAliases",JSONArray(aliasGroups.map{JSONArray(it)}))
 
 
@@ -687,6 +701,13 @@ internal object NexusDownloadV11Web : Adapter {
             NexusPublicRegionAnnotation.extract(selected,structured(doc))?.let{put(NexusPublicRegionAnnotation.FIELD,it)}
             opt(first,"episodeNumber")?.let{put("episode",it)}
             opt(first,"inLanguage")?.let{put("language",it)}
+            if(types(first).any{it in setOf("VideoGame","Game")}||first.has("gamePlatform")){
+                val declared=NexusGameLanguage.declared(first.opt("inLanguage"))
+                if(declared.isNotEmpty()){
+                    put("publisherGameLanguages",JSONArray(declared.toList()))
+                    put("language",if("en" in declared)"en" else declared.joinToString(","))
+                }
+            }
             NexusDownloadV11BookOrigin.evidence(doc,selected)?.let{authority->
                 put("publisherBookOrigin",authority)
                 // The selected work may express inLanguage as a typed

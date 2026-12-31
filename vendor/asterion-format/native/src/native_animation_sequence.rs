@@ -781,6 +781,7 @@ impl NativeSession{
             out["revision"]=json!(self.source.revision());out["namespace"]=json!(self.source.namespace());
             b.output(&out)?;return Ok(out);
         }
+        if q.get("authoredGeometryMotion").is_some(){return Err("E_PERMISSION: authored editable local keys belong to the E03 receiver".into());}
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(4)){
             return Err("E_PERMISSION: current signed self-contained E04 required".into())

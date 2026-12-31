@@ -4,6 +4,8 @@ import com.ailm.android.runtime.PersonalRating
 
 import android.app.Activity
 import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +58,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var automatic by remember{mutableStateOf(NexusArtworkLearning.enabled(app,profile))}
     var options by rememberSaveable{mutableStateOf(false)}
     var direction by rememberSaveable(project,profile){mutableStateOf("")}
+    var references by remember(project,profile){mutableStateOf<List<E04Original>>(emptyList())}
+    var referenceLayout by rememberSaveable(project,profile){mutableStateOf(false)}
     var width by rememberSaveable{mutableStateOf("1536")}
     var height by rememberSaveable{mutableStateOf("2048")}
     var steps by rememberSaveable{mutableStateOf("")}
@@ -70,6 +74,14 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         rows=try{withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,access).filter(NexusArtworkKnowledge::compatible).filter{it.optString("profile") in profileLabels.keys}
             .filter{it.optString("project").let{p->p.isEmpty()||p==project.orEmpty()}}
             .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}}} catch (cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
+    }
+    val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+        if(!idle||uris.isEmpty())return@rememberLauncherForActivityResult
+        val signal=CancellationSignal();busy=signal;status="Retaining selected original references"
+        scope.launch{try{
+            val actual=withContext(Dispatchers.IO){uris.map{E04Original.capture(app,it,signal)}}
+            signal.throwIfCanceled();references=(references+actual).distinctBy{it.sha};status="Selected ${references.size} exact original references"
+        }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Original unavailable"}finally{if(busy===signal)busy=null}}
     }
     val theme=selected["K03"]
     LaunchedEffect(theme?.optString("sha256")){
@@ -118,17 +130,18 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         if(jobState=="complete"){if(variation==null)seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
         val exactSeed=seed
         val authoredDirection=direction.takeIf{it.isNotBlank()}
+        val authoredReferences=references;val useReferenceLayout=referenceLayout&&authoredReferences.isNotEmpty()
         val controlled=variation
         val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
         val signal=CancellationSignal();busy=signal;output=null;privateOutput=null;status=if(reviewTarget==null)"Preparing artwork" else "Preparing private Artwork review"
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true,globalContextFusion=controlled?.plan?.globalContextFusion?:true,overlapEvidence=controlled?.plan?.overlapEvidence?:true,textureCodecAlternative=controlled?.plan?.textureCodecAlternative?:true,sharedFoundationLattice=controlled?.plan?.sharedFoundationLattice?:true,analyticFoundation=controlled?.plan?.analyticFoundation?:!realistic,activeSpecialists=controlled?.plan?.activeSpecialists,foundationGlobalBand=controlled?.plan?.foundationGlobalBand?:true,latentDetailDecode=controlled?.plan?.latentDetailDecode?:true,independentDetailFlow=controlled?.plan?.independentDetailFlow?:true,sharedIndependentDetail=controlled?.plan?.sharedIndependentDetail?:true,parentSharedDetail=controlled?.plan?.parentSharedDetail?:true,hybridSubjectContext=controlled?.plan?.hybridSubjectContext?:true,localizerAreaProjection=controlled?.plan?.localizerAreaProjection?:true,sharedStructuralRefinement=controlled?.plan?.sharedStructuralRefinement?:true,completeDirection=controlled?.plan?.completeDirection?:true,regionalFineEvidence=controlled?.plan?.regionalFineEvidence?:true)
+                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=if(authoredReferences.isNotEmpty())"coverage-native/2" else controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true,globalContextFusion=controlled?.plan?.globalContextFusion?:true,overlapEvidence=controlled?.plan?.overlapEvidence?:true,textureCodecAlternative=controlled?.plan?.textureCodecAlternative?:true,sharedFoundationLattice=controlled?.plan?.sharedFoundationLattice?:true,analyticFoundation=controlled?.plan?.analyticFoundation?:!realistic,activeSpecialists=controlled?.plan?.activeSpecialists,foundationGlobalBand=controlled?.plan?.foundationGlobalBand?:true,latentDetailDecode=controlled?.plan?.latentDetailDecode?:true,independentDetailFlow=controlled?.plan?.independentDetailFlow?:true,sharedIndependentDetail=controlled?.plan?.sharedIndependentDetail?:true,parentSharedDetail=controlled?.plan?.parentSharedDetail?:true,hybridSubjectContext=controlled?.plan?.hybridSubjectContext?:true,localizerAreaProjection=controlled?.plan?.localizerAreaProjection?:true,sharedStructuralRefinement=controlled?.plan?.sharedStructuralRefinement?:true,completeDirection=controlled?.plan?.completeDirection?:true,regionalFineEvidence=controlled?.plan?.regionalFineEvidence?:true)
                     val review=reviewTarget?.let{NexusArtworkPrivateReview.open(app,it,signal)}
                     val pin=review?.pin?:controlled?.producer?:NexusOrdinaryVisualEdition.open(app,profile,signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled,review,authoredDirection=authoredDirection)
+                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled,review,authoredDirection=authoredDirection,originals=authoredReferences,referenceLayout=useReferenceLayout)
                 }
                 signal.throwIfCanceled()
                 currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
@@ -147,7 +160,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     val signal=CancellationSignal();busy=signal
                     scope.launch{
                         try{val original=withContext(Dispatchers.IO){NexusArtworkJobs.variation(app,saved,signal)}
-                            privateReviewJob=null;privateOutput=null;variation=original;direction=original.direction.orEmpty();seed=original.seed;width=original.width.toString();height=original.height.toString()
+                            privateReviewJob=null;privateOutput=null;variation=original;direction=original.direction.orEmpty();references=original.originals;referenceLayout=original.referenceLayout;seed=original.seed;width=original.width.toString();height=original.height.toString()
                             steps=original.plan.steps?.toString().orEmpty();format=original.plan.outputFormat.wire
                             selected=original.knowledge.associateBy{row->if(row.getString("profile")=="K01")row.getString("namespace") else row.getString("profile")}
                             versionId=original.plan.themeVersion;scoreValues=original.plan.themeScores.mapValues{it.value.toString()}
@@ -234,6 +247,15 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();jobState="";currentJob=null;output=null}){Text("New artwork")}
         }
         OutlinedTextField(direction,{direction=it},Modifier.fillMaxWidth(),enabled=idle,label={Text("Direction (optional)")},minLines=2)
+        OutlinedButton(enabled=idle,onClick={imagePicker.launch(arrayOf("image/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose image references · ${references.size}")}
+        if(references.isNotEmpty()){
+            references.forEachIndexed{i,source->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text("${i+1} · ${source.width} × ${source.height} · ${source.sha.take(8)}")
+                TextButton(enabled=idle,onClick={references=references.filterIndexed{j,_->j!=i};if(references.isEmpty())referenceLayout=false}){Text("Remove")}
+            }}
+            Row(verticalAlignment=Alignment.CenterVertically){Checkbox(referenceLayout,{referenceLayout=it},enabled=idle);Text("Use first reference for composition")}
+            Text("All selected images inform material and appearance through the acquired image encoder.",style=MaterialTheme.typography.bodySmall)
+        }
         Text("Select Knowledge to direct the illustration.",style=MaterialTheme.typography.bodyMedium)
         for((role,label) in profileLabels){
             val subjects=selected.values.filter{it.getString("profile")==role}

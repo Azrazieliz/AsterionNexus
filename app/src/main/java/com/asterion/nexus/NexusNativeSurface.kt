@@ -387,6 +387,9 @@ internal class NexusNativeSurface(
         signal=cancellation
         io.execute{
             var failure:Throwable?=null
+            var admittedDependencies=dependencies
+            var admittedCatalog=lazyCatalog
+            var autoMethodologyCatalogue=false
             try{
                 // A failed reopen must never leave the old compute grant
                 // active after the owner has requested revocation. Release
@@ -403,8 +406,19 @@ internal class NexusNativeSurface(
                     updateKnowledgeWorkspace(exact)
                     require(!durable||savedCreativeKnowledge){"This exact signed Knowledge does not expose the requested production workspace."}
                 }
-                if(savedCreativeKnowledge&&durable)
-                    NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,dependencies,lazyCatalog)
+                if(savedMethodology&&durable&&dependencies.isEmpty()&&
+                    NexusNativeOpeningSettings.dependencies(applicationContext,source,checkNotNull(expected),productionProject)==null){
+                    // Ordinary signed K02 work may select its own executable
+                    // calls. Register only independently usable retained
+                    // executable pins as lazy candidates; no models are
+                    // activated here, no Knowledge inputs or guesses added.
+                    admittedDependencies=NexusMethodologyCooperators.executableChoices(applicationContext,cancellation).map{it.uri}
+                    admittedCatalog=admittedDependencies.isNotEmpty()
+                    autoMethodologyCatalogue=admittedCatalog
+                }
+                if(savedCreativeKnowledge&&durable&&(!savedMethodology||admittedDependencies.isNotEmpty()||
+                    NexusNativeOpeningSettings.dependencies(applicationContext,source,checkNotNull(expected),productionProject)!=null))
+                    NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,admittedDependencies,admittedCatalog)
                 if(integratedExecutable)
                     pendingImprovement=NexusIntegratedExecutables.retained(applicationContext,checkNotNull(privateReview)).candidate
                 approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
@@ -414,7 +428,7 @@ internal class NexusNativeSurface(
                     NexusIntegratedExecutables.productionKnowledge(applicationContext,pin)
                 }
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject,ownedArtistVoice=artistDependency!=null,lazyCatalog=lazyCatalog)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,admittedDependencies,if(grant==null)privateTrust else null,productionProject,ownedArtistVoice=artistDependency!=null,lazyCatalog=admittedCatalog)
                 val binding=privateReview
                 if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
                     next.inspection.optString("profile")!=binding.profile||next.revision!=binding.revision)){
@@ -453,6 +467,11 @@ internal class NexusNativeSurface(
                 displayedRevision?.let{retainedState?.putString("nexus.inspectedRevision",it)}
                 compute=session?.compute==true
                 productionTrust=if(session?.durableTasks==true)publicTrust else null
+                if(autoMethodologyCatalogue&&session!=null){
+                    dependencyUris=admittedDependencies;dependencyCatalog=admittedCatalog
+                    sessionInputs.addAll(admittedDependencies)
+                    dependencyAction.text="Files ("+dependencyUris.size+")"
+                }
                 if(restored!=null){
                     restored.fold(onSuccess={saved->
                         if(saved!=null){
@@ -505,7 +524,7 @@ internal class NexusNativeSurface(
                         " · pinned Knowledge in compatible forms ("+approvedKnowledge?.length()+")"
                     integratedExecutable->if(compute)"Ready · "+privateReview?.profile else "Intelligence unavailable"
                     savedMethodology&&session?.durableTasks==true->"Methodology Laboratory · retained local production"
-                    savedMethodology->"Methodology · choose cooperating files, then open Laboratory"
+                    savedMethodology->"Methodology · open Laboratory; add optional cooperating files as needed"
                     savedTheme&&session?.durableTasks==true->"Theme workspace · retained native construction"
                     savedTheme->"Theme · choose cooperating files, then open workspace"
                     savedStyle&&session?.durableTasks==true->"Art Style studio · retained construction and comparisons"

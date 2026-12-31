@@ -53,4 +53,17 @@ class NexusDownloadSearchRelevanceTest {
         assertFalse(NexusDownloadSearchRelevance.publisherBoundWork("Quartz","Quartz creator",profile,"Unrelated",unrelated,emptyList()))
         assertFalse(NexusDownloadSearchRelevance.publisherBoundWork("Quartz","Another creator",profile,"庭",artist,emptyList()))
     }
+    @Test fun typedCreatorProfileHandleResolvesDifferentScriptWithoutGrantingTransportIdentity(){
+        val work="https://publisher.invalid/marmaladestar/entries/123"
+        val profile="https://publisher.invalid/marmaladestar/"
+        assertEquals("marmaladestar",NexusDownloadSearchRelevance.creatorProfileHandle(work,profile))
+        assertNull(NexusDownloadSearchRelevance.creatorProfileHandle(work,work))
+        assertNull(NexusDownloadSearchRelevance.creatorProfileHandle(work,"https://cdn.invalid/marmaladestar"))
+        assertNull(NexusDownloadSearchRelevance.creatorProfileHandle(work,"https://publisher.invalid/author"))
+        val row=org.json.JSONObject().put("workUrl",work).put("creator","マーマレード★スター")
+        assertFalse(NexusDownloadSearchRelevance.qualifiedWork("marmaladestar","Illustration",row,emptyList()))
+        row.put("searchIdentityAliases",org.json.JSONArray().put(org.json.JSONArray(listOf("マーマレード★スター","marmaladestar"))))
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("marmaladestar","Illustration",row,emptyList()))
+    }
+
 }

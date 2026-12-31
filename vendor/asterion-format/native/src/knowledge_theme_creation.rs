@@ -429,6 +429,17 @@ mod tests{
         assert!(check_signed_scores(&json!({}),&method,&mut b).is_ok());
         assert!(check_signed_scores(&json!({"repose":12.5}),&method,&mut b).is_err());
         assert!(check_signed_scores(&json!({"B":0}),&method,&mut b).is_err());
+        let snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{
+            "taxonomy":{"roots":["pool"],"nodes":{"pool":{"children":[],"leaves":["a","z"]}},
+                "entries":{"a":{"name":"lantern"},"z":{"name":"water"}}},
+            "themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{},
+                "scoreControls":method["themeInterpretation"]["scoreControls"]}}}});
+        let mut q=json!({"expected":"r1","seed":17,"count":1,"atomCount":2,"scores":{"repose":0.0},
+            "scorePolicy":"theme-signed-expression/1"});
+        let planned=plan(&snapshot,&q,&mut b).unwrap();
+        assert_eq!(planned["scores"],q["scores"]);
+        q["scores"]["B"]=json!(0);
+        assert!(plan(&snapshot,&q,&mut b).is_err());
     }
     #[test]fn current_expression_scores_freeze_signed_values_and_distinguish_auto_from_zero(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

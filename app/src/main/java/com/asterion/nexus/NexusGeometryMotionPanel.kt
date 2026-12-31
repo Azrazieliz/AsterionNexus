@@ -8,6 +8,8 @@ import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -27,6 +29,21 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
     val slot="latest:"+NexusCorpusProtocol.digest(projectKey)
     val pendingSlot="pending:"+NexusCorpusProtocol.digest(projectKey)
     var source by remember(project){mutableStateOf<E04ModelSource?>(null)}
+    var authoredMode by remember(project){mutableStateOf(false)}
+    var rigInspection by remember(project){mutableStateOf<JSONObject?>(null)}
+    var authoredKeys by remember(project){mutableStateOf<Map<Pair<Int,Int>,List<Double>>>(emptyMap())}
+    var selectedJoint by remember(project){mutableStateOf<Int?>(null)}
+    var jointFilter by remember(project){mutableStateOf("")}
+    var keyFrame by remember(project){mutableStateOf("0")}
+    var xAngle by remember(project){mutableStateOf("0")}
+    var yAngle by remember(project){mutableStateOf("0")}
+    var zAngle by remember(project){mutableStateOf("0")}
+    fun selectModel(model:E04ModelSource?){
+        if(source?.sha!=model?.sha){
+            rigInspection=null;authoredKeys=emptyMap();selectedJoint=null;jointFilter=""
+        }
+        source?.close();source=model
+    }
     var donor by remember(project){mutableStateOf<E04OriginalModel?>(null)}
     var donorClips by remember(project){mutableStateOf<List<Pair<Int,String>>>(emptyList())}
     var donorClip by remember(project){mutableStateOf<Int?>(null)}
@@ -83,7 +100,8 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         val ordinal=request.optInt("motionClip",-1).takeIf{it>=0}
         target.use{
             val result=NexusAnimationGeneralRig.prepare(app,pin,target,projectKey,rules,null,request.getInt("frames"),
-                request.getInt("fps"),request.getBoolean("loop"),signal,donor=originalMotion,donorClip=ordinal)
+                request.getInt("fps"),request.getBoolean("loop"),signal,donor=originalMotion,donorClip=ordinal,
+                authored=request.optJSONObject("authoredGeometryMotion"))
             val key=checkNotNull(result.generalRigClip)
             val clip=NexusAnimationGeneralRig.open(app,pin,key,target.sha,signal,original)
             return JSONObject().put("project",projectKey).put("producer",request.getString("producer"))
@@ -118,7 +136,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
     val modelFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)run{signal->
             val actual=withContext(Dispatchers.IO){E04OriginalModel.capture(app,uri,signal)}
-            source?.close();source=E04ModelSource.Original(actual)
+            selectModel(E04ModelSource.Original(actual))
             status="Original model retained"
         }
     }
@@ -158,10 +176,71 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         Text("Editable model motion",style=MaterialTheme.typography.titleLarge)
         Text("Choose an actual rig, then use an authored GLB clip or compatible Motion Knowledge. The native E03 receiver retains editable joint animation.")
         CreativeResultPicker(listOf("E03"),NexusGeometryRetained.MIME,idle,project,personalRelevance=true){saved->
-            source?.close();source=E04ModelSource.Retained(saved)
+            selectModel(E04ModelSource.Retained(saved))
         }
         OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose existing model")}
-        source?.let{Text("Model · "+it.sha.take(12));TextButton(enabled=idle,onClick={source?.close();source=null}){Text("Remove model")}}
+        source?.let{Text("Model · "+it.sha.take(12));TextButton(enabled=idle,onClick={selectModel(null)}){Text("Remove model")}}
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FilterChip(!authoredMode,{authoredMode=false},enabled=idle,label={Text("Motion source")})
+            FilterChip(authoredMode,{authoredMode=true},enabled=idle,label={Text("Edit keyframes")})
+        }
+        if(authoredMode){
+            OutlinedButton(enabled=idle&&source!=null,onClick={
+                val actual=checkNotNull(source)
+                run{signal->
+                    val observed=withContext(Dispatchers.IO){
+                        val pin=NexusOrdinaryVisualEdition.open(app,"E03",signal)
+                        when(actual){
+                            is E04ModelSource.Original->NexusAnimationGeneralRig.inspectOriginal(app,pin,actual.item,signal)
+                            is E04ModelSource.Retained->NexusAnimationGeneralRig.inspectRetained(app,pin,actual.item,signal)
+                        }
+                    }
+                    require(observed.getString("sourceSha256")==actual.sha)
+                    require(observed.getJSONArray("joints").length()>0){"The actual model has no editable skeletal joints"}
+                    rigInspection=observed;selectedJoint=null;status="Actual model joints ready"
+                }
+            }){Text("Inspect model joints")}
+            rigInspection?.let{rig->
+                val names=rig.optJSONArray("directJointContexts")
+                val labels=(0 until (names?.length()?:0)).mapNotNull{index->names?.optJSONObject(index)}.associate{
+                    it.getInt("node") to it.optJSONObject("joint")?.optString("joint").orEmpty()
+                }
+                val all=rig.getJSONArray("joints")
+                val rows=(0 until all.length()).map(all::getJSONObject).map{row->
+                    val node=row.getInt("node");node to labels[node].orEmpty().ifBlank{"Joint "+node}
+                }
+                OutlinedTextField(jointFilter,{jointFilter=it},enabled=idle,singleLine=true,label={Text("Find a model joint")})
+                LazyColumn(Modifier.heightIn(max=180.dp)){
+                    items(rows.filter{it.second.contains(jointFilter,true)},key={it.first}){(node,name)->
+                        FilterChip(selectedJoint==node,{selectedJoint=node},enabled=idle,label={Text(name)})
+                    }
+                }
+                selectedJoint?.let{node->
+                    OutlinedTextField(keyFrame,{keyFrame=it},enabled=idle,singleLine=true,label={Text("Frame number")})
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        OutlinedTextField(xAngle,{xAngle=it},enabled=idle,singleLine=true,label={Text("X°")},modifier=Modifier.weight(1f))
+                        OutlinedTextField(yAngle,{yAngle=it},enabled=idle,singleLine=true,label={Text("Y°")},modifier=Modifier.weight(1f))
+                        OutlinedTextField(zAngle,{zAngle=it},enabled=idle,singleLine=true,label={Text("Z°")},modifier=Modifier.weight(1f))
+                    }
+                    OutlinedButton(enabled=idle,onClick={
+                        try{
+                            val frame=checkNotNull(keyFrame.toIntOrNull())
+                            require(frame>=0)
+                            val rotation=NexusGeometryAuthoredKeys.rotation(checkNotNull(xAngle.toDoubleOrNull()),
+                                checkNotNull(yAngle.toDoubleOrNull()),checkNotNull(zAngle.toDoubleOrNull()))
+                            authoredKeys=authoredKeys+((node to frame) to rotation)
+                            status="Saved local rotation at frame "+frame
+                        }catch(e:Exception){status="Enter a nonnegative frame and finite local rotation angles"}
+                    }){Text("Set local rotation key")}
+                }
+                for((id,_) in authoredKeys.entries.sortedWith(compareBy({it.key.first},{it.key.second}))){
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        Text((labels[id.first].orEmpty().ifBlank{"Joint "+id.first})+" · frame "+id.second)
+                        TextButton(enabled=idle,onClick={authoredKeys=authoredKeys-id}){Text("Remove")}
+                    }
+                }
+            }
+        }else{
         OutlinedButton(enabled=idle,onClick={motionFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose authored GLB motion")}
         donor?.let{
             for((ordinal,name) in donorClips)FilterChip(donorClip==ordinal,{donorClip=ordinal},enabled=idle,label={Text(name)})
@@ -172,15 +251,22 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             FilterChip(id in selected,{selected=if(id in selected)selected-id else selected+(id to row)
                 donor=null;donorClips=emptyList();donorClip=null},enabled=idle,label={Text(row.optString("title").ifBlank{"Motion"})})
         }
+        }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f))
             OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))
         }
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
-        Button(enabled=idle&&pending==null&&source!=null&&(selected.isNotEmpty()||donor!=null&&donorClip!=null),onClick={
+        Button(enabled=idle&&pending==null&&source!=null&&(if(authoredMode)rigInspection!=null&&authoredKeys.isNotEmpty() else selected.isNotEmpty()||donor!=null&&donorClip!=null),onClick={
             val n=seconds.toIntOrNull();val rate=fps.toIntOrNull()
             if(n==null||rate==null||n<=0||rate<=0){status="Choose positive seconds and FPS";return@Button}
-            val target=checkNotNull(source);val rules=selected.values.toList();val original=donor;val ordinal=donorClip;val repeat=loop
+            val target=checkNotNull(source)
+            val rules=if(authoredMode)emptyList()else selected.values.toList()
+            val original=donor.takeUnless{authoredMode};val ordinal=donorClip.takeUnless{authoredMode};val repeat=loop
+            val authored=if(authoredMode)try{
+                val rig=checkNotNull(rigInspection)
+                NexusGeometryAuthoredKeys.plan(target.sha,rig.getString("directRigDigest"),Math.multiplyExact(n,rate),rate,authoredKeys)
+            }catch(e:Exception){status=e.message?:"Authored keys could not be admitted";return@Button}else null
             run{signal->
                 status="Constructing editable local motion"
                 val request=withContext(Dispatchers.IO){
@@ -196,6 +282,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                                 is E04ModelSource.Retained->put("modelUri",NexusIntegratedResults.uri(app,target.item).toString())
                             }
                             original?.let{put("motionSource",it.json()).put("motionClip",checkNotNull(ordinal))}
+                            authored?.let{put("authoredGeometryMotion",it)}
                         }
                     check(prefs.edit().putString(pendingSlot,row.toString()).commit())
                     row

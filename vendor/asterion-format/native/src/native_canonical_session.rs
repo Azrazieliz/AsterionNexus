@@ -106,8 +106,15 @@ impl NativeSession{
             let key=authored["identityKey"].as_str().ok_or("E_EVIDENCE: authored Original identity key")?;
             let _:Digest=key.parse()?;
             let _:Digest=operative::field(authored,"outputSha")?.parse()?;
+            // The original proof retains the private creation locator.
+            // A later owner-signed name changes only the live identity name,
+            // not the authored identity key or provenance. Before naming,
+            // even an exact provisional locator is not a character name.
+            let name_matches=if authored["unnamedOriginal"]==true{
+                identity["name"].as_str().is_some_and(|v|!v.trim().is_empty()&&v==name&&v!=local)&&authored["identity"]!=name
+            }else{authored["identity"]==name};
             if authored["schema"]!="nexus.original-character-design/1"||local!=format!("original-project:{key}")||
-                authored["identity"]!=name||authored["project"].as_str().is_none_or(|v|v.is_empty())||
+                !name_matches||authored["project"].as_str().is_none_or(|v|v.is_empty())||
                 authored["ownerAccepted"]!=false||authored["independentIdentityAccepted"]!=false{
                 return Err("E_EVIDENCE: exact signed authored Original definition required".into());
             }

@@ -54,4 +54,22 @@ class NexusOriginalAnimationDialogueTest {
         assertEquals(E04Cue.tick(30,29,48000),full.getLong("audioFrames"));assertTrue(p.sha.matches(full.getString("pcmSha256")))
         assertThrows(IllegalArgumentException::class.java){dialogue.measure(value,fixture(1),29,48000,{})}
     }
+    @Test fun dialogueCompositionRetainsBothVisualReferencesAndAdditionalWholeAudio(){
+        val clock=clock();val fps=29
+        val score=E04Sound("E05",work,"output-0.wav",p.digest("synthetic score locator"),44L+3L*4000,work,p.digest("score revision"),p.digest("score producer"),8000,1,4000)
+        val references=listOf(E04Original(p.digest("first synthetic illustration"),100,64,64,"image/png"),
+            E04Original(p.digest("second synthetic illustration"),100,64,64,"image/png"))
+        val take=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.PLANNED,dialogue.direction(clock),
+            emptyList(),references,dialogue.seconds(clock,fps),fps,false,listOf(sound,score),authoredDialogueClock=clock)
+        assertEquals(30,take.check())
+        assertEquals(listOf(10,7,13),take.shots.map{it.frames})
+        assertEquals(references,take.shots.flatMap{it.originalKeys}.map{it.original})
+        val voice=take.cues.single{it.sound==sound}
+        val music=take.cues.single{it.sound==score}
+        assertEquals(dialogue.cue(clock),voice.copy(gain=1.0))
+        assertEquals(0.8,voice.gain,0.0)
+        assertEquals(0.2,music.gain,0.0)
+        assertEquals(score.samples,music.end)
+        assertEquals(take,E04Take.read(take.json()))
+    }
 }

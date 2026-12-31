@@ -430,6 +430,10 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                 .put("module","diagnostics").build());
             actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read")
                 .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name",com.asterion.nexus.NexusControlRouteObservation.ACTION)
+                .put("intent","download.route.observe").put("module","downloader")
+                .put("payload_fields",new JSONArray().put("version").put("state").put("network_handle")
+                    .put("owner_uid").put("boot_count").put("elapsed_realtime_ms").put("kind")).build());
             actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download")
                 .put("module","downloader").put("payload_fields",new JSONArray().put("url").put("module"))
                 .put("receiving_module_required_when_ambiguous",true).build());
@@ -445,6 +449,16 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         if (!requestIdValid(requestId))
             throw new IllegalArgumentException("Invalid durable request ID");
         int callerUid = Binder.getCallingUid();
+        if ("asterion.v1.invoke".equals(method) &&
+                com.asterion.nexus.NexusControlRouteObservation.ACTION.equals(extras.getString("action", ""))) {
+            try {
+                return reply(com.asterion.nexus.NexusControlRouteObservation.record(context(),callerUid,
+                    extras.getString("payload_json", "")));
+            } catch (Exception error) {
+                return reply(new JSONObjectBuilder().put("ok",false).put("status","rejected")
+                    .put("reason","Control route observation is absent, stale, unauthorized or does not match the current full tunnel").build());
+            }
+        }
         if ("asterion.v1.invoke".equals(method) &&
                 NexusSignedDownloads.ACTION.equals(extras.getString("action", ""))) {
             return reply(NexusSignedDownloads.submit(context(), callerUid, requestId,
@@ -487,6 +501,7 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             throw new IllegalStateException("Cannot persist read receipt");
         try {
             JSONObject result = processEvidence();
+            result.put("download_route",com.asterion.nexus.NexusControlRouteObservation.status(context()));
             if ("capabilities".equals(action))
                 result.put("capability_type", "read_only_process_and_exit_evidence");
             return reply(new JSONObjectBuilder().put("ok", true)

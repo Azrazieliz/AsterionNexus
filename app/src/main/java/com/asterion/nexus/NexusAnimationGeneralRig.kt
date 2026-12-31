@@ -164,9 +164,13 @@ internal object NexusAnimationGeneralRig {
         }
     }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,knowledge:List<JSONObject>,
-                generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null,donor:E04OriginalModel?=null,donorClip:Int?=null):E04Surface{
+                generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null,donor:E04OriginalModel?=null,donorClip:Int?=null,
+                authored:JSONObject?=null):E04Surface{
         return withOwner(c,source,project,signal){file,current->
         val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
+        if(authored!=null)require(pin.profile=="E03"&&knowledge.isEmpty()&&generated==null&&direct==null&&donor==null&&donorClip==null&&
+            authored.getString("schema")=="asterion.e03-authored-editable-keys/1"&&authored.getString("sourceSha256")==source.sha&&
+            authored.getInt("frames")==frames&&authored.getInt("fps")==fps&&p.sha.matches(authored.getString("rigDigest"))){"Choose an exact authored keyframe source"}
         val signed=selected.filter(NexusSignedRigMotion::accepts)
         val responsive=selected.filter{NexusResponsiveMotion.accepts(it)&&!NexusSignedRigMotion.accepts(it)};val visual=selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)}
         val signedPlan=if(signed.isNotEmpty()){
@@ -176,7 +180,7 @@ internal object NexusAnimationGeneralRig {
         }else null
         val donorFile=donor?.open(c,signal)
         require(donor!=null||donorClip==null)
-        val rules=if(donor!=null){require(donorClip!=null&&donorClip>=0&&selected.isEmpty()&&generated==null&&direct==null);JSONArray()}else if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty()||signedPlan!=null)JSONArray()else{
+        val rules=if(authored!=null)JSONArray() else if(donor!=null){require(donorClip!=null&&donorClip>=0&&selected.isEmpty()&&generated==null&&direct==null);JSONArray()}else if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty()||signedPlan!=null)JSONArray()else{
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             JSONArray().put(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
@@ -187,6 +191,7 @@ internal object NexusAnimationGeneralRig {
         if(source is E04ModelSource.Original)request.put("ownerOriginalModel",source.item.json())
         if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
         direct?.let{request.put("directMotionDigest",p.digest(it))}
+        authored?.let{request.put("authoredGeometryMotionDigest",p.digest(it)).put("authoredRigDigest",it.getString("rigDigest"))}
         signedPlan?.let{request.put("signedK06MotionDigest",p.digest(it)).put("signedK06Pins",it.getJSONArray("pins"))}
         donor?.let{request.put("motionSource",it.json()).put("motionClip",donorClip)}
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key);val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb")
@@ -197,6 +202,7 @@ internal object NexusAnimationGeneralRig {
                 val q=JSONObject().put("mode","general-rig-build").put("motionRules",rules)
                     .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop&&!generated.getJSONObject("law").optBoolean("cycle"))
                 direct?.let{q.put("directLearnedMotion",it)}
+                authored?.let{q.put("authoredGeometryMotion",it)}
                 signedPlan?.let{q.put("signedK06Motion",it)}
                 donor?.let{q.put("motionSource",JSONObject().put("sha256",it.sha).put("bytes",it.bytes).put("clip",donorClip))}
                 if(responsive.isNotEmpty()){
@@ -221,6 +227,13 @@ internal object NexusAnimationGeneralRig {
                 }
                 val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()},donorFile)
                 if(donor!=null)verifyMotion(body,donor,checkNotNull(donorClip),source.sha)
+                authored?.let{plan->
+                    val witness=body.getJSONObject("witness").getJSONObject("motion")
+                    require(witness.getString("schema")=="asterion.e03-authored-editable-keys/1"&&
+                        witness.getString("sourceSha256")==source.sha&&witness.getString("rigDigest")==plan.getString("rigDigest")&&
+                        witness.getBoolean("explicitKeyframes")&&witness.getInt("actualCheckedSkinSamples")==frames&&
+                        witness.getInt("authoredTrackCount")==plan.getJSONArray("tracks").length())
+                }
                 signedPlan?.let{val witness=body.getJSONObject("witness").getJSONObject("motion");require(witness.getString("schema")==NexusSignedRigMotion.SCHEMA&&p.canonical(witness.getJSONArray("sourcePins"))==p.canonical(it.getJSONArray("pins"))&&witness.getBoolean("actualReceiverBindingVerified"))}
                 if(direct!=null){val motion=body.getJSONObject("witness").getJSONObject("motion");require(motion.optBoolean("sourceBoundDirectLearnedLocalRotations")||motion.optBoolean("sourceBoundDirectLearnedLocalTranslations"))
                     if(direct.optString("schema")==ACTION_CLOCK){
@@ -290,6 +303,13 @@ internal object NexusAnimationGeneralRig {
             require(p.sha.matches(request.getString("signedK06MotionDigest"))&&motion.getString("schema")==NexusSignedRigMotion.SCHEMA&&
                 motion.getBoolean("actualReceiverBindingVerified")&&p.canonical(motion.getJSONArray("sourcePins"))==p.canonical(sources)&&
                 motion.getInt("exactDeliveredFrames")==request.getInt("frames")&&motion.getInt("fps")==request.getInt("fps"))
+        }
+        if(request.has("authoredGeometryMotionDigest")){
+            val motion=native.getJSONObject("witness").getJSONObject("motion")
+            require(pin.profile=="E03"&&p.sha.matches(request.getString("authoredGeometryMotionDigest"))&&
+                motion.getString("schema")=="asterion.e03-authored-editable-keys/1"&&motion.getBoolean("explicitKeyframes")&&
+                motion.getString("sourceSha256")==sourceSha&&motion.getString("rigDigest")==request.getString("authoredRigDigest")&&
+                motion.getInt("actualCheckedSkinSamples")==request.getInt("frames"))
         }
         val file=File(dir,"animated.glb");val bytes=native.getLong("bytes");val sha=native.getString("sha256");verifyBytes(file,bytes,sha,signal)
         if(pin.profile=="E03"){

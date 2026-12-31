@@ -52,6 +52,34 @@ internal object NexusAstraProfiles {
 @Composable internal fun NexusAstraPane(specialist:String,modifier:Modifier=Modifier,cloudAccount:String="",onSpecialist:(String)->Unit){
     val activity=LocalContext.current as Activity
     val prefs=remember(activity){activity.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)}
+    // Ordinary restored legacy categories migrate to their actual profiles.
+    // An explicit historical reopen keeps its original inspected context
+    // through this composition even after the restore marker is consumed.
+    val legacyRoute=remember(specialist){specialist in setOf("Art","Sound","Writer","Foundry")&&
+        prefs.getString("restoreSpecialist",null)!=specialist}
+    if(legacyRoute){
+        LaunchedEffect(specialist){
+            val oldModes=NexusAstraProfiles.modes(specialist)
+            val chosen=oldModes.firstOrNull{it.id==prefs.getString("mode:$specialist",null)}?:oldModes.first()
+            val target=if(chosen.profile.startsWith("K"))"Knowledge" else "Executables"
+            val project=prefs.getString("project","").orEmpty()
+            val old=NexusAstraRecents.workspaceKey(specialist,chosen.id,project)
+            val direct=NexusAstraRecents.workspaceKey(target,chosen.profile,project)
+            val edit=prefs.edit().putString("restoreSpecialist",target).putString("restoreMode",chosen.profile)
+                .putString("restoreProject",project)
+            // Existing direct-profile state takes precedence; historical
+            // inspected references and original keys stay readable.
+            if(!prefs.contains("file:$direct")&&prefs.contains("file:$old")){
+                edit.putString("file:$direct",prefs.getString("file:$old",""))
+                    .putString("revision:$direct",prefs.getString("revision:$old",null))
+                    .putBoolean("exact:$direct",prefs.getBoolean("exact:$old",false))
+            }
+            check(edit.commit())
+            onSpecialist(target)
+        }
+        Box(modifier.fillMaxWidth().padding(16.dp)){LinearProgressIndicator(Modifier.fillMaxWidth())}
+        return
+    }
     val scope=rememberCoroutineScope()
     val modes=remember(specialist){NexusAstraProfiles.modes(specialist)}
     val executables=specialist=="Executables"
@@ -439,7 +467,19 @@ internal object NexusAstraProfiles {
                             }
                             if(specialist=="Knowledge"){
                                 TextButton(onClick={modeId=""},enabled=idle){Text("Knowledge")}
-                                if(mode.profile!="K07")Button(onClick={activity.startActivity(if(mode.profile=="K02")NexusKnowledgeCreationActivity.ordinary(activity,projectId) else NexusKnowledgeCreationActivity.references(activity,mode.profile,projectId))},enabled=idle){Text(if(mode.profile=="K02")"Create or import Methodology" else "Create "+mode.title)}
+                                when(mode.profile){
+                                    "K01"->Button(onClick={activity.startActivity(NexusKnowledgeCreationActivity.directAuthor(activity,"K01",projectId,"character"))},enabled=idle){Text("Create Character")}
+                                    "K02"->Button(onClick={activity.startActivity(NexusKnowledgeCreationActivity.ordinary(activity,projectId))},enabled=idle){Text("Create or import Methodology")}
+                                    "K03"->{
+                                        Button(onClick={activity.startActivity(NexusKnowledgeCreationActivity.directAuthor(activity,"K03",projectId,"concept"))},enabled=idle){Text("Create Theme")}
+                                        TextButton(onClick={activity.startActivity(NexusKnowledgeCreationActivity.directAuthor(activity,"K03",projectId,"references"))},enabled=idle){Text("Use references")}
+                                    }
+                                    "K04","K05"->Button(onClick={activity.startActivity(NexusKnowledgeCreationActivity.directAuthor(activity,mode.profile,projectId,"references"))},enabled=idle){Text("Create "+mode.title)}
+                                    "K06"->{
+                                        Button(onClick={activity.startActivity(NexusKnowledgeCreationActivity.directAuthor(activity,"K06",projectId,"concept"))},enabled=idle){Text("Create Motion")}
+                                        TextButton(onClick={activity.startActivity(NexusKnowledgeCreationActivity.references(activity,"K06",projectId))},enabled=idle){Text("Use motion references")}
+                                    }
+                                }
                             }else TextButton(onClick={onSpecialist("Executables")},enabled=idle){Text("Executables")}
                             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                                 Text("All project files and revisions")
