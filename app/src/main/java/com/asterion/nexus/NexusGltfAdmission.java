@@ -26,7 +26,9 @@ final class NexusGltfAdmission {
             if(tag!=0x004e4942L||binary<=0||binary%4!=0||binary!=size-file.getFilePointer()||declared<=0||declared>binary||binary-declared>3)
                 throw new IOException("GLB buffer invalid");
             NexusGeometryByteAccess paged=NexusGeometryByteAccess.paged(file,file.getFilePointer(),declared,pageBytes,check);
-            long geometry=validate(root,paged,declared,maximumBytes,Long.MAX_VALUE);
+            // Qualification reads exact ordinals from paged storage; logical
+            // sparse extent can exceed the physical embedded payload.
+            long geometry=validate(root,paged,declared,Long.MAX_VALUE,Long.MAX_VALUE);
             check.run();return new PagedDocument(root,paged,geometry);
         }catch(IOException e){throw e;}catch(android.os.OperationCanceledException e){throw e;}catch(Exception e){throw new IOException("Invalid GLB",e);}
     }
@@ -55,7 +57,7 @@ final class NexusGltfAdmission {
      * allocation. Use its separately granted finite evidence and metadata
      * workspace rather than the preview-only byte/texture allowances. */
     static Document inspectForQualification(ByteBuffer input,long maximumBytes,long maximumMetadataBytes)throws IOException{
-        return inspect(input,maximumBytes,maximumMetadataBytes,maximumBytes,Long.MAX_VALUE);
+        return inspect(input,maximumBytes,maximumMetadataBytes,Long.MAX_VALUE,Long.MAX_VALUE);
     }
     private static Document inspect(ByteBuffer input,long maximumBytes,long maximumMetadataBytes,long maximumAccessorBytes,long maximumGeometryBytes)throws IOException{
         try{

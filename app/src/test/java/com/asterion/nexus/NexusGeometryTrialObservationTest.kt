@@ -104,4 +104,37 @@ class NexusGeometryTrialObservationTest {
     @Test fun aSparseMorphOutsideItsVertexCountCannotBeAccepted(){
         assertTrue(runCatching{NexusGeometryTrialObservation.inspect(modelWithMorphs(badSparse=true),{},metadataBytes=1L shl 20,assemblyReadback=true)}.isFailure)
     }
+
+    /** Actual sparse base positions, sparse indices and sparse skin weights;
+     * a core accessor with no buffer view starts with implicit zero values. */
+    private fun sparseBaseModel(vertexCount:Int=3):ByteBuffer{
+        val doc=org.json.JSONObject("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":84}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":2},{"buffer":0,"byteOffset":4,"byteLength":24},{"buffer":0,"byteOffset":28,"byteLength":2},{"buffer":0,"byteOffset":30,"byteLength":2},{"buffer":0,"byteOffset":32,"byteLength":3},{"buffer":0,"byteOffset":36,"byteLength":48}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":2,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}},{"componentType":5121,"count":3,"type":"SCALAR","sparse":{"count":2,"indices":{"bufferView":2,"componentType":5121},"values":{"bufferView":3}}},{"componentType":5121,"count":3,"type":"VEC4"},{"componentType":5126,"count":3,"type":"VEC4","sparse":{"count":3,"indices":{"bufferView":4,"componentType":5121},"values":{"bufferView":5}}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":2,"WEIGHTS_0":3},"indices":1}]}],"nodes":[{"mesh":0,"skin":0},{}],"skins":[{"joints":[1]}],"scenes":[{"nodes":[0,1]}],"scene":0}""")
+        for(i in listOf(0,2,3))doc.getJSONArray("accessors").getJSONObject(i).put("count",vertexCount)
+        val json=doc.toString().toByteArray();val n=(json.size+3) and -4
+        val b=ByteBuffer.allocate(12+8+n+8+84).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(0x46546c67).putInt(2).putInt(b.capacity()).putInt(n).putInt(0x4e4f534a).put(json)
+        repeat(n-json.size){b.put(32.toByte())};b.putInt(84).putInt(0x004e4942)
+        b.put(byteArrayOf(1,2,0,0))
+        for(v in floatArrayOf(2f,0f,0f,0f,3f,0f))b.putFloat(v)
+        b.put(byteArrayOf(1,2,1,2)).put(byteArrayOf(0,1,2,0))
+        repeat(3){b.putFloat(1f).putFloat(0f).putFloat(0f).putFloat(0f)}
+        b.flip();return b
+    }
+    @Test fun ordinaryQualificationReopensSparseBaseAndSkinRatherThanDroppingGeometry(){
+        val observed=NexusGeometryTrialObservation.inspect(sparseBaseModel(),{},metadataBytes=1L shl 20,assemblyReadback=true)
+        val assembly=observed.getJSONObject("assemblyReadback")
+        assertEquals(3.0,observed.getDouble("localSurfaceArea"),1e-8)
+        assertEquals(3.0,assembly.getDouble("worldSurfaceArea"),1e-8)
+        assertEquals(1L,assembly.getLong("completeSkinPrimitives"))
+        assertEquals(1L,assembly.getLong("completeWeightPrimitives"))
+        NexusGeometryRetained.checkEditableObservation(observed)
+    }
+    @Test fun sparseLogicalExtentIsNotBoundedToPhysicalPayloadWhenStreamingQualification(){
+        val sparse=sparseBaseModel(500)
+        val actual=NexusGltfAdmission.inspectForQualification(sparse,sparse.remaining().toLong(),1L shl 20)
+        assertTrue(actual.geometryBytes()>sparse.remaining())
+        // Admission alone doesn't approve the remaining unweighted vertices.
+        val measured=NexusGeometryTrialObservation.inspect(sparse,{},metadataBytes=1L shl 20,assemblyReadback=true)
+        assertTrue(runCatching{NexusGeometryRetained.checkEditableObservation(measured)}.isFailure)
+    }
 }

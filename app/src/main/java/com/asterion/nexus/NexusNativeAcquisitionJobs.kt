@@ -572,13 +572,18 @@ internal object NexusNativeAcquisitionJobs {
         require(source.authority==c.packageName+".native-review"&&profile in retainedProductionProfiles)
         val pin=NexusPrivateReviewSource.parse(c,source)
         require(pin.kind=="knowledge"&&pin.namespace==namespace&&pin.revision==revision&&pin.profile==profile)
-        val row=NexusKnowledgeFiles.metadata(c,pin)
+        return retainedProductionPin(pin,NexusKnowledgeFiles.metadata(c,pin))
+    }
+    internal fun retainedProductionPin(pin:NexusPrivateReviewSource.Binding,row:JSONObject):JSONObject{
+        require(pin.kind=="knowledge"&&pin.profile in retainedProductionProfiles&&row.getString("profile")==pin.profile&&
+            row.getString("namespace")==pin.namespace&&row.getString("revision")==pin.revision&&row.getString("sha256")==pin.sha&&
+            row.getLong("bytes")==pin.bytes&&P.sha.matches(row.getString("manifestChunk")))
         require(NexusKnowledgeWorkspace.available(row)){"The exact retained Knowledge has no admitted production workspace"}
         return JSONObject().put("schema","nexus.retained-knowledge-production-opening/1")
             .put("sha256",pin.sha).put("bytes",pin.bytes).put("manifest",row.getString("manifestChunk"))
             .put("admissionDigest",P.digest(row.getJSONObject("opening")))
     }
-    private fun catalogSelection(rows:JSONArray):Set<Pair<String,String>>{
+    internal fun catalogSelection(rows:JSONArray):Set<Pair<String,String>>{
         val result=linkedSetOf<Pair<String,String>>()
         for(i in 0 until rows.length()){
             val row=rows.getJSONArray(i);require(row.length()==2)
@@ -587,8 +592,20 @@ internal object NexusNativeAcquisitionJobs {
         }
         return result
     }
-    private fun catalogWire(selection:Set<Pair<String,String>>)=JSONArray(selection.sortedWith(compareBy({it.first},{it.second}))
+    internal fun catalogWire(selection:Set<Pair<String,String>>)=JSONArray(selection.sortedWith(compareBy({it.first},{it.second}))
         .map{JSONArray().put(it.first).put(it.second)})
+    internal fun retainProductionRoster(previous:JSONObject,j:JSONObject){
+        for(key in listOf("receiverUri","grantUri","grantPin","retainedOpening","productionProject"))
+            require(P.canonical(previous.opt(key))==P.canonical(j.opt(key))){"Retained production opening changed"}
+        require(previous.optString("mode")!="cancel"&&previous.optString("state")!="cancelled"){"Cancelled work cannot resume"}
+        if(j.has("retainedOpening")&&previous.optBoolean("lazyCatalog")){
+            j.put("dependencies",previous.getJSONArray("dependencies"))
+                .put("lazyCatalog",true).put("catalogSelection",previous.getJSONArray("catalogSelection"))
+        }else{
+            require(previous.optBoolean("lazyCatalog")==j.optBoolean("lazyCatalog")&&
+                P.canonical(previous.opt("dependencies"))==P.canonical(j.opt("dependencies"))){"Retained production source selection changed"}
+        }
+    }
     @Synchronized fun enqueueProduction(c:Context,source:Uri,trust:NexusNativeOpeningSettings.Saved?,
         namespace:String,revision:String,profile:String,project:String?,dependencies:List<Uri>,report:JSONObject,
         lazyCatalog:Boolean=false):String{
@@ -618,18 +635,7 @@ internal object NexusNativeAcquisitionJobs {
         // A requeue must use the previous task's exact authority and source
         // roster. In a saved automatic catalogue, new specialist editions
         // may become available for *new* tasks; never let those retarget old.
-        if(previous!=null){
-            for(key in listOf("receiverUri","grantUri","grantPin","retainedOpening","productionProject"))
-                require(P.canonical(previous.opt(key))==P.canonical(j.opt(key))){"Retained production opening changed"}
-            require(previous.optString("mode")!="cancel"&&previous.optString("state")!="cancelled"){"Cancelled work cannot resume"}
-            if(trust==null&&previous.optBoolean("lazyCatalog")){
-                j.put("dependencies",previous.getJSONArray("dependencies"))
-                    .put("lazyCatalog",true).put("catalogSelection",previous.getJSONArray("catalogSelection"))
-            }else{
-                require(previous.optBoolean("lazyCatalog")==j.optBoolean("lazyCatalog")&&
-                    P.canonical(previous.opt("dependencies"))==P.canonical(j.opt("dependencies"))){"Retained production source selection changed"}
-            }
-        }
+        if(previous!=null)retainProductionRoster(previous,j)
         references(j).forEach{retain(c,it)}
         productionOpening(c,j,CancellationSignal())
         write(c,j);previous?.let{cancelActivation(c,it)};schedule(c,j);return id

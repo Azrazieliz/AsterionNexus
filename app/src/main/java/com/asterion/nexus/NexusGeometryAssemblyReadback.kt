@@ -56,87 +56,16 @@ internal class NexusGeometryAssemblyReadback(private val doc:JSONObject,private 
             }
         }
     }
-    private data class Span(val start:Long,val stride:Int,val component:Int,val size:Int)
-    private fun span(index:Int,type:String,components:Int,count:Int):Span?{
-        val a=array("accessors").getJSONObject(index)
-        if(a.optString("type")!=type||a.getInt("count")<count||a.has("sparse")||!a.has("bufferView"))return null
-        val view=array("bufferViews").getJSONObject(a.getInt("bufferView"))
-        if(view.optJSONObject("extensions")?.has("EXT_meshopt_compression")==true)return null
-        val component=a.getInt("componentType")
-        val size=when(component){5121->1;5123->2;5126->4;else->return null}
-        val start=Math.addExact(view.optLong("byteOffset",0),a.optLong("byteOffset",0))
-        val stride=view.optInt("byteStride",Math.multiplyExact(size,components))
-        val extent=Math.addExact(start.toLong(),Math.addExact(Math.multiplyExact((count-1).toLong(),stride.toLong()),Math.multiplyExact(size,components).toLong()))
-        require(count>0&&start>=0&&stride>=size*components&&extent<=binary.capacity())
-        return Span(start,stride,component,size)
+    private fun span(index:Int,type:String,components:Int,count:Int):NexusGeometryAccessor?{
+        val actual=array("accessors").getJSONObject(index).getLong("count")
+        if(actual<count.toLong())return null
+        return NexusGeometryAccessor.open(doc,binary,index,type,components,actual,setOf(5121,5123,5126),check)
     }
-    private fun value(s:Span,i:Int,channel:Int):Double{
-        val at=Math.addExact(s.start,Math.addExact(Math.multiplyExact(s.stride.toLong(),i.toLong()),Math.multiplyExact(s.size,channel).toLong()))
-        return when(s.component){5121->(binary.get(at).toInt() and 255).toDouble();5123->(binary.getShort(at).toInt() and 65535).toDouble();5126->binary.getFloat(at).toDouble();else->error("Unsupported component")}
-    }
-    // Morph delta accessors use FLOAT VEC3 values. The base buffer view may
-    // be absent (implicit zero), with sparse overrides. Validate every
-    // sparse index once, then binary search the exact source's packed data.
-    // No materialized vertex bank or fixed target-count limit.
-    private data class MorphSpan(val start:Long,val stride:Int)
-    private fun morphSpan(viewIndex:Int,offset:Long,count:Int,size:Int,allowStride:Boolean):MorphSpan?{
-        val view=array("bufferViews").getJSONObject(viewIndex)
-        if(view.getInt("buffer")!=0||view.optJSONObject("extensions")?.has("EXT_meshopt_compression")==true)return null
-        if(!allowStride&&view.has("byteStride"))return null
-        val stride=view.optInt("byteStride",size)
-        val begin=view.optLong("byteOffset",0);val length=view.getLong("byteLength")
-        require(count>0&&offset>=0&&stride>=size&&begin>=0&&length>=0)
-        val end=Math.addExact(offset,Math.addExact(Math.multiplyExact((count-1).toLong(),stride.toLong()),size.toLong()))
-        require(end<=length&&Math.addExact(begin,length)<=binary.capacity()){"Morph target exceeds its embedded buffer view"}
-        return MorphSpan(Math.addExact(begin,offset),stride)
-    }
+    private fun value(s:NexusGeometryAccessor,i:Int,channel:Int):Double=s.raw(i.toLong(),channel)
     private fun positionMorph(index:Int,count:Int):((Int,Int)->Double)?{
-        val a=array("accessors").getJSONObject(index)
-        if(a.optString("type")!="VEC3"||a.getInt("componentType")!=5126||a.optBoolean("normalized")||a.getInt("count")!=count)return null
-        val base=if(a.has("bufferView"))morphSpan(a.getInt("bufferView"),a.optLong("byteOffset",0),count,12,true)?:return null else null
-        require(base!=null||a.optLong("byteOffset",0)==0L){"Morph target without base buffer must not offset implicit zeros"}
-        val sparse=a.optJSONObject("sparse")
-        if(sparse==null)return {vertex,axis->base?.let{binary.getFloat(it.start+it.stride.toLong()*vertex+4L*axis).toDouble()}?:0.0}
-        val sparseCount=sparse.getInt("count")
-        require(sparseCount in 1..count)
-        val indices=sparse.getJSONObject("indices");val values=sparse.getJSONObject("values")
-        val type=indices.getInt("componentType")
-        val size=when(type){5121->1;5123->2;5125->4;else->return null}
-        val ip=morphSpan(indices.getInt("bufferView"),indices.optLong("byteOffset",0),sparseCount,size,false)?:return null
-        val vp=morphSpan(values.getInt("bufferView"),values.optLong("byteOffset",0),sparseCount,12,false)?:return null
-        fun sparseIndex(i:Int):Long{
-            val at=ip.start+ip.stride.toLong()*i
-            return when(type){5121->(binary.get(at).toInt() and 255).toLong()
-                5123->(binary.getShort(at).toInt() and 65535).toLong()
-                else->binary.getInt(at).toLong() and 0xffff_ffffL}
-        }
-        var previous=-1L
-        repeat(sparseCount){i->
-            if(i%2048==0)check()
-            val actual=sparseIndex(i);require(actual>previous&&actual<count.toLong()){"Invalid sparse morph target index sequence"}
-            previous=actual
-            // Check every sparse value, even if its vertex has no triangle.
-            repeat(3){axis->require(binary.getFloat(vp.start+vp.stride.toLong()*i+4L*axis).isFinite()){"Nonfinite sparse morph delta"}}
-        }
-        // Face reads frequently revisit the same vertex's XYZ values.
-        // Reuse the lookup only within this accessor, not across revisions.
-        var last=-1;var located=-1
-        fun location(vertex:Int):Int{
-            if(vertex==last)return located
-            var lo=0;var hi=sparseCount-1;var found=-1
-            while(lo<=hi){
-                val mid=lo+(hi-lo)/2
-                val item=sparseIndex(mid)
-                if(item==vertex.toLong()){found=mid;break}
-                if(item<vertex.toLong())lo=mid+1 else hi=mid-1
-            }
-            last=vertex;located=found;return found
-        }
-        return {vertex,axis->
-            val row=location(vertex)
-            if(row>=0)binary.getFloat(vp.start+vp.stride.toLong()*row+4L*axis).toDouble()
-            else base?.let{binary.getFloat(it.start+it.stride.toLong()*vertex+4L*axis).toDouble()}?:0.0
-        }
+        if(array("accessors").getJSONObject(index).optBoolean("normalized"))return null
+        val accessor=NexusGeometryAccessor.open(doc,binary,index,"VEC3",3,count.toLong(),setOf(5126),check)?:return null
+        return {vertex,axis->accessor.raw(vertex.toLong(),axis)}
     }
     private fun transform(m:DoubleArray,p:DoubleArray)=DoubleArray(3){r->m[r]*p[0]+m[4+r]*p[1]+m[8+r]*p[2]+m[12+r]}
     data class Weights(val mass:Double,val invalidPalette:Boolean,val invalidWeight:Boolean,val position:DoubleArray?)

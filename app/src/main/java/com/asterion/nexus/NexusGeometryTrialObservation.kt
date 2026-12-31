@@ -12,19 +12,6 @@ import kotlin.math.*
 internal object NexusGeometryTrialObservation {
     private fun array(root:JSONObject,name:String)=root.optJSONArray(name)?:JSONArray()
     private fun rows(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it)}
-    private fun extent(buffer:NexusGeometryByteAccess,doc:JSONObject,a:JSONObject,width:Int,elementBytes:Int):Pair<Long,Int>?{
-        if(a.has("sparse")||!a.has("bufferView"))return null
-        val view=array(doc,"bufferViews").getJSONObject(a.getInt("bufferView"))
-        if(view.optJSONObject("extensions")?.has("EXT_meshopt_compression")==true)return null
-        val start=Math.addExact(view.optLong("byteOffset",0),a.optLong("byteOffset",0));val stride=view.optInt("byteStride",elementBytes)
-        val n=a.getLong("count");require(n>0&&stride>=elementBytes&&width>0)
-        val end=Math.addExact(start.toLong(),Math.addExact(Math.multiplyExact((n-1).toLong(),stride.toLong()),elementBytes.toLong()))
-        require(start>=0&&end<=buffer.capacity());return start to stride
-    }
-    private fun observedIndex(b:NexusGeometryByteAccess,position:Long,type:Int):Long=when(type){
-        5121->(b.get(position).toInt() and 255).toLong();5123->(b.getShort(position).toInt() and 65535).toLong()
-        5125->b.getInt(position).toLong() and 0xffffffffL;else->error("Unknown GLB index representation")
-    }
     fun inspect(bytes:ByteBuffer,check:()->Unit,maximumBytes:Long=bytes.remaining().toLong(),metadataBytes:Long=bytes.remaining().toLong(),assemblyReadback:Boolean=false,shapeReadback:Boolean=false):JSONObject{
         check();val admitted=NexusGltfAdmission.inspectForQualification(bytes.duplicate(),maximumBytes,metadataBytes);val doc=admitted.json()
         val binary=bytes.duplicate().apply{position(admitted.offset());limit(Math.addExact(admitted.offset(),admitted.length()))}.slice().order(ByteOrder.LITTLE_ENDIAN)
@@ -63,27 +50,28 @@ internal object NexusGeometryTrialObservation {
                 vertices=Math.addExact(vertices,vertexCount);if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
                 val indices=if(part.has("indices"))accessors.getJSONObject(part.getInt("indices"))else null
                 val amount=indices?.getLong("count")?:vertexCount;require(amount%3L==0L);triangles=Math.addExact(triangles,amount/3)
-                if(vertexCount>Int.MAX_VALUE||pos.getInt("componentType")!=5126||pos.getString("type")!="VEC3"){unknown++;continue}
+                if(vertexCount>Int.MAX_VALUE||pos.getInt("componentType")!=5126||pos.getString("type")!="VEC3"||
+                    part.optJSONObject("extensions")?.has("KHR_draco_mesh_compression")==true){unknown++;continue}
                 val count=Math.toIntExact(vertexCount)
                 val placedPrimitive=assembly?.primitive(n,mesh,part,count)
                 val actualAssembly=placedPrimitive.takeIf{assemblyReadback}
                 if(actualAssembly!=null){
-                textureBindings=Math.addExact(textureBindings,actualAssembly.textureBindings.toLong())
+                    if(actualAssembly.activeMorph)activeMorphPrimitives++
+                    textureBindings=Math.addExact(textureBindings,actualAssembly.textureBindings.toLong())
                 textureMissing=Math.addExact(textureMissing,actualAssembly.textureMissing.toLong())
                 if(actualAssembly.textureBindings+actualAssembly.textureMissing>0)
                     defect(n,meshIndex,primitive,"unbound-texture-coordinate","surface-construction",
                         actualAssembly.textureMissing.toLong(),(actualAssembly.textureBindings+actualAssembly.textureMissing).toLong())
                 }
-                val coords=extent(binary,doc,pos,4,12);if(coords==null){unknown++;continue}
-                val type=indices?.getInt("componentType")?:0
-                val size=when(type){0,5121->1;5123->2;5125->4;else->error("Unknown GLB index type")}
-                val ix=indices?.let{extent(binary,doc,it,size,size)}
+                val coords=NexusGeometryAccessor.open(doc,binary,attrs.getInt("POSITION"),"VEC3",3,vertexCount,setOf(5126),check)
+                if(coords==null){unknown++;continue}
+                val ix=indices?.let{NexusGeometryAccessor.open(doc,binary,part.getInt("indices"),"SCALAR",1,amount,setOf(5121,5123,5125),check)}
                 if(indices!=null&&ix==null){unknown++;continue}
                 fun point(i:Int):DoubleArray{
-                    require(i in 0 until count);val at=Math.addExact(coords.first,Math.multiplyExact(i.toLong(),coords.second.toLong()))
-                    return DoubleArray(3){k->binary.getFloat(at+4*k).toDouble().also{require(it.isFinite())}}
+                    require(i in 0 until count)
+                    return DoubleArray(3){k->coords.raw(i.toLong(),k).also{require(it.isFinite())}}
                 }
-                fun index(i:Long):Int=if(ix==null)Math.toIntExact(i) else Math.toIntExact(observedIndex(binary,Math.addExact(ix.first,Math.multiplyExact(i,ix.second.toLong())),type))
+                fun index(i:Long):Int=if(ix==null)Math.toIntExact(i) else Math.toIntExact(ix.raw(i,0).toLong())
                 // One primitive at a time; large originals keep their
                 // area/face observations even when actual memory grant
                 // cannot admit the optional complete incidence workset.
@@ -153,15 +141,15 @@ internal object NexusGeometryTrialObservation {
                     val jt=ja.getInt("componentType");val wt=wa.getInt("componentType")
                     val js=when(jt){5121->1;5123->2;else->0};val ws=when(wt){5121->1;5123->2;5126->4;else->0}
                     if(js>0&&ws>0&&ja.getString("type")=="VEC4"&&wa.getString("type")=="VEC4"&&ja.getInt("count")==count&&wa.getInt("count")==count){
-                        val jx=extent(binary,doc,ja,4,4*js);val wx=extent(binary,doc,wa,4,4*ws)
+                        val jx=NexusGeometryAccessor.open(doc,binary,attrs.getInt("JOINTS_0"),"VEC4",4,vertexCount,setOf(5121,5123),check)
+                        val wx=NexusGeometryAccessor.open(doc,binary,attrs.getInt("WEIGHTS_0"),"VEC4",4,vertexCount,setOf(5121,5123,5126),check)
                         val palette=array(doc,"skins").getJSONObject(node.getInt("skin")).getJSONArray("joints").length()
                         if(jx!=null&&wx!=null){var noMass=0L;var invalidPalette=0L
                             for(v in 0 until count){if(v%2048==0)check();var sum=0.0;var invalid=false
                                 for(k in 0 until 4){
-                                    val weightOffset=wx.first+v.toLong()*wx.second+k*ws
-                                    val weight=if(wt==5126)binary.getFloat(weightOffset).toDouble() else observedIndex(binary,weightOffset,wt).toDouble()/if(wt==5121)255.0 else 65535.0
+                                    val weight=wx.raw(v.toLong(),k)/when(wt){5121->255.0;5123->65535.0;else->1.0}
                                     require(weight.isFinite()&&weight>=0.0);sum+=weight
-                                    val joint=observedIndex(binary,jx.first+v.toLong()*jx.second+k*js,jt)
+                                    val joint=jx.raw(v.toLong(),k).toLong()
                                     if(weight>0.0&&joint>=palette)invalid=true
                                 }
                                 if(sum==0.0)noMass++;if(invalid)invalidPalette++
