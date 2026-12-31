@@ -22,6 +22,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_morph_motion.rs"]mod morph_motion;
 #[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
 #[path="native_animation_retarget.rs"]mod retarget;
+#[path="native_animation_motion_composition.rs"]mod motion_composition;
 #[path="native_animation_observed_cycle.rs"]mod observed_cycle;
 #[path="native_animation_surface_rig.rs"]mod surface_rig;
 #[path="native_animation_morph_transfer.rs"]mod morph_transfer;
@@ -1635,9 +1636,11 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 }
                 authored_pose_keys(&raw,plan,frames,fps,closed,&mut numeric,c)?
             }else if let Some(meta)=q.get("motionSource"){
-                if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q.get("signedK06Motion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
-                    return Err("E_SCOPE: authored rig motion transfer is independent of learned or K06 programs".into());
-                }
+                if visibility.is_some()||q.get("directLearnedMotion").is_some(){return Err("E_SCOPE: original donor composition requires independently admitted receiver-local Knowledge, not a second generated action".into());}
+                let rows=rows(&q["motionRules"])?;
+                let signed=q.get("signedK06Motion");
+                let compose=signed.is_some()||responsive.is_some()||!rows.is_empty();
+                if signed.is_some()&&(responsive.is_some()||!rows.is_empty()){return Err("E_SCOPE: mixed signed and raster Knowledge receiver still requires a common validated receiver".into());}
                 let mut donor=descriptor(q,"motionSourceFd",false)?;
                 let n=donor.metadata()?.len();
                 let sha=crate::operative::field(meta,"sha256")?;
@@ -1650,7 +1653,23 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 let clip=meta.get("clip").map(index).transpose()?;
                 numeric.max_work=b.limits.work.saturating_sub(b.work);
                 donor_handle=Some(donor);
-                retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?
+                if compose{
+                    let (donor_bytes,mut witness)=numeric.with_live_scope(|b|retarget::produce(&raw,&original,clip,frames,fps,closed,b,c))?;
+                    numeric.reserve(donor_bytes.len()as u64)?;
+                    let (knowledge_bytes,knowledge_witness)=numeric.with_live_scope(|b|if let Some(plan)=signed{
+                        produce_signed_k06(&raw,plan,frames,fps,closed,b,c)
+                    }else{produce_with_response(&raw,&q["motionRules"],frames,fps,closed,false,None,responsive,b,c)})?;
+                    numeric.reserve(knowledge_bytes.len()as u64)?;
+                    let (combined,mut proof)=motion_composition::compose(&raw,&donor_bytes,&knowledge_bytes,frames,fps,closed,&mut numeric,c)?;
+                    proof["knowledgeMotion"]=knowledge_witness["motion"].clone();
+                    proof["donorDerivativeSha256"]=json!(format!("{:x}",Sha256::digest(&donor_bytes)));
+                    proof["knowledgeDerivativeSha256"]=json!(format!("{:x}",Sha256::digest(&knowledge_bytes)));
+                    witness["motion"]["composition"]=proof;
+                    // Independent donor-source curve continuity does not qualify
+                    // the subsequently reconciled output's subframe animation.
+                    witness["motion"]["editableContinuity"]["compositionChangesOverlappingCurves"]=json!(true);
+                    (combined,witness)
+                }else{retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?}
             }else if q.get("motionSourceFd").is_some(){return Err("E_BINDING: exact motion source metadata and descriptor".into());}
             else if let Some(plan)=q.get("signedK06Motion"){
                 if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
@@ -1748,6 +1767,36 @@ mod tests{
         }
         let mut bad=plan.clone();bad["tracks"][0]["domain"]["parent"]=json!("another-parent");
         assert!(produce_signed_k06(&raw,&bad,3,2,false,&mut b,&cancelled).is_err());
+        Ok(())
+    }
+    #[test]fn ordinary_original_plus_signed_motion_emits_one_reopenable_combined_clip()->Result<()>{
+        let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<29,1<<34);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&signal)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&signal)?;
+        let contexts=direct_joint_contexts(&rig,&doc);
+        let root=rows(&contexts)?.iter().find(|r|r["joint"]["joint"]=="root").unwrap();
+        let tip=rows(&contexts)?.iter().find(|r|r["joint"]["joint"]=="tip").unwrap();
+        let rig_digest=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?;
+        let source_sha=format!("{:x}",Sha256::digest(&raw));
+        let authored=json!({"schema":AUTHORED_E03_KEYS,"sourceSha256":source_sha,"rigDigest":rig_digest,
+            "frames":3,"fps":2,"tracks":[{"node":tip["node"],"keys":[{"frame":0,"rotation":QID},{"frame":2,"rotation":qstep([1.,0.,0.],0.08)}]}]});
+        let (donor,_)=authored_pose_keys(&raw,&authored,3,2,false,&mut b,&signal)?;
+        let(retargeted,_)=retarget::produce(&raw,&donor,Some(0),3,2,false,&mut b,&signal)?;
+        let source=json!({"profile":"K06","namespace":"signed-motion","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64)});
+        let k06=json!({"schema":SIGNED_K06_MOTION,"sourceSha256":source_sha,"rigDigest":rig_digest,
+            "frames":3,"fps":2,"loop":false,"pins":[source],
+            "tracks":[{"kind":"rotation","node":root["node"],"joint":root["joint"],"domain":{"quantity":"joint-local-quaternion","joint":"root","parent":null,"restQuaternion":QID},
+                "source":source,"system":"observed-turn","frame":"body","units":"unit-quaternion-xyzw","samples":[QID,QID,qstep([0.,1.,0.],0.08)]}]});
+        let (selected,_)=produce_signed_k06(&raw,&k06,3,2,false,&mut b,&signal)?;
+        let (output,proof)=motion_composition::compose(&raw,&retargeted,&selected,3,2,false,&mut b,&signal)?;
+        let actual=gltf::Gltf::from_slice(&output)?.document;
+        assert_eq!(actual.animations().len(),doc.animations().len()+1);
+        assert_eq!(proof["actualKnowledgeContribution"],true);
+        assert_eq!(proof["serializedComposedTrackReadback"],true);
+        let targets=actual.animations().last().unwrap().channels().map(|ch|ch.target().node().index()).collect::<BTreeSet<_>>();
+        assert_eq!(targets,BTreeSet::from([index(&root["node"])?,index(&tip["node"])?]));
+        assert!(gltf::binary::Glb::from_slice(&output)?.bin.as_deref().unwrap().starts_with(bin));
         Ok(())
     }
     #[test]fn authored_e03_local_keys_reopen_actual_skin_and_exact_samples()->Result<()>{

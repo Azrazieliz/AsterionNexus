@@ -10,7 +10,6 @@ import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import java.io.InterruptedIOException
-import java.util.Locale
 
 /** Gallery-wide assessment discovery is independent of browsing, preview
  * generation, accepted recognition, and whether an exact original was ever
@@ -74,8 +73,10 @@ internal object NexusUniversalGalleryAssessment {
                             val registry=r.writableDatabase
                             registry.beginTransactionNonExclusive()
                             try{
-                                for(sha in known.values.distinct())registry.execSQL("""INSERT OR IGNORE INTO preference_library_dirty(sha)
-                                    SELECT ? WHERE NOT EXISTS(SELECT 1 FROM preference_library_candidates WHERE sha=?)""",arrayOf(sha,sha))
+                                // The same exact original can change catalogue
+                                // domain or associations after a move. Renew
+                                // its derivative, not the original bytes.
+                                for(sha in known.values.distinct())registry.execSQL("INSERT OR IGNORE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
                                 registry.setTransactionSuccessful()
                             }finally{registry.endTransaction()}
                         }
@@ -103,10 +104,6 @@ internal object NexusUniversalGalleryAssessment {
         }
         return progress
     }
-    private fun domain(c:Context,t:Task):String {
-        val known=NexusDownloadV11Store(c).use{it.destinationDomains(t.scope,t.path)}.distinct().singleOrNull()
-        return known?:NexusPreferenceEvidence.mimeDomain(t.mime)?:"Library"
-    }
     private fun where(t:Task)=arrayOf(t.scope,t.path,t.id.toString(),t.bytes.toString(),t.modified.toString(),t.checksum)
     private const val EXACT="scope=? AND path=? AND id=? AND bytes=? AND modified=? AND checksum=?"
     private fun retry(db:SQLiteDatabase,t:Task,note:String){
@@ -119,7 +116,7 @@ internal object NexusUniversalGalleryAssessment {
      * descriptor/prediction computation. The monotonic epoch is durable. */
     private fun supportEpoch(c:Context,db:SQLiteDatabase,scope:String,support:NexusPersonalUnderstanding.GalleryRatingSupport):Long {
         val routes=NexusDownloadV11Store(c).use{it.galleryDestinationRevision(scope)}
-        val stamp=org.json.JSONArray(listOf(support.revision,org.json.JSONObject(support.exactCohorts.toSortedMap()),routes)).toString()
+        val stamp=org.json.JSONArray(listOf("cross-domain-assessment/1",support.revision,support.genuineEvidence,org.json.JSONObject(support.exactCohorts.toSortedMap()),routes)).toString()
         val old=db.rawQuery("SELECT epoch,stamp FROM support_frontier WHERE scope=?",arrayOf(scope)).use{r->
             if(r.moveToFirst())r.getLong(0) to r.getString(1)else null}
         if(old?.second==stamp)return old.first
@@ -165,16 +162,14 @@ internal object NexusUniversalGalleryAssessment {
                         if(sha!=null){NexusLibraryPreferenceProjection.mark(c,sha,false);db.delete("pending",EXACT,where(t));progress=true;continue}
                         val explicit=NexusRegistry(c).selectedRatingDecisions(null,t.scope,t.id,t.bytes,t.modified,t.checksum)
                             .maxByOrNull{it.observedAt}?.score?.let(PersonalRating::isScore)==true
-                        val d=domain(c,t)
-                        val examples=genuine.exactCohorts[d.lowercase(Locale.ROOT)]?:0L
-                        // Generic/extensionless containers may acquire a
-                        // proper factual domain only after exact source
-                        // admission. Do not indefinitely withhold that one
-                        // original observation merely because the unproved
-                        // fallback domain has no labels. The actual model
-                        // still must support a prediction after observation.
-                        val unresolvedDomain=d.lowercase(Locale.ROOT) in setOf("library","video","documents","archives","games")&&genuine.exactCohorts.values.any{it>0L}
-                        if(!explicit&&examples==0L&&!unresolvedDomain){
+                        // Ordinary exact admission learns factual source
+                        // descriptors, not owner votes. Requiring target
+                        // domain examples here starved transferable models
+                        // before they could see their first target. The
+                        // predictor still abstains without applicable
+                        // independent evidence. With no genuine evidence at
+                        // all, avoid speculative Library-wide downloads.
+                        if(!explicit&&!genuine.genuineEvidence){
                             db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(assessmentEpoch,*where(t)))
                             progress=true;continue
                         }

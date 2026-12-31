@@ -86,7 +86,7 @@ import org.json.JSONObject
     fun create(){if(!idle)return;val n=seconds.toIntOrNull();val rate=fps.toIntOrNull();if(n==null||rate==null||n<=0||rate<=0){status="Enter a positive duration and frame rate";return}
         val donor=motionSource.takeIf{mode==NexusAnimationStudioPlan.Mode.RIG}
         val donorClip=motionClip.takeIf{donor!=null}
-        if(donor!=null&&(donorClip==null||selected.values.any{it.optString("profile")=="K06"})){status="Choose a clip and one joint-motion authority; scene direction and illustration references remain available";return}
+        if(donor!=null&&donorClip==null){status="Choose the original motion clip";return}
         val chosenSteps=steps.takeIf{it.isNotBlank()}?.toIntOrNull();if(steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
         val chosenResolution=if(resolution.isBlank())null else {
             val parts=resolution.trim().split(Regex("[xX×]"));val w=parts.getOrNull(0)?.trim()?.toIntOrNull();val h=parts.getOrNull(1)?.trim()?.toIntOrNull()

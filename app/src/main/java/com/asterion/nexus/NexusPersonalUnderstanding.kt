@@ -21,7 +21,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v3"
+    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v4"
     const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
@@ -497,17 +497,19 @@ internal object NexusPersonalUnderstanding {
             }}
         }
     }
-    data class GalleryRatingSupport(val revision:Long,val exactCohorts:Map<String,Long>)
+    data class GalleryRatingSupport(val revision:Long,val exactCohorts:Map<String,Long>,val genuineEvidence:Boolean=exactCohorts.values.any{it>0L})
     /** A descriptor correction can move existing genuine owner judgements
      * into a different domain without adding another rating event. Exclude
      * unresolved cloud aliases from cross-original support. */
     fun galleryRatingSupport(c:Context):GalleryRatingSupport=read(c){db->
-        val revision=db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind='rating'",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
+        val revision=db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind IN ('rating','feature','comparison','statement')",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
+        val genuine=db.rawQuery("""SELECT 1 FROM events WHERE active=1 AND
+            ((kind IN ('rating','feature','statement') AND score BETWEEN -100 AND 100) OR kind='comparison') LIMIT 1""",null).use{it.moveToFirst()}
         val cohorts=db.rawQuery("""SELECT w.domain,COUNT(DISTINCT w.cohort) FROM works w
             JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1
             WHERE w.id LIKE 'sha:%' AND length(w.id)=68 AND e.score BETWEEN -100 AND 100
             GROUP BY w.domain ORDER BY w.domain""",null).use{q->buildMap{while(q.moveToNext())put(q.getString(0),q.getLong(1))}}
-        GalleryRatingSupport(revision,cohorts)
+        GalleryRatingSupport(revision,cohorts,genuine)
     }
 
 
@@ -1342,7 +1344,17 @@ internal object NexusPersonalUnderstanding {
     fun studyPopulationReady(c:Context,domain:String,space:String?=null,revision:String?=null):Boolean{
         val n=ratedSupport(c,domain,space,revision)
         if(n>=8)return true
-        if(n<3)return false
+        // Exact shared producer-space observations are useful before the
+        // target domain receives its own rating. This is a grant for factual,
+        // local study only, not for a suggested score or acquisition.
+        if(n<3)return if(space==null)false else read(c){db->
+            db.rawQuery("""SELECT COUNT(DISTINCT w.cohort) FROM facts f JOIN works w ON f.work=w.id
+                JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+                WHERE f.term=? AND f.domain<>? AND substr(w.id,1,4)='sha:'""",
+                arrayOf("representation:"+sha(space+"\u001f"+revision),norm(domain))).use{q->
+                q.moveToFirst()&&q.getLong(0)>=2L
+            }
+        }
         val samples=read(c){db->
             val d=norm(domain)
             val sql=if(space==null)"""SELECT w.descriptor,e.score,MIN(e.id),e.stamp FROM works w
@@ -2398,13 +2410,62 @@ internal object NexusPersonalUnderstanding {
             return NexusSharedRepresentationTransfer.admitsStudy(sharedRows(bank.target,bank.representation),
                 sharedRows(bank.source,bank.representation))
         }
+        private val crossDomainFits=object:LinkedHashMap<String,NexusCrossDomainPreference.Qualified?>(16,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,NexusCrossDomainPreference.Qualified?>?)=size>48
+        }
+        /** An unfamiliar media domain need not await owner ratings of that
+         * media when a shared producer has already demonstrated independent
+         * whole-domain transfer. Select a bank by context/coverage only; no
+         * hunt among source models for a conveniently high or low score. */
+        private fun crossDomainEstimate(query:Work,own:List<Example>,foreign:List<Example>,revision:Long):Estimate? {
+            data class Bank(val r:Representation,val key:Space,val scope:Map<String,String>,val rows:List<Example>)
+            val ownCohorts=own.map{it.work.cohort}.toSet()+query.cohort
+            val ownIdentities=own.map{it.work.identity}.toSet()+query.identity
+            val source=foreign.filter{it.work.domain!=query.domain&&it.work.cohort !in ownCohorts&&
+                it.work.identity !in ownIdentities&&contextApplies(it.work.context,query.context)&&
+                it.work.identity.startsWith("sha:")}
+            val banks=query.representations.flatMap{r->
+                val key=space(r)
+                source.filter{representation(it.work,key)!=null}.groupBy{it.work.context}.mapNotNull{(scope,items)->
+                    val groups=items.groupBy{it.work.domain}.values.count{g->g.map{it.work.cohort}.distinct().size>=3}
+                    if(groups<2)null else Bank(r,key,scope,items)
+                }
+            }.sortedWith(compareByDescending<Bank>{it.scope.size}.thenByDescending{it.rows.map{e->e.work.domain}.distinct().size}
+                .thenByDescending{it.rows.map{e->e.work.cohort}.distinct().size}.thenBy{it.key.id}.thenBy{it.key.revision})
+            val bank=banks.firstOrNull()?:return null
+            if(banks.any{it.scope.size==bank.scope.size&&it.scope!=bank.scope&&
+                !contextApplies(it.scope,bank.scope)&&!contextApplies(bank.scope,it.scope)})return null
+            val rows=bank.rows.sortedBy{it.event}.mapNotNull{e->representation(e.work,bank.key)?.let{r->
+                NexusCrossDomainPreference.Row(e.work.domain,e.work.cohort,e.event,e.score,r.values)
+            }}
+            val cacheKey=sha("foreign-domain-proof-v1:"+bank.key.toString()+rows.joinToString("\u001e"){
+                it.domain+":"+it.cohort+":"+it.event+":"+it.score+":"+JSONArray(it.values).toString()
+            })
+            val qualified=synchronized(crossDomainFits){
+                if(crossDomainFits.containsKey(cacheKey))crossDomainFits[cacheKey]
+                else NexusCrossDomainPreference.qualify(rows).also{crossDomainFits[cacheKey]=it}
+            }?:return null
+            // Even one independent owner judgment in the actual target
+            // domain can contradict the borrowed response. Never disregard
+            // it simply because a target-only model cannot yet be fitted.
+            val checks=own.filter{contextApplies(bank.scope,it.work.context)}.mapNotNull{e->
+                representation(e.work,bank.key)?.let{r->qualified.predict(r.values)?.let{abs(it.rating-e.score)}}
+            }
+            if(checks.any{it>max(15.0,2.0*qualified.error)})return null
+            val fit=qualified.predict(bank.r.values)?:return null
+            val confidence=fit.confidence*(if(bank.scope==query.context)1.0 else 0.75)
+            return Estimate(fit.rating.roundToInt().coerceIn(-100,100),confidence,revision,fit.support,
+                "Shared exact native "+bank.key.id+" response; "+qualified.domains.joinToString(", ")+" held out in turn; "+
+                    ("%d independently tested cohorts, mean error %.1f".format(Locale.ROOT,qualified.testedCohorts,qualified.error)),
+                fit.references,family="native-cross-domain-heldout-response")
+        }
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
             features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList(),
             sharedMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
             fun independentlyObserved()=observedEstimate(query,eligible,revision)
                 ?:sparseOrdinalEstimate(query,eligible,pairs,revision)
-                ?:sharedEstimate(query,eligible,sharedMedia,revision)?:smallEstimate(query,eligible,revision)
+                ?:sharedEstimate(query,eligible,sharedMedia,revision)?:crossDomainEstimate(query,eligible,sharedMedia,revision)?:smallEstimate(query,eligible,revision)
             val selected=qualify(eligible)?:return independentlyObserved()
             // A qualified interaction still abstains if this particular
             // work has incomplete/ambiguous cells. Use the independently
@@ -2752,7 +2813,7 @@ internal object NexusPersonalUnderstanding {
         return PredictionInput(query,rows,rev,familiarity(db,query),
             if(useful||sparseNative)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else FeaturePool(emptyList()),
             if(useful)crossMediaExamples(db,query)else emptyList(),if(includeConsumption&&useful)consumptionStudy(db,query)else null,
-            if(rows.map{it.work.cohort}.distinct().size>=3&&query.representations.isNotEmpty())sharedMediaExamples(db,query)else emptyList())
+            if(query.representations.isNotEmpty())sharedMediaExamples(db,query)else emptyList())
     }
     private fun predict(data:PredictionInput):Estimate? {
         val base=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features.constraints,data.crossMedia,data.sharedMedia)?.let{estimate->estimate.copy(

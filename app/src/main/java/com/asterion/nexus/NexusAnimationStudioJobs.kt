@@ -112,8 +112,7 @@ internal object NexusAnimationStudioJobs {
         val authoredMotion=NexusAnimationStudioPlan.directScreen(mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,steps)
         require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null||originalModel!=null){"Choose Knowledge, a plan or an original illustration"}
         require((motionSource==null)==(motionClip==null))
-        if(motionSource!=null)require(mode==NexusAnimationStudioPlan.Mode.RIG&&motionClip!!>=0&&
-            knowledge.none{it.optString("profile")=="K06"}){"The original clip and a second joint-motion authority cannot yet be combined; use a single joint-motion source."}
+        if(motionSource!=null)require(mode==NexusAnimationStudioPlan.Mode.RIG&&motionClip!!>=0){"Choose an original model clip for a rig take."}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
         if(originalProducer!=null)require(originalProducer==producer){"The frozen original Animation edition changed before admission"}
         val layout=if(authoredMotion)JSONObject().put("width",references.single().width).put("height",references.single().height).put("contextCapacity",2) else NexusVisualKnowledge.read(c,producer,signal){native->
@@ -293,8 +292,8 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 var guide:NexusAnimationRigGuide.Guide?=null
                 val donorClip=request.optInt("motionClip",-1)
                 val directSurface=if(donor!=null){
-                    require(donorClip>=0&&selected.none{it.optString("profile")=="K06"})
-                    progress("Transferring the selected original motion across the actual skeletons")
+                    require(donorClip>=0)
+                     progress(if(selected.any(NexusMotionPhaseCooperation::hasTrajectory))"Reconciling original clip and selected Motion on the actual receiver rig" else "Transferring the selected original motion across the actual skeletons")
                     NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,null,total,fps,loop,signal,donor=donor,donorClip=donorClip).also{surface->
                         q.optJSONObject("authoredRigDonor")?.let{proof->
                             val clip=NexusAnimationGeneralRig.open(c,pin,checkNotNull(surface.generalRigClip),model.sha,signal,(model as? E04ModelSource.Original)?.item)
