@@ -122,9 +122,12 @@ public final class FgDerivedPreviewCache {
         return primary+LEGACY_ALIAS+(split<0?legacy:legacy.substring(0,split));
     }
     private static String hex(byte[] bytes){
-        StringBuilder out=new StringBuilder(bytes.length*2);
-        for(byte b:bytes)out.append(String.format(Locale.ROOT,"%02x",b&255));
-        return out.toString();
+        final char[] alphabet="0123456789abcdef".toCharArray();
+        char[] out=new char[bytes.length*2];
+        for(int i=0;i<bytes.length;i++){
+            int b=bytes[i]&255;out[2*i]=alphabet[b>>>4];out[2*i+1]=alphabet[b&15];
+        }
+        return new String(out);
     }
     private static String key(String identity)throws Exception{
         int split=identity.indexOf(LEGACY_ALIAS);
@@ -670,6 +673,37 @@ public final class FgDerivedPreviewCache {
                 decoders.release();
             }
         });
+    }
+    /** One verified cold disk lookup and decode, not hasVerifiedDurable()
+     * followed by a second checksum/bounds read. Temporary thumbnails
+     * cannot stand in for an original-derived persistent preview. */
+    public static Bitmap loadDurable(Context context,String identity,java.util.function.Predicate<Bitmap> valid)throws Exception{
+        String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
+        Memory hit=memory.get(memoryKey);
+        if(hit!=null&&hit.expires==0&&!hit.image.isRecycled()){
+            if(valid==null||valid.test(hit.image)){memoryHits.incrementAndGet();return hit.access();}
+            synchronized(memory){if(memory.get(memoryKey)==hit)memory.remove(memoryKey);}
+        }
+        return lookup(context,key,legacyKey(identity),entry->{
+            if(entry.expires!=0)return null;
+            Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
+            if(image==null)throw new IOException("Durable preview could not be decoded");
+            if(valid!=null&&!valid.test(image)){
+                image.recycle();entry.file.delete();invalidPayload.incrementAndGet();return null;
+            }
+            memory.put(memoryKey,new Memory(image,0));
+            return image;
+        });
+    }
+    /** Memory-only proof for a retained-source display. */
+    public static Bitmap peekDurableMemory(Context context,String identity){
+        try{
+            Memory hit=memory.get(root(context).getAbsolutePath()+":"+key(identity));
+            if(hit!=null&&hit.expires==0&&!hit.image.isRecycled()){
+                memoryHits.incrementAndGet();return hit.access();
+            }
+        }catch(Exception unavailable){}
+        return null;
     }
     /** Disk or decoded memory only. Returns null on a miss without scheduling source work. */
     public static Bitmap loadCached(Context context,String identity)throws Exception{

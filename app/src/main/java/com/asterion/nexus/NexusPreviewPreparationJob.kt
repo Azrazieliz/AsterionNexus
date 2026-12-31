@@ -29,25 +29,54 @@ internal object NexusPreviewPreparation {
     private const val RETRY=9563
     private val catalogueChanged=java.util.concurrent.atomic.AtomicBoolean(false)
     internal val linkedEpoch=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    /** Reference-counted local waiters. An unrelated produced tile must
+     * not wake every visible miss and make them all repeat disk/identity
+     * lookups. A change published before suspension is retained in StateFlow. */
+    private data class Waiter(val flow:kotlinx.coroutines.flow.MutableStateFlow<Long>,var readers:Int)
+    private val waiters=mutableMapOf<Pair<String,String>,Waiter>()
     private val readyEpoch=kotlinx.coroutines.flow.MutableStateFlow(0L)
-    private val lastSignal=java.util.concurrent.atomic.AtomicLong()
-    private fun signalPreviewReady(){
-        val now=SystemClock.elapsedRealtime()
-        val before=lastSignal.get()
-        if(now-before>=2_000L&&lastSignal.compareAndSet(before,now))readyEpoch.value=readyEpoch.value+1
-    }
     suspend fun awaitPreviewChange(){
-        val seen=readyEpoch.value
-        kotlinx.coroutines.withTimeoutOrNull(30_000L){readyEpoch.first{it!=seen}}
-        // Bound visible miss rechecks independently of producer throughput.
-        kotlinx.coroutines.delay(750L)
+        val observed=readyEpoch.value
+        kotlinx.coroutines.withTimeoutOrNull(30_000L){readyEpoch.first{it!=observed}}
     }
+    internal class PreviewWatch internal constructor(
+        private val flow:kotlinx.coroutines.flow.MutableStateFlow<Long>,private val release:()->Unit
+    ):AutoCloseable{
+        private var closed=false
+        fun version()=flow.value
+        suspend fun awaitChange(seen:Long){
+            kotlinx.coroutines.withTimeoutOrNull(30_000L){flow.first{it!=seen}}
+        }
+        override fun close(){if(!closed){closed=true;release()}}
+    }
+    fun watch(scope:String,path:String):PreviewWatch{
+        val key=scope to path
+        val waiter=synchronized(waiters){
+            waiters.getOrPut(key){Waiter(kotlinx.coroutines.flow.MutableStateFlow(0L),0)}.also{it.readers++}
+        }
+        return PreviewWatch(waiter.flow){
+            synchronized(waiters){
+                if(--waiter.readers==0&&waiters[key]===waiter)waiters.remove(key)
+            }
+        }
+    }
+    private fun signalPreviewReady(scope:String?=null,path:String?=null){
+        synchronized(waiters){
+            readyEpoch.value=readyEpoch.value+1L
+            if(scope!=null&&path!=null)waiters[scope to path]?.let{it.flow.value=it.flow.value+1L}
+            else waiters.values.forEach{it.flow.value=it.flow.value+1L}
+        }
+    }
+    // A retry poll for the same visible revision is not another scheduling
+    // request. Limit this process-local hint by size and time; the actual
+    // retry/priority record remains durable and independent of the viewport.
+    private val visibleRequests=android.util.LruCache<String,Long>(512)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,12){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,13){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,catalogue TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
+            db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,catalogue TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,preview_lane INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
             db.execSQL("CREATE TABLE retries(scope TEXT NOT NULL,folder TEXT NOT NULL,path TEXT NOT NULL,revision INTEGER NOT NULL,attempt INTEGER NOT NULL,retry_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(scope,folder,path),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX retry_due ON retries(scope,folder,retry_at,path)")
             createRegistryTables(db)
@@ -140,6 +169,7 @@ internal object NexusPreviewPreparation {
             if(old<10)createCoverage(db,true)
             if(old<11)createBookCoverage(db,true)
             if(old<12)createQualityAgenda(db,true)
+            if(old<13)db.execSQL("ALTER TABLE jobs ADD COLUMN preview_lane INTEGER NOT NULL DEFAULT 0")
         }
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String,val catalogue:String){
@@ -215,40 +245,52 @@ internal object NexusPreviewPreparation {
         linkedEpoch.value=linkedEpoch.value+1
         request(c,1000L)
     }
-    /** A visible exact current source whose formerly prepared WebP is
-     * absent/corrupt must enter the same background retry queue. This is a
-     * cache-only repair notification, not a visible original fetch, and it
-     * never resets an existing retry delay or stale catalogue observation. */
+    /** Prioritise a visible exact current miss whether never visited or
+     * previously prepared. Only the indexed identity may enter this queue;
+     * existing failed attempts keep their own backoff. No original read
+     * takes place from a tile and no ordinary catalogue frontier is reset. */
     fun visibleMissing(c:Context,scope:String,path:String,size:Long,modified:Long,id:String,checksum:String?){
         if(size<=0||modified<=0||!id.matches(Regex("[1-9][0-9]*"))||
             !FgTeraboxClient.retainedScopeActive(c,scope))return
+        val hint="$scope\u0000$path\u0000$id\u0000$size\u0000$modified\u0000$checksum"
+        val now=SystemClock.elapsedRealtime()
+        synchronized(visibleRequests){
+            val prior=visibleRequests.get(hint)
+            if(prior!=null&&now>=prior&&now-prior<20_000L)return
+            visibleRequests.put(hint,now)
+        }
         val queued=Db(c).use database@{h->
             val db=h.writableDatabase
-            val ready=db.rawQuery("SELECT j.generation,j.revision,j.path,j.catalogue,r.revision FROM jobs j JOIN preview_results r ON r.scope=j.scope AND r.folder=j.folder AND r.epoch=j.catalogue||':'||j.generation WHERE j.scope=? AND j.folder='/' AND j.enabled=1 AND r.path=? AND r.ready=1",
-                arrayOf(scope,path)).use{row->
-                if(row.moveToFirst())Job(scope,"/",row.getInt(0),row.getLong(1),row.getString(2),row.getString(3)) to row.getLong(4)else null
-            }?:return@database false
-            val (job,revision)=ready
+            val job=db.rawQuery("SELECT generation,revision,path,catalogue FROM jobs WHERE scope=? AND folder='/' AND enabled=1",
+                arrayOf(scope)).use{r->if(r.moveToFirst())Job(scope,"/",r.getInt(0),r.getLong(1),r.getString(2),r.getString(3))else null}
+                ?:return@database false
             val cloud=FgTeraboxClient.forScope(c,scope)
             FgTeraboxSearchIndex(c,cloud,scope,null).use catalogue@{index->
-                if(index.previewFrontier().generation!=job.generation||index.corpusCatalogueIdentity()!=job.catalogue)return@catalogue false
-                val item=index.previewExact(job.generation,path)?:return@catalogue false
+                val frontier=index.previewFrontier()
+                if(frontier.generation<=0)return@catalogue false
+                val item=index.previewExact(frontier.generation,path)?:return@catalogue false
                 val m=item.media
-                if(item.revision!=revision||m.size!=size||m.modified!=modified||m.objectId!=id||
-                    checksum!=null&&m.checksum!=checksum)return@catalogue false
-                val selected=source(item)?:return@catalogue false
-                // Check durable state again: another worker may have already
-                // published its exact pixels between the observed miss and
-                // this notification.
-                if(selected.hasDurable(c))return@catalogue false
+                if(m.size!=size||m.modified!=modified||m.objectId!=id||
+                    checksum!=null&&m.checksum!=checksum||source(item)==null)return@catalogue false
+                // The worker checks the same durable cache before decoding.
+                // A race with an already committed preview therefore cannot
+                // cause a second network read.
                 db.beginTransactionNonExclusive()
                 try{
-                    val current=db.rawQuery("SELECT 1 FROM preview_results r JOIN jobs j ON r.scope=j.scope AND r.folder=j.folder AND r.epoch=j.catalogue||':'||j.generation WHERE r.scope=? AND r.folder='/' AND r.path=? AND r.epoch=? AND r.revision=? AND r.ready=1 AND j.enabled=1",
-                        arrayOf(scope,path,job.epoch,revision.toString())).use{it.moveToFirst()}
-                    if(!current)return@catalogue false
-                    db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,'/',?,?,0,0,'prepared preview cache missing')",arrayOf(scope,path,revision))
-                    outcome(db,job,path,revision,false)
-                    db.execSQL("UPDATE jobs SET next_at=0,state='previews awaiting retry' WHERE scope=? AND folder='/' AND state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry')",arrayOf(scope))
+                    val enabled=db.rawQuery("SELECT 1 FROM jobs WHERE scope=? AND folder='/' AND enabled=1",
+                        arrayOf(scope)).use{it.moveToFirst()}
+                    if(!enabled)return@catalogue false
+                    db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,'/',?,?,0,0,'visible preview requested')",
+                        arrayOf(scope,path,item.revision))
+                    // Preserve existing exact retry deadlines, including
+                    // provider cooldown. Prioritize only a fresh ready row.
+                    if(job.generation==frontier.generation&&job.catalogue==index.corpusCatalogueIdentity()){
+                        val wasReady=db.rawQuery("SELECT 1 FROM preview_results WHERE scope=? AND folder='/' AND path=? AND epoch=? AND revision=? AND ready=1",
+                            arrayOf(scope,path,job.epoch,item.revision.toString())).use{it.moveToFirst()}
+                        if(wasReady)outcome(db,job,path,item.revision,false)
+                    }
+                    db.execSQL("UPDATE jobs SET next_at=0,state='previews awaiting retry' WHERE scope=? AND folder='/' AND state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry') AND EXISTS(SELECT 1 FROM retries WHERE scope=? AND folder='/' AND path=? AND retry_at<=?)",
+                        arrayOf(scope,scope,path,System.currentTimeMillis()))
                     db.setTransactionSuccessful()
                     true
                 }finally{db.endTransaction()}
@@ -375,9 +417,7 @@ internal object NexusPreviewPreparation {
         val renderedModel=NexusFilamentPreview.supports(m.name)
         // A document can use its genuine embedded cover or actual native
         // reading-page projection; no fabricated cover for absent content.
-        val book=m.kind in setOf("book","comic","pdf")||
-            (m.name.endsWith(".zip",true)||m.name.endsWith(".rar",true)||m.name.endsWith(".cbr",true))&&
-            NexusFolderPolicy.visible("Books",m.path,mime,false)
+        val book=m.kind in setOf("book","comic","pdf")||NexusMediaPreviews.bookCover(m.path)
         if(m.kind!="image"&&m.kind!="video"&&!book&&!audio&&!embedded&&!mesh&&!renderedModel&&!textPage)return null
         val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
         return NexusCloudPreviewSource(m.scope,m.path,m.name,m.size,m.modified,m.objectId,checksum,book)
@@ -484,7 +524,7 @@ internal object NexusPreviewPreparation {
                         val improved=com.openlocal.office.core.FgRounderOriginalPreviews(c,client)
                             .improvePreparedResolution(s.path,s.size,s.modified,s.objectId,s.checksum)
                         check(improved!=null&&FgDerivedPreviewCache.hasVerifiedDurable(c,s.key)){"No durable assessed preview"}
-                        signalPreviewReady()
+                        signalPreviewReady(s.scope,s.path)
                     }
                     // A decoded source-limited candidate is complete too.
                     // Ordinary preview coverage and readiness never change.
@@ -534,7 +574,7 @@ internal object NexusPreviewPreparation {
             }
             if(!source.hasDurable(c))throw IOException("Durable original-quality preview not available yet")
             if(source.linked(c)!=null)linkedEpoch.value=linkedEpoch.value+1
-            signalPreviewReady()
+            signalPreviewReady(source.scope,source.path)
         }
         client.requireScope(j.scope)
         val confirmed=index.previewExact(j.generation,m.path)
@@ -805,7 +845,17 @@ internal object NexusPreviewPreparation {
                         // dirty. It cannot be consumed by the older witness.
                         if(!index.acknowledgeModelPreview(event))more=true
                     }
-                    val due=db.rawQuery("SELECT path,revision,attempt FROM retries WHERE scope=? AND folder=? AND retry_at<=? ORDER BY retry_at,path LIMIT 4",arrayOf(j.scope,j.folder,System.currentTimeMillis().toString())).use{rows->
+                    // Rotate visible priority, ordinary frontier and
+                    // recovery across wakes. Even a single very slow visible
+                    // original cannot permanently starve unseen content.
+                    val lane=db.rawQuery("SELECT preview_lane FROM jobs WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder))
+                        .use{if(it.moveToFirst())it.getInt(0).coerceIn(0,2)else 0}
+                    db.execSQL("UPDATE jobs SET preview_lane=? WHERE scope=? AND folder=?",arrayOf((lane+1)%3,j.scope,j.folder))
+                    val due=if(lane==1)emptyList() else db.rawQuery(
+                        "SELECT path,revision,attempt FROM retries WHERE scope=? AND folder=? AND retry_at<=?"+
+                            (if(lane==0)" AND reason='visible preview requested' ORDER BY retry_at,path LIMIT 1"
+                            else " ORDER BY retry_at,path LIMIT 4"),
+                        arrayOf(j.scope,j.folder,System.currentTimeMillis().toString())).use{rows->
                         buildList{while(rows.moveToNext())add(Retry(rows.getString(0),rows.getLong(1),rows.getInt(2)))}
                     }
                     for(retry in due){

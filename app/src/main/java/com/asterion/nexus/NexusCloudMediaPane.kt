@@ -711,7 +711,7 @@ internal fun NexusCloudMediaPane(
     val bookEligible=viewFilter=="Books"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
     val videoShelf=viewFilter=="Videos"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
     val bookLayout=(coverView?:true)&&bookEligible
-    val bookShelf=rows
+    val bookShelf=rows.filter{!it.folder&&NexusMediaPreviews.bookCover(it.path)}
     val compact=viewFilter in setOf("Audio","Documents","Other")||
         viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
@@ -1262,6 +1262,7 @@ internal fun NexusCloudMediaPane(
                 NexusRestorePagerAnchor(pager,bookShelf.map{it.version},anchorContext+":book-shelf",allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)
+                    preloadCloudNeighbours(context,bookShelf,pager.settledPage,2)
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                     val gutter=(maxWidth*.065f).coerceIn(12.dp,48.dp)
@@ -1337,7 +1338,10 @@ internal fun NexusCloudMediaPane(
                 val grid=rememberLazyGridState()
                 NexusRestoreGridAnchor(grid,rows.map{it.version},anchorContext+":mixed-grid",allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-                LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
+                LaunchedEffect(last,rows.size,hasMore,busy){
+                    prefetch(last,rows.size,6)
+                    preloadCloudNeighbours(context,rows,last,6)
+                }
                 LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
                     contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -1358,7 +1362,10 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (videoShelf&&!videoFeed) {
                 var last by remember{mutableIntStateOf(-1)}
-                LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
+                LaunchedEffect(last,rows.size,hasMore,busy){
+                    prefetch(last,rows.size,6)
+                    preloadCloudNeighbours(context,rows,last,6)
+                }
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
                     autoplayEnabled=false, // ordinary Gallery uses the locally prepared poster only
                     anchorScope=anchorContext+":video-grid",entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
@@ -1371,7 +1378,10 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (!(videoShelf&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}
-                LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
+                LaunchedEffect(last,rows.size,hasMore,busy){
+                    prefetch(last,rows.size,6)
+                    preloadCloudNeighbours(context,rows,last,6)
+                }
                 NexusAdaptiveGallery(rows,density,{density=it},Modifier.weight(1f).fillMaxWidth(),
                     keyOf={it.version},initialRatio={item->
                         when{
@@ -1421,6 +1431,7 @@ internal fun NexusCloudMediaPane(
                 val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},anchorContext+":video-feed",allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
+                    preloadCloudNeighbours(context,rows,pager.settledPage,2)
                 }
                 VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].version }) { index ->
                     val item = rows[index]
@@ -1563,12 +1574,43 @@ private fun folderPreview(
     val identity=remember(folder.scope,folder.objectId,folder.path){
         NexusCorpusProtocol.digest(folder.scope+":"+folder.objectId+":"+folder.path)
     }
-    val banner by produceState<FolderBanner?>(null,folder.version,week,samples){
-        // A bounded scan is a working window, not a limit on eligible folder
-        // content. Preserve its cursor across retries; use current indexed
-        // revision instead of trusting a stale sampled object's old URI.
-        var after=prefs.getString(identity+":path","").orEmpty()
-        if(prefs.getLong(identity+":week",-1L)==week&&after.isNotEmpty())after=after.dropLast(1)
+    val retainedSample=samples.get(identity)
+    val warm=remember(folder.version,retainedSample?.version){
+        retainedSample?.let{sample->
+            NexusMediaPreviews.cachedCloud(context,sample.scope,sample.path,sample.size,sample.modified,
+                sample.objectId,NexusMediaPreviews.bookCover(sample.path),sample.checksum)
+        }?.let{FolderBanner(it,folderBannerAlignment(it),ContentScale.Crop)}
+    }
+    val banner by produceState<FolderBanner?>(warm,folder.version,week,samples){
+        val prefix=folder.path.trimEnd('/')+"/"
+        val chosenPath=prefs.getString(identity+":path","").orEmpty().takeIf{it.startsWith(prefix)}
+        val chosenWeek=prefs.getLong(identity+":week",-1L)
+        // The last real descendant is an exact local lookup, not a cursor
+        // positioned one character before its name. Restore it first even
+        // when a weekly rotation is due, so the cover cannot become blank.
+        val existing=try{runInterruptible(listingDispatcher){
+            val p=chosenPath?:return@runInterruptible null
+            val row=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,folder.scope,p,-1L)
+                ?:return@runInterruptible null
+            val item=CloudMedia(folder.scope,p.substringAfterLast('/'),p,row.parent,row.size,row.modified,row.page,false,row.objectId,row.checksum)
+            val cached=NexusMediaPreviews.cachedCloudDisk(context,item.uri,NexusMediaPreviews.bookCover(p),
+                item.size,item.modified,item.objectId,queueMissing=false)?:return@runInterruptible null
+            item to cached
+        }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+        if(existing!=null){
+            val (item,pixels)=existing
+            value=FolderBanner(pixels,folderBannerAlignment(pixels),ContentScale.Crop)
+            samples.put(identity,item)
+            if(chosenWeek==week){
+                value=try{runInterruptible(previewDispatcher){subjectAwareBanner(context,item,pixels)}}
+                    catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){value}
+                return@produceState
+            }
+        }
+        // Rotate from the last exact descendant, keeping it displayed until
+        // an independently prepared alternative is found. All attempts are
+        // local; scanning an unprepared candidate never creates a repair job.
+        var after=chosenPath.orEmpty()
         while(true){
             val result=try{runInterruptible(listingDispatcher){
                 var wrapped=false
@@ -1584,22 +1626,25 @@ private fun folderPreview(
                         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Banner cancelled")
                         val item=CloudMedia(row.scope,row.name,row.path,row.parent,row.size,row.modified,row.page,false,row.objectId,row.checksum)
                         val cached=NexusMediaPreviews.cachedCloudDisk(context,item.uri,
-                            NexusFolderPolicy.visible("Books",item.path,item.mime,false),item.size,item.modified,item.objectId)
-                        if(cached!=null){
-                            samples.put(identity,item)
-                            prefs.edit().putString(identity+":path",row.path).putLong(identity+":week",week).apply()
-                            return@runInterruptible subjectAwareBanner(context,item,cached)
-                        }
+                            NexusMediaPreviews.bookCover(item.path),item.size,item.modified,item.objectId,queueMissing=false)
+                        if(cached!=null)return@runInterruptible item to cached
                     }
                     after=batch.last().path
                     scanned++
                 }
                 null
             }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
-            if(result!=null)value=result
-            if(value!=null)break
-            // Previews are independently produced by the background frontier.
-            // Observe eventual local completion without launching that work here.
+            if(result!=null){
+                val (item,pixels)=result
+                value=FolderBanner(pixels,folderBannerAlignment(pixels),ContentScale.Crop)
+                samples.put(identity,item)
+                prefs.edit().putString(identity+":path",item.path).putLong(identity+":week",week).apply()
+                value=try{runInterruptible(previewDispatcher){subjectAwareBanner(context,item,pixels)}}
+                    catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){value}
+                break
+            }
+            // Existing valid pixels stay in view. Background preparation
+            // keeps traversing the complete catalogue independently.
             kotlinx.coroutines.delay(15_000)
         }
     }
@@ -1675,6 +1720,20 @@ internal fun NexusMediaGlyph(kind:String,tint:Color,modifier:Modifier=Modifier){
             drawPath(p,tint,style=stroke)
         }
     }
+}
+
+private suspend fun preloadCloudNeighbours(context:Context,items:List<CloudMedia>,at:Int,count:Int){
+    if(at<0||items.isEmpty())return
+    // Nearby exact metadata in the current order only; an async projection
+    // update must not substitute old ordinal assumptions for source identity.
+    val candidates=items.subList((at-count/2).coerceIn(0,items.size),
+        (at+count+1).coerceIn(0,items.size)).filter{item->
+        !item.folder&&item.size>0&&item.modified>0&&item.objectId.toLongOrNull()?.let{it>0}==true&&
+            (item.mime.startsWith("image/")||item.mime.startsWith("video/")||item.mime.startsWith("audio/")||
+                NexusMediaPreviews.optionalVisual(item.path))
+    }.map{NexusCloudPreviewSource(it.scope,it.path,it.name,it.size,it.modified,it.objectId,it.checksum,
+        NexusMediaPreviews.bookCover(it.path))}
+    NexusMediaPreviews.preload(context,candidates)
 }
 
 @Composable

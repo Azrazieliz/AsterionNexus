@@ -23,14 +23,26 @@ internal object NexusDevicePreviewPreparation{
     private const val NEXT_JOB=9565
     private const val WATCHDOG=9566
     private val P=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,1){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,2){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(collection TEXT PRIMARY KEY,request_key TEXT NOT NULL,inventory TEXT NOT NULL DEFAULT '',epoch TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,next_ordinal INTEGER NOT NULL DEFAULT 0,ready INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE retry(collection TEXT NOT NULL REFERENCES work(collection) ON DELETE CASCADE,ordinal INTEGER NOT NULL,attempt INTEGER NOT NULL,next_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(collection,ordinal))")
             db.execSQL("CREATE INDEX retry_due ON retry(collection,next_at,ordinal)")
+            results(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){error("Unsupported preview journal upgrade")}
+        private fun results(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS prepared_rows(collection TEXT NOT NULL REFERENCES work(collection) ON DELETE CASCADE,inventory TEXT NOT NULL,ordinal INTEGER NOT NULL,ready INTEGER NOT NULL,PRIMARY KEY(collection,inventory,ordinal))")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            if(old<2){
+                results(db)
+                // Metadata-only coverage repair for media formerly skipped
+                // by the device lane. Existing exact WebP payloads and
+                // individual failed attempts are retained.
+                db.execSQL("UPDATE work SET next_ordinal=0,ready=0,skipped=0,next_at=0,state=CASE WHEN enabled=1 THEN 'queued' ELSE state END")
+            }
+        }
     }
     private data class Work(val collection:String,val request:String,val inventory:String,val epoch:String,val next:Long)
     data class Status(val enabled:Boolean,val ready:Long,val skipped:Long,val visited:Long,val pending:Long,val state:String)
@@ -45,6 +57,43 @@ internal object NexusDevicePreviewPreparation{
         val s=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),id)
         P.require(s.kind=="device-tree"&&s.inherited,"PERMISSION","Connected device folder required");return s
     }
+    /** Existing explicitly connected device trees are part of the preview
+     * population automatically. A deliberate pause remains authoritative.
+     * Retained metadata maintenance may publish a successor inventory; only
+     * then traverse that exact new observation, reusing unchanged pixels. */
+    @Synchronized fun configure(c:Context){
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val active=NexusSourceRegistry(c).roots().filter{it.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY}
+        Db(c).use{h->
+            val db=h.writableDatabase
+            for(tree in active){
+                val id=collection(tree)
+                try{
+                    scope(c,id)
+                    val latest=NexusCorpusInventory.latestPreviewInventory(c,owner,id)
+                    val row=db.rawQuery("SELECT enabled,inventory,state FROM work WHERE collection=?",arrayOf(id)).use{
+                        if(it.moveToFirst())Triple(it.getInt(0)!=0,it.getString(1),it.getString(2))else null
+                    }
+                    if(row==null){
+                        db.execSQL("INSERT OR IGNORE INTO work(collection,request_key,inventory,epoch) VALUES(?,?,?,?)",arrayOf(id,UUID.randomUUID().toString(),latest.orEmpty(),UUID.randomUUID().toString()))
+                    }else if(row.first&&((latest!=null&&row.second!=latest&&row.third in setOf("prepared","source changed","revoked","unresolved originals"))||
+                        row.third=="revoked")){
+                        db.beginTransactionNonExclusive()
+                        try{
+                            db.execSQL("DELETE FROM retry WHERE collection=?",arrayOf(id))
+                            db.execSQL("DELETE FROM prepared_rows WHERE collection=?",arrayOf(id))
+                            db.execSQL("UPDATE work SET request_key=?,inventory=?,epoch=?,next_ordinal=0,ready=0,skipped=0,state='queued',next_at=0 WHERE collection=? AND enabled=1",
+                                arrayOf(UUID.randomUUID().toString(),latest.orEmpty(),UUID.randomUUID().toString(),id))
+                            db.setTransactionSuccessful()
+                        }finally{db.endTransaction()}
+                    }
+                }catch(interrupted:InterruptedIOException){throw interrupted}
+                catch(_:Exception){/* Other authorized roots remain independent. */}
+            }
+        }
+        wake(c,1000L)
+    }
+
     @Synchronized fun set(c:Context,tree:Uri,enabled:Boolean,refresh:Boolean=false){
         val id=collection(tree)
         if(enabled)scope(c,id)
@@ -102,15 +151,27 @@ internal object NexusDevicePreviewPreparation{
         active(db,w,stop);scope(c,w.collection)
         var ready=false;var failure:Exception?=null
         try{ready=NexusDevicePreviews.prepare(c,s,e)}
-        catch(x:InterruptedIOException){throw x}
+        catch(x:InterruptedIOException){if(stop()||Thread.currentThread().isInterrupted)throw x else failure=x}
         catch(x:Exception){failure=x}
         db.beginTransactionNonExclusive()
         try{
             active(db,w,stop);scope(c,w.collection)
+            val old=db.rawQuery("SELECT ready FROM prepared_rows WHERE collection=? AND inventory=? AND ordinal=?",
+                arrayOf(w.collection,w.inventory,e.ordinal.toString())).use{if(it.moveToFirst())it.getInt(0)else null}
             if(failure==null){
                 db.delete("retry","collection=? AND ordinal=?",arrayOf(w.collection,e.ordinal.toString()))
-                db.execSQL("UPDATE work SET ready=ready+?,skipped=skipped+? WHERE collection=? AND epoch=?",arrayOf(if(ready)1 else 0,if(ready)0 else 1,w.collection,w.epoch))
-            }else retry(db,w,e.ordinal,attempt,failure)
+                val value=if(ready)1 else 0
+                db.execSQL("INSERT OR REPLACE INTO prepared_rows VALUES(?,?,?,?)",arrayOf(w.collection,w.inventory,e.ordinal,value))
+                db.execSQL("UPDATE work SET ready=ready+?,skipped=skipped+? WHERE collection=? AND epoch=?",
+                    arrayOf(value-(old?:0),(1-value)-(old?.let{1-it}?:0),w.collection,w.epoch))
+            }else{
+                if(old!=null){
+                    db.execSQL("DELETE FROM prepared_rows WHERE collection=? AND inventory=? AND ordinal=?",arrayOf(w.collection,w.inventory,e.ordinal))
+                    db.execSQL("UPDATE work SET ready=ready-?,skipped=skipped-? WHERE collection=? AND epoch=?",
+                        arrayOf(old,1-old,w.collection,w.epoch))
+                }
+                retry(db,w,e.ordinal,attempt,failure)
+            }
             if(advance)db.execSQL("UPDATE work SET next_ordinal=? WHERE collection=? AND epoch=?",arrayOf(e.ordinal+1,w.collection,w.epoch))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -151,7 +212,13 @@ internal object NexusDevicePreviewPreparation{
                 val entries=NexusCorpusInventory.previewRows(c,owner,w.inventory,w.next,8)
                 for(e in entries){
                     if(SystemClock.elapsedRealtime()>=deadline)break
-                    apply(c,db,w,s,e,0,true,stop)
+                    val delayed=db.rawQuery("SELECT next_at FROM retry WHERE collection=? AND ordinal=?",
+                        arrayOf(w.collection,e.ordinal.toString())).use{if(it.moveToFirst())it.getLong(0)else null}
+                    if(delayed!=null&&delayed>System.currentTimeMillis()){
+                        // The live cursor is independent of failed items.
+                        db.execSQL("UPDATE work SET next_ordinal=? WHERE collection=? AND epoch=?",
+                            arrayOf(e.ordinal+1,w.collection,w.epoch))
+                    }else apply(c,db,w,s,e,0,true,stop)
                 }
                 if(entries.isNotEmpty()){state(db,w,"preparing",0);continue}
                 val retry=db.rawQuery("SELECT COUNT(*),MIN(next_at) FROM retry WHERE collection=?",arrayOf(w.collection)).use{it.moveToFirst();it.getLong(0) to if(it.isNull(1))Long.MAX_VALUE else it.getLong(1)}

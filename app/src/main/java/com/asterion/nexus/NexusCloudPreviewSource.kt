@@ -57,19 +57,28 @@ internal data class NexusCloudPreviewSource(
         if(path.endsWith(".obj",true)&&checksum!=null)add(FgDerivedPreviewCache.cloudPreparedIdentity(
             scope,path,objectId,this@NexusCloudPreviewSource.size,modified,NexusMeshPreview.KIND,checksum))
     }.distinct()
+    fun cachedMemory(c:Context):Bitmap?{
+        if(!FgTeraboxClient.retainedScopeActive(c,scope)||(textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return null
+        // A linked-resource model may have a changing dependency roster.
+        // Its token is checked on the background path, not through SQLite
+        // from composition. Self-contained exact models can reuse warm pixels.
+        for(identity in keys(null)){
+            val pixels=FgDerivedPreviewCache.peekDurableMemory(c,identity)?:continue
+            if(valid(pixels)&&FgTeraboxClient.retainedScopeActive(c,scope))return pixels
+        }
+        return null
+    }
     fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||
             (textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return false
         return keys(if(includeLinked)linked(c)else null).any{identity->
-            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,identity))false
-            else if(kind=="visible"&&FgRounderVideoPreviews.isVideo(path)){
+            if(kind=="visible"&&FgRounderVideoPreviews.isVideo(path)){
                 // A syntactically intact old WebP can still contain a black/
                 // rejected poster. Use the same real frame predicate as the
                 // original producer; invalid derived pixels cannot close
                 // pending coverage merely because their hash is intact.
-                FgDerivedPreviewCache.loadValidated(c,identity,null,false){valid(it)}!=null&&
-                    FgDerivedPreviewCache.hasVerifiedDurable(c,identity)
-            }else true
+                FgDerivedPreviewCache.loadDurable(c,identity){valid(it)}!=null
+            }else FgDerivedPreviewCache.hasVerifiedDurable(c,identity)
         }
     }
     fun durable(c:Context):Bitmap?{
@@ -77,8 +86,7 @@ internal data class NexusCloudPreviewSource(
             (textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return null
         val link=linked(c)
         for(identity in keys(link)){
-            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,identity))continue
-            val pixels=FgDerivedPreviewCache.loadCached(c,identity)?:continue
+            val pixels=FgDerivedPreviewCache.loadDurable(c,identity){valid(it)}?:continue
             if(identity==link&&linked(c)!=link)continue
             if(valid(pixels)&&FgTeraboxClient.retainedScopeActive(c,scope))return pixels
         }

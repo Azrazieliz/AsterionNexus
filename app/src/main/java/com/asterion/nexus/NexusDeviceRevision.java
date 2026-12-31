@@ -51,6 +51,20 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
         }catch(RuntimeException unavailable){return null;}
     }
 
+    /** A local permission check for a preview of an already observed
+     * exact revision. It never opens a provider or validates new original bytes. */
+    static boolean hasRetainedRead(Context context,Uri uri){
+        if(uri==null||!"content".equals(uri.getScheme())||
+            FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||
+            (context.getPackageName()+".library").equals(uri.getAuthority()))return false;
+        try{
+            if(!DocumentsContract.isDocumentUri(context,uri))return false;
+            for(UriPermission permission:context.getContentResolver().getPersistedUriPermissions())
+                if(permission.isReadPermission()&&covers(permission.getUri(),uri))return true;
+        }catch(RuntimeException unavailable){}
+        return false;
+    }
+
     private static Long field(Cursor cursor,String name,long minimum){
         try{
             int column=cursor.getColumnIndex(name);

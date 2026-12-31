@@ -62,6 +62,9 @@ internal data class NexusCloudPreviewKey(val size:Long,val modified:Long,val obj
 internal object NexusMediaPreviews {
     private val quickDispatcher=Dispatchers.IO.limitedParallelism(3)
     private val originalDispatcher=Dispatchers.IO.limitedParallelism(1)
+    // Neighbours use a separate, single cache-only lane. They must never
+    // occupy all visible decode slots or start a competing cloud-original read.
+    private val neighbourDispatcher=Dispatchers.IO.limitedParallelism(1)
     private val decoders = Semaphore(2, true)
 
     fun source(raw: String): Uri? = when {
@@ -84,14 +87,19 @@ internal object NexusMediaPreviews {
 
     @Composable internal fun modelEpoch(path:String):Long = if(NexusFilamentPreview.supports(path))NexusPreviewPreparation.linkedEpoch.collectAsState().value else 0L
     internal fun embeddedPackage(path:String)=com.openlocal.office.core.FgEmbeddedPackagePreview.supported(path)
-    internal fun optionalVisual(path:String)=embeddedPackage(path)||NexusMeshPreview.supports(path)||NexusFilamentPreview.supports(path)||NexusTextPagePreview.supports(path)
+    // A real PDF/EPUB/comic has one cache identity even when opened
+    // outside a Books folder. Directory names are never supplied here.
+    internal fun bookCover(path:String)=
+        com.openlocal.office.core.FgRounderSources.classify(path) in setOf("book","comic","pdf")||
+        NexusFolderPolicy.visible("Books",path,FgTeraboxClient.mime(path),false)
+    internal fun optionalVisual(path:String)=bookCover(path)||embeddedPackage(path)||NexusMeshPreview.supports(path)||NexusFilamentPreview.supports(path)||NexusTextPagePreview.supports(path)
     internal fun cacheKind(path:String,book:Boolean):String=when{
         NexusFilamentPreview.supports(path)->NexusFilamentPreview.KIND
         NexusMeshPreview.supports(path)->NexusMeshPreview.KIND
         embeddedPackage(path)->com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND
         NexusTextPagePreview.supports(path)->com.openlocal.office.core.FgTextPagePreview.KIND
         com.openlocal.office.core.FgRounderSources.classify(path)=="audio"->"audio-cover"
-        book->"book-cover"
+        (book||bookCover(path))->"book-cover"
         FgTeraboxClient.image(path)->"original-still"
         else->"visible"
     }
@@ -102,38 +110,24 @@ internal object NexusMediaPreviews {
                     objectId:String,book:Boolean,checksum:String?=null):Bitmap?{
         if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
         return try{
-            if(!FgTeraboxClient.scopeActive(context,scope))return null
+            if(!FgTeraboxClient.retainedScopeActive(context,scope))return null
             val known=com.openlocal.office.core.FgCloudRevision.checksum(checksum)
             if(NexusTextPagePreview.supports(path)&&known==null)return null
-            val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
-                scope,path,objectId,size,modified,cacheKind(path,book))
-            val prepared=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,
-                cacheKind(path,book),known)
-            val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,prepared)
-                ?: (if(known!=null||NexusTextPagePreview.supports(path))null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity))
-                ?: (if(NexusTextPagePreview.supports(path))com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgTextPagePreview.KIND,known))else null)
-                ?: (if(cacheKind(path,book)=="audio-cover"&&known!=null)com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,known))else null)
-                ?: (if(path.endsWith(".glb",true)&&known!=null)com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,NexusFilamentPreview.STATIC_GEOMETRY_KIND,known))else null)
-                ?: (if(path.endsWith(".obj",true)&&known!=null)com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,NexusMeshPreview.KIND,known))else null)
-                ?: if(known!=null||cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
-            if(!FgTeraboxClient.scopeActive(context,scope))return null
-            image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
-                com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
+            val s=NexusCloudPreviewSource(scope,path,path.substringAfterLast('/'),size,modified,objectId,known,book)
+            val image=s.cachedMemory(context)
+            if(!FgTeraboxClient.retainedScopeActive(context,scope))return null
+            image
         }catch(_:Exception){null}
     }
 
     /** Read only locally retained pixels for the current filesystem identity.
      * Network state does not invalidate already prepared previews. */
     fun cachedCloudDisk(context:Context,uri:Uri,book:Boolean=false,size:Long=-1,
-                        modified:Long=0,objectId:String=""): Bitmap?{
+                        modified:Long=0,objectId:String="",queueMissing:Boolean=true): Bitmap?{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
         return try{
             val file=FgTeraboxDocumentsProvider.scopedFile(uri)
-            if(!FgTeraboxClient.scopeActive(context,file.scope))return null
+            if(!FgTeraboxClient.retainedScopeActive(context,file.scope))return null
             val exact=FgTeraboxDocumentsProvider.revisionForUri(uri)
             val requested=NexusCloudPreviewKey.select(file.path,exact,file.size,size,modified,objectId)
             val textPage=NexusTextPagePreview.supports(file.path)
@@ -146,29 +140,13 @@ internal object NexusMediaPreviews {
                 ?:return null else exact?.md5?:indexed?.checksum
             val selected=if(indexed!=null)NexusCloudPreviewKey(indexed.size,indexed.modified,indexed.objectId) else requested
             if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())return null
-            val cache=com.openlocal.office.core.FgDerivedPreviewCache
-                .cloudIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,
-                    cacheKind(file.path,book))
-            val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,
-                selected.objectId,selected.size,selected.modified,cacheKind(file.path,book),checksum)
-            val linked=if(NexusFilamentPreview.supports(file.path))com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)else null
-            val image=linked?.let{token->com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,token)?.takeIf{com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)==token}}
-                ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
-                ?: (if(textPage||checksum!=null)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache))
-                ?: (if(NexusTextPagePreview.supports(file.path))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
-                ?: (if(cacheKind(file.path,book)=="audio-cover"&&checksum!=null)com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,checksum))else null)
-                ?: (if(file.path.endsWith(".glb",true)&&checksum!=null)com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,NexusFilamentPreview.STATIC_GEOMETRY_KIND,checksum))else null)
-                ?: (if(file.path.endsWith(".obj",true)&&checksum!=null)com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,NexusMeshPreview.KIND,checksum))else null)
-                ?: if(checksum!=null||cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
-                        selected.objectId,selected.size,selected.modified,"server-only"))
-            val valid=image?.takeIf{FgTeraboxClient.scopeActive(context,file.scope)&&
-                (!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(file.path)||
-                    com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it))}
-            if(valid==null)runCatching{NexusPreviewPreparation.visibleMissing(context,file.scope,file.path,
+            val source=NexusCloudPreviewSource(file.scope,file.path,file.path.substringAfterLast('/'),
+                selected.size,selected.modified,selected.objectId,checksum,book)
+            val image=source.durable(context)
+            val valid=image?.takeIf{FgTeraboxClient.retainedScopeActive(context,file.scope)}
+            // Do not repeatedly reopen the repair database for an offscreen
+            // banner scan. Visible exact misses enter the durable priority lane.
+            if(valid==null&&queueMissing) runCatching{NexusPreviewPreparation.visibleMissing(context,file.scope,file.path,
                 selected.size,selected.modified,selected.objectId,checksum)}
             valid
         }catch(interrupted:java.io.InterruptedIOException){throw interrupted}
@@ -180,10 +158,33 @@ internal object NexusMediaPreviews {
     suspend fun awaitPrepared(context:Context,uri:Uri,book:Boolean=false,size:Long=-1,
                               modified:Long=0,objectId:String="",onPreview:(Bitmap)->Unit){
         val file=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrNull()?:return
-        while(FgTeraboxClient.scopeActive(context,file.scope)){
-            val prepared=runInterruptible(quickDispatcher){cachedCloudDisk(context,uri,book,size,modified,objectId)}
-            if(prepared!=null){onPreview(prepared);return}
-            NexusPreviewPreparation.awaitPreviewChange()
+        // Subscribe before the first local lookup. A completed producer is
+        // observed even if it commits between lookup and suspend.
+        NexusPreviewPreparation.watch(file.scope,file.path).use{watch->
+            while(FgTeraboxClient.retainedScopeActive(context,file.scope)){
+                val observed=watch.version()
+                val prepared=runInterruptible(quickDispatcher){cachedCloudDisk(context,uri,book,size,modified,objectId)}
+                if(prepared!=null){onPreview(prepared);return}
+                watch.awaitChange(observed)
+            }
+        }
+    }
+
+    /** Existing prepared neighbours are decoded in browsing order, never
+     * generated on the foreground lane. Missing neighbours are queued like
+     * visible misses only when explicitly selected by the viewport caller. */
+    suspend fun preload(context:Context,sources:List<NexusCloudPreviewSource>){
+        runInterruptible(neighbourDispatcher){
+            for(source in sources){
+                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Neighbour preview cancelled")
+                if(!FgTeraboxClient.retainedScopeActive(context,source.scope))continue
+                try{
+                    if(source.cachedMemory(context)==null)
+                        cachedCloudDisk(context,source.uri(),source.book,source.size,source.modified,source.objectId,queueMissing=false)
+                }catch(interrupted:java.io.InterruptedIOException){throw interrupted}
+                catch(_:Exception){/* Independent ongoing preparation owns this source. */}
+                catch(_:OutOfMemoryError){break}
+            }
         }
     }
 

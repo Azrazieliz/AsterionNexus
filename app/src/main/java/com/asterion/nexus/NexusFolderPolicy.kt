@@ -30,7 +30,8 @@ internal object NexusFolderPolicy {
             "Gallery","Images" -> mime.startsWith("image/")
             "Books" -> mime == "application/epub+zip" || ext in bookExt ||
                 ext in proseExt && parents.any { it in bookFolders } ||
-                ext == "zip" && parents.any { it in comicFolders }
+                ext == "zip" && (parents.any { it in comicFolders } ||
+                    parents.any { it in bookFolders }&&parents.any{it=="illustrated"||it=="illustrated books"})
             "Videos"->mime.startsWith("video/")
             "Audio"->mime.startsWith("audio/")
             else->true

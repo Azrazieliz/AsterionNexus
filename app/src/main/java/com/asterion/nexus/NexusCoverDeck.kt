@@ -50,7 +50,7 @@ internal fun <T> NexusCoverDeck(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
             val gutter=(maxWidth*.06f).coerceIn(12.dp,48.dp)
             HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=gutter),
-                pageSpacing=6.dp,modifier=Modifier.fillMaxSize(),key={keyOf(items[it])}){index->
+                pageSpacing=6.dp,beyondViewportPageCount=1,modifier=Modifier.fillMaxSize(),key={keyOf(items[it])}){index->
                 val item=items[index]
                 val value=cover(item)
                 val name=title(item)

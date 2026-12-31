@@ -21,9 +21,14 @@ internal object NexusDevicePreviews {
     internal fun kind(name:String,mime:String):String?=when{
         mime.startsWith("image/")->"still"
         mime.startsWith("video/")->"video"
+        mime.startsWith("audio/")->"audio"
+        NexusFilamentPreview.supports(name)->"self-contained-model"
+        NexusMeshPreview.supports(name)->"mesh"
         mime in setOf("application/pdf","application/epub+zip","application/vnd.comicbook+zip","application/vnd.comicbook-rar")||
             name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("pdf","epub","cbz","cbr")||
             NexusFolderPolicy.visible("Books",name,mime,false)->"book"
+        com.openlocal.office.core.FgEmbeddedPackagePreview.supported(name)->"embedded-package"
+        NexusTextPagePreview.supports(name)->"text-page"
         else->null
     }
     internal fun key(uri:String,identity:String,kind:String)=
@@ -41,13 +46,43 @@ internal object NexusDevicePreviews {
                 try{decoder.setDataSource(c,uri);FgRounderVideoPreviews.frame(decoder,measured)}
                 finally{decoder.release()}
             }
+            "audio"->{
+                val retriever=MediaMetadataRetriever()
+                val artwork=try{retriever.setDataSource(c,uri);retriever.embeddedPicture}
+                    catch(_:RuntimeException){null}finally{retriever.release()}
+                artwork?.let{data->
+                    runCatching{FgRounderOriginalPreviews.decodePreviewSource(
+                        ImageDecoder.createSource(java.nio.ByteBuffer.wrap(data)))}.getOrNull()
+                }?:com.openlocal.office.core.FgAudioSignalPreview.local(c,uri,size)
+            }
+            "self-contained-model"->NexusFilamentPreview.extract(c,uri,name)
+                ?:if(NexusMeshPreview.supports(name))NexusMeshPreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),expectedSize=size)else null
+            "mesh"->NexusMeshPreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),expectedSize=size)
+            "embedded-package"->com.openlocal.office.core.FgEmbeddedPackagePreview.extract(c,uri,name,size)
+                ?:if(NexusTextPagePreview.supports(name))NexusTextPagePreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),size)else null
+            "text-page"->NexusTextPagePreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),size)
             else->if(name.endsWith(".cbr",true)||name.endsWith(".rar",true))
                 NexusRarBook.scopedDocument(c,uri).use(NexusBookCovers::raster)
             else ReaderCovers.generateBitmap(c,uri,name,size)
         }
     }
+    /** The caller already obtained these fields from its authorized folder
+     * observation. Restore the corresponding immutable derived pixels using
+     * only the retained Android read grant. A miss still takes the ordinary
+     * exact original validation/decoder path; no new revision is inferred. */
+    fun cached(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,memoryOnly:Boolean=false):Bitmap?{
+        val kind=kind(name,mime)?:return null
+        val selected=NexusDeviceRevision.Observation(bytes,modified).revision(uri)?:return null
+        if(!NexusDeviceRevision.hasRetainedRead(c,uri))return null
+        val identity=key(uri.toString(),selected.identity(),kind)
+        val pixels=if(memoryOnly)FgDerivedPreviewCache.peekDurableMemory(c,identity)
+            else FgDerivedPreviewCache.loadDurable(c,identity){kind!="video"||FgRounderVideoPreviews.usableFrame(it)}
+        return pixels?.takeIf{NexusDeviceRevision.hasRetainedRead(c,uri)&&
+            (kind!="video"||FgRounderVideoPreviews.usableFrame(it))}
+    }
     fun load(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,durable:Boolean,regenerate:Boolean=false):Bitmap?{
         val kind=kind(name,mime)?:return null
+        if(!durable&&!regenerate)cached(c,uri,name,mime,bytes,modified)?.let{return it}
         val displayPin=NexusDeviceDisplayPin(NexusObservedDeviceImage(bytes,modified))
         fun observed():NexusDeviceRevision? {
             checkThread()
@@ -92,10 +127,14 @@ internal object NexusDevicePreviews {
     fun prepare(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry):Boolean{
         if(kind(e.name,e.mime)==null)return false
         P.require(e.bytes>=0&&e.modified>0,"UNSUPPORTED","Provider exposes no stable metadata revision for persistent previews")
+        val uri=NexusCorpusDevice.document(c,s.root,e.path)
+        // The current retained inventory already observed this exact version.
+        // On unchanged rows reuse the persistent verified pixels, without
+        // asking the provider to stat or open the original again.
+        cached(c,uri,e.name,e.mime,e.bytes,e.modified)?.let{return true}
         val actual=NexusCorpusDevice.stat(c,s.root,e.path)
         P.require(!actual.directory&&NexusCorpusDevice.revision(s.root,actual)==e.revision&&actual.name==e.name,
             "STALE","Device document changed since inventory observation")
-        val uri=NexusCorpusDevice.document(c,s.root,e.path)
         load(c,uri,e.name,e.mime,e.bytes,e.modified,true)?:throw IOException("No preview")
         val after=NexusCorpusDevice.stat(c,s.root,e.path)
         P.require(NexusCorpusDevice.revision(s.root,after)==e.revision&&after.name==e.name,"STALE","Device document changed during preview")

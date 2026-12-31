@@ -58,6 +58,7 @@ class NexusLibraryInventoryJob:JobService(){
             try{
                 if(!token.get()){
                     val wakeAt=NexusLibraryInventory.maintain(applicationContext){token.get()}
+                    if(!token.get())runCatching{NexusDevicePreviewPreparation.configure(applicationContext)}
                     if(wakeAt!=null&&!token.get())scheduleContinuation(applicationContext,params.jobId,wakeAt)
                 }
             }catch(_:Exception){

@@ -223,6 +223,7 @@ internal fun NexusDeviceFolders(
                 val writes=activity.contentResolver.persistedUriPermissions.filter{
                     it.uri in connected&&it.isReadPermission&&it.isWritePermission
                 }.map{it.uri}.toSet()
+                runCatching{NexusDevicePreviewPreparation.configure(activity.applicationContext)}
                 connected to writes
             }
             grants=access.first;writable=access.second;rootsUnavailable=false
@@ -943,25 +944,108 @@ private fun DeviceGallery(spool:NexusDeviceFolderSpool,spec:NexusDeviceFolderSpo
 
 private val localPreviewSlots=Dispatchers.IO.limitedParallelism(2)
 
+/** A directory is a physical directory, never a book source. Persist
+ * the exact descendant selected as its representative so reopening does
+ * not list the same folder and decode the same original again. */
+private fun deviceFolderRepresentative(context:Context,folder:DeviceChild,rotate:Boolean=false):Bitmap?{
+    val tree=DocumentsContract.buildTreeDocumentUri(checkNotNull(folder.uri.authority),
+        DocumentsContract.getTreeDocumentId(folder.uri))
+    check(NexusDeviceOrganization.hasRead(context,tree))
+    val prefs=context.getSharedPreferences("nexus_device_folder_banners_v1",Context.MODE_PRIVATE)
+    val key=NexusCorpusProtocol.digest(folder.uri.toString())
+    val week=System.currentTimeMillis()/604800000L
+    val previous=runCatching{org.json.JSONObject(prefs.getString(key,null).orEmpty())}.getOrNull()
+    val retained=previous?.takeIf{it.optString("folder")==folder.version}?.let{record->
+        runCatching{
+            val uri=Uri.parse(record.getString("uri"))
+            if(uri.authority!=tree.authority||DocumentsContract.getTreeDocumentId(uri)!=DocumentsContract.getTreeDocumentId(tree))return@runCatching null
+            val observed=NexusDeviceRevision.Observation(record.getLong("size"),record.getLong("modified")).revision(uri)
+                ?:return@runCatching null
+            // A previous exact file revision may have changed without a
+            // reliable directory clock. Recheck just this selected file,
+            // not the folder's entire inventory.
+            if(NexusDeviceRevision.read(context,uri)!=observed)return@runCatching null
+            NexusDevicePreviews.cached(context,uri,record.getString("name"),record.getString("mime"),
+                observed.size(),observed.modified())
+        }.getOrNull()
+    }
+    if(retained!=null&&(!rotate||previous?.optLong("week",-1L)==week))return retained
+    // Walk only authorized child listings, with cycle rejection and
+    // cancellable pages. A prepared real descendant is preferred; if its
+    // preview is new, only one selected local original is decoded.
+    data class Pending(val id:String,val offset:Int)
+    val pending=java.util.ArrayDeque<Pending>()
+    val visited=hashSetOf(folder.id)
+    pending.add(Pending(folder.id,0))
+    val preferred=previous?.optString("uri").orEmpty()
+    var fallback:DeviceChild?=null
+    while(pending.isNotEmpty()){
+        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Folder representative paused")
+        check(NexusDeviceOrganization.hasRead(context,tree))
+        val next=pending.removeFirst()
+        val page=deviceChildren(context,tree,next.id,next.offset)
+        for(item in page.rows){
+            if(item.folder){
+                if(visited.add(item.id))pending.addLast(Pending(item.id,0))
+                continue
+            }
+            if(NexusDevicePreviews.kind(item.name,item.resolved)==null||item.uri.toString()==preferred&&retained!=null)continue
+            val pixels=try{NexusDevicePreviews.cached(context,item.uri,item.name,item.resolved,item.size,item.modified)}
+                catch(interrupted:java.io.InterruptedIOException){throw interrupted}catch(_:Exception){null}
+            if(pixels!=null){
+                prefs.edit().putString(key,org.json.JSONObject().put("folder",folder.version).put("week",week)
+                    .put("uri",item.uri.toString()).put("name",item.name).put("mime",item.resolved)
+                    .put("size",item.size).put("modified",item.modified).toString()).apply()
+                return pixels
+            }
+            if(fallback==null)fallback=item
+        }
+        // First actual candidate is enough to prepare one real representative
+        // locally; don't open every unknown original to choose a banner.
+        if(fallback!=null&&retained==null)break
+        if(page.more)pending.addFirst(Pending(next.id,Math.addExact(next.offset,devicePageSize(tree))))
+        // Keep the existing cover during rotation. A queued subtree will be
+        // covered by automatic full-library preparation independently.
+        if(retained!=null&&fallback!=null)break
+    }
+    val chosen=fallback?:run{
+        if(retained!=null&&previous!=null)prefs.edit().putString(key,previous.put("week",week).toString()).apply()
+        return retained
+    }
+    val image=NexusDevicePreviews.load(context,chosen.uri,chosen.name,chosen.resolved,chosen.size,chosen.modified,false)
+        ?:return retained
+    if(chosen.size>0&&chosen.modified>0)prefs.edit().putString(key,org.json.JSONObject()
+        .put("folder",folder.version).put("week",week).put("uri",chosen.uri.toString())
+        .put("name",chosen.name).put("mime",chosen.resolved).put("size",chosen.size).put("modified",chosen.modified).toString()).apply()
+    return image
+}
+
 @Composable
 private fun devicePreview(row:DeviceChild):HomePreview{
     val context=LocalContext.current.applicationContext
     val restored=NexusPreviewRestoration.version(row.uri)
-    return homePreview("device:"+row.version+":restore:"+restored,null){publish,_->
-        val image=runInterruptible(localPreviewSlots){
-            val source=if(row.folder){
-                // Read at most the first direct page, only for a visible
-                // folder under the existing grant. Never walk descendants.
-                val tree=DocumentsContract.buildTreeDocumentUri(checkNotNull(row.uri.authority),
-                    DocumentsContract.getTreeDocumentId(row.uri))
-                check(NexusDeviceOrganization.hasRead(context,tree))
-                deviceChildren(context,tree,row.id,0).rows.firstOrNull{
-                    !it.folder&&NexusDevicePreviews.kind(it.name,it.resolved)!=null
+    val warm=remember(row.version,restored){
+        if(row.folder)null else runCatching{NexusDevicePreviews.cached(context,row.uri,row.name,row.resolved,row.size,row.modified,memoryOnly=true)}.getOrNull()
+    }
+    return homePreview("device:"+row.version+":restore:"+restored,warm){publish,_->
+        if(warm==null){
+            val image=runInterruptible(localPreviewSlots){
+                if(row.folder)deviceFolderRepresentative(context,row)
+                else NexusDevicePreviews.load(context,row.uri,row.name,row.resolved,row.size,row.modified,false)
+            }
+            image?.let(publish)
+            if(row.folder&&image!=null){
+                // The old exact cover is already on screen before the
+                // weekly alternate is prepared. A failed rotation retains it.
+                val week=System.currentTimeMillis()/604800000L
+                val prefs=context.getSharedPreferences("nexus_device_folder_banners_v1",Context.MODE_PRIVATE)
+                val old=runCatching{org.json.JSONObject(prefs.getString(NexusCorpusProtocol.digest(row.uri.toString()),null).orEmpty())}.getOrNull()
+                if(old?.optLong("week",-1L)!=week){
+                    val replacement=runInterruptible(localPreviewSlots){deviceFolderRepresentative(context,row,rotate=true)}
+                    replacement?.let(publish)
                 }
-            }else row
-            source?.let{NexusDevicePreviews.load(context,it.uri,it.name,it.resolved,it.size,it.modified,false)}
+            }
         }
-        image?.let(publish)
     }
 }
 

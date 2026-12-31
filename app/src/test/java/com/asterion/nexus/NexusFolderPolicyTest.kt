@@ -49,6 +49,15 @@ class NexusFolderPolicyTest{
         assertTrue(NexusFolderPolicy.visible("Gallery", "/autosave_2026_1101.png", "image/png", false))
         assertTrue(NexusFolderPolicy.preferredFolder("Gallery", "/TeraBox/Artworks"))
     }
+    @Test fun ordinaryIllustratedEditionZipIsABookButUnrelatedArchiveIsNot(){
+        val zip="application/zip"
+        assertTrue(NexusFolderPolicy.visible("Books","/Books/Illustrated/Example.zip",zip,false))
+        assertTrue(NexusFolderPolicy.visible("Books","/Books/Illustrated Books/Example.zip",zip,false))
+        assertFalse(NexusFolderPolicy.visible("Books","/Games/Illustrated/Assets.zip",zip,false))
+        assertFalse(NexusFolderPolicy.visible("Books","/Books/Backups.zip",zip,false))
+        assertEquals(NexusFolderPolicy.PhysicalLayout.BOOKS,NexusFolderPolicy.physicalLayout(
+            "/Books/Illustrated",listOf("/Books/Illustrated/Example.zip" to zip),0))
+    }
     @Test fun bookClassificationDoesNotExcludeExplicitBookFormats(){
         assertTrue(NexusFolderPolicy.visible("Books","/Mods/manual.epub","application/epub+zip",false))
         assertTrue(NexusFolderPolicy.visible("Assets/Files","/Any/unknown.ext","application/octet-stream",false))
