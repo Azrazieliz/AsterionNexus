@@ -1450,7 +1450,7 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
                 if maximum>=2{
                     use crate::operative::contracts::Rational;
                     let verified=crate::scene_asset::original_world_guard::scoped_world_sweep(&output,rig.scene,doc.animations().len(),
-                        Rational{numerator:0,denominator:1},Rational{numerator:i64::try_from(frames)?,denominator:u64::try_from(fps)?},
+                        Rational::new(0,1)?,Rational::new(i64::try_from(frames)?,u64::try_from(fps)?)?,
                         node.index(),maximum,b,c);
                     match verified{
                         Ok(receipt) if receipt["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"]==true=>{

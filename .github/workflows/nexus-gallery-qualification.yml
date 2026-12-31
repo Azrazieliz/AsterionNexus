@@ -108,6 +108,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo +1.101.0 test --locked --lib -j1 --no-run
+          status=0
           for test in \
             ordinary_original_plus_signed_motion_emits_one_reopenable_combined_clip \
             overlapping_motion_retains_subframe_authored_and_knowledge_events \
@@ -127,11 +129,17 @@ jobs:
             owned_geometry_expression_preserves_source_identity_without_a_domain_callback
           do
             log="$(mktemp)"
-            cargo +1.101.0 test --locked --lib -j1 "$test" -- --test-threads=1 | tee "$log"
-            grep -q '^running 1 test$' "$log"
-            grep -q 'test result: ok. 1 passed; 0 failed' "$log"
+            if cargo +1.101.0 test --locked --lib -j1 "$test" -- --test-threads=1 | tee "$log" &&
+              grep -q '^running 1 test$' "$log" &&
+              grep -q 'test result: ok. 1 passed; 0 failed' "$log"; then
+              echo "PASS: $test" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "FAIL: $test" >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
             rm -f "$log"
           done
+          exit "$status"
       - name: Keep source and device qualification distinct
         if: always()
         run: echo 'Host native typechecking and focused host regressions do not qualify an Android AAR, QAIRT acceleration, signed knowledge, or physical-device behavior.' >> "$GITHUB_STEP_SUMMARY"
