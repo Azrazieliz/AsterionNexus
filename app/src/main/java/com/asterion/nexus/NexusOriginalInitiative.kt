@@ -202,7 +202,8 @@ internal object NexusOriginalInitiative {
         }
         work.optJSONObject("projectDialogueSource")?.let{source->
             NexusOriginalAnimationDialogue.validate(source)
-            val id=work.getString("id");require(work.getString("profile")=="E04"&&!work.has("projectVisualSource")&&!work.has("projectRigSource")&&!work.has("requiredOriginal"))
+            val id=work.getString("id");require(work.getString("profile")=="E04"&&!work.has("projectRigSource")&&!work.has("requiredOriginal"))
+            work.optJSONObject("projectVisualSource")?.let{visual->require(visual.getString("project")==source.getString("project"))}
             val prior=source.getString("work")
             db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,'E04',?)",arrayOf(prior,id))
             require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E04'",arrayOf(prior)).use{
@@ -511,11 +512,12 @@ internal object NexusOriginalInitiative {
         // must never collide simply because they share a project.
         val identity=if(unnamed)"Unnamed original "+UUID.randomUUID().toString() else requestedName
         val definition=brief.trim().ifBlank{requestedName}
+        val displayTitle=if(unnamed)"Unnamed original" else identity
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
         var admitted:NexusPrivateReviewSource.Binding?=null
         val selectedProject=project?.takeIf{it.isNotBlank()}?.let{chosen->
             require(space.projects().any{it.id==chosen});chosen
-        }?:run{signal.throwIfCanceled();admitted=producer(c,"E01",signal);space.createProject(identity+" · Original").id}
+        }?:run{signal.throwIfCanceled();admitted=producer(c,"E01",signal);space.createProject(displayTitle+" · Original").id}
         val scope="authored-original-character"
         val key=p.digest(JSONObject().put("project",selectedProject).put("identity",identity).put("scope",scope))
         val id=UUID.nameUUIDFromBytes(p.utf8("authored-original-character/"+key)).toString()
@@ -528,8 +530,8 @@ internal object NexusOriginalInitiative {
         val intent=JSONObject().put("kind","explicit-character-creation").put("name",identity).put("scope",scope)
             .put("briefSha",p.digest(definition)).put("unnamedOriginal",unnamed)
         val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",selectedProject)
-            .put("explicitBrief",definition).put("authoredCharacter",intent).put("title",identity)
-            .put("workspaceName",identity).put("phase","workspace").put("due",0L)
+            .put("explicitBrief",definition).put("authoredCharacter",intent).put("title",displayTitle)
+            .put("workspaceName",if(unnamed)displayTitle+" · "+id.take(8) else identity).put("phase","workspace").put("due",0L)
             .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
             .put("preference",JSONObject().put("features",JSONArray())).put("ideas",JSONArray()).put("ownerAccepted",false)
         w.put("characterDesign",authoredDesign(w,selectedProject))
@@ -1289,9 +1291,11 @@ internal object NexusOriginalInitiative {
             return exact
         }
         if(exact!=null&&(w.optString("requestedProject").isBlank()||specialist?.optJSONObject("continuity")?.optString("schema")=="nexus.original-visual-continuity/1"))return exact
-        val rows=NexusVisualKnowledge.list(c,w.getString("profile"),signal)
+        val e04=w.getString("profile")=="E04"
+        val rows=NexusVisualKnowledge.list(c,w.getString("profile"),signal,responsiveRig=e04,typedConstruction=e04)
             .filter{it.optString("project")==w.getString("project")&&NexusVisualKnowledge.accepts(it,w.getString("profile"))}
-        if(exact!=null)return (rows.filterNot{row->exact.any{it.getString("profile")==row.getString("profile")}}+exact)
+            .filter{!e04||(!NexusSignedRigMotion.accepts(it)||w.has("projectRigSource"))&&(!w.has("projectRigDonor")||it.optString("profile")!="K06")}
+        if(exact!=null)return (rows.filterNot{row->exact.any{if(e04)it.getString("namespace")==row.getString("namespace")else it.getString("profile")==row.getString("profile")}}+exact)
             .distinctBy{it.getString("namespace")}
         val design=w.optJSONObject("characterDesign")?:return rows
         // Primary original design never silently uses another project's or
@@ -2593,7 +2597,7 @@ internal object NexusOriginalInitiative {
             phase(c,w,"unfinished","Selected acquired native edition changed before dispatch; original objective preserved")
             return true
         }
-        if(profile=="E04"&&authoredSource!=null&&existingJob==null&&!w.optBoolean("screenMotionConsidered")){
+        if(profile=="E04"&&authoredSource!=null&&existingJob==null&&!w.optBoolean("screenMotionConsidered")&&!w.has("projectDialogueSource")&&knowledge.all(NexusResponsiveMotion::accepts)){
             require(reference.size==1)
             val law=try{projectScreenMotion(c,w,reference.single(),signal)}catch(e:OperationCanceledException){throw e}
                 catch(e:Exception){signal.throwIfCanceled();w.put("screenMotionUnavailable",e.message.orEmpty().take(400));null}
@@ -2602,7 +2606,7 @@ internal object NexusOriginalInitiative {
         }
         val screen=w.optJSONObject("projectScreenMotion")
         val dialogue=w.optJSONObject("projectDialogueSource")
-        dialogue?.let{require(rig==null&&screen==null&&reference.isEmpty())}
+        dialogue?.let{require(rig==null&&screen==null){"The verified dialogue clock uses learned picture production; a separate exact direct rig/screen clock cannot be substituted."}}
 
         val donorProof=w.optJSONObject("projectRigDonor")
         val donor=donorProof?.let{projectRigDonorOriginal(c,w,signal,true)}
@@ -2620,7 +2624,7 @@ internal object NexusOriginalInitiative {
                     originalInitiative=id,originalBrief=brief,requiredArtworkHead=w.optJSONObject("specialistProposal")?.optJSONObject("composition")?.getString("head"))
             "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originals=reference,originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource)
             "E04"->NexusAnimationStudioJobs.enqueue(c,project,if(rig!=null)NexusAnimationStudioPlan.Mode.RIG else if(screen!=null)NexusAnimationStudioPlan.Mode.REFERENCE else NexusAnimationStudioPlan.Mode.PLANNED,brief,
-                    rigCycleRow?.let{listOf(it)}?:screenRow?.let{listOf(it)}?:knowledge.filterNot{NexusResponsiveMotion.accepts(it)||dialogue!=null&&NexusSignedRigMotion.accepts(it)||donor!=null&&it.optString("profile")=="K06"},reference,
+                    rigCycleRow?.let{motion->if(finiteClock!=null)listOf(motion)else (knowledge.filter{it.optString("profile")!="K06"}+motion).distinctBy{it.getString("namespace")}}?:screenRow?.let{listOf(it)}?:knowledge,reference,
                     dialogue?.let{NexusOriginalAnimationDialogue.seconds(it,24)}?:donorSeconds?:finiteClock?.first?:8,donorFps?:finiteClock?.second?:24,false,NexusAnimationStudioPlan.Format.VIDEO,
                     dialogue?.let{listOf(E04Sound.read(it.getJSONObject("sound")))}?:emptyList(),signal,
                     rigModel=rig,motionSource=donor,motionClip=donorProof?.getInt("ordinal"),originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource,
@@ -3760,9 +3764,8 @@ internal object NexusOriginalInitiative {
         return row
     }
     private fun requireRigCycleJob(request:JSONObject,proof:JSONObject){
-        val refs=request.getJSONArray("knowledge");require(refs.length()==1)
-        val ref=refs.getJSONObject(0)
-        require(ref.getString("uri")==proof.getString("uri")&&ref.getString("manifest")==proof.getJSONObject("motion").getString("manifestChunk")&&
+        val refs=request.getJSONArray("knowledge");if(finiteRigClock(proof)!=null)require(refs.length()==1)
+        require((0 until refs.length()).any{i->val ref=refs.getJSONObject(i);ref.getString("uri")==proof.getString("uri")&&ref.getString("manifest")==proof.getJSONObject("motion").getString("manifestChunk")}&&
             !request.has("authoredRigDonor"))
         finiteRigClock(proof)?.let{(seconds,fps)->
             val pending=request.getJSONObject("pendingRig")
@@ -3896,8 +3899,40 @@ internal object NexusOriginalInitiative {
             after=candidates.last().getLong("updated");afterId=candidates.last().getString("id")
         }
     }
+    /** Do not assume same-project artwork depicts the spoken scene. Only a
+     * verified original rendition of the exact manuscript and section that
+     * explicitly includes the opening attributed utterance can condition it. */
+    private fun dialogueVisualCompatible(voice:JSONObject,artwork:JSONObject):Boolean{
+        val scene=voice.optJSONObject("projectSceneDialogue")
+        val narrative=scene?.getJSONArray("turns")?.optJSONObject(0)?.optJSONObject("narrative")
+            ?:voice.optJSONObject("projectNarrativeSpeaker")?:return false
+        val context=artwork.optJSONObject("source")?:return false
+        val literal=narrative.getString("literal")
+        return artwork.optString("project")==voice.optString("project")&&context.optString("project")==voice.optString("project")&&
+            context.optString("id")==narrative.getString("storyWork")&&context.optInt("section")==narrative.getInt("section")&&
+            context.optJSONObject("source")?.optString("sha")==narrative.getJSONObject("source").getString("sha")&&
+            literal.isNotBlank()&&context.optString("excerpt").contains(literal)
+    }
+    private fun dialogueVisualContinuation(c:Context,source:JSONObject,signal:CancellationSignal):JSONObject?{
+        val voice=checkNotNull(load(c,source.getString("work")))
+        var before=Long.MAX_VALUE;var beforeId=""
+        while(true){
+            signal.throwIfCanceled()
+            val candidates=read(c){db->rows(db,"project=? AND profile IN ('E01','E02') AND phase='finished' AND (updated<? OR (updated=? AND id<?)) "+
+                "AND NOT EXISTS(SELECT 1 FROM visual_reference_uses v WHERE v.source=work.id AND v.profile='E04')",
+                arrayOf(source.getString("project"),before.toString(),before.toString(),beforeId),"updated DESC,id DESC","24")}
+            if(candidates.isEmpty())return null
+            for(artwork in candidates){
+                signal.throwIfCanceled()
+                if(!dialogueVisualCompatible(voice,artwork))continue
+                try{return verifiedVisualSource(c,artwork,signal).first}
+                catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            before=candidates.last().getLong("updated");beforeId=candidates.last().getString("id")
+        }
+    }
     private fun lastAnimationAdaptedDialogue(c:Context):Boolean=read(c){db->
-        db.rawQuery("SELECT sourceWork.profile FROM visual_reference_uses v JOIN work applied ON applied.id=v.initiative JOIN work sourceWork ON sourceWork.id=v.source WHERE v.profile='E04' ORDER BY applied.updated DESC LIMIT 1",null).use{
+        db.rawQuery("SELECT CASE WHEN MAX(CASE WHEN sourceWork.profile='E06' THEN 1 ELSE 0 END)=1 THEN 'E06' ELSE 'other' END FROM visual_reference_uses v JOIN work applied ON applied.id=v.initiative JOIN work sourceWork ON sourceWork.id=v.source WHERE v.profile='E04' GROUP BY applied.id ORDER BY applied.updated DESC LIMIT 1",null).use{
             it.moveToFirst()&&it.getString(0)=="E06"
         }
     }
@@ -3979,7 +4014,7 @@ internal object NexusOriginalInitiative {
         }
         w.optJSONObject("projectDialogueSource")?.let{source->
             require(w.getString("profile")=="E04"&&!w.has("explicitBrief")&&!w.has("ideation")&&!w.has("requiredOriginal")&&!w.has("source")&&
-                !w.has("projectVisualSource")&&!w.has("projectRigSource")&&
+                !w.has("projectRigSource")&&
                 w.getJSONObject("derivedOrigin").getString("schema")=="nexus.authored-original-adaptation/1"&&
                 w.getJSONObject("derivedOrigin").getString("sourceDigest")==p.digest(source)&&
                 w.optString("project").ifBlank{source.getString("project")}==source.getString("project")&&
@@ -3996,6 +4031,11 @@ internal object NexusOriginalInitiative {
                 require(original.getString("literal")==authoredBrief(prior)&&p.same(NexusOriginalArtistVoice.characterIdentity(prior.getString("project"),original),prior.getJSONObject("originalVoiceIdentity")))
                 NexusOriginalNarrativeSpeaker.current(c,original)
             }else require(!prior.has("derivedBrief")&&prior.has("ideation")&&prior.has("selected"))
+            w.optJSONObject("projectVisualSource")?.let{visual->
+                val artwork=checkNotNull(load(c,visual.getString("work")))
+                require(w.getJSONObject("derivedOrigin").getString("visualSourceDigest")==p.digest(visual)&&
+                    dialogueVisualCompatible(prior,artwork)&&p.same(verifiedVisualSource(c,artwork,signal).first,visual))
+            }
             NexusOriginalAnimationDialogue.current(c,source);return
         }
         w.optJSONObject("projectCompositionSource")?.let{source->
@@ -4293,6 +4333,10 @@ internal object NexusOriginalInitiative {
                         new.put("projectDialogueSource",source).put("derivedBrief",NexusOriginalAnimationDialogue.direction(source))
                             .put("derivedOrigin",JSONObject().put("schema","nexus.authored-original-adaptation/1")
                                 .put("sourceDigest",p.digest(source)).put("ownerAuthored",false).put("newNativeIdeation",false))
+                        dialogueVisualContinuation(app,source,signal)?.let{visual->
+                            new.put("projectVisualSource",visual);new.getJSONObject("derivedOrigin").put("visualSourceDigest",p.digest(visual))
+                        }
+                        new
                             .put("title",title).put("workspaceName",title+" · "+new.getString("id").take(8)).put("phase","workspace")
                         validateDerivedSource(app,new,signal);put(app,new);return true
                     }

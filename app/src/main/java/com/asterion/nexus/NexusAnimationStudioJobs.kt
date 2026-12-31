@@ -51,7 +51,7 @@ internal object NexusAnimationStudioJobs {
         authoredDialogueClock?.let{clock->
             NexusOriginalAnimationDialogue.validate(clock)
             require(originalInitiative!=null&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&format==NexusAnimationStudioPlan.Format.VIDEO&&
-                authoredReferenceSource==null&&authoredRigSource==null&&authoredScreenSource==null&&!loop&&
+                authoredRigSource==null&&authoredScreenSource==null&&!loop&&
                 project==clock.getString("project")&&plan==NexusOriginalAnimationDialogue.direction(clock)&&
                 seconds==NexusOriginalAnimationDialogue.seconds(clock,fps)&&sounds.count{it==E04Sound.read(clock.getJSONObject("sound"))}==1)
         }

@@ -314,6 +314,8 @@ internal fun NexusCloudMediaPane(
     var gallerySnapshot by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
     var coverView by rememberSaveable(physicalKey){mutableStateOf<Boolean?>(null)}
     var videoFeed by rememberSaveable(physicalKey){mutableStateOf(false)}
+    // Restoring a saved folder/view is not a request to stream originals.
+    var feedPlaybackRequested by remember(physicalKey){mutableStateOf(false)}
     var retainedLayout by remember(physicalKey){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
     var sampleEpoch by remember(physicalKey){mutableIntStateOf(0)}
     val samples=remember(physicalKey,sampleEpoch){LruCache<String,CloudMedia>(256)}
@@ -1358,7 +1360,7 @@ internal fun NexusCloudMediaPane(
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
-                    autoplayEnabled=previewEnabled&&!selectionActive,
+                    autoplayEnabled=false, // ordinary Gallery uses the locally prepared poster only
                     anchorScope=anchorContext+":video-grid",entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
@@ -1381,13 +1383,11 @@ internal fun NexusCloudMediaPane(
                     },onVisible={last=it},contentPadding=PaddingValues(bottom=4.dp),
                     anchorScope=anchorContext+":artwork-grid",entriesComplete=allPagesLoaded,
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()},
-                    animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
-                    allowAnimation=gallerySelection==null&&!selectionActive){item,cellSize,onRatio->
+                    allowAnimation=false){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val optionalPreview=NexusMediaPreviews.optionalVisual(item.name)||item.mime.startsWith("audio/")
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")||optionalPreview
-                        val animate=LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(item.mime,item.name)
-                        val state=if(visual&&!animate)cloudPreviewState(item,previewDispatcher,book) else null
+                        val state=if(visual)cloudPreviewState(item,previewDispatcher,book,allowOriginal=false) else null
                         val bitmap=state?.image
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.version in selectedLookup
@@ -1395,9 +1395,7 @@ internal fun NexusCloudMediaPane(
                             .background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick={toggle(item)},onClick={open(item)}),
                             contentAlignment=Alignment.Center){
-                            if(animate){
-                                NexusAnimatedTile.Render(item.uri,item.name,Modifier.fillMaxSize(),onRatio)
-                            }else if(bitmap!=null){
+                            if(bitmap!=null){
                                 Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                             }else if(state!=null&&rowControls&&!optionalPreview){
                                 NexusPreviewRecovery(item.name,guardedRetry(item,state))
@@ -1426,7 +1424,7 @@ internal fun NexusCloudMediaPane(
                 }
                 VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].version }) { index ->
                     val item = rows[index]
-                    val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && !selectionActive &&
+                    val active = NexusInlinePreviewAllowed(previewEnabled&&feedPlaybackRequested) && !restoring && !selectionActive &&
                         !pager.isScrollInProgress && index == pager.settledPage
                     val state=cloudPreviewState(item,previewDispatcher,book=false)
                     NexusVideoPage(item.name,item.uri,guardedRetry(item,state),
@@ -1493,7 +1491,7 @@ internal fun NexusCloudMediaPane(
                                 mediaMenu=false;coverView=!bookLayout
                             })
                             if(videoShelf)DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
-                                mediaMenu=false;videoFeed=!videoFeed
+                                mediaMenu=false;videoFeed=!videoFeed;feedPlaybackRequested=videoFeed
                             })
                         }
                     }

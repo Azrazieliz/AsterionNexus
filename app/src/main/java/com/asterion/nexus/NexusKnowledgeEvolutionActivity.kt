@@ -59,13 +59,21 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
             }
         }
         suspend fun refresh(signal:CancellationSignal){
-            val result=withContext(Dispatchers.IO){
-                val current=checkNotNull(NexusKnowledgeFiles.current(app,pin.namespace))
-                current to NexusKnowledgeEvolution.describe(app,current,signal)
-            }
-            row=result.first;fields=result.second
-            signerAvailable=NexusKnowledgeFiles.canEvolveLocally(app,result.first)
-            val choices=result.second.getJSONObject("fields")
+            val current=withContext(Dispatchers.IO){checkNotNull(NexusKnowledgeFiles.current(app,pin.namespace))}
+            row=current
+            signerAvailable=NexusKnowledgeFiles.canEvolveLocally(app,current)
+            // Signed original naming is an owner identity action, not an
+            // optional learned edit law. Missing generic reconstruction
+            // controls must not disable this dedicated operation.
+            val result=try{withContext(Dispatchers.IO){NexusKnowledgeEvolution.describe(app,current,signal)}}
+                catch(cancel:CancellationException){throw cancel}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(problem:Exception){
+                    if(current.optJSONObject("originalProjectIdentity")?.optBoolean("unnamedOriginal")!=true)throw problem
+                    JSONObject().put("fields",JSONObject())
+                }
+            fields=result
+            val choices=result.getJSONObject("fields")
             if(!choices.has(chosen)){chosen="";text=""}
         }
         val evolutionVersion=NexusPhoneBudget.version(pin.profile)

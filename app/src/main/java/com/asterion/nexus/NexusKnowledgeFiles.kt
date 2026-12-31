@@ -1793,7 +1793,7 @@ internal object NexusKnowledgeFiles {
                     }else if(profile=="K01"){
                         val payload=actual.getJSONObject("payload")
                         val name=payload.optJSONObject("data")?.optJSONObject("character")?.optJSONObject("identity")?.optString("canonicalForm")
-                        if(!name.isNullOrBlank())row.put("title",referenceSources?.title?:name).put("vocalEvidence",
+                        if(!name.isNullOrBlank())row.put("title",if(referenceSources?.originalDesign?.optBoolean("unnamedOriginal")==true)"Unnamed original" else referenceSources?.title?:name).put("vocalEvidence",
                             (payload.optJSONObject("content")?.optJSONArray("character.voice.samples")?.length()?:0)>=2&&deps.length()==0)
                         if(!name.isNullOrBlank()){
                             row.put("canonicalIdentity",name)

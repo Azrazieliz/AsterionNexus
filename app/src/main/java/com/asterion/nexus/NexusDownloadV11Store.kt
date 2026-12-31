@@ -1177,9 +1177,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     private fun catalogueRank(term:String?,observed:Boolean):Pair<String,List<String>>{
         if(term.isNullOrBlank()||!observed||NexusDownloadV11WatchPolicy.isResultKey(term))return "0" to emptyList()
         val q=NexusDownloadSearchRelevance.normalize(term.trim())
-        return """CASE WHEN lower(w.title)=? THEN 120 WHEN instr(lower(w.title),?)>0 THEN 100
+        return """(CASE WHEN lower(w.title)=? THEN 120 WHEN instr(lower(w.title),?)>0 THEN 100
             WHEN EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id) THEN 80
-            WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END""" to listOf(q,q,term.trim(),q)
+            WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END
+            + CASE WHEN w.module='Games' AND lower(COALESCE(json_extract(CASE WHEN json_valid(w.metadata) THEN w.metadata ELSE '{}' END,'$.language'),'')) IN ('en','eng','english','en-us','en-gb') THEN 5 ELSE 0 END)""" to listOf(q,q,term.trim(),q)
     }
     fun catalogueSlice(module:String?,sourceId:String?,query:String?,observedMatches:Boolean,
                        after:CatalogueCursor?,limit:Int=80):CatalogueSlice{
@@ -2406,7 +2407,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             "Porn","Hentai"->w.required||(preferenceCurrent&&preference(db,w,m))
             "Books"->w.required||maintained(db,w)||(preferenceCurrent&&preference(db,w,m))
             "Audio"->!w.kind.equals("audiobook",true)&&preferenceCurrent&&preference(db,w,m)
-            "3D Assets"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(db,w,m))
+            "3D Assets"->preferenceCurrent&&preference(db,w,m) // collection authority is separately revision-bound to actual storageDecision
             "Torrents"->false
             else->when(query(db,"SELECT policy FROM modules WHERE name=?",listOf(module)){it.s("policy")}.singleOrNull()){
                 "exhaustive"->true;"preference","storage-aware"->preferenceCurrent&&preference(db,w,m)

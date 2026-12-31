@@ -987,6 +987,7 @@ private fun NexusHome(
         if(section!="Library:DeviceFolders"&&!deviceRequest.restoring)requestedDeviceFolder=emptyList()
     }
     var localVideoFeed by rememberSaveable{mutableStateOf(false)}
+    var feedPlaybackRequested by remember{mutableStateOf(false)}
     var localBookDeck by rememberSaveable{mutableStateOf(false)}
     var registeredVisible by remember(section){mutableStateOf(false)}
     var editRegistered by rememberSaveable(section){mutableStateOf(false)}
@@ -1163,7 +1164,7 @@ private fun NexusHome(
         HorizontalDivider()
         if(category=="Books"||category=="Videos")DropdownMenuItem(
             text={Text(if(category=="Books") {if(localBookDeck)"Files" else "Covers"} else {if(localVideoFeed)"Grid" else "Playback feed"})},
-            onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
+            onClick={done{if(category=="Books")localBookDeck=!localBookDeck else{localVideoFeed=!localVideoFeed;feedPlaybackRequested=localVideoFeed}}})
         DropdownMenuItem(text={Text("Filter by filename or size")},onClick={done{editRegistered=true}})
         if(registeredView.active)DropdownMenuItem(text={Text("Reset filename, size and order")},
             onClick={done{onRegisteredView(NexusRegisteredView())}})
@@ -1574,7 +1575,7 @@ private fun NexusHome(
                             textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }else if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
-                    NexusVideoFeed(visible,previewEnabled&&!selecting,selectionLookup,choose,
+                    NexusVideoFeed(visible,previewEnabled&&feedPlaybackRequested&&!selecting,selectionLookup,choose,
                         {item,position->if(selecting)choose(item)else onOpenAt(item,position)},
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
@@ -1585,7 +1586,7 @@ private fun NexusHome(
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
                         keyOf=::registeredVersion,onVisible={lastVisible=it},
-                        autoplayEnabled=previewEnabled&&!selecting,
+                        autoplayEnabled=false, // regular Gallery is a retained-poster view
                         anchorScope=anchorScope,entriesComplete=indexComplete,restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
                         footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)
@@ -1636,7 +1637,7 @@ private fun NexusHome(
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,
                         restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
-                        animationCandidate={NexusAnimatedTile.isGif(it.mime,it.displayName)},allowAnimation=gallerySelection==null&&!selecting,footer={
+                        allowAnimation=false,footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)Text("No matching registered originals",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading&&!indexFailure)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
@@ -1814,8 +1815,7 @@ private fun NexusContentCard(
     cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
     val context=LocalContext.current
-    val animate=LocalNexusAnimatedTile.current&&!selected&&NexusAnimatedTile.isGif(item.mime,item.displayName)
-    val state=if(!animate)registeredPreview(item) else null
+    val state=registeredPreview(item)
     val thumbnail=state?.image
     val image=item.mime.startsWith("image/")
     val video=item.mime.startsWith("video/")
@@ -1840,10 +1840,7 @@ private fun NexusContentCard(
                     .background(NexusVisual.imageBackdrop),
                 contentAlignment=Alignment.Center
             ){
-                if(animate){
-                    val uri=remember(item.locationId,item.accountKey,item.sha256){NexusLibraryProvider.uriForItem(context,item)}
-                    NexusAnimatedTile.Render(uri,item.displayName,Modifier.fillMaxSize(),onRatio)
-                }else if(thumbnail!=null){
+                if(thumbnail!=null){
                     Image(bitmap=thumbnail.asImageBitmap(),
                         contentDescription="Original thumbnail: "+item.displayName,
                         modifier=Modifier.fillMaxSize(),

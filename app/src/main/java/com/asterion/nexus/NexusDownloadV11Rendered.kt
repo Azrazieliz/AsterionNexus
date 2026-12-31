@@ -295,6 +295,9 @@ internal object NexusDownloadV11Rendered {
         // site requires JavaScript. Reuse one non-owner browsing profile
         // for anonymous publisher state, not one persistent profile per page.
         val isolated=WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        // Unsupported renderer protections defer this optional observation;
+        // the static bound acquisition path remains available.
+        if(!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))return null
         if(!connected&&(!isolated||!SiteSession.mayUseAnonymousDirect(app,address)))return null
         fun sessionCurrent()=if(connected)SiteSession.bound(app,address)&&!SiteSession.explicitlyDisconnected(app,address)
             else SiteSession.mayUseAnonymousDirect(app,address)
@@ -327,6 +330,7 @@ internal object NexusDownloadV11Rendered {
         val loaded=CountDownLatch(1)
         val failure=AtomicReference<String?>()
         val view=AtomicReference<WebView?>()
+        val responses=java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Response>()
         val done=CountDownLatch(1)
         val main=Handler(Looper.getMainLooper())
         fun fail(reason:String){failure.compareAndSet(null,reason);done.countDown()}
@@ -338,6 +342,19 @@ internal object NexusDownloadV11Rendered {
                     // Must precede even settings and WebViewClient assignment.
                     WebViewCompat.setProfile(browser,"nexus-download-public")
                 }
+                // The WebView must never perform its own network loads.
+                // All admitted HTTP resources are served by the bound
+                // Network client in shouldInterceptRequest.
+                browser.settings.blockNetworkLoads=true
+                WebViewCompat.addDocumentStartJavaScript(browser,"""
+                    (() => {
+                        for(const key of ['WebSocket','RTCPeerConnection','webkitRTCPeerConnection','EventSource','Worker','SharedWorker']) {
+                            try { Object.defineProperty(globalThis,key,{value:undefined,writable:false,configurable:false}); } catch (_) {}
+                        }
+                        try { Object.defineProperty(Navigator.prototype,'sendBeacon',{value:()=>false,writable:false,configurable:false}); } catch (_) {}
+                        try { Object.defineProperty(Navigator.prototype,'serviceWorker',{value:undefined,writable:false,configurable:false}); } catch (_) {}
+                    })();
+                """.trimIndent(),setOf("*"))
                 browser.settings.javaScriptEnabled=true
                 browser.settings.domStorageEnabled=true
                 browser.settings.mediaPlaybackRequiresUserGesture=true
@@ -384,7 +401,67 @@ internal object NexusDownloadV11Rendered {
                             accept.startsWith("video/")||accept.startsWith("audio/")||
                             path.substringAfterLast('.', "") in setOf("mp4","m4a","mp3","webm","mkv","m4s","ts","flac","wav","mpd","m3u8")))
                             return blockedResponse()
-                        return null
+                        // Never return null for an admitted HTTP resource:
+                        // null delegates the actual request to the renderer
+                        // and can race a default VPN transition.
+                        return try{
+                            var target=request.url.toString()
+                            var hops=0
+                            while(true){
+                                if(done.count==0L||!admit(target,request.isForMainFrame))return blockedResponse()
+                                val headers=linkedMapOf<String,String>()
+                                val allowed=setOf("accept","accept-language","user-agent","referer","origin","x-requested-with",
+                                    "sec-fetch-site","sec-fetch-mode","sec-fetch-dest")
+                                for((name,value) in request.requestHeaders){
+                                    if(name.lowercase(java.util.Locale.ROOT) in allowed)headers[name]=value
+                                    else if(connected&&name.equals("Authorization",true)&&
+                                        NetworkRoute.exactMetadataOrigin(java.net.URI(address),java.net.URI(target)))headers[name]=value
+                                }
+                                // CookieManager is either the explicitly
+                                // connected profile or its separate anonymous
+                                // profile. Never use ambient HTTP cookies.
+                                cookies.getCookie(target)?.takeIf{it.isNotBlank()}?.let{headers["Cookie"]=it}
+                                val response=route.renderedResource(target,headers)
+                                if(done.count==0L){response.close();return blockedResponse()}
+                                response.headers.values("Set-Cookie").forEach{cookies.setCookie(target,it)}
+                                if(response.code in 300..399){
+                                    val redirected=response.header("Location")?.let{java.net.URI(target).resolve(it).toString()}
+                                    response.close()
+                                    // A network redirect is independently
+                                    // admitted before following and cannot
+                                    // carry a credential to an unrelated site.
+                                    if(redirected==null||++hops>12||!admit(redirected,request.isForMainFrame))return blockedResponse()
+                                    target=redirected;continue
+                                }
+                                val body=response.body
+                                if(body==null){response.close();return blockedResponse()}
+                                responses.add(response)
+                                if(done.count==0L){responses.remove(response);response.close();return blockedResponse()}
+                                val type=body.contentType()
+                                val MIME=type?.let{it.type+"/"+it.subtype}?:"application/octet-stream"
+                                val encoding=type?.charset()?.name()
+                                val responseHeaders=linkedMapOf<String,String>()
+                                for(name in response.headers.names()){
+                                    if(name.lowercase(java.util.Locale.ROOT) !in setOf("set-cookie","content-length","content-encoding","transfer-encoding","connection"))
+                                        responseHeaders[name]=response.headers.values(name).joinToString(", ")
+                                }
+                                val content=object:java.io.FilterInputStream(body.byteStream()){
+                                    private fun live(){
+                                        if(done.count==0L)throw IOException("Publisher observation ended")
+                                        route.checkCurrent()
+                                        if(!sessionCurrent())throw IOException("Publisher session changed")
+                                    }
+                                    override fun read():Int{live();return super.read()}
+                                    override fun read(bytes:ByteArray,off:Int,len:Int):Int{live();return super.read(bytes,off,len)}
+                                    override fun close(){responses.remove(response);response.close()}
+                                }
+                                return WebResourceResponse(MIME,encoding,response.code,response.message.ifBlank{"Response"},responseHeaders,content)
+                            }
+                            @Suppress("UNREACHABLE_CODE") blockedResponse()
+                        }catch(e:Exception){
+                            if(request.isForMainFrame)fail("Bound publisher resource unavailable")
+                            blockedResponse()
+                        }
                     }
                     override fun onReceivedHttpError(v:WebView,request:WebResourceRequest,response:WebResourceResponse){
                         if(request.isForMainFrame)fail("Publisher browser HTTP "+response.statusCode)
@@ -530,6 +607,8 @@ internal object NexusDownloadV11Rendered {
             }
         }finally{
             done.countDown()
+            for(response in responses)runCatching{response.close()}
+            responses.clear()
             main.post{runCatching{view.getAndSet(null)?.apply{stopLoading();destroy()}}}
         }
     }

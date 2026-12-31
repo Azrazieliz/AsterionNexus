@@ -326,6 +326,19 @@ internal object NetworkRoute {
                 .callTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS).build()
             return PublicVideoConnection(client,URL(address))
         }
+        /** A rendered catalogue may supply only explicitly admitted GET
+         * resources through this exact network. The HTTP client has no
+         * ambient cookie jar, automatic redirects or ordinary-network retry. */
+        internal fun renderedResource(address:String,headers:Map<String,String>):okhttp3.Response{
+            requireSystemTransport(route)
+            requireSameRoute(address)
+            val target=URI(address)
+            require(target.scheme.equals("https",true)&&target.host!=null&&target.rawUserInfo==null)
+            val request=okhttp3.Request.Builder().url(address).get()
+            for((name,value) in headers)request.header(name,value)
+            val response=anonymous.newCall(request.build()).execute()
+            try{checkCurrent();return response}catch(failure:Throwable){response.close();throw failure}
+        }
         fun extractorProxy():String?{
             checkCurrent()
             return if(route.mode=="direct")null else

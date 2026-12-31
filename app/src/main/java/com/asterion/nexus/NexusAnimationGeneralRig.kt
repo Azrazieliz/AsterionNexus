@@ -252,7 +252,7 @@ internal object NexusAnimationGeneralRig {
                     require(prior.all{(ordinal,clip)->next[ordinal]?.let{p.same(clip,it)}==true}&&(next.keys-prior.keys).size==1){
                         "The reopened model changed a prior editable animation clip."
                     }
-                    require(p.same(before.getJSONArray("joints"),after.getJSONArray("joints"))){"The output changed the original joint binding."}
+                    require(p.canonical(before.getJSONArray("joints"))==p.canonical(after.getJSONArray("joints"))){"The output changed the original joint binding."}
                     val editable=NexusGeometryRetained.observeEditable(stage,body.getLong("bytes"),body.getString("sha256"),signal::throwIfCanceled)
                     body.put("e03EditableReadback",editable.put("previousClips",prior.size).put("newClipOrdinal",(next.keys-prior.keys).single()))
                 }
