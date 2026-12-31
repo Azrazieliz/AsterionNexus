@@ -319,20 +319,29 @@ public final class FgDerivedPreviewCache {
             storagePressure.incrementAndGet();throw new StoragePressure();
         }
     }
-    private static Entry writeWebp(Context context,File directory,String key,Bitmap bitmap,long expires)throws Exception{
-        return writeWebp(context,directory,key,bitmap,expires,null);
+    private static final class StagedWebp implements AutoCloseable{
+        final File partial,targetDir;
+        final String key,digest;
+        final long expires,bytes,modified;
+        final int width,height;
+        StagedWebp(File partial,File targetDir,String key,String digest,long expires,int width,int height){
+            this.partial=partial;this.targetDir=targetDir;this.key=key;this.digest=digest;this.expires=expires;
+            bytes=partial.length();modified=partial.lastModified();this.width=width;this.height=height;
+        }
+        @Override public void close(){if(partial.exists())partial.delete();}
     }
-    private static Entry writeWebp(Context context,File directory,String key,Bitmap bitmap,long expires,File keep)throws Exception{
+    /** Encoding, sync, bounds and digest only touch this unique uncommitted
+     * scratch file. Reclamation recognizes committed names exclusively, so
+     * an unrelated cold reader can proceed on this shard during all of it. */
+    private static StagedWebp stageWebp(File directory,String key,Bitmap bitmap,long expires)throws Exception{
         File targetDir=expires==0?webpDirectory(directory,key):temporaryDirectory(directory);
         requireCapacity(directory);
         if(!targetDir.isDirectory()&&!targetDir.mkdirs()&&!targetDir.isDirectory())
             throw new IOException("Persistent preview directory unavailable");
         File partial=File.createTempFile(key+".",".part",targetDir);
+        boolean prepared=false;
         try{
             try(FileOutputStream output=new FileOutputStream(partial)){
-                // Preview pixels are derivatives, not authoritative originals.
-                // Lossy WebP retains alpha and avoids treating every ARGB
-                // decode as a large lossless image. Existing files are retained.
                 Bitmap.CompressFormat format=android.os.Build.VERSION.SDK_INT>=30
                     ?Bitmap.CompressFormat.WEBP_LOSSY:Bitmap.CompressFormat.WEBP;
                 int quality=Math.max(bitmap.getWidth(),bitmap.getHeight())>=1080?90:84;
@@ -347,15 +356,31 @@ public final class FgDerivedPreviewCache {
                 bounds.outWidth!=bitmap.getWidth()||bounds.outHeight!=bitmap.getHeight())
                 throw new IOException("WebP preview verification failed");
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
-            File target=new File(targetDir,key+"."+expires+"."+checksum(partial)+".webp");
-            reservePayload(context,directory,partial.length(),keep);
-            if(!partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
-            writes.incrementAndGet();encodedBytes.addAndGet(target.length());
-            Entry entry=new Entry(target,expires);
-            dropDisplayVariants(context,key);
-            rememberName(context,targetDir,key,".webp",entry);
-            return entry;
-        }finally{if(partial.exists())partial.delete();}
+            StagedWebp staged=new StagedWebp(partial,targetDir,key,checksum(partial),expires,bounds.outWidth,bounds.outHeight);
+            prepared=true;return staged;
+        }finally{if(!prepared&&partial.exists())partial.delete();}
+    }
+    /** Caller holds the exact shard's read/eviction lock. Nothing is
+     * discoverable as a prepared preview until this capacity-checked rename. */
+    private static Entry commitWebp(Context context,File directory,StagedWebp staged,File keep)throws Exception{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
+        if(!staged.partial.isFile()||staged.partial.length()!=staged.bytes||staged.partial.lastModified()!=staged.modified)
+            throw new IOException("Staged preview changed before publication");
+        File target=new File(staged.targetDir,staged.key+"."+staged.expires+"."+staged.digest+".webp");
+        reservePayload(context,directory,staged.bytes,keep);
+        if(!staged.partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
+        writes.incrementAndGet();encodedBytes.addAndGet(target.length());
+        Entry entry=new Entry(target,staged.expires,staged.width,staged.height);
+        dropDisplayVariants(context,staged.key);
+        rememberName(context,staged.targetDir,staged.key,".webp",entry);
+        return entry;
+    }
+    // Historical legacy migration is rare and retains its prior exact read
+    // lock. Ordinary production and explicit recovery use stageAndCommit.
+    private static Entry writeWebp(Context context,File directory,String key,Bitmap bitmap,long expires,File keep)throws Exception{
+        try(StagedWebp staged=stageWebp(directory,key,bitmap,expires)){
+            return commitWebp(context,directory,staged,keep);
+        }
     }
     /** Keep existing identities: migrate only an accessed legacy entry, using
      * local pixels, and delete it only after the WebP is verified and committed. */
@@ -392,15 +417,7 @@ public final class FgDerivedPreviewCache {
     private interface Reader<T>{T read(Entry entry)throws Exception;}
     private interface Locked<T>{T run()throws Exception;}
     private static <T> T underFileLock(ReentrantLock local,File lockFile,Locked<T> action)throws Exception{
-        local.lockInterruptibly();
-        try{
-            File dir=lockFile.getParentFile();
-            if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Derived cache unavailable");
-            try(RandomAccessFile owner=new RandomAccessFile(lockFile,"rw");
-                FileLock ignored=owner.getChannel().lock()){
-                return action.run();
-            }
-        }finally{local.unlock();}
+        return FgPreviewPublication.locked(local,lockFile,action::run);
     }
     private static Entry aliasEntry(Context context,File targetDir,String key,File oldDir,String alias)throws Exception{
         Entry old=findOrMigrate(context,oldDir,alias);
@@ -472,8 +489,7 @@ public final class FgDerivedPreviewCache {
             ()->first==second?action.run():underFileLock(locks[second],new File(directory(context,second),"cache.lock"),action));
     }
 
-    private static <T> T readExisting(Context context,File directory,String key,String alias,Reader<T> reader)throws Exception{
-        long started=android.os.SystemClock.elapsedRealtime();
+    private static <T> T readExisting(Context context,File directory,String key,String alias,Reader<T> reader,long started)throws Exception{
         Entry entry=findOrMigrate(context,directory,key);
         if(entry==null&&alias!=null&&!alias.equals(key))
             entry=aliasEntry(context,directory,key,directory(context,shard(alias)),alias);
@@ -487,7 +503,9 @@ public final class FgDerivedPreviewCache {
     private static <T> T lookup(Context context,String key,String alias,Reader<T> reader)throws Exception{
         int primary=shard(key),other=alias==null?primary:shard(alias);
         int first=Math.min(primary,other),second=Math.max(primary,other);
-        Locked<T> action=()->readExisting(context,directory(context,primary),key,alias,reader);
+        // Include shard lock wait in the reported cold-hit latency.
+        long started=android.os.SystemClock.elapsedRealtime();
+        Locked<T> action=()->readExisting(context,directory(context,primary),key,alias,reader,started);
         // Keep a deterministic lock order across processes during migration.
         return underFileLock(locks[first],new File(directory(context,first),"cache.lock"),
             ()->first==second?action.run():underFileLock(locks[second],new File(directory(context,second),"cache.lock"),action));
@@ -525,10 +543,20 @@ public final class FgDerivedPreviewCache {
                 Bitmap bitmap=bounded(produced.bitmap);
                 try{
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
-                    return underFileLock(locks[shard],shardFile,()->{
-                        long expires=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
-                        return reader.read(writeWebp(context,directory,key,bitmap,expires));
-                    });
+                    long expires=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
+                    return FgPreviewPublication.stageAndCommit(locks[shard],shardFile,
+                        ()->stageWebp(directory,key,bitmap,expires),staged->{
+                            // Thumbnail and original generation have separate
+                            // producer stripes. Reuse an exact durable winner,
+                            // but never let a weak temporary winner suppress
+                            // a newly verified durable original derivative.
+                            Entry winner=find(context,webpDirectory(directory,key),key,".webp");
+                            if(winner!=null&&winner.expires==0){
+                                T retained=reader.read(winner);
+                                if(retained!=null)return retained;
+                            }
+                            return reader.read(commitWebp(context,directory,staged,null));
+                        });
                 }finally{bitmap.recycle();}
             }catch(Exception failure){recordPreviewFailure(failure);throw failure;}
             finally{
@@ -627,35 +655,23 @@ public final class FgDerivedPreviewCache {
                 bitmap=bounded(produced.bitmap);
                 final Bitmap pixels=bitmap;
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview restoration cancelled");
-                return underFileLock(locks[shard],new File(directory,"cache.lock"),()->{
+                long expiry=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
+                // A source-limited assessment should not even encode a
+                // discarded replacement. Recheck again at commit because
+                // another exact producer may publish during staging.
+                if(onlyBigger||!produced.durable){
+                    Bitmap retained=underFileLock(locks[shard],new File(directory,"cache.lock"),()->{
+                        Entry prior=findOrMigrate(context,directory,hash);
+                        return retainedInstead(prior,pixels,produced.durable,onlyBigger,memoryKey);
+                    });
+                    if(retained!=null)return retained;
+                }
+                return FgPreviewPublication.stageAndCommit(locks[shard],new File(directory,"cache.lock"),
+                    ()->stageWebp(directory,hash,pixels,expiry),staged->{
                     Entry prior=findOrMigrate(context,directory,hash);
-                    if(onlyBigger&&prior!=null&&prior.expires==0){
-                        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-                        BitmapFactory.decodeFile(prior.file.getAbsolutePath(),bounds);
-                        int w=bounds.outWidth,h=bounds.outHeight,nw=pixels.getWidth(),nh=pixels.getHeight();
-                        // A larger unrelated crop or aspect ratio is not a
-                        // resolution improvement. One pixel of source-aspect
-                        // rounding is allowed on both legacy and new scales.
-                        boolean larger=produced.durable&&w>0&&h>0&&nw>=w&&nh>=h&&
-                            (long)nw*nh>(long)w*h&&Math.abs((long)nw*h-(long)nh*w)<=
-                                (long)nw+nh+w+h;
-                        if(!larger){
-                            Bitmap retained=BitmapFactory.decodeFile(prior.file.getAbsolutePath());
-                            if(retained==null)throw new IOException("Retained durable preview cannot be reopened");
-                            memory.put(memoryKey,new Memory(retained,0));
-                            return retained;
-                        }
-                    }
-                    if(onlyBigger&&(prior==null||prior.expires!=0||!produced.durable))
-                        throw new IOException("Current durable preview changed during resolution assessment");
-                    if(prior!=null&&prior.expires==0&&!produced.durable){
-                        Bitmap retained=BitmapFactory.decodeFile(prior.file.getAbsolutePath());
-                        if(retained==null)throw new IOException("Retained durable preview cannot be reopened");
-                        memory.put(memoryKey,new Memory(retained,0));
-                        return retained;
-                    }
-                    long expiry=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
-                    Entry replacement=writeWebp(context,directory,hash,pixels,expiry,prior==null?null:prior.file);
+                    Bitmap retained=retainedInstead(prior,pixels,produced.durable,onlyBigger,memoryKey);
+                    if(retained!=null)return retained;
+                    Entry replacement=commitWebp(context,directory,staged,prior==null?null:prior.file);
                     Bitmap verified=BitmapFactory.decodeFile(replacement.file.getAbsolutePath());
                     if(verified==null){
                         if(prior==null||!prior.file.equals(replacement.file))replacement.file.delete();
@@ -677,6 +693,27 @@ public final class FgDerivedPreviewCache {
                 decoders.release();
             }
         });
+    }
+    /** Exact prior comparison, used once before expensive staging and again
+     * at publication. Uncertain or non-improving output cannot retire it. */
+    private static Bitmap retainedInstead(Entry prior,Bitmap pixels,boolean durable,boolean onlyBigger,String memoryKey)throws Exception{
+        if(onlyBigger&&(prior==null||prior.expires!=0))
+            throw new IOException("Current durable preview changed during resolution assessment");
+        boolean keep=prior!=null&&prior.expires==0&&!durable;
+        if(onlyBigger&&prior!=null&&prior.expires==0){
+            int w=prior.width,h=prior.height,nw=pixels.getWidth(),nh=pixels.getHeight();
+            if(w<=0||h<=0){
+                BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+                BitmapFactory.decodeFile(prior.file.getAbsolutePath(),bounds);w=bounds.outWidth;h=bounds.outHeight;
+            }
+            boolean larger=durable&&w>0&&h>0&&nw>=w&&nh>=h&&
+                (long)nw*nh>(long)w*h&&Math.abs((long)nw*h-(long)nh*w)<=(long)nw+nh+w+h;
+            keep=!larger;
+        }
+        if(!keep)return null;
+        Bitmap retained=BitmapFactory.decodeFile(prior.file.getAbsolutePath());
+        if(retained==null)throw new IOException("Retained durable preview cannot be reopened");
+        memory.put(memoryKey,new Memory(retained,0));return retained;
     }
     private static int displayEdge(int requested){return FgPreviewDisplayPolicy.edge(requested,PREVIEW_EDGE);}
     private static String displayMemoryKey(String base,int edge){return edge<=0?base:base+":display:"+edge;}
