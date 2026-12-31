@@ -219,19 +219,48 @@ internal object NexusPreviewPreparation {
             statement.bindString(1,scope);statement.bindString(2,path);statement.executeInsert()!=-1L
         }
     private val observedBanners=android.util.LruCache<String,Boolean>(2048)
-    /** A visible/virtual exact cache read may discover an older payload
-     * before its historical metadata cursor. Publish its path as an
-     * untrusted candidate, never as completion of an original transfer. */
+    private val bannerHints=NexusDeferredBannerHints()
+    private val bannerHintExecutor=Executors.newSingleThreadExecutor{task->
+        Thread(task,"nexus-gallery-banner-hints").apply{isDaemon=true}
+    }
+    /** A local hit is already safe to display. Publishing an ancestor hint
+     * is independent bookkeeping, never part of the foreground disk-read
+     * latency. Durable legacy adoption still discovers every eligible path,
+     * including hints not accepted during a busy viewport. */
     fun observedDurableBanner(c:Context,scope:String,path:String){
-        if(!FgTeraboxClient.retainedScopeActive(c,scope))return
-        val hint="$scope\u0000$path"
-        synchronized(observedBanners){if(observedBanners.get(hint)==true)return}
-        val added=Db(c).use{h->
-            val db=h.writableDatabase
-            if(knownBanner(db,scope,path))false else adoptBanner(db,scope,path)
+        val hint=NexusDeferredBannerHints.Hint(scope,path)
+        synchronized(observedBanners){if(observedBanners.get(hint.key)==true)return}
+        if(!bannerHints.offer(hint))return
+        val context=c.applicationContext
+        bannerHintExecutor.execute{
+                while(true){
+                    val batch=bannerHints.take()
+                    if(batch.isEmpty())return@execute
+                    val accepted=ArrayList<NexusDeferredBannerHints.Hint>()
+                    val added=ArrayList<NexusDeferredBannerHints.Hint>()
+                    try{
+                        Db(context).use{helper->
+                            val db=helper.writableDatabase
+                            db.beginTransactionNonExclusive()
+                            try{
+                                for(row in batch){
+                                    if(!FgTeraboxClient.retainedScopeActive(context,row.scope))continue
+                                    if(!knownBanner(db,row.scope,row.path)&&adoptBanner(db,row.scope,row.path))
+                                        added.add(row)
+                                    accepted.add(row)
+                                }
+                                db.setTransactionSuccessful()
+                            }finally{db.endTransaction()}
+                        }
+                    }catch(_:Exception){
+                        // This hint is not authoritative. Do not mark the
+                        // failed transaction seen or close ordinary retries.
+                        continue
+                    }
+                    synchronized(observedBanners){accepted.forEach{observedBanners.put(it.key,true)}}
+                    added.forEach{signalPreviewReady(it.scope,it.path)}
+                }
         }
-        synchronized(observedBanners){observedBanners.put(hint,true)}
-        if(added)signalPreviewReady(scope,path)
     }
     /** Reconcile historical derivatives from exact retained metadata without
      * creating an authenticated cloud client, opening originals, changing
