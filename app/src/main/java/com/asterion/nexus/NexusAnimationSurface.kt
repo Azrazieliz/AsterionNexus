@@ -165,7 +165,8 @@ internal class NexusAnimationSurface private constructor(
     private val digest=MessageDigest.getInstance("SHA-256")
     private val stamp=file.lastModified()
     private var untilFrame=0
-    private var weightDigest=stem?.start
+    private val speech=mesh.skin?.morph?.speech
+    private var weightDigest=stem?.start?:speech?.start
     private var covered=0L
     private var visible=0L
     private var worldAnchor:List<Double>?=null
@@ -224,7 +225,15 @@ internal class NexusAnimationSurface private constructor(
             camera.put("watch",watch)
         }
         val drive=stem?.window(untilFrame,count,checkNotNull(weightDigest))
-        val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name).put("shapeWindow",drive)
+        val speechWindow=speech?.let{JSONObject().put("schema","e04.speech-shape-window/1").put("source",it.source)
+            .put("cue",it.cue).put("offset",untilFrame).put("count",count).put("prior",checkNotNull(weightDigest))}
+        val expectedSpeech=speech?.let{
+            val chain=E04WeightChain(checkNotNull(weightDigest),untilFrame)
+            val rig=checkNotNull(mesh.skin);val shape=checkNotNull(rig.morph)
+            repeat(count){i->chain.add(untilFrame+i,shape.sample(untilFrame+i,rig.smooth).toFloat())}
+            chain.finish(untilFrame+count)
+        }
+        val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name).put("shapeWindow",drive).put("speechWindow",speechWindow)
             .put("placement",placement).put("source",mesh.sha).put("texture",texture.getString("sha256")))
         val directory=NexusAnimationTakes.directory(base,"surface-windows")
         val path=File(directory,scope)
@@ -237,8 +246,9 @@ internal class NexusAnimationSurface private constructor(
             require(p.sha.matches(surface.getString("camera"))&&p.sha.matches(surface.getString("geometry")))
             require(surface.has("skinPose")== (mesh.skin!=null))
             if(mesh.skin!=null)require(p.sha.matches(surface.getString("skinPose")))
-            require(surface.has("weightDigest")== (stem!=null))
+            require(surface.has("weightDigest")== (stem!=null||speech!=null))
             if(stem!=null)require(p.sha.matches(surface.getString("weightDigest")))
+            if(speech!=null)require(surface.getString("weightDigest")==expectedSpeech)
             require(surface.has("tracking")== (watch!=null))
             if(watch!=null){
                 val track=surface.getJSONObject("tracking")
@@ -276,7 +286,7 @@ internal class NexusAnimationSurface private constructor(
                     val request=p.copy(camera).put("mode","surface").put("meshSha256",mesh.sha)
                         .put("texture",texture).put("placement",placement).put("triangles",frames.hex(data))
                         .put("pageSha256",sha).put("totalTriangles",triangles).put("firstTriangle",first)
-                        .put("previousSurface",previous).put("shapeWindow",drive)
+                        .put("previousSurface",previous).put("shapeWindow",drive).put("speechWindow",speechWindow)
                     report("3D · frame "+untilFrame+" · faces "+first+" / "+triangles)
                     val reply=try{invoke(request)}catch(e:Exception){
                         signal.throwIfCanceled()
@@ -322,7 +332,7 @@ internal class NexusAnimationSurface private constructor(
                     row.get("sha256")==actual.get("trackSha256")&&frames.sha(packed)==row.get("sha256"))
                 tracking.update(packed)
             }
-            if(stem!=null){
+            if(stem!=null||speech!=null){
                 val next=surface.getString("weightDigest")
                 require(next==actual.get("weightDigest")&&next!=weightDigest&&p.sha.matches(next))
                 weightDigest=next
@@ -355,6 +365,7 @@ internal class NexusAnimationSurface private constructor(
             }).put("sampled",covered).put("unblocked",visible)
             .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())}).put("motionMap",mesh.motionMap)
             .put("shapeSound",stem?.proof(total,checkNotNull(weightDigest)))
+            .put("speechShape",speech?.json()?.put("consumedFrames",total)?.put("weightDigest",checkNotNull(weightDigest)))
             .put("tracking",tracking?.let{JSONObject().put("vertex",mesh.followVertex).put("frames",total)
                 .put("worldSha256",p.hex(it.digest()))})
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))

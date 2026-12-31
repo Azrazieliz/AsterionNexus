@@ -118,7 +118,7 @@ internal object NexusDownloadV11Runtime {
         if(term.isBlank())return false
         return NexusDownloadV11Store(context.applicationContext).use{db->
             val sitePending=db.sources(module).any{s->
-                s.enabled&&(sourceId==null||s.id==sourceId)&&!db.position(s.id,s.module,Scope.SEARCH,term).complete
+                s.enabled&&!json(s.metadata).optBoolean("gameMaintenanceOnly")&&(sourceId==null||s.id==sourceId)&&!db.position(s.id,s.module,Scope.SEARCH,term).complete
             }
             if(sitePending)return@use true
             if(sourceId!=null)return@use false
@@ -134,7 +134,7 @@ internal object NexusDownloadV11Runtime {
         return NexusDownloadV11Store(context.applicationContext).use{db->
             if(db.sources(module).any{s->
                 val p=db.position(s.id,s.module,Scope.SEARCH,term)
-                s.enabled&&(sourceId==null||s.id==sourceId)&&!p.complete&&p.updated<=now
+                s.enabled&&!json(s.metadata).optBoolean("gameMaintenanceOnly")&&(sourceId==null||s.id==sourceId)&&!p.complete&&p.updated<=now
             })return@use true
             if(sourceId!=null)return@use false
             val public=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
@@ -393,7 +393,7 @@ internal object NexusDownloadV11Runtime {
             }
             store.sources(module).filter{source->
                 val p=store.position(source.id,source.module,Scope.SEARCH,retainedQuery)
-                !externalOnly&&source.enabled&&(sourceId==null||source.id==sourceId)&&!p.complete&&p.updated<=System.currentTimeMillis()
+                !externalOnly&&source.enabled&&!json(source.metadata).optBoolean("gameMaintenanceOnly")&&(sourceId==null||source.id==sourceId)&&!p.complete&&p.updated<=System.currentTimeMillis()
             }
         }
         val pool=Executors.newFixedThreadPool(maxOf(1,minOf(sources.size,6)+if(sourceId==null)13 else 0))

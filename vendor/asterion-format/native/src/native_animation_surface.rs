@@ -314,7 +314,18 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let track=SurfaceTrack::new(&q["placement"],total,b)?;
     let rig=q["placement"].get("skin").map(|row|pivots::Rig::read(row,total,b)).transpose()?;
     let drive=pivots::shape_clock::Window::read(q,&q["placement"]["skin"],offset,count,total,b)?;
-    let mut chain=if drive.is_some(){Some(pivots::shape_clock::Chain::new(&q["shapeWindow"])?)}else{None};
+    let speech=q["placement"]["skin"]["morph"].get("speech");
+    let speech_window=q.get("speechWindow");
+    if let Some(binding)=speech{
+        let window=speech_window.ok_or("E_BINDING: exact E04 mapped speech window")?;
+        if drive.is_some()||binding["schema"]!="e04.speech-shape/1"||window["schema"]!="e04.speech-shape-window/1"||
+            window["cue"]!=binding["cue"]||window["source"]!=binding["source"]||window["offset"]!=offset||window["count"]!=count{
+            return Err("E_BINDING: E04 mapped pronunciation clock".into());
+        }
+    }else if speech_window.is_some(){return Err("E_BINDING: unexpected E04 speech window".into());}
+    let mut chain=if drive.is_some(){Some(pivots::shape_clock::Chain::new(&q["shapeWindow"])?)}else if let Some(window)=speech_window{
+        Some(pivots::shape_clock::Chain::new(window)?)
+    }else{None};
     let mut anchor_weights=Vec::new();
     let anchor=q["placement"].get("anchor").map(|row|->Result<([f64;3],[f64;3])>{
         if row.as_object().is_none_or(|v|v.len()!=2+usize::from(rig.is_some()))||row["vertex"].as_u64().is_none(){
@@ -343,6 +354,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     if mesh.len()!=64||!mesh.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_TYPE: E03 identity".into())}
     let mut geometry=digest(&serde_json::to_vec(&json!(["perspective-material-footprint/1",mesh,q["placement"],q["texture"]["sha256"]]))?);
     if drive.is_some(){geometry=digest(&serde_json::to_vec(&json!([geometry,q["shapeWindow"]]))?);}
+    if let Some(window)=speech_window{geometry=digest(&serde_json::to_vec(&json!([geometry,window]))?);}
     let mut evidence=Sha256::new();
     if rig.is_some(){
         evidence.update(b"e04.pivot-pose-observation/1");

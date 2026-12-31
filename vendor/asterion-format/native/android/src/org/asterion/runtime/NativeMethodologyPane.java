@@ -39,7 +39,7 @@ final class NativeMethodologyPane {
         distinct=descriptor.optBoolean("distinctWithinCandidate",false);
         maximum=descriptor.isNull("maximumTerms")?Long.MAX_VALUE:descriptor.getLong("maximumTerms");
         minimum=descriptor.optInt("minimumTerms",1);
-        if(minimum<0||maximum<1||maximum<minimum)throw new IOException("Invalid Methodology slot policy.");
+        if(minimum<0||maximum<0||maximum<minimum)throw new IOException("Invalid Methodology slot policy.");
         root=new LinearLayout(context);root.setOrientation(LinearLayout.VERTICAL);
         selected=new LinearLayout(context);selected.setOrientation(LinearLayout.VERTICAL);
         JSONObject nodes=descriptor.getJSONObject("nodes"), entries=descriptor.getJSONObject("entries");
@@ -47,7 +47,7 @@ final class NativeMethodologyPane {
         index(roots,nodes,entries);
         TextView heading=new TextView(context);heading.setText("Concepts for this study");root.addView(heading);
         TextView guidance=new TextView(context);
-        guidance.setText((descriptor.optLong("fixedCount",0)==15?"15 candidates, in three groups of five. ":"")+
+        guidance.setText((!descriptor.isNull("fixedCount")?descriptor.getLong("fixedCount")+" results. ":"")+
             (distinct?"Each candidate needs distinct concepts. ":"")+
             (fixedSelections?"This operation fixes the selections.":"A branch draws from its eligible leaves. X can draw from any branch."));
         root.addView(guidance);
@@ -105,27 +105,29 @@ final class NativeMethodologyPane {
             TextView title=new TextView(context);root.addView(title);
             if(fixedControls){title.setText(label+" · "+values.get(id));continue;}
             if(!declaration.isNull("description")){TextView detail=new TextView(context);detail.setText(declaration.optString("description"));root.addView(detail);}
-            SeekBar slider=new SeekBar(context);slider.setMax(2000);slider.setContentDescription(label);
+            final double lower=bound(declaration,"minimum",-100), upper=bound(declaration,"maximum",100);
+            if(lower>upper||!Double.isFinite(upper-lower))throw new IOException("Invalid signed control interval.");
+            SeekBar slider=new SeekBar(context);slider.setMax(2000);slider.setEnabled(lower<upper);slider.setContentDescription(label);
             boolean open=declaration.optBoolean("autonomous",false);
             Object supplied=values!=null&&!values.isNull(id)?values.get(id):declaration.get("default");
             boolean free=open&&"X".equals(supplied);
-            double initialScore=free?0.0:initialScore(declaration,values,id);
+            double initialScore=free?Math.max(lower,Math.min(upper,0.0)):initialScore(declaration,values,id);
             if(open){
                 if(free)autonomous.add(id);
                 CheckBox automate=new CheckBox(context);automate.setText("X · let the specialist decide");
-                automate.setChecked(free);slider.setEnabled(!free);
+                automate.setChecked(free);slider.setEnabled(!free&&lower<upper);
                 automate.setOnCheckedChangeListener((button,checked)->{
                     if(checked)autonomous.add(id);else autonomous.remove(id);
-                    slider.setEnabled(!checked);title.setText(label+" · "+(checked?"X":String.valueOf(scores.get(id))));
+                    slider.setEnabled(!checked&&lower<upper);title.setText(label+" · "+(checked?"X":String.valueOf(scores.get(id))));
                 });
                 root.addView(automate);
             }
             // Preserve an existing fractional value exactly until a deliberate
             // slider movement. The display step is not a native constraint.
-            slider.setProgress((int)Math.round((initialScore+100)*10));scores.put(id,initialScore);root.addView(slider);
+            slider.setProgress(lower==upper?0:(int)Math.round((initialScore-lower)/(upper-lower)*slider.getMax()));scores.put(id,initialScore);root.addView(slider);
             title.setText(label+" · "+(free?"X":String.valueOf(initialScore)));
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user){double value=progress/10.0-100;scores.put(id,value);title.setText(label+" · "+value);}}
+                public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user){double value=progress==bar.getMax()?upper:lower+(upper-lower)*progress/bar.getMax();scores.put(id,value);title.setText(label+" · "+value);}}
                 public void onStartTrackingTouch(SeekBar bar){}
                 public void onStopTrackingTouch(SeekBar bar){}
             });
@@ -239,11 +241,16 @@ final class NativeMethodologyPane {
             selected.addView(actions);
         }
     }
+    private static double bound(JSONObject declaration,String key,double legacy)throws Exception{
+        Object value=declaration.has(key)?declaration.get(key):legacy;
+        if(!(value instanceof Number)||!Double.isFinite(((Number)value).doubleValue()))throw new IOException("Invalid signed control "+key);
+        return ((Number)value).doubleValue();
+    }
     static double initialScore(JSONObject declaration,JSONObject existing,String id)throws Exception{
         Object value=existing!=null&&!existing.isNull(id)?existing.get(id):declaration.get("default");
         if(!(value instanceof Number))throw new IOException("The saved score is not a native numeric control.");
         double score=((Number)value).doubleValue();
-        if(!Double.isFinite(score)||score< -100||score>100)throw new IOException("The saved score is outside the signed control range.");
+        if(!Double.isFinite(score)||score<bound(declaration,"minimum",-100)||score>bound(declaration,"maximum",100))throw new IOException("The saved score is outside the signed control range.");
         return score;
     }
     static void bindFields(JSONObject inputs,JSONObject fixed,JSONArray editedSelections,JSONObject editedControls,Long count)throws Exception{

@@ -927,7 +927,7 @@ fn authored_pose_keys(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
     }
     let bytes=append_tracks_named(raw,&doc,&j,bin,&rig,tracks,&BTreeSet::new(),b,c,|actual,actual_bin,numeric,cancel|{
         let clip=actual.animations().last().ok_or("E_INTEGRITY: reopened authored E03 clip")?;
-        if clip.channels().len()!=expected.len(){return Err("E_INTEGRITY: authored output omitted an exact joint channel".into());}
+        if clip.channels().count()!=expected.len(){return Err("E_INTEGRITY: authored output omitted an exact joint channel".into());}
         let mut seen=BTreeSet::new();
         for channel in clip.channels(){
             use gltf::animation::{Property,Interpolation,util::ReadOutputs};

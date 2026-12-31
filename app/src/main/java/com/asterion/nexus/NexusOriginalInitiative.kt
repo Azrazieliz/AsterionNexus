@@ -993,12 +993,29 @@ internal object NexusOriginalInitiative {
      * Its actual literal score and immutable producer are retained before work. */
     private fun prepareIndependentExpression(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Boolean{
         if(pin.profile!="E06"||w.has("source")||w.has("explicitBrief")||w.has("inferredDirection"))return false
+        // Explore each genuinely acquired event on this exact producer, rather
+        // than repeatedly manufacturing another initiative for the same event.
+        // A newly acquired producer revision provides a new expressive frontier.
+        val used=HashSet<Int>()
+        var after=""
+        while(true){
+            signal.throwIfCanceled()
+            val page=read(c){rows(it,"profile='E06' AND phase<>'withdrawn' AND id>?",arrayOf(after),"id","32")}
+            if(page.isEmpty())break
+            for(prior in page){
+                signal.throwIfCanceled()
+                val event=prior.optJSONObject("nativeExpression")?:continue
+                if(event.optString("producer")==pin.sha&&event.optString("revision")==pin.revision)
+                    used.add(event.getInt("phone"))
+            }
+            after=page.last().getString("id")
+        }
         val proposal=try{
             NexusVisualKnowledge.read(c,pin,signal){native->
                 val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
                     .put("expected",pin.revision).toString()))
                 val inventory=NexusVoiceInventory.read(info,pin.revision)
-                val events=inventory.phones.filter{it.event!=null}
+                val events=inventory.phones.filter{it.event!=null&&it.id !in used}
                 val phone=events.minWithOrNull(compareBy{p.digest(w.getString("id")+it.id)})?:return@read null
                 val label=checkNotNull(phone.event).label
                 val line=NexusVoiceScore.line(inventory,label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)
@@ -2175,6 +2192,23 @@ internal object NexusOriginalInitiative {
                     actual.getString("scriptDigest")==expression.getString("lineSha256")&&actual.getString("waveSha256")==saved.sha&&actual.getLong("frames")>0)
                 w.put("nativeExpressionUse",JSONObject().put("receipt",digest).put("waveSha256",saved.sha)
                     .put("independentQualityAccepted",false)).put("audioCandidate",saved.sha);put(c,w)
+                // Never publish identical bytes as another original expressive
+                // performance. Keep the actual private result and evidence.
+                var after=""
+                while(true){
+                    signal.throwIfCanceled()
+                    val prior=read(c){rows(it,"profile='E06' AND phase='finished' AND id>?",arrayOf(after),"id","32")}
+                    if(prior.isEmpty())break
+                    val repeated=prior.firstOrNull{it.getString("id")!=w.getString("id")&&
+                        it.optJSONObject("nativeExpressionUse")?.optString("waveSha256")==saved.sha}
+                    if(repeated!=null){
+                        failure(c,w,"native-expression-repetition",JSONObject().put("sha",saved.sha).put("prior",repeated.getString("id")))
+                        w.put("result",output(saved))
+                        phase(c,w,"unfinished","Acquired expression produced identical audio; private result retained, not counted as new")
+                        return
+                    }
+                    after=prior.last().getString("id")
+                }
                 checkInitiative(c,w.getString("id"),signal)
                 finish(c,w,output(saved),NexusSoundLibrary.publish(c,saved,signal).item)
                 return
@@ -4309,7 +4343,7 @@ internal object NexusOriginalInitiative {
                 // Independent exploration is not solely an emergency
                 // fallback. Give specialized learned producers ordinary
                 // opportunities to originate without the writing engine.
-                if(!continuationOpportunity&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                if(!continuationOpportunity&&(prepareSpecialist(app,new,pin,signal)||prepareIndependentExpression(app,new,pin,signal))){put(app,new);return true}
                 if(profile in setOf("E01","E02")&&continuationOpportunity){
                     specialistCharacterContinuation(app,profile,pin,signal)?.let{(design,character)->
                         new.put("requestedProject",design.getString("project")).put("characterDesign",design)
@@ -4324,7 +4358,7 @@ internal object NexusOriginalInitiative {
                         new.remove("requestedProject")
                     }
                 }
-                if(profile=="E05"&&ideation==null&&continuationOpportunity){
+                if(profile=="E05"&&continuationOpportunity){
                     specialistAcousticContinuation(app,signal)?.let{source->
                         new.put("requestedProject",source.getString("project"))
                         if(prepareSpecialist(app,new,pin,signal,continuity=source)){put(app,new);return true}

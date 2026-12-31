@@ -149,24 +149,38 @@ fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
         let title=row["title"].as_str().or_else(||row["name"].as_str()).unwrap_or(id);
         // Only a signed constructor that understands free controls can
         // receive X. Existing numeric-only operations retain their old UI.
-        let initial=if open{row.get("default").cloned().unwrap_or(json!("X"))}else{json!(0)};
-        if initial!="X"&&!initial.as_f64().is_some_and(|n|n.is_finite()&&(-100.0..=100.0).contains(&n)){
+        let minimum=row.get("minimum").map(|v|v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: signed control minimum")).transpose()?.unwrap_or(-100.0);
+        let maximum=row.get("maximum").map(|v|v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: signed control maximum")).transpose()?.unwrap_or(100.0);
+        if minimum>maximum||!(maximum-minimum).is_finite(){return Err("E_TYPE: signed control interval".into());}
+        let autonomous=open&&row["autonomous"]!=false;
+        let default_numeric=json!(0.0f64.clamp(minimum,maximum));
+        let initial=if autonomous{row.get("default").cloned().unwrap_or(json!("X"))}
+            else if row.get("minimum").is_some()||row.get("maximum").is_some()||row["autonomous"]==false{row.get("default").cloned().unwrap_or(default_numeric)}
+            else{json!(0)};
+        if initial=="X"&&!autonomous||initial!="X"&&!initial.as_f64().is_some_and(|n|n.is_finite()&&(minimum..=maximum).contains(&n)){
             return Err("E_TYPE: signed creative control default must be X or an exact score".into());
         }
-        let control=json!({"label":title,"description":row["description"],"units":row["units"],"minimum":-100,"maximum":100,
-            "autonomous":open,"default":initial});
+        let control=json!({"label":title,"description":row["description"],"units":row["units"],"minimum":minimum,"maximum":maximum,
+            "autonomous":autonomous,"default":initial});
         b.charge(crate::native_program::value_bytes(&control,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
         if controls.insert(id.into(),control).is_some(){return Err("E_IDENTITY: duplicate Methodology control".into());}
     }
     let policy=&method["selectionPolicy"];
-    let minimum=if open&&policy["grandConvergence"].is_object(){0u64}
+    // Explicit signed slot/population policies apply to newly supplied files;
+    // old phase-one studies retain their existing fifteen-member semantics.
+    let historical_minimum=if open&&policy["grandConvergence"].is_object(){0u64}
         else if policy["phaseOnePopulation"]==15{2}else{1};
+    let minimum=policy.get("minimumTerms").map(|limit|limit.as_u64().filter(|n|*n<=i32::MAX as u64)
+        .ok_or("E_TYPE: actual Methodology minimum primary slots")).transpose()?.unwrap_or(historical_minimum);
     let maximum=policy.get("maximumTerms").map(|limit|
-        limit.as_u64().filter(|n|*n>0&&*n>=minimum&&*n<=9_007_199_254_740_991)
+        limit.as_u64().filter(|n|*n>=minimum&&*n<=9_007_199_254_740_991)
             .ok_or("E_TYPE: actual Methodology maximum primary slots")).transpose()?;
+    let fixed=policy.get("fixedCount").map(|value|value.as_u64().filter(|n|*n>0&&*n<=9_007_199_254_740_991)
+        .ok_or("E_TYPE: signed fixed Methodology population")).transpose()?
+        .or_else(||policy["phaseOnePopulation"].as_u64().filter(|n|*n==15));
     Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":open,
         "minimumTerms":minimum,"maximumTerms":maximum,"distinctWithinCandidate":policy["distinctWithinCandidate"]==true,
-        "fixedCount":policy["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
+        "fixedCount":fixed}))
 }
 
 impl NativeSession{

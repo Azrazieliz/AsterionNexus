@@ -74,6 +74,18 @@ internal object NexusAnimationRigClip{
             .put("sourceProducer",model.producer).put("sourceNamespace",model.namespace)
             .put("frameCount",cut.frames).put("fps",result.take.fps).put("cutEvidence",p.digest(confirmed))
             .put("curves",p.digest(rig.json())).put("paletteSha256",rig.palette)
+        rig.morph?.speech?.let{
+            val first=result.take.shots.take(index).fold(0){n,row->Math.addExact(n,row.frames)}
+            NexusSpeechShape.verify(c,result.take,cut,first,result.codec.count,signal)
+            val actual=confirmed.getJSONObject("speechShape")
+            val weights=E04WeightChain(it.start)
+            for(frame in 0 until cut.frames){
+                signal.throwIfCanceled()
+                weights.add(frame,checkNotNull(rig.morph).sample(frame,rig.smooth).toFloat())
+            }
+            require(weights.finish(cut.frames)==actual.getString("weightDigest"))
+            binding.put("speechShape",actual)
+        }
         val stem=if(rig.morph?.response==null)null else{
             val first=result.take.shots.take(index).fold(0){n,row->Math.addExact(n,row.frames)}
             val linked=checkNotNull(E04PulseSession.Sources(c,result.take,result.codec.count,signal).stem(cut,first))

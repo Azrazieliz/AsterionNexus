@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -49,7 +50,7 @@ import kotlin.math.roundToInt
     LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         items(available,key={it.id}){cue->
             FilterChip(selected=link?.cue==cue.id,onClick={
-                change(target.copy(response=link?.copy(cue=cue.id)?:E04Pulse(cue.id,"shape",100)))
+                change(target.copy(speech=null,response=link?.copy(cue=cue.id)?:E04Pulse(cue.id,"shape",100)))
             },enabled=enabled,label={Text(cue.role+" · frame "+cue.frame+" · "+cue.sound.sha.take(7))})
         }
     }
@@ -96,6 +97,7 @@ import kotlin.math.roundToInt
     }
     if(target!=null){
         E04ShapeResponseEditor(take,selected,enabled,target){change(rig.copy(morph=it))}
+        E04SpeechShapeEditor(mesh,take,selected,enabled,target){change(rig.copy(morph=it))}
         TextButton(enabled=enabled,onClick={change(rig.copy(morph=null))}){Text("Remove shape and its keys")}
     }
     val points=study
@@ -172,21 +174,21 @@ import kotlin.math.roundToInt
     }
     if(target==null||target.vertex!=chosen.index){
         OutlinedButton(enabled=enabled,onClick={
-            change(rig.copy(morph=target?.copy(vertex=chosen.index)?:E04Sculpt(chosen.index,0.25,
+            change(rig.copy(morph=target?.copy(speech=null,vertex=chosen.index)?:E04Sculpt(chosen.index,0.25,
                 listOf(0.0,0.15,0.0),listOf(E04ShapeKey(frame,1.0)))))
         }){Text(if(target==null)"Key a shape here" else "Recenter all shape keys here")}
         return
     }
     fun put(next:E04Sculpt)=change(rig.copy(morph=next))
     Text("Reach · %.4g m".format(support))
-    Slider(target.radius.toFloat().coerceIn(0.001f,0.999f),{put(target.copy(radius=it.toDouble()))},
+    Slider(target.radius.toFloat().coerceIn(0.001f,0.999f),{put(target.copy(speech=null,radius=it.toDouble()))},
         valueRange=0.001f..0.999f,enabled=enabled)
     for(i in 0..2){
         val limit=kotlin.math.sqrt((0.249999-target.offset.indices.filterNot{it==i}.sumOf{
             target.offset[it]*target.offset[it]}).coerceAtLeast(0.0)).toFloat()
         Text("Push "+"XYZ"[i]+" · %.4g m".format(support*target.offset[i]))
         if(limit>0)Slider(target.offset[i].toFloat().coerceIn(-limit,limit),{value->
-            put(target.copy(offset=target.offset.toMutableList().apply{set(i,value.toDouble())}))
+            put(target.copy(speech=null,offset=target.offset.toMutableList().apply{set(i,value.toDouble())}))
         },valueRange=-limit..limit,enabled=enabled)
     }
     val amount=target.sample(frame,rig.smooth)
@@ -197,12 +199,74 @@ import kotlin.math.roundToInt
         TextButton(enabled=enabled,onClick={put(target.set(frame,0.0))}){Text("Key rest")}
         TextButton(enabled=enabled,onClick={put(target.set(frame,1.0))}){Text("Key full shape")}
         TextButton(enabled=enabled&&target.keys.size>1&&target.keys.any{it.frame==frame},onClick={
-            put(target.copy(keys=target.keys.filterNot{it.frame==frame}))
+            put(target.copy(speech=null,keys=target.keys.filterNot{it.frame==frame}))
         }){Text("Remove frame key")}
     }
     if(target.keys.last().frame>=frames)TextButton(enabled=enabled,onClick={
         val keep=target.keys.filter{it.frame<frames}
-        if(keep.isEmpty())change(rig.copy(morph=null))else put(target.copy(keys=keep))
+        if(keep.isEmpty())change(rig.copy(morph=null))else put(target.copy(speech=null,keys=keep))
     }){Text("Remove shape keys outside the shortened shot")}
     Text("Weights follow the rig’s easing. The final weight holds through the cut. Check folds and collisions in playback.",style=MaterialTheme.typography.bodySmall)
+}
+
+/** The chosen rest-space brush must be an authored mouth deformation; this
+ * editor never guesses which point is a mouth or which actor is speaking. */
+@Composable private fun E04SpeechShapeEditor(mesh:E04Surface,take:E04Take,selected:Int,enabled:Boolean,target:E04Sculpt,change:(E04Sculpt)->Unit){
+    val app=LocalContext.current.applicationContext
+    val id=take.shots[selected].id
+    var open by remember(id){mutableStateOf(target.speech!=null)}
+    TextButton(enabled=enabled,onClick={open=!open}){Text(if(open)"Hide articulation" else "Map speech to this mouth shape")}
+    if(!open)return
+    Text("Choose a mouth deformation and the speaking actor. Map the exact pronounced phones to its opening amount. This changes actual local geometry, not merely the audio clock.")
+    val total=take.shots.sumOf{it.frames}
+    val first=take.shots.take(selected).sumOf{it.frames}
+    val frames=take.shots[selected].frames
+    val available=take.cues.filter{it.sound.profile=="E06"}
+    var cue by remember(id){mutableStateOf(target.speech?.cue)}
+    var study by remember(id,cue,take.cues){mutableStateOf<NexusSpeechShape.Study?>(null)}
+    var status by remember(id,cue,take.cues){mutableStateOf("")}
+    val signal=remember(id,cue,take.cues){CancellationSignal()}
+    DisposableEffect(signal){onDispose{signal.cancel()}}
+    val item=available.firstOrNull{it.id==cue}
+    LaunchedEffect(signal){
+        if(item!=null)try{
+            study=withContext(Dispatchers.IO){NexusSpeechShape.study(app,take.project,item,signal)}
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){status=e.message?:"The exact retained pronunciation clock is unavailable."}
+    }
+    LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        items(available,key={it.id}){entry->FilterChip(selected=entry.id==cue,enabled=enabled,
+            onClick={cue=entry.id},label={Text(entry.role+" · "+entry.frame)})}
+    }
+    if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.error)
+    val observed=study
+    if(observed==null){if(item!=null&&status.isBlank())Text("Opening actual phone timing…");return}
+    val actors=observed.spans.map{it.speaker}.distinct()
+    var speaker by remember(observed){mutableStateOf(target.speech?.speaker?.takeIf{it in actors}?:actors.singleOrNull())}
+    var mapping by remember(observed){mutableStateOf(observed.inventory.map{phone->
+        target.speech?.mapping?.firstOrNull{it.id==phone.id&&it.symbol==phone.symbol&&it.language==phone.language}?:phone
+    })}
+    LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        items(actors){actor->FilterChip(selected=speaker==actor,enabled=enabled,onClick={speaker=actor},label={Text(actor)})}
+    }
+    val activePhones=observed.spans.filter{it.speaker==speaker}.map{it.phone}.toSet()
+    for(i in mapping.indices)if(mapping[i].id in activePhones){
+        Text(mapping[i].symbol+" · "+mapping[i].language+" · "+(mapping[i].weight*100).toInt()+"%")
+        Slider(mapping[i].weight.toFloat(),{value->mapping=mapping.toMutableList().apply{set(i,get(i).copy(weight=value.toDouble()))}},enabled=enabled)
+    }
+    val scope=rememberCoroutineScope()
+    var working by remember(observed){mutableStateOf(false)}
+    Button(enabled=enabled&&!working&&speaker!=null,onClick={
+        val actor=checkNotNull(speaker);val weights=mapping
+        working=true
+        scope.launch{
+            try{
+                val mapped=withContext(Dispatchers.IO){NexusSpeechShape.apply(observed,mesh,target,actor,weights,first,frames,total,take.fps,take.mixRate,signal)}
+                change(mapped);status="Mapped the exact pronounced phones to this local shape."
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){status=e.message?:"The articulation could not be mapped."}
+            finally{working=false}
+        }
+    }){Text("Apply pronunciation-driven shape")}
+    if(target.speech!=null)TextButton(enabled=enabled,onClick={change(target.copy(speech=null))}){Text("Keep keys without a speech link")}
 }

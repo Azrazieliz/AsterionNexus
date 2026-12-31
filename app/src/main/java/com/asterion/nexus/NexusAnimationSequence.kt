@@ -745,6 +745,7 @@ internal object NexusAnimationSequence {
                         if(!surface.generalRigStage)require(shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral){"This retained general rig uses its original fixed model camera."}
                         NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,surface.sha,signal,if(surface.ownerOriginal)E04OriginalModel(surface.sha,surface.size) else null).also{if(take.studioRigTimeline)require(it.receipt.getInt("frames")==total)},signal,shot,if(take.studioRigTimeline)first else 0,take.studioRigTimeline)
                     }
+                    if(!openingOnly)NexusSpeechShape.verify(c,take,shot,first,total,signal)
                     val mesh=if(openingOnly||general!=null)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
                     val keys=NexusAnimationKeys(shot,stride,bracket,sampleOriginal={art->

@@ -154,12 +154,18 @@ internal data class E04Rig(
             receipt.put("tracking",JSONObject().put("vertex",vertex).put("frames",count).put("worldSha256",digest))
         }
         require(facts.has("shapeSound")== (morph?.response!=null))
+        require(facts.has("speechShape")== (morph?.speech!=null))
         morph?.let{
             require(it.vertex in 0 until geometry.getInt("vertices"))
             if(it.response!=null){
                 val sound=facts.getJSONObject("shapeSound")
                 require(sound.get("frames")==expectedFrames)
                 receipt.put("shapeSound",E04ShapeStem.disclose(it,sound))
+            }
+            it.speech?.let{speech->
+                val observed=facts.getJSONObject("speechShape");val body=p.copy(observed)
+                require(body.remove("consumedFrames")==expectedFrames&&p.sha.matches(body.remove("weightDigest") as String)&&p.same(body,speech.json()))
+                receipt.put("speechShape",observed)
             }
             receipt.put("shape",it.json()).put("normalSha256",geometry.getString("normalSha256"))
         }

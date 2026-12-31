@@ -574,6 +574,7 @@ internal object NexusProgressiveCanvas {
         }
         if(ownerReferences.isNotEmpty())record.put("artworkOwnerReferenceRoster",NexusArtworkOwnerReferences.manifest(ownerReferences))
             .put("artworkOwnerReferenceCount",ownerReferences.size).put("artworkOwnerReferenceLayoutSelected",ownerReferenceLayout)
+            .put("artworkOwnerReferenceProtocol",NexusArtworkOwnerReferences.BANK)
         privateReview?.let{record.put("privateArtworkReviewJob",it.job).put("privateArtworkReviewGrant",it.targetGrantPin)}
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
@@ -713,7 +714,7 @@ internal object NexusProgressiveCanvas {
                             require(p.utf8(q.toString()).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact selected reference projection transport"}
                             JSONObject(native.request(q.toString()))
                         },progress)
-                    var ownerReferenceWindows=0L;var ownerChangedCodes=0L;var ownerLayoutObserved=false
+                    var ownerReferenceWindows=0L;var ownerChangedCodes=0L;var ownerMatchedCells=0L;var ownerProtectedCells=0L;var ownerLayoutObserved=false
                     val compositionControls=if(artwork?.completeDirection==true&&record.has("artworkCompleteDirectionProtocol")&&
                         source==null&&measurement==null)NexusArtworkCompositionControls.requested(scene.getString("text"),spec.optJSONObject("artworkCompositionControls"))
                     else emptyList()
@@ -1414,6 +1415,9 @@ internal object NexusProgressiveCanvas {
                                     proof.getDouble("absoluteLatentDelta").let{it.isFinite()&&it>=0.0}&&proof.getBoolean("spatialCodeOrderRetained")&&
                                     proof.getBoolean("sourceConditionedFlowExecuted")&&proof.getBoolean("nativeDecoderExecuted")&&!proof.getBoolean("rawSourcePixelsPasted")&&
                                     !proof.getBoolean("canonicalIdentityEstablished"))
+                                val regions=proof.getJSONObject("featureRegions")
+                                require(regions.getString("schema")=="asterion.artwork-owner-feature-regions/1"&&regions.getBoolean("observedLocalFeatureCorrespondence")&&
+                                    !regions.getBoolean("semanticIdentityEstablished")&&!regions.getBoolean("rawPixelsCopied")&&regions.getLong("changedTargetCells")>=0&&regions.getLong("protectedIdentityCells")>=0)
                             }
                         }
                         fun execute():ByteArray=journal.next(q.toString()){wire->
@@ -1720,7 +1724,8 @@ internal object NexusProgressiveCanvas {
                             require(retained.getString("request")==p.digest(q))
                             val proof=retained.getJSONObject("proof");observeOwnerReference(proof)
                             if(q.has("artworkOwnerReferenceLayout"))ownerLayoutObserved=true
-                            else{ownerReferenceWindows++;ownerChangedCodes=Math.addExact(ownerChangedCodes,proof.getLong("changedLatentCodes"))}
+                            else{ownerReferenceWindows++;ownerChangedCodes=Math.addExact(ownerChangedCodes,proof.getLong("changedLatentCodes"));val regions=proof.getJSONObject("featureRegions")
+                                ownerMatchedCells=Math.addExact(ownerMatchedCells,regions.getLong("changedTargetCells"));ownerProtectedCells=Math.addExact(ownerProtectedCells,regions.getLong("protectedIdentityCells"))}
                         }
                         return checkNotNull(result)
                     }
@@ -2586,6 +2591,7 @@ internal object NexusProgressiveCanvas {
                                         .put("sourceCount",ownerReferences.size).put("sourceRoster",acquiredOwnerReferences.sourceRoster)
                                         .put("receiptRoster",acquiredOwnerReferences.receiptRoster).put("bankId",acquiredOwnerReferences.bank.getString("bankId"))
                                         .put("actualNativeWindows",ownerReferenceWindows).put("changedLatentCodes",ownerChangedCodes)
+                                        .put("matchedFeatureCells",ownerMatchedCells).put("protectedIdentityCells",ownerProtectedCells)
                                         .put("materialPhaseAdmitted",use).put("layoutFlowObserved",ownerLayoutObserved)
                                         .put("canonicalIdentityEstablished",false).put("artisticAcceptance","unreviewed"))
                                 }

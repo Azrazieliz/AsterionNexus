@@ -15,8 +15,8 @@ import java.io.File
  */
 internal object NexusArtworkOwnerReferences {
     private val p=NexusCorpusProtocol
-    const val ENCODE="asterion.artwork-owner-reference-encoder/1"
-    const val BANK="asterion.artwork-owner-reference-bank/1"
+    const val ENCODE="asterion.artwork-owner-reference-encoder/2"
+    const val BANK="asterion.artwork-owner-reference-bank/2"
     const val LAYOUT="asterion.artwork-owner-layout/1"
     data class Prepared(val bank:JSONObject,val layout:JSONObject?,val sourceRoster:String,val receiptRoster:String)
     internal class Moments(channels:Int){
@@ -38,6 +38,36 @@ internal object NexusArtworkOwnerReferences {
         fun mean()=JSONArray(means.toList())
         fun squareMean()=JSONArray(squareMeans.toList())
     }
+    internal class RegionMoments(private val channels:Int){
+        private data class Region(val moments:Moments,val minimum:DoubleArray,val maximum:DoubleArray)
+        private val rows=sortedMapOf<Int,Region>()
+        private var bits:Int?=null
+        private var sources=0L
+        fun add(region:JSONObject) {
+            require(region.getString("schema")=="asterion.artwork-owner-feature-regions/1")
+            val width=region.getInt("bits")
+            require(width in 0..30&&(bits==null||bits==width))
+            bits=width
+            val entries=region.getJSONArray("rows");val seen=mutableSetOf<Int>()
+            for(i in 0 until entries.length()){
+                val row=entries.getJSONObject(i);val key=row.getInt("key")
+                require(key>=0&&key.toLong()<(1L shl width)&&seen.add(key)&&row.getLong("cells")>0)
+                val m=row.getJSONArray("mean");val q=row.getJSONArray("squareMean")
+                val r=rows.getOrPut(key){Region(Moments(channels),DoubleArray(channels){Double.POSITIVE_INFINITY},DoubleArray(channels){Double.NEGATIVE_INFINITY})}
+                r.moments.add(m,q)
+                for(k in 0 until channels){val v=m.getDouble(k);r.minimum[k]=minOf(r.minimum[k],v);r.maximum[k]=maxOf(r.maximum[k],v)}
+            }
+            sources=Math.addExact(sources,1L)
+        }
+        fun bank():JSONObject{
+            val entries=JSONArray()
+            rows.forEach{(key,r)->entries.put(JSONObject().put("key",key).put("sources",r.moments.count)
+                .put("mean",r.moments.mean()).put("squareMean",r.moments.squareMean())
+                .put("minimumMean",JSONArray(r.minimum.toList())).put("maximumMean",JSONArray(r.maximum.toList())))}
+            return JSONObject().put("schema","asterion.artwork-owner-feature-regions/1").put("bits",checkNotNull(bits))
+                .put("sourceCount",sources).put("rows",entries)
+        }
+    }
     fun manifest(originals:List<E04Original>):String=p.digest(JSONArray(originals.map{it.json()}))
     fun prepare(c:Context,dir:File,originals:List<E04Original>,useLayout:Boolean,
                 revision:String,head:String,w:Int,h:Int,signal:CancellationSignal,
@@ -48,6 +78,7 @@ internal object NexusArtworkOwnerReferences {
         val receiptHashes=JSONArray()
         var nativeShape:JSONArray?=null
         var moments:Moments?=null
+        var local:RegionMoments?=null
         var layout:JSONObject?=null
         for((index,item) in originals.withIndex()){
             signal.throwIfCanceled()
@@ -80,11 +111,12 @@ internal object NexusArtworkOwnerReferences {
                 p.sha.matches(observed.getString("projectionSha256")))
             val shape=observed.getJSONArray("nativeShape")
             require(shape.length()==4&&shape.getInt(0)==1&&shape.getInt(1)>0&&shape.getInt(2)>0&&shape.getInt(3)>0)
-            if(nativeShape==null){nativeShape=shape;moments=Moments(shape.getInt(1))}
+            if(nativeShape==null){nativeShape=shape;moments=Moments(shape.getInt(1));local=RegionMoments(shape.getInt(1))}
             else require(checkNotNull(nativeShape).toString()==shape.toString()){"The acquired reference encoder changed"}
             // Online equal-source means, bounded independently of the
             // number of selected originals and without retaining rasters.
             checkNotNull(moments).add(observed.getJSONArray("channelMean"),observed.getJSONArray("channelSquareMean"))
+            checkNotNull(local).add(observed.getJSONObject("featureRegions"))
             if(retained==null)NexusPhoneReview.save(state,JSONObject().put("key",key).put("observation",observed))
             if(index==0&&useLayout){
                 val raw=raster?:item.sample(c,w,h,signal)
@@ -98,6 +130,7 @@ internal object NexusArtworkOwnerReferences {
         val bank=JSONObject().put("schema",BANK).put("revision",revision).put("artworkHead",head).put("sourceCount",originals.size)
             .put("sourceRoster",roster).put("receiptRoster",receipts).put("nativeShape",checkNotNull(nativeShape))
             .put("channelMean",checkNotNull(moments).mean()).put("channelSquareMean",checkNotNull(moments).squareMean())
+            .put("featureRegions",checkNotNull(local).bank())
         require(checkNotNull(moments).count==originals.size.toLong())
         bank.put("bankId",p.digest(bank))
         return Prepared(bank,layout,roster,receipts)

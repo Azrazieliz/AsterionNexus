@@ -69,12 +69,12 @@ internal class E04ShapeStem(
 
 /** Compare the final exported f32 weights, not a recomputed loudness
  * curve, against the weights that actually reached E04's skinner. */
-internal class E04WeightChain(start:String){
+internal class E04WeightChain(start:String,first:Int=0){
     private val p=NexusCorpusProtocol
     private val md=MessageDigest.getInstance("SHA-256")
     private val last=NexusAnimationSequence.unpack(start,32)
     private val sample=ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-    private var next=0
+    private var next=first
     fun add(frame:Int,weight:Float){
         require(frame==next&&weight in 0f..1f)
         sample.putInt(0,frame);sample.putFloat(4,weight)

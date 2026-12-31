@@ -444,6 +444,9 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         var showMotion by remember(project){mutableStateOf(false)}
         TextButton(enabled=idle,onClick={showMotion=!showMotion}){Text(if(showMotion)"Hide editable model motion" else "Editable model motion")}
         if(showMotion)NexusGeometryMotionPanel(activity,project,idle)
+        var showMaterials by remember(project){mutableStateOf(false)}
+        TextButton(enabled=idle,onClick={showMaterials=!showMaterials}){Text(if(showMaterials)"Hide surface materials" else "Edit surface materials")}
+        if(showMaterials)NexusGeometryMaterialPanel(activity,project,idle)
         TextButton(enabled=idle,onClick={training=true}){Text("Train")}
     }
     if(training)NexusSelfTrainingAction(activity,"E03",""){training=false}

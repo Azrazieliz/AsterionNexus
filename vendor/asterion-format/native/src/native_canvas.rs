@@ -13,6 +13,7 @@ use super::*;
 #[path="artwork_scoped_context.rs"] mod scoped_context;
 #[path="artwork_structural_lattice.rs"] mod structural_lattice;
 #[path="artwork_literal_direction.rs"] pub(super) mod literal_direction;
+#[path="artwork_owner_feature_regions.rs"] mod owner_regions;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -1082,10 +1083,12 @@ impl NativeSession{
             }
             b.charge((values.len()as u64).checked_mul(24).ok_or("E_LIMIT: acquired owner reference moments")?,0)?;
             let wire=lattice_wire(&latent,lc,lh,lw,b)?;
-            let result=json!({"schema":"asterion.artwork-owner-reference-encoder/1","revision":self.source.revision(),"artworkHead":label,
+            let _region_hold=self.reserve_external(owner_regions::workspace(lc,lh,lw)?)?;
+            let regions=owner_regions::observe(values,lc,lh,lw,&raw,w,h,b)?;
+            let result=json!({"schema":"asterion.artwork-owner-reference-encoder/2","revision":self.source.revision(),"artworkHead":label,
                 "originalSha256":original,"projectionSha256":projection,"nativeShape":[1,lc,lh,lw],
                 "latentSha256":global_reference::sha(wire.as_bytes()),"channelMean":means,"channelSquareMean":squares,
-                "actualSourceEncoder":true,"canonicalIdentityEstablished":false,"artisticAcceptance":"unreviewed"});
+                "featureRegions":regions,"actualSourceEncoder":true,"canonicalIdentityEstablished":false,"artisticAcceptance":"unreviewed"});
             b.output(&result)?;return Ok(result)
         }
         if q["mode"]=="artworkPreferenceObservation"{
@@ -1908,39 +1911,37 @@ impl NativeSession{
             source=Some(rgba);
         }
         if let Some(bank)=owner_bank{
-            if bank["schema"]!="asterion.artwork-owner-reference-bank/1"||bank["revision"]!=self.source.revision()||bank["artworkHead"]!=label||
-                bank["nativeShape"]!=json!([1,lc,lh,lw])||bank["sourceCount"].as_u64().unwrap_or(0)==0{
+            if bank["schema"]!="asterion.artwork-owner-reference-bank/2"||bank["revision"]!=self.source.revision()||bank["artworkHead"]!=label||
+                bank["nativeShape"]!=json!([1,lc,lh,lw])||bank["sourceCount"].as_u64().unwrap_or(0)==0||
+                bank["featureRegions"]["sourceCount"]!=bank["sourceCount"]{
                 return Err("E_SCOPE: exact owner reference appearance bank".into());
             }
             let identity=operative::field(bank,"bankId")?;
             if identity.len()!=64||!identity.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){return Err("E_INTEGRITY: owner reference bank identity".into());}
-            let means=bank["channelMean"].as_array().filter(|v|v.len()==lc).ok_or("E_SHAPE: reference mean extent")?;
-            let squares=bank["channelSquareMean"].as_array().filter(|v|v.len()==lc).ok_or("E_SHAPE: reference square mean extent")?;
-            let moment_digest=operative::digest_metered("artwork-owner-reference-input/1",bank,&mut |n|b.charge(n,0))?;
+            let moment_digest=operative::digest_metered("artwork-owner-reference-input/2",bank,&mut |n|b.charge(n,0))?;
             let cells=lh.checked_mul(lw).ok_or("E_LIMIT: owner reference latent cells")?;
-            let parent=args["source"]["values"].as_array_mut().filter(|v|v.len()==lc*cells).ok_or("E_SHAPE: actual parent source latent")?;
-            let mut changed=0u64;let mut amount=0f64;
-            for k in 0..lc{
-                b.check()?;let ref_mean=sample(&means[k])?;let ref_square=sample(&squares[k])?;
-                if ref_square+1e-8<ref_mean*ref_mean{return Err("E_NUMERIC: owner reference moment variance".into());}
-                let mut sum=0.;let mut sq=0.;let start=k*cells;let end=start+cells;
-                for value in &parent[start..end]{let v=sample(value)?;sum+=v;sq+=v*v;}
-                let mean=sum/cells as f64;
-                let sigma=libm::sqrt((sq/cells as f64-mean*mean).max(0.));
-                let ref_sigma=libm::sqrt((ref_square-ref_mean*ref_mean).max(0.));
-                let gain=if sigma>1e-8{(ref_sigma/sigma).clamp(0.5,2.)}else{1.};
-                for value in &mut parent[start..end]{
-                    let v=sample(value)?;let delta=(ref_mean-mean)+(gain-1.)*(v-mean);
-                    let adjusted=(v+0.25*delta)as f32;
-                    if !adjusted.is_finite(){return Err("E_NUMERIC: actual owner reference conditioning".into());}
-                    if adjusted.to_bits()!=(v as f32).to_bits(){changed+=1;amount+=(adjusted as f64-v).abs();}
-                    *value=json!(adjusted);
+            // Raw visual feature similarity is not identity localization.
+            // Reserve every known authored aperture. Where K01 has been
+            // selected but the actual canonical subject aperture cannot
+            // be established, abstain rather than alter that subject.
+            let mut boxes=Vec::new();
+            let characters=q["artworkConstruction"]["characters"].as_array();
+            let selected_character=q["knowledge"].as_array().is_some_and(|rows|rows.iter().any(|r|r["profile"]=="K01"));
+            let mut uncertain=selected_character&&characters.is_none_or(|rows|rows.is_empty());
+            if let Some(rows)=characters{
+                for row in rows{
+                    let id=operative::field(row,"id")?;
+                    if let Some(bounds)=scene_review::subject_bounds(&q["artworkConstruction"]["scene"],id,b)?{boxes.push(bounds);}else{uncertain=true;}
                 }
             }
-            b.charge((parent.len()as u64).checked_mul(48).ok_or("E_LIMIT: actual reference conditioning work")?,0)?;
-            owner_bank_receipt=Some(json!({"schema":"asterion.artwork-owner-reference-bank/1","bankId":identity,
+            let protected=if uncertain{vec![true;cells]}else if boxes.is_empty(){vec![false;cells]}
+                else{physical_reference::subject_partition(&args["source"]["shape"],[x,y,w,h],[cw,ch],&boxes,b)?.0};
+            let parent=args["source"]["values"].as_array_mut().filter(|v|v.len()==lc*cells).ok_or("E_SHAPE: actual parent source latent")?;
+            let _region_hold=self.reserve_external(owner_regions::workspace(lc,lh,lw)?)?;
+            let (changed,amount,region_receipt)=owner_regions::apply(parent,&bank["featureRegions"],lc,lh,lw,&protected,b)?;
+            owner_bank_receipt=Some(json!({"schema":"asterion.artwork-owner-reference-bank/2","bankId":identity,
                 "sourceCount":bank["sourceCount"],"momentInputDigest":moment_digest,"changedLatentCodes":changed,"absoluteLatentDelta":amount,
-                "spatialCodeOrderRetained":true,"canonicalIdentityEstablished":false,"rawSourcePixelsPasted":false}));
+                "spatialCodeOrderRetained":true,"canonicalIdentityEstablished":false,"rawSourcePixelsPasted":false,"featureRegions":region_receipt}));
         }
         // Use the runtime's signed flow integration control, not a
         // caller-supplied graph. The kernel bounds steps by its own program.
