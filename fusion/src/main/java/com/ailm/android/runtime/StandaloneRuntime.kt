@@ -2670,11 +2670,27 @@ object StandaloneRuntime {
      * perceptual similarity is never a deletion decision. Exact full pixel
      * reconstruction runs in the host and retains distinct variations. */
     fun runVisualDuplicateCandidates(context:Context,accounts:Set<String>,keepGoing:()->Boolean,
+        publisherPeers:((NexusRatingSource,Long,Int)->List<Long>)?=null,
         compare:(NexusRatingSource,NexusRatingSource,()->Boolean)->Boolean):LibraryDuplicateSlice{
         ensureInitialized()
         if(accounts.isEmpty()||!keepGoing())return LibraryDuplicateSlice(false)
         val db=database.writableDatabase
         db.execSQL("CREATE TABLE IF NOT EXISTS core_visual_cleanup_cursor(image INTEGER PRIMARY KEY,sha TEXT NOT NULL,after_peer INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0)")
+        val columns=db.rawQuery("PRAGMA table_info(core_visual_cleanup_cursor)",null).use{q->
+            buildSet{while(q.moveToNext())add(q.getString(1))}}
+        if("publisher_after" !in columns)db.execSQL("ALTER TABLE core_visual_cleanup_cursor ADD COLUMN publisher_after INTEGER NOT NULL DEFAULT 0")
+        if("publisher_complete" !in columns)db.execSQL("ALTER TABLE core_visual_cleanup_cursor ADD COLUMN publisher_complete INTEGER NOT NULL DEFAULT 0")
+        val agenda=CoreVisualDuplicateAgenda(db)
+        // Actual native/owner identity changes can corroborate an already
+        // proved crop. Revisit only that original's indexed candidates.
+        for(op in listOf("INSERT","UPDATE")){
+            val changed=if(op=="UPDATE")" AND (OLD.status IS NOT NEW.status OR OLD.resolved_character_id IS NOT NEW.resolved_character_id)" else ""
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_visual_subject_${op.lowercase()} AFTER $op ON fusion_image_subjects
+                WHEN NEW.status IN ('resolved','corrected')$changed BEGIN
+                INSERT OR REPLACE INTO core_visual_cleanup_cursor(image,sha)
+                    SELECT NEW.image_id,sha256 FROM fusion_image_fingerprints WHERE image_id=NEW.image_id;
+                END""")
+        }
         db.execSQL("CREATE TABLE IF NOT EXISTS core_visual_cleanup_seed(slot INTEGER PRIMARY KEY CHECK(slot=1),after_image INTEGER NOT NULL,complete INTEGER NOT NULL)")
         db.execSQL("INSERT OR IGNORE INTO core_visual_cleanup_seed VALUES(1,0,0)")
         for(op in listOf("INSERT","UPDATE")){
@@ -2696,10 +2712,33 @@ object StandaloneRuntime {
             }
         }
         val now=System.currentTimeMillis()
-        val work=db.rawQuery("SELECT image,sha,after_peer FROM core_visual_cleanup_cursor WHERE retry_at<=? ORDER BY retry_at,image LIMIT 1",
-            arrayOf(now.toString())).use{q->if(q.moveToFirst())Triple(q.getInt(0),q.getString(1),q.getInt(2))else null}
-            ?:return LibraryDuplicateSlice(!seed.second,0L)
-        val (id,sha,after)=work
+        data class Work(val image:Int,val sha:String,val after:Int,val publicationAfter:Long,val publicationComplete:Boolean)
+        val work=db.rawQuery("SELECT image,sha,after_peer,publisher_after,publisher_complete FROM core_visual_cleanup_cursor WHERE retry_at<=? ORDER BY retry_at,image LIMIT 1",
+            arrayOf(now.toString())).use{q->if(q.moveToFirst())Work(q.getInt(0),q.getString(1),q.getInt(2),q.getLong(3),q.getInt(4)!=0)else null}
+        fun duePair():LibraryDuplicateSlice? {
+            val pair=agenda.due(now)?:return null
+            val left=readNexusRatingSource(db,pair.image);val right=readNexusRatingSource(db,pair.peer)
+            if(left==null||right==null||left.sha256!=pair.sha||right.sha256!=pair.peerSha||
+                left.account==null||right.account!=left.account||left.remoteId==right.remoteId){
+                agenda.clear(pair);agenda.turn(false);return LibraryDuplicateSlice(true)
+            }
+            fun current()=keepGoing()&&left.account in accounts&&readNexusRatingSource(db,pair.image)==left&&
+                readNexusRatingSource(db,pair.peer)==right&&!nexusArtworkCatalogStore().hasSourceConflict(pair.image)&&
+                !nexusArtworkCatalogStore().hasSourceConflict(pair.peer)
+            val done=if(current())try{compare(left,right,::current)}catch(_:Exception){false}else false
+            if(!keepGoing())return LibraryDuplicateSlice(false)
+            if(done)agenda.clear(pair)else agenda.defer(pair.image,pair.sha,pair.peer,pair.peerSha,now)
+            agenda.turn(false)
+            return LibraryDuplicateSlice(true)
+        }
+        if(work==null||agenda.preferRetry())duePair()?.let{return it}
+        if(work==null){
+            val later=db.rawQuery("SELECT MIN(retry_at) FROM core_visual_cleanup_cursor",null)
+                .use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
+            return LibraryDuplicateSlice(!seed.second,listOfNotNull(later,agenda.earliest()).filter{it>0L}.minOrNull()?:0L)
+        }
+        agenda.turn(true)
+        val (id,sha,after,publicationAfter,publicationComplete)=work
         fun advance(peer:Int,done:Boolean=false,retry:Long=0L){
             if(done)db.execSQL("DELETE FROM core_visual_cleanup_cursor WHERE image=? AND sha=? AND after_peer=?",arrayOf(id,sha,after))
             else db.execSQL("UPDATE core_visual_cleanup_cursor SET after_peer=?,retry_at=? WHERE image=? AND sha=? AND after_peer=?",
@@ -2708,6 +2747,35 @@ object StandaloneRuntime {
         val source=readNexusRatingSource(db,id)
         if(source==null||source.sha256!=sha||source.account==null){advance(after,done=true);return LibraryDuplicateSlice(true)}
         if(source.account !in accounts){advance(after,retry=now+15*60_000L);return LibraryDuplicateSlice(true)}
+        // Same independently published member is an additional retrieval
+        // hint. This path can find an exact rotation or crop whose normal
+        // pHash bands no longer match. Compare complete original pixels
+        // exactly; the publication link itself does not authorize removal.
+        if(publisherPeers!=null&&!publicationComplete){
+            val candidates=publisherPeers(source,publicationAfter,64)
+            fun next(remote:Long,complete:Boolean=false){
+                db.execSQL("UPDATE core_visual_cleanup_cursor SET publisher_after=?,publisher_complete=? WHERE image=? AND sha=? AND publisher_after=?",
+                    arrayOf(remote,if(complete)1 else 0,id,sha,publicationAfter))
+            }
+            for(remote in candidates){
+                if(!keepGoing())return LibraryDuplicateSlice(false)
+                val peer=db.rawQuery("""SELECT b.image_id FROM nexus_artwork_catalog_bindings b JOIN images i ON i.image_id=b.image_id
+                    WHERE b.account=? AND b.remote_id=? AND i.active=1 AND b.image_id<>? ORDER BY b.image_id LIMIT 1""",
+                    arrayOf(source.account,remote.toString(),id.toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:continue
+                val other=readNexusRatingSource(db,peer)?:continue
+                val peerSha=other.sha256?:continue
+                if(other.account!=source.account||other.remoteId==source.remoteId||peerSha==sha||agenda.contains(id,sha,peer,peerSha))continue
+                fun current()=keepGoing()&&readNexusRatingSource(db,id)==source&&readNexusRatingSource(db,peer)==other&&
+                    !nexusArtworkCatalogStore().hasSourceConflict(id)&&!nexusArtworkCatalogStore().hasSourceConflict(peer)
+                val done=if(current())try{compare(source,other,::current)}catch(_:Exception){false}else false
+                if(!keepGoing())return LibraryDuplicateSlice(false)
+                if(!done)agenda.defer(id,sha,peer,peerSha,now)
+                next(remote)
+                return LibraryDuplicateSlice(true)
+            }
+            next(candidates.lastOrNull()?:publicationAfter,candidates.size<64)
+            if(candidates.size>=64)return LibraryDuplicateSlice(true)
+        }
         val hash=db.rawQuery("SELECT perceptual_hash FROM fusion_image_fingerprints WHERE image_id=? AND sha256=?",arrayOf(id.toString(),sha)).use{q->
             if(q.moveToFirst())q.getString(0)else ""}
         val name=db.rawQuery("SELECT filename FROM images WHERE image_id=?",arrayOf(id.toString())).use{q->if(q.moveToFirst())q.getString(0)else ""}
@@ -2728,6 +2796,8 @@ object StandaloneRuntime {
             edge=peer
             val other=readNexusRatingSource(db,peer)?:continue
             if(other.account!=source.account||other.sha256==null||other.remoteId==source.remoteId)continue
+            val otherSha=checkNotNull(other.sha256)
+            if(agenda.contains(id,sha,peer,otherSha))continue
             if(filename!=name&&ImageFingerprinting.perceptualHashDistance(hash,signature)>12)continue
             fun current()=keepGoing()&&readNexusRatingSource(db,id)==source&&readNexusRatingSource(db,peer)==other&&
                 !nexusArtworkCatalogStore().hasSourceConflict(id)&&!nexusArtworkCatalogStore().hasSourceConflict(peer)
@@ -2739,8 +2809,11 @@ object StandaloneRuntime {
             // rather than permanently capping the eligible population.
             val done=try{compare(source,other,::current)}catch(_:Exception){false}
             if(!keepGoing())return LibraryDuplicateSlice(false)
-            advance(if(done)edge else after,retry=if(done)0L else now+15*60_000L)
-            return LibraryDuplicateSlice(true,if(done)0L else now+15*60_000L)
+            if(!done)agenda.defer(id,sha,peer,otherSha,now)
+            // A failed or not-yet-corroborated pair has its own durable
+            // retry. It cannot prevent every later peer being considered.
+            advance(edge)
+            return LibraryDuplicateSlice(true)
         }
         if(!keepGoing())return LibraryDuplicateSlice(false)
         advance(edge,done=peers.size<64)

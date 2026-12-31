@@ -54,33 +54,35 @@ internal object NexusVisualDuplicateDiscovery {
         val one=source(first)?:return true;val two=source(second)?:return true
         if(one.remote.account!=two.remote.account||one.remote.fsId==two.remote.fsId||one.sha==two.sha)return true
         val (a,b)=if(one.remote.fsId<two.remote.fsId)one to two else two to one
-        val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("algorithm","complete-raster-variant/1"))
+        val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("algorithm","complete-raster-variant/2"))
+        fun cropAuthority():Boolean{
+            if(!current())return false
+            // A proved crop can have current independent publication
+            // correspondence even when the owner has renamed both files.
+            val samePublication=NexusDownloadV11Store(c).use{
+                b.remote.fsId in it.mediaDuplicatePeers(a.remote.account,a.remote.fsId,a.remote.bytes,a.remote.md5,b.remote.fsId-1L,1)
+            }
+            if(samePublication)return true
+            val sameName=a.remote.path.substringAfterLast('/').substringBeforeLast('.').equals(
+                b.remote.path.substringAfterLast('/').substringBeforeLast('.'),true)
+            if(sameName)return true
+            fun subjects(s:Source):Set<String>{
+                val bound=NexusCloudIdentity.boundArtwork(c,s.uri,s.remote)?:return emptySet()
+                return StandaloneRuntime.nexusGalleryFacts(c,bound.imageId,bound.uri)?.characters.orEmpty()
+            }
+            val sa=subjects(a);val sb=subjects(b)
+            return sa.isNotEmpty()&&sa==sb
+        }
         return Store(c).use{h->
             val db=h.writableDatabase
             val row=db.rawQuery("SELECT state,proof FROM pair WHERE key=?",arrayOf(key)).use{q->
                 if(q.moveToFirst())q.getString(0) to q.getString(1)else null}
             if(row?.first in setOf("different","removed"))return@use true
-            val evidence=if(row?.first=="proved")JSONObject(row.second)else{
+            val evidence=if(row?.first in setOf("proved","crop-authority"))JSONObject(checkNotNull(row?.second))else{
                 val proof=withOriginal(c,a,current){left->withOriginal(c,b,current){right->NexusRasterVariantProof.compare(left,a.mime,right,b.mime){!current()}}}
                 if(!current())return@use false
                 if(proof==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key));return@use true}
                 val donor=if(proof.donorFirst)a else b;val keeper=if(proof.donorFirst)b else a
-                // Exact containment alone can also mean an independently
-                // authored emblem reused in a new composition. Corroborate
-                // a substantial two-dimensional crop with meaningful source
-                // identity (the same name or actual shared native identity)
-                // rather than deleting an unrelated logo.
-                if(proof.method=="exact-contained-crop"){
-                    val sameName=a.remote.path.substringAfterLast('/').substringBeforeLast('.').equals(
-                        b.remote.path.substringAfterLast('/').substringBeforeLast('.'),true)
-                    fun subjects(s:Source):Set<String>{
-                        val bound=NexusCloudIdentity.boundArtwork(c,s.uri,s.remote)?:return emptySet()
-                        return StandaloneRuntime.nexusGalleryFacts(c,bound.imageId,bound.uri)?.characters.orEmpty()
-                    }
-                    val sa=subjects(a);val sb=subjects(b)
-                    val sameSubjects=sa.isNotEmpty()&&sa==sb
-                    if(!sameName&&!sameSubjects){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key));return@use true}
-                }
                 JSONObject().put("schema","asterion.verified-visual-duplicate/1").put("donor",donor.json()).put("survivor",keeper.json())
                     .put("donorSha",donor.sha).put("survivorSha",keeper.sha).put("method",proof.method).put("transform",proof.transform)
                     .put("cropX",proof.x).put("cropY",proof.y).put("donorWidth",proof.donorWidth).put("donorHeight",proof.donorHeight)
@@ -88,11 +90,21 @@ internal object NexusVisualDuplicateDiscovery {
                     .also{db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'proved',?)",arrayOf(key,it.toString()))}
             }
             if(!current())return@use false
+            // Exact containment alone may be an independently authored
+            // emblem reused in a new composition. Preserve the actual pixel
+            // witness while awaiting contextual corroboration. A retry or
+            // later K01 correction does not reopen either original.
+            val crop=evidence.getString("method")=="exact-contained-crop"
+            if(crop&&!cropAuthority()){
+                db.execSQL("UPDATE pair SET state='crop-authority' WHERE key=?",arrayOf(key))
+                return@use false
+            }
+            if(row?.first=="crop-authority")db.execSQL("UPDATE pair SET state='proved' WHERE key=?",arrayOf(key))
             val donor=if(evidence.getString("donorSha")==a.sha)a else b
             val keeper=if(donor==a)b else a
             val cleanup=NexusCloudOperations.Cleanup("visual-duplicate",donor.sha,keeper.remote,keeper.modified,keeper.sha,evidence.toString())
             val result=NexusCloudOperations.deleteAutomaticallyVerified(c,donor.uri,donor.remote,NexusCorpusProtocol.digest(evidence),cleanup,
-                {!current()},current)
+                {!current()},{current()&&(!crop||cropAuthority())})
             if(result.state=="DELETED"||result.state=="RESTORED"){
                 db.execSQL("UPDATE pair SET state='removed' WHERE key=?",arrayOf(key));true
             }else false

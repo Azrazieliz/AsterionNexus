@@ -198,7 +198,12 @@ object NexusArtworkCatalogBridge {
                 NexusMediaDuplicateDiscovery.run(app,scopes,it,excluded)
             }
             val visual=gated(Feature.DUPLICATES,StandaloneRuntime.LibraryDuplicateSlice(false)){duplicateActive->
-                StandaloneRuntime.runVisualDuplicateCandidates(app,scopes.toSet(),duplicateActive){first,second,current->
+                StandaloneRuntime.runVisualDuplicateCandidates(app,scopes.toSet(),duplicateActive,
+                    publisherPeers={pin,after,limit->
+                        val account=pin.account;val id=pin.remoteId;val bytes=pin.bytes;val checksum=pin.checksum
+                        if(account==null||id==null||bytes==null||checksum.isNullOrBlank())emptyList()
+                        else NexusDownloadV11Store(app).use{it.mediaDuplicatePeers(account,id,bytes,checksum.lowercase(java.util.Locale.ROOT),after,limit)}
+                    }){first,second,current->
                     NexusVisualDuplicateDiscovery.compare(app,first,second,current)
                 }
             }
