@@ -23,6 +23,45 @@ class NexusDownloadV11WebTest {
         assertEquals(listOf("image/jpeg","video/mp4"),members.map{it.mime})
         assertEquals(listOf("https://publisher.example.org/full/one.jpg","https://publisher.example.org/full/two.mp4"),members.map{it.locator})
     }
+    @Test fun selectedPublisherSearchHitSurvivesRelatedCatalogueCards(){
+        val url="https://publisher.example.org/work/selected"
+        val source=NexusDownloadV11Contract.Source("search",url,"Selected work","Artworks")
+        val doc=Jsoup.parse("""<main><article>
+            <script type="application/ld+json">{"@graph":[
+                {"@type":"ImageGallery","url":"$url","name":"Selected art","hasPart":[
+                    {"@type":"ImageObject","contentUrl":"https://publisher.example.org/full/selected.png"}]},
+                {"@type":"ItemList","url":"https://publisher.example.org/catalogue","itemListElement":[
+                    {"url":"https://publisher.example.org/work/related"}]}]}</script>
+            <a data-work-url="/work/related" href="/work/related">More art</a>
+            <img src="/thumb/preview.png">
+            </article></main>""",url)
+        assertTrue(NexusDownloadV11Web.selectedSearchPublication(doc,source,JSONObject()))
+        val actual=NexusDownloadV11Web.members(doc,JSONObject(),NexusDownloadV11Web.subjects(doc))
+        assertEquals(listOf("https://publisher.example.org/full/selected.png"),actual.map{it.locator})
+        val index=Jsoup.parse("""<main><script type="application/ld+json">
+            {"@type":"CollectionPage","url":"$url","mainEntity":{"@type":"ItemList",
+            "itemListElement":[{"url":"https://publisher.example.org/work/related"}]}}
+            </script><img src="/thumb/preview.png"></main>""",url)
+        assertFalse(NexusDownloadV11Web.selectedSearchPublication(index,source,JSONObject()))
+    }
+    @Test fun actualTypedProfileHandleCanQualifyCreatorWhenDisplayNameIsAbsent(){
+        val url="https://publisher.example.org/work/selected"
+        val doc=Jsoup.parse("""<main><article><script type="application/ld+json">
+            {"@type":"ImageGallery","url":"$url","name":"Artwork",
+             "author":{"@type":"Person","url":"https://publisher.example.org/creator/example-handle"},
+             "associatedMedia":{"@type":"ImageObject","contentUrl":"https://publisher.example.org/full/a.png"}}
+            </script></article><aside class="related"><a rel="author" href="/creator/unrelated">Other author</a></aside></main>""",url)
+        val facts=NexusDownloadV11Web.info(doc,NexusDownloadV11Web.subjects(doc))
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("examplehandle","Artwork",facts,emptyList()))
+        assertFalse(NexusDownloadSearchRelevance.qualifiedWork("unrelated","Artwork",facts,emptyList()))
+        val other=Jsoup.parse("""<main><script type="application/ld+json">
+            {"@type":"ImageGallery","url":"$url","name":"Artwork","author":{"@type":"Person","name":"作家"},
+             "associatedMedia":{"@type":"ImageObject","contentUrl":"https://publisher.example.org/full/a.png"}}
+            </script><aside class="related"><a rel="author" href="/creator/unrelated">Other author</a></aside></main>""",url)
+        val otherFacts=NexusDownloadV11Web.info(other,NexusDownloadV11Web.subjects(other))
+        assertFalse(NexusDownloadSearchRelevance.qualifiedWork("unrelated","Artwork",otherFacts,emptyList()))
+    }
+
     @Test fun explicitAudioCreditScopeIsNotInferredFromNamesOrAlbum(){
         val recording=JSONObject("""{"@type":"MusicRecording","recordingId":"r-1",
             "byArtist":{"name":"Neutral ensemble","@id":"ensemble-id"},

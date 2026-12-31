@@ -465,6 +465,19 @@ internal object NexusDownloadV11Web : Adapter {
         return ranked.withIndex().maxWithOrNull(compareBy<IndexedValue<Element>>{
             it.value.attr("data-bitrate").ifBlank{it.value.attr("bitrate")}.toLongOrNull()?:0L}.thenBy{-it.index})?.value
     }
+    /** A search engine can identify the selected publication itself even
+     * when the same page also presents associated catalogue cards. Do not
+     * discard the selected work merely because related cards were found.
+     * Positive selected structured original membership, not generic DOM
+     * images or related links, is required for this extra self card. */
+    internal fun selectedSearchPublication(doc:Document,source:Source,r:JSONObject):Boolean{
+        val selected=subjects(doc)
+        val publicationTypes=mediaTypes+setOf("ImageGallery","BlogPosting","SocialMediaPosting","CreativeWork",
+            "VisualArtwork","Photograph","Article","Movie","MusicRecording","MusicAlbum","Book","ComicStory","VideoGame","SoftwareApplication")
+        val publication=selected.filter{row->types(row).any{it in publicationTypes}}
+        return !selectedAttachmentGraphIncomplete(doc)&&selectedRosterAuthority(publication)&&
+            selectedMembers(doc,source,r,publication).isNotEmpty()
+    }
     private fun selectedMembers(doc:Document,source:Source,r:JSONObject,entities:List<JSONObject> = subjects(doc)):List<Candidate>{
         val declared=NexusDownloadV11AdaptiveBook.format(doc,entities)
         val siteFormat=meta(source).optString("bookFormat")
@@ -665,22 +678,29 @@ internal object NexusDownloadV11Web : Adapter {
                     objects(first.opt(field)).flatMap{person->strings(person.opt("alternateName"))}
                 }).filter(String::isNotBlank).distinct()
             if(aliases.isNotEmpty())put("aliases",JSONArray(aliases))
+            val exactHandles=linkedSetOf<String>()
             val typedAliases=listOf("creator","author","byArtist","actor","performer").flatMap{field->
                 objects(first.opt(field)).map{person->
                     val names=listOfNotNull(opt(person,"name"))+strings(person.opt("alternateName"))
                     val profile=listOfNotNull(opt(person,"url"),opt(person,"@id")).mapNotNull{stable(doc.location(),it)}
                         .mapNotNull{NexusDownloadSearchRelevance.creatorProfileHandle(doc.location(),it)}.distinct()
-                    if(names.isEmpty()||profile.size>1)names else names+profile
+                    // A single typed selected creator profile is direct
+                    // identity evidence even when its display name is absent.
+                    profile.singleOrNull()?.let(exactHandles::add)
+                    if(profile.size>1)names else names+profile
                 }
             }
             // A unique explicit author link, backed by an actual selected
             // creator name, may identify a blog/profile handle when the
             // display name is in a different script. No media link, generic
             // navigation or transport slug is accepted as creator evidence.
-            val authoredLinks=doc.select("a[rel=author], link[rel=author]").mapNotNull{el->stable(doc.location(),el.attr("href"))}.distinct()
+            val authoredLinks=doc.select("a[rel=author], link[rel=author]").filter{it.closest(excludedSelector)==null}
+                .mapNotNull{el->stable(doc.location(),el.attr("href"))}.distinct()
             val relAuthor=if(!creator.isNullOrBlank()&&authoredLinks.size==1)
                 NexusDownloadSearchRelevance.creatorProfileHandle(doc.location(),authoredLinks.single())?.let{listOf(creator,it)}
                 else null
+            relAuthor?.getOrNull(1)?.let(exactHandles::add)
+            if(exactHandles.isNotEmpty())put("publisherCreatorHandles",JSONArray(exactHandles.toList()))
             val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName")))+typedAliases+listOfNotNull(relAuthor))
                 .map{it.filter(String::isNotBlank).distinct()}.filter{it.size>1}
             if(aliasGroups.isNotEmpty())put("searchIdentityAliases",JSONArray(aliasGroups.map{JSONArray(it)}))
@@ -1309,12 +1329,23 @@ internal object NexusDownloadV11Web : Adapter {
         val recipes=NexusDownloadV11RecipeMemory.Session(context,source,registeredEntry(source))
         val encoded=query?.let{URLEncoder.encode(it,"UTF-8")}
         val objective=exactSelection
+        val publicProbe=scope==Scope.SEARCH&&meta(source).optBoolean("searchProbe")
+        // A public-index hit is an observed publisher locator, not a
+        // request to replace it with a publisher-wide learned search or
+        // history endpoint. Registered-site searches still use those
+        // methods independently.
         val search=if(scope==Scope.SEARCH&&encoded!=null)opt(r,"searchTemplate")?.takeIf{"{query}" in it}
             ?.replace("{query}",encoded)?.let{stable(source.url,it)} else null
-        val root=objective?:search?:stable(source.url,if(scope==Scope.RELEASES)opt(r,"releaseUrl") else opt(r,"historyUrl"))?:registeredEntry(source)
+        val historicalRoot=objective?:search?:stable(source.url,if(scope==Scope.RELEASES)opt(r,"releaseUrl") else opt(r,"historyUrl"))?:registeredEntry(source)
+        val root=if(publicProbe&&objective==null)registeredEntry(source)else historicalRoot
         require(samePublisher(source.url,root)){"Search or release discovery left the registered website"}
         val binding=digest(source.id+"\n"+scope+"\n"+root+"\n"+query.orEmpty())
-        val retained=cursor?.let{JSONObject(it)}
+        val retained=cursor?.let{JSONObject(it)}?.takeUnless{old->
+            // A prior public probe may have persisted the wrong
+            // publisher-wide cursor. Rebase only that exact obsolete proof;
+            // current results and all registered history remain intact.
+            publicProbe&&historicalRoot!=root&&old.optString("binding")==digest(source.id+"\n"+scope+"\n"+historicalRoot+"\n"+query.orEmpty())
+        }
         if(retained!=null)require(retained.getString("binding")==binding){"Catalogue continuation belongs to another request"}
         val state=retained?:JSONObject().put("binding",binding).put("next",root).put("seen",JSONArray()).put("pending",JSONArray())
         val pagination=NexusDownloadV11CataloguePagination(root,opt(state,"publisherCursorKey"))
@@ -1442,6 +1473,11 @@ internal object NexusDownloadV11Web : Adapter {
             for(key in listOf("streamedAddress","streamedToken","streamedStamp","streamedBytes","streamedOffset","streamedExhausted"))state.remove(key)
             val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,exactDocument,r,true,stop,pagination)else exactDocument
             var found=if(exactSelection!=null)listOf(Card(address,doc.title().ifBlank{source.title})) else cards(doc,source,r)
+            if(exactSelection==null&&publicProbe&&address==root&&
+                selectedSearchPublication(doc,source,r)){
+                val title=subjects(doc).firstNotNullOfOrNull{opt(it,"name")}?:doc.title().ifBlank{source.title}
+                found=(listOf(Card(address,title))+found).distinctBy(Card::url)
+            }
             var learnedNext:AdaptiveProviderEngine.Continuation?=if(exactSelection!=null)AdaptiveProviderEngine.Continuation(explicitEnd=true) else null
             if(found.isEmpty()&&selectedMembers(doc,source,r).isNotEmpty()){
                 // A selected media page is one work, not a subscription.
