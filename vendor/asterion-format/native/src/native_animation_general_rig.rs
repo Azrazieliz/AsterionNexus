@@ -1343,6 +1343,33 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
     Ok((output,witness))
 }
 
+
+/// Independently validate the signed local and raster/responsive K06
+/// receivers before reconciliation. A single file's signed receiver is
+/// selected once by the host; separate selected laws retain their pins.
+fn produce_knowledge_composite(raw:&[u8],rules:&Value,signed:Option<&Value>,frames:usize,fps:usize,closed:bool,
+    responsive:Option<responsive_bank::Bank>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    let Some(plan)=signed else{return produce_with_response(raw,rules,frames,fps,closed,false,None,responsive,b,c);};
+    if responsive.is_none()&&rows(rules)?.is_empty(){return produce_signed_k06(raw,plan,frames,fps,closed,b,c);}
+    let (a,mut witness)=b.with_live_scope(|b|produce_signed_k06(raw,plan,frames,fps,closed,b,c))?;
+    b.reserve(a.len()as u64)?;
+    let (z,other)=b.with_live_scope(|b|produce_with_response(raw,rules,frames,fps,closed,false,None,responsive,b,c))?;
+    b.reserve(z.len()as u64)?;
+    let (output,mut proof)=motion_composition::compose(raw,&a,&z,frames,fps,closed,b,c)?;
+    proof["schema"]=json!("asterion.e04-k06-receiver-composition/1");
+    proof["signedDerivativeSha256"]=json!(format!("{:x}",Sha256::digest(&a)));
+    proof["rasterDerivativeSha256"]=json!(format!("{:x}",Sha256::digest(&z)));
+    proof["signedMotion"]=witness["motion"].clone();
+    proof["rasterMotion"]=other["motion"].clone();
+    // Independently qualified evidence is retained as source proof, not
+    // asserted as final continuous or physical motion quality.
+    witness["motion"]["knowledgeComposition"]=proof;
+    if let Some(known)=other["motion"].get("responsiveK06"){
+        witness["motion"]["responsiveK06"]=known.clone();
+    }
+    witness["motion"].as_object_mut().unwrap().remove("qualifiedPortableInterpolation");
+    Ok((output,witness))
+}
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     produce_with_visibility(raw,rules,frames,fps,closed,mirror,None,b,c)
 }
@@ -1640,7 +1667,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 let rows=rows(&q["motionRules"])?;
                 let signed=q.get("signedK06Motion");
                 let compose=signed.is_some()||responsive.is_some()||!rows.is_empty();
-                if signed.is_some()&&(responsive.is_some()||!rows.is_empty()){return Err("E_SCOPE: mixed signed and raster Knowledge receiver still requires a common validated receiver".into());}
+
                 let mut donor=descriptor(q,"motionSourceFd",false)?;
                 let n=donor.metadata()?.len();
                 let sha=crate::operative::field(meta,"sha256")?;
@@ -1656,9 +1683,8 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 if compose{
                     let (donor_bytes,mut witness)=numeric.with_live_scope(|b|retarget::produce(&raw,&original,clip,frames,fps,closed,b,c))?;
                     numeric.reserve(donor_bytes.len()as u64)?;
-                    let (knowledge_bytes,knowledge_witness)=numeric.with_live_scope(|b|if let Some(plan)=signed{
-                        produce_signed_k06(&raw,plan,frames,fps,closed,b,c)
-                    }else{produce_with_response(&raw,&q["motionRules"],frames,fps,closed,false,None,responsive,b,c)})?;
+                    let (knowledge_bytes,knowledge_witness)=numeric.with_live_scope(|b|
+                        produce_knowledge_composite(&raw,&q["motionRules"],signed,frames,fps,closed,responsive,b,c))?;
                     numeric.reserve(knowledge_bytes.len()as u64)?;
                     let (combined,mut proof)=motion_composition::compose(&raw,&donor_bytes,&knowledge_bytes,frames,fps,closed,&mut numeric,c)?;
                     proof["knowledgeMotion"]=knowledge_witness["motion"].clone();
@@ -1676,10 +1702,10 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 }else{retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?}
             }else if q.get("motionSourceFd").is_some(){return Err("E_BINDING: exact motion source metadata and descriptor".into());}
             else if let Some(plan)=q.get("signedK06Motion"){
-                if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
-                    return Err("E_SCOPE: signed K06 local rotation is an independently sampled native trajectory".into());
+                if visibility.is_some()||q.get("directLearnedMotion").is_some(){
+                    return Err("E_SCOPE: signed K06 local motion requires independent validated receiver laws, not an unbound generated guide".into());
                 }
-                produce_signed_k06(&raw,plan,frames,fps,closed,&mut numeric,c)?
+                produce_knowledge_composite(&raw,&q["motionRules"],Some(plan),frames,fps,closed,responsive,&mut numeric,c)?
             }else if let Some(plan)=q.get("directLearnedMotion"){
                 if visibility.is_some()||responsive.is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
                     return Err("E_SCOPE: direct learned local rotation is independent of raster/K06 trajectory".into());

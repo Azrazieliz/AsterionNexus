@@ -127,11 +127,12 @@ internal object NexusVoicePhrases {
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
                 literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,privateOriginalSinging:Boolean=false,originalExpressionPhone:Int?=null,
-                progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
+                originalExpressionPhones:List<Int>?=null,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
-        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&(literalText||originalExpressionPhone!=null)&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
-        require(originalExpressionPhone==null||originalInitiative!=null&&!literalText&&singingPlan==null&&!listening&&permit==null&&approvedTask==null)
+        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&(literalText||originalExpressionPhone!=null||originalExpressionPhones!=null)&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
+        require(originalExpressionPhone==null||originalExpressionPhone>0&&originalExpressionPhones==null&&originalInitiative!=null&&!literalText&&singingPlan==null&&!listening&&permit==null&&approvedTask==null)
+        require(originalExpressionPhones==null||originalExpressionPhones.size>1&&originalExpressionPhones.all{it>0}&&originalInitiative!=null&&!literalText&&singingPlan==null&&!listening&&permit==null&&approvedTask==null)
         require(!privateOriginalSinging||originalInitiative!=null&&singingPlan!=null&&character?.optString("profile")=="K05"&&!backingHarmony&&!ownedArtist)
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
         require(singingPlan==null||literalText&&permit==null&&approvedTask==null){"Use an independently planned original vocal performance in the general Voice edition."}
@@ -180,6 +181,7 @@ internal object NexusVoicePhrases {
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         originalInitiative?.let{identity.put("originalInitiative",it)}
         originalExpressionPhone?.let{identity.put("originalExpressionPhone",it)}
+        originalExpressionPhones?.let{identity.put("originalExpressionPhones",JSONArray(it))}
         delivery?.let{identity.put("voiceDelivery",it.wire())}
         originalSinging?.let{identity.put("originalSingingPlanDigest",it.digest)}
         if(backingHarmony)identity.put("originalHarmonyPolicy",backingHarmonyPolicy)
@@ -376,6 +378,12 @@ internal object NexusVoicePhrases {
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
                 pagedRecovery=record.has("phraseTimeline")
                 checkPublication(record,length,maximumWave,reference)
+                originalExpressionPhones?.let{ids->
+                    NexusIndependentVoiceExpression.verifyRetained(record,ids)
+                    val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
+                    require(retained.size==ids.size)
+                    ids.forEachIndexed{i,id->signal.throwIfCanceled();NexusIndependentVoiceExpression.verifyPhrase(retained.row(i),id)}
+                }
                 methodAuthority?.let{NexusAudioMethodology.verify(record,it)}
                 if(pauseConditioning)require(record.getString("voicePauseConditioningPolicy")==pausePolicy)
                 if(naturalJoins!=null)for(field in listOf("automaticPhraseJoinPolicy","automaticPhraseSourceDigest","automaticPhraseJoinDigest"))
@@ -625,6 +633,9 @@ internal object NexusVoicePhrases {
                 val phone=requireNotNull(inventory.phones.singleOrNull{it.id==id&&it.event!=null}){"The acquired native expression is no longer available"}
                 require(script==NexusVoiceScore.line(inventory,checkNotNull(phone.event).label,listOf(NexusVoiceScore.Pick(phone,null,null)),false))
             }
+            originalExpressionPhones?.let{ids->
+                require(script==NexusIndependentVoiceExpression.script(inventory,ids)&&lines.size==ids.size)
+            }
             val rate=inventory.rate
             val maximum=inventory.samples.toLong()
             val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true,exactPause)
@@ -688,6 +699,7 @@ internal object NexusVoicePhrases {
                         invoke(request)
                     }else null
                     val record=prior?:checkNotNull(fresh)
+                    originalExpressionPhones?.let{NexusIndependentVoiceExpression.verifyPhrase(record,it[index])}
                     if(realizePitch)NexusVoicePitchRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(realizeScorePitch)NexusVoicePitchRealization.verifyScore(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(realizeSpectrum)NexusVoiceSpectralRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
@@ -857,6 +869,7 @@ internal object NexusVoicePhrases {
             identity.put("chain",chain).put("phraseTimeline",NexusVoiceTimeline.seal(dir,key,lines.size,chain,signal::throwIfCanceled))
                 .put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
+            originalExpressionPhones?.let{identity.put("originalExpressionTimelineDigest",p.digest(identity.getJSONObject("phraseTimeline")))}
             artistObservation?.finish(finalWaveDigest,identity.getJSONObject("phraseTimeline"))?.let{identity.put("artistVoiceEnvelopeSummary",it)}
             if(reference!=null)identity.put("listeningReference",reference)
             current()

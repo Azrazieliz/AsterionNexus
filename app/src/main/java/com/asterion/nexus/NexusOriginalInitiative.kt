@@ -988,15 +988,13 @@ internal object NexusOriginalInitiative {
         return true
     }
 
-    /** E06 can originate a nonverbal expressive performance directly from
-     * its acquired native event inventory, even without any writing edition.
-     * Its actual literal score and immutable producer are retained before work. */
+    /** Independently originate new nonverbal expressive performances from
+     * acquired Voice event material. First explore each observed event,
+     * then develop new transitions using only genuinely completed earlier
+     * performances. No E07 text model or fabricated speech is required. */
     private fun prepareIndependentExpression(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Boolean{
         if(pin.profile!="E06"||w.has("source")||w.has("explicitBrief")||w.has("inferredDirection"))return false
-        // Explore each genuinely acquired event on this exact producer, rather
-        // than repeatedly manufacturing another initiative for the same event.
-        // A newly acquired producer revision provides a new expressive frontier.
-        val used=HashSet<Int>()
+        val history=mutableListOf<NexusIndependentVoiceExpression.History>()
         var after=""
         while(true){
             signal.throwIfCanceled()
@@ -1005,8 +1003,11 @@ internal object NexusOriginalInitiative {
             for(prior in page){
                 signal.throwIfCanceled()
                 val event=prior.optJSONObject("nativeExpression")?:continue
-                if(event.optString("producer")==pin.sha&&event.optString("revision")==pin.revision)
-                    used.add(event.getInt("phone"))
+                if(event.optString("producer")==pin.sha&&event.optString("revision")==pin.revision){
+                    val phones=NexusIndependentVoiceExpression.phones(event)
+                    history.add(NexusIndependentVoiceExpression.History(phones,prior.getString("phase")=="finished"&&
+                        prior.optJSONObject("nativeExpressionUse")?.optString("waveSha256")?.let(p.sha::matches)==true))
+                }
             }
             after=page.last().getString("id")
         }
@@ -1015,11 +1016,12 @@ internal object NexusOriginalInitiative {
                 val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
                     .put("expected",pin.revision).toString()))
                 val inventory=NexusVoiceInventory.read(info,pin.revision)
-                val events=inventory.phones.filter{it.event!=null&&it.id !in used}
-                val phone=events.minWithOrNull(compareBy{p.digest(w.getString("id")+it.id)})?:return@read null
-                val label=checkNotNull(phone.event).label
-                val line=NexusVoiceScore.line(inventory,label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)
-                JSONObject().put("schema","nexus.original-acquired-expression/1").put("phone",phone.id)
+                val phones=NexusIndependentVoiceExpression.select(inventory,history,w.getString("id"),signal::throwIfCanceled)?:return@read null
+                val line=NexusIndependentVoiceExpression.script(inventory,phones)
+                val label=if(phones.size==1)checkNotNull(inventory.phones.single{it.id==phones.single()}.event).label
+                    else "Acquired expressive sequence"
+                JSONObject().put("schema",if(phones.size==1)"nexus.original-acquired-expression/1"else NexusIndependentVoiceExpression.SCHEMA)
+                    .apply{if(phones.size==1)put("phone",phones.single())else put("phones",JSONArray(phones))}
                     .put("label",label).put("line",line).put("lineSha256",p.digest(line))
                     .put("producer",pin.sha).put("revision",pin.revision)
             }
@@ -2177,19 +2179,22 @@ internal object NexusOriginalInitiative {
         }
         if(w.getString("profile")=="E06"){
             w.optJSONObject("nativeExpression")?.let{expression->
+                val phones=NexusIndependentVoiceExpression.phones(expression)
+                val sequence=expression.getString("schema")==NexusIndependentVoiceExpression.SCHEMA
                 require(!w.has("ideation")&&!w.has("source")&&!w.has("explicitBrief")&&
-                    expression.getString("schema")=="nexus.original-acquired-expression/1"&&
                     expression.getString("producer")==pin.sha&&expression.getString("revision")==pin.revision&&
                     expression.getString("lineSha256")==p.digest(idea))
                 checkInitiative(c,w.getString("id"),signal)
                 val saved=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),0,null,false,signal,
-                    project=project,originalInitiative=w.getString("id"),originalExpressionPhone=expression.getInt("phone")){}
+                    project=project,originalInitiative=w.getString("id"),
+                    originalExpressionPhone=if(sequence)null else phones.single(),originalExpressionPhones=if(sequence)phones else null){}
                 val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id))
                 val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
                 val actual=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
                 require(actual.getString("originalInitiative")==w.getString("id")&&
-                    actual.getInt("originalExpressionPhone")==expression.getInt("phone")&&
                     actual.getString("scriptDigest")==expression.getString("lineSha256")&&actual.getString("waveSha256")==saved.sha&&actual.getLong("frames")>0)
+                if(sequence)NexusIndependentVoiceExpression.verifyRetained(actual,phones)
+                else require(actual.getInt("originalExpressionPhone")==phones.single())
                 w.put("nativeExpressionUse",JSONObject().put("receipt",digest).put("waveSha256",saved.sha)
                     .put("independentQualityAccepted",false)).put("audioCandidate",saved.sha);put(c,w)
                 // Never publish identical bytes as another original expressive

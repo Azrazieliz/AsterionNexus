@@ -21,7 +21,27 @@ object NexusControlRouteObservation {
     private const val PACKAGE="com.asterion.control"
     private const val VALIDITY_MS=30_000L
     private fun file(c:Context)=AtomicFile(File(c.noBackupFilesDir,"nexus-control-current-route.json"))
-    private fun boot(c:Context)=Settings.Global.getInt(c.contentResolver,"boot_count",-1)
+    @Volatile private var observedBoot=-1
+    private fun boot(c:Context):Int{
+        val cached=observedBoot
+        if(cached>=0)return cached // a process cannot survive an Android reboot
+        return Settings.Global.getInt(c.contentResolver,"boot_count",-1).also{if(it>=0)observedBoot=it}
+    }
+    private data class PeerCheck(val uid:Int,val signer:String,val at:Long)
+    @Volatile private var lastPeerCheck:PeerCheck?=null
+    private fun peerCurrent(c:Context,uid:Int,signer:String):Boolean{
+        val at=now()
+        val cached=lastPeerCheck
+        // Every call still opens the exact current receipt and checks its
+        // epoch/expiry. Avoid repeated package/certificate Binder reads for
+        // consecutive chunks only during a one-second verification window.
+        if(cached!=null&&cached.uid==uid&&cached.signer==signer&&at-cached.at in 0..1000L)return true
+        val verified=AsterionPeerTrust.currentApproved(c,PACKAGE,signer)&&
+            c.packageManager.getPackagesForUid(uid)?.toList()==listOf(PACKAGE)
+        if(verified)lastPeerCheck=PeerCheck(uid,signer,at)
+        else lastPeerCheck=null
+        return verified
+    }
     private fun now()=SystemClock.elapsedRealtime()
 
     internal fun proofFresh(boot:Int,expectedBoot:Int,observed:Long,now:Long):Boolean =
@@ -102,8 +122,7 @@ object NexusControlRouteObservation {
             proofFresh(it.optInt("boot_count",-1),boot(c),it.optLong("elapsed_realtime_ms",-1),now())&&
             it.optLong("network_handle")==network.networkHandle&&
             it.optString("kind") in setOf("wireguard","tor")&&
-            AsterionPeerTrust.currentApproved(c,PACKAGE,it.optString("signer"))&&
-            c.packageManager.getPackagesForUid(it.optInt("owner_uid",-1))?.toList()==listOf(PACKAGE)}
+            peerCurrent(c,it.optInt("owner_uid",-1),it.optString("signer"))}
     }
     // Historical active records had no epoch. Derive a stable read-only
     // activation identifier until the next successful Control heartbeat.
@@ -116,6 +135,7 @@ object NexusControlRouteObservation {
     /** Explicit local owner revocation invalidates shared worker-process
      * receipts immediately, independent of cached peer preferences. */
     @JvmStatic @Synchronized fun revoke(c:Context){
+        lastPeerCheck=null
         val atomic=file(c)
         val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
             ?:return

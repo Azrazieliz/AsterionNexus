@@ -118,44 +118,111 @@ object NexusBookOcr {
         }
         return cjk
     }
-    /** Both actual offline recognizers study the same source. Only an
-     * independent one-to-one region correspondence can support combining
-     * languages. Competing recognitions or unmatched regions remain a
-     * source-evidence failure, not fabricated readable text. */
+    /** Both actual offline recognizers study the same source. Independent
+     * spatial and wording correspondence may include equivalent split
+     * lines; competing recognitions or unmatched regions remain an
+     * evidence failure, not fabricated readable text. */
     internal fun reconcileMixed(cjk:Result,korean:Result):Result {
         fun complete(r:Result)=r.sourceWidth>0&&r.sourceHeight>0&&r.regions.size==r.boxesDetected&&
-            r.regions.size==r.linesRecognized
+            r.regions.size==r.linesRecognized&&java.text.Normalizer.normalize(r.text,java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)==
+                java.text.Normalizer.normalize(r.regions.joinToString(""){it.text},java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)&&
+            r.regions.all{line->
+                listOf(line.x,line.y,line.width,line.height,line.confidence).all{it.isFinite()}&&line.x>=0&&line.y>=0&&
+                    line.width>0&&line.height>0&&line.x+line.width<=1.000001&&line.y+line.height<=1.000001&&
+                    line.confidence in 0.0..1.0&&line.text.isNotBlank()
+            }
         fun norm(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)
-        fun overlap(a:Region,b:Region):Double{
-            val intersection=(minOf(a.x+a.width,b.x+b.width)-maxOf(a.x,b.x)).coerceAtLeast(0.0)*
+        fun intersection(a:Region,b:Region):Double=
+            (minOf(a.x+a.width,b.x+b.width)-maxOf(a.x,b.x)).coerceAtLeast(0.0)*
                 (minOf(a.y+a.height,b.y+b.height)-maxOf(a.y,b.y)).coerceAtLeast(0.0)
-            return intersection/(a.width*a.height+b.width*b.height-intersection)
+        fun area(a:Region)=a.width*a.height
+        fun envelope(rows:List<Region>):Region{
+            val left=rows.minOf{it.x};val top=rows.minOf{it.y}
+            return Region("",left,top,rows.maxOf{it.x+it.width}-left,rows.maxOf{it.y+it.height}-top,1.0)
         }
-        if(!complete(cjk)||!complete(korean)||cjk.regions.size!=korean.regions.size||
+        fun iou(a:Region,b:Region):Double {
+            val shared=intersection(a,b)
+            return shared/(area(a)+area(b)-shared)
+        }
+        if(!complete(cjk)||!complete(korean)||
             kotlin.math.abs(cjk.sourceWidth.toLong()*korean.sourceHeight-cjk.sourceHeight.toLong()*korean.sourceWidth)>
             maxOf(cjk.sourceWidth,cjk.sourceHeight,korean.sourceWidth,korean.sourceHeight))
             throw IOException("Mixed-script OCR coverage does not agree")
-        val used=HashSet<Int>()
-        val lines=cjk.regions.map{a->
-            val candidates=korean.regions.withIndex().filter{overlap(a,it.value)>=0.65}
-            val match=candidates.singleOrNull()?:throw IOException("Mixed-script OCR region geometry is ambiguous")
-            if(!used.add(match.index))throw IOException("Mixed-script OCR regions overlap")
-            val b=match.value
-            val left=NexusTranslationQueue.scriptEvidence(a.text)
-            val right=NexusTranslationQueue.scriptEvidence(b.text)
+        // Two real recognizers often segment the exact same visible line
+        // differently (one long Korean line vs two CJK fragments). Build
+        // bipartite geometry components rather than requiring identical
+        // detector line counts. Every fragment still needs corroboration.
+        val left=cjk.regions;val right=korean.regions
+        val leftEdges=List(left.size){mutableListOf<Int>()};val rightEdges=List(right.size){mutableListOf<Int>()}
+        for(i in left.indices)for(j in right.indices){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Mixed-script OCR cancelled")
+            if(intersection(left[i],right[j])/minOf(area(left[i]),area(right[j]))>=0.65){
+                leftEdges[i].add(j);rightEdges[j].add(i)
+            }
+        }
+        if(leftEdges.any{it.isEmpty()}||rightEdges.any{it.isEmpty()})throw IOException("Mixed-script OCR regions lack independent correspondence")
+        val visitedL=HashSet<Int>();val visitedR=HashSet<Int>();val lines=ArrayList<Region>()
+        // Independently measured horizontal/vertical fragments may be
+        // concatenated only if their ordering and geometry are unambiguous.
+        fun ordered(rows:List<Region>,vertical:Boolean):List<Region>?{
+            if(rows.size<=1)return rows
+            val order=if(vertical)rows.sortedBy{it.y}else rows.sortedBy{it.x}
+            if(order.zipWithNext().any{(a,b)->
+                val beforeEnd=if(vertical)a.y+a.height else a.x+a.width
+                val nextStart=if(vertical)b.y else b.x
+                val advance=if(vertical)minOf(a.height,b.height)else minOf(a.width,b.width)
+                val crossOverlap=if(vertical)(minOf(a.x+a.width,b.x+b.width)-maxOf(a.x,b.x))/minOf(a.width,b.width)
+                    else (minOf(a.y+a.height,b.y+b.height)-maxOf(a.y,b.y))/minOf(a.height,b.height)
+                beforeEnd-nextStart>advance*0.25||crossOverlap<0.5
+            })return null
+            return order
+        }
+        for(start in left.indices){
+            if(!visitedL.add(start))continue
+            val ls=mutableListOf<Int>();val rs=mutableListOf<Int>()
+            val queue=java.util.ArrayDeque<Pair<Boolean,Int>>()
+            queue.add(true to start)
+            while(queue.isNotEmpty()){
+                val (isLeft,index)=queue.removeFirst()
+                if(isLeft){ls.add(index);for(next in leftEdges[index])if(visitedR.add(next))queue.add(false to next)}
+                else{rs.add(index);for(next in rightEdges[index])if(visitedL.add(next))queue.add(true to next)}
+            }
+            val a=ls.sorted().map{left[it]};val b=rs.sorted().map{right[it]}
+            val boxA=envelope(a);val boxB=envelope(b)
+            if(iou(boxA,boxB)<0.65)throw IOException("Mixed-script OCR grouped geometry is ambiguous")
+            if(a.size!=1||b.size!=1){
+                val vertical=boxA.height>boxA.width*1.5&&boxB.height>boxB.width*1.5
+                val aa=ordered(a,vertical)?:throw IOException("Mixed-script OCR fragment order is ambiguous")
+                val bb=ordered(b,vertical)?:throw IOException("Mixed-script OCR fragment order is ambiguous")
+                if(norm(aa.joinToString(""){it.text})!=norm(bb.joinToString(""){it.text})||
+                    (aa+bb).any{it.confidence<0.85})
+                    throw IOException("Mixed-script OCR fragmented wording is not independently resolved")
+                // Preserve an actual recognizer's admitted original boxes;
+                // do not manufacture a merged line or invented text.
+                lines+=when{
+                    aa.size<bb.size->aa
+                    bb.size<aa.size->bb
+                    aa.minOf{it.confidence}>=bb.minOf{it.confidence}->aa
+                    else->bb
+                }
+                continue
+            }
+            val aa=a.single();val bb=b.single()
+            val le=NexusTranslationQueue.scriptEvidence(aa.text)
+            val re=NexusTranslationQueue.scriptEvidence(bb.text)
             val chosen=when{
-                norm(a.text)==norm(b.text)->if(a.confidence>=b.confidence)a else b
-                left.mixed||right.mixed->null
-                left.language=="ja"&&right.language!="ko"&&a.confidence>=0.85->a
-                right.language=="ko"&&left.language!="ja"&&b.confidence>=0.90&&
-                    (left.language=="ko"||b.confidence>a.confidence+0.07)->b
-                left.language=="ja"&&a.confidence>=0.90&&a.confidence>b.confidence+0.10->a
-                NexusTranslationQueue.hasCjk(a.text)&&right.language==null&&a.confidence>=0.90&&a.confidence>b.confidence+0.10->a
+                norm(aa.text)==norm(bb.text)->if(aa.confidence>=bb.confidence)aa else bb
+                le.mixed||re.mixed->null
+                le.language=="ja"&&re.language!="ko"&&aa.confidence>=0.85->aa
+                re.language=="ko"&&le.language!="ja"&&bb.confidence>=0.90&&
+                    (le.language=="ko"||bb.confidence>aa.confidence+0.07)->bb
+                le.language=="ja"&&aa.confidence>=0.90&&aa.confidence>bb.confidence+0.10->aa
+                NexusTranslationQueue.hasCjk(aa.text)&&re.language==null&&aa.confidence>=0.90&&aa.confidence>bb.confidence+0.10->aa
                 else->null
             }?:throw IOException("Mixed-script OCR wording is not independently resolved")
             // Preserve the region geometry from the CJK full-page receipt;
             // both recognizers already established correspondence.
-            chosen.copy(x=a.x,y=a.y,width=a.width,height=a.height)
+            lines+=chosen.copy(x=aa.x,y=aa.y,width=aa.width,height=aa.height)
         }
         return Result(lines.joinToString("\n"){it.text},cjk.modelId+"+"+korean.modelId,
             cjk.modelVersion+"+"+korean.modelVersion,lines.size,lines.size,lines,cjk.sourceWidth,cjk.sourceHeight)

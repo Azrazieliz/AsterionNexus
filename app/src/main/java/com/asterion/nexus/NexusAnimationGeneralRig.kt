@@ -174,7 +174,7 @@ internal object NexusAnimationGeneralRig {
         val signed=selected.filter(NexusSignedRigMotion::accepts)
         val responsive=selected.filter{NexusResponsiveMotion.accepts(it)&&!NexusSignedRigMotion.accepts(it)};val visual=selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)}
         val signedPlan=if(signed.isNotEmpty()){
-            require(responsive.isEmpty()&&visual.isEmpty()&&signed.none{NexusResponsiveMotion.accepts(it)||it.optBoolean("visual")}&&generated==null&&direct==null){"Signed local-joint trajectories need a common validated receiver with any additional Motion."}
+            require(generated==null&&direct==null){"Use independently admitted selected Motion rather than an unrelated generated guide."}
             val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
             NexusSignedRigMotion.prepare(c,signed,rig,source.sha,frames,fps,loop,signal)
         }else null
@@ -192,7 +192,8 @@ internal object NexusAnimationGeneralRig {
         if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
         direct?.let{request.put("directMotionDigest",p.digest(it))}
         authored?.let{request.put("authoredGeometryMotionDigest",p.digest(it)).put("authoredRigDigest",it.getString("rigDigest"))}
-        signedPlan?.let{request.put("signedK06MotionDigest",p.digest(it)).put("signedK06Pins",it.getJSONArray("pins"))}
+        signedPlan?.let{request.put("signedK06MotionDigest",p.digest(it)).put("signedK06Pins",it.getJSONArray("pins"))
+            if(responsive.isNotEmpty()||visual.isNotEmpty())request.put("knowledgeComposition","asterion.e04-k06-receiver-composition/1")}
         donor?.let{request.put("motionSource",it.json()).put("motionClip",donorClip)
             if(selected.isNotEmpty())request.put("motionComposition","asterion.e04-original-k06-composition/1")}
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key);val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb")
@@ -229,6 +230,7 @@ internal object NexusAnimationGeneralRig {
                 val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()},donorFile)
                 if(donor!=null)verifyMotion(body,donor,checkNotNull(donorClip),source.sha,request.optString("motionComposition"))
                 val knowledgeMotion=motionKnowledgeWitness(body,request)
+                verifyKnowledgeComposition(knowledgeMotion,request)
                 authored?.let{plan->
                     val witness=body.getJSONObject("witness").getJSONObject("motion")
                     require(witness.getString("schema")=="asterion.e03-authored-editable-keys/1"&&
@@ -303,6 +305,16 @@ internal object NexusAnimationGeneralRig {
                 proof.getJSONObject("knowledgeMotion").length()>0)
         }else require(!motion.has("composition"))
     }
+    private fun verifyKnowledgeComposition(motion:JSONObject,request:JSONObject){
+        if(!request.has("knowledgeComposition")){require(!motion.has("knowledgeComposition"));return}
+        val proof=motion.getJSONObject("knowledgeComposition")
+        require(proof.getString("schema")==request.getString("knowledgeComposition")&&proof.getString("schema")=="asterion.e04-k06-receiver-composition/1"&&
+            proof.getBoolean("actualKnowledgeContribution")&&proof.getBoolean("serializedComposedTrackReadback")&&
+            proof.getInt("frames")==request.getInt("frames")&&proof.getInt("fps")==request.getInt("fps")&&proof.getBoolean("loop")==request.getBoolean("loop")&&
+            proof.getInt("originalTrackCount")>0&&proof.getInt("knowledgeTrackCount")>0&&
+            p.sha.matches(proof.getString("signedDerivativeSha256"))&&p.sha.matches(proof.getString("rasterDerivativeSha256"))&&
+            proof.getJSONObject("signedMotion").getString("schema")==NexusSignedRigMotion.SCHEMA&&proof.getJSONObject("rasterMotion").length()>0)
+    }
     private fun motionKnowledgeWitness(native:JSONObject,request:JSONObject):JSONObject{
         val motion=native.getJSONObject("witness").getJSONObject("motion")
         return if(request.has("motionComposition"))motion.getJSONObject("composition").getJSONObject("knowledgeMotion") else motion
@@ -316,6 +328,7 @@ internal object NexusAnimationGeneralRig {
         request.optJSONObject("motionSource")?.let{raw->val donor=E04OriginalModel.read(raw);donor.open(c,signal);verifyMotion(native,donor,request.getInt("motionClip"),sourceSha,request.optString("motionComposition"))}
         request.optJSONArray("signedK06Pins")?.let{sources->
             val motion=motionKnowledgeWitness(native,request)
+            verifyKnowledgeComposition(motion,request)
             require(p.sha.matches(request.getString("signedK06MotionDigest"))&&motion.getString("schema")==NexusSignedRigMotion.SCHEMA&&
                 motion.getBoolean("actualReceiverBindingVerified")&&p.canonical(motion.getJSONArray("sourcePins"))==p.canonical(sources)&&
                 motion.getInt("exactDeliveredFrames")==request.getInt("frames")&&motion.getInt("fps")==request.getInt("fps"))

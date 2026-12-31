@@ -112,11 +112,16 @@ public final class NexusOriginalStore {
             // Independently read the exact staged bytes, even when the stream
             // supplied a valid hash. Record filesystem identity only AFTER
             // hashing, so a private atomic move can prove it is that file.
+            java.nio.file.attribute.BasicFileAttributes before=Files.readAttributes(part.toPath(),
+                java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
             if(!matches(part,bytes,contentId))
                 throw new IOException("Prepared original failed readback verification");
             java.nio.file.attribute.BasicFileAttributes attrs=Files.readAttributes(part.toPath(),
                 java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
-            if(!attrs.isRegularFile()||attrs.size()!=bytes)throw new IOException("Prepared original changed");
+            if(!before.isRegularFile()||!attrs.isRegularFile()||before.size()!=bytes||attrs.size()!=bytes||
+                !java.util.Objects.equals(before.fileKey(),attrs.fileKey())||
+                !before.lastModifiedTime().equals(attrs.lastModifiedTime()))
+                throw new IOException("Prepared original changed during verification");
             PreparedOriginal prepared=new PreparedOriginal(privateRoot,part,contentId,bytes,attrs);
             success=true;return prepared;
         }finally{if(!success)Files.deleteIfExists(part.toPath());}

@@ -1810,6 +1810,54 @@ internal object NexusBookEnglishStaging {
             kotlin.math.abs(result.sourceWidth.toLong()*h-result.sourceHeight.toLong()*w)>maxOf(w,h,result.sourceWidth,result.sourceHeight))
             throw Incomplete("Actual page OCR coverage or native page geometry is unresolved")
     }
+    /** A wordless illustrated edition, or one containing only observed
+     * lettering outside dialogue under the existing geometry policy, does
+     * not need an invented English sentence. This is visual neutrality,
+     * not a positive claim that source wording was English or semantic
+     * OCR recall is complete. */
+    internal fun visualNeutralPage(result:NexusBookOcr.Result,receipt:JSONObject?,w:Int,h:Int):JSONObject?{
+        ocrCoverage(result,w,h)
+        if(result.modelId.isBlank()||result.modelVersion.isBlank())return null
+        val kind=if(result.regions.isEmpty()&&result.text.isBlank())"no-observed-lettering" else {
+            if(receipt==null||receipt.optJSONArray("replaced")?.length()!=0||receipt.optJSONArray("unresolved")?.length()!=0||
+                !NexusComicDialogue.permitsAutomatic(receipt))return null
+            val rows=receipt.optJSONObject("source_layout")?.optJSONArray("untouched")?:return null
+            if(rows.length()!=result.regions.size)return null
+            val seen=hashSetOf<Int>()
+            fun literal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC)
+            for(region in result.regions){
+                val x=(region.x+region.width/2)*w;val y=(region.y+region.height/2)*h
+                val match=(0 until rows.length()).filter{i->
+                    val row=rows.getJSONObject(i);val rect=row.getJSONArray("rect")
+                    row.optBoolean("outside_dialogue")&&literal(row.getString("source"))==literal(region.text)&&
+                        x>=rect.getInt(0)&&x<rect.getInt(2)&&y>=rect.getInt(1)&&y<rect.getInt(3)
+                }.singleOrNull()?:return null
+                if(!seen.add(match))return null
+            }
+            "only-observed-outside-dialogue"
+        }
+        return JSONObject().put("schema","nexus.visual-neutral-page/1").put("kind",kind)
+            .put("detected",result.boxesDetected).put("recognized",result.linesRecognized)
+            .put("ocrModel",result.modelId).put("ocrVersion",result.modelVersion)
+            .put("allLetterRecallIndependentlyProven",false)
+    }
+    internal fun visualNeutralReading(authority:JSONObject,maps:JSONArray?,units:Int):Boolean{
+        val actual=maps?:return false
+        if(!authority.optBoolean("visualReadingNeutral")||authority.optString("visualPolicy")!="visual-neutral-no-observed-dialogue/1"||
+            authority.optInt("visualNeutralPages")!=units||units<=0||actual.length()!=units)return false
+        for(i in 0 until units){
+            val row=actual.optJSONObject(i)?:return false
+            val neutral=row.optJSONObject("visualNeutralEvidence")?:return false
+            val kind=neutral.optString("kind");val seen=neutral.optInt("recognized",-1)
+            if(neutral.optString("schema")!="nexus.visual-neutral-page/1"||kind !in setOf("no-observed-lettering","only-observed-outside-dialogue")||
+                seen<0||neutral.optInt("detected",-1)!=seen||(kind=="no-observed-lettering")!=(seen==0)||
+                neutral.optString("ocrModel").isBlank()||neutral.optString("ocrVersion").isBlank()||
+                row.optString("sourceSha256")!=row.optString("outputSha256")||!row.optString("sourceSha256").matches(Regex("[0-9a-f]{64}"))||
+                row.optLong("sourceBytes",-1)<=0||row.optLong("sourceBytes")!=row.optLong("outputBytes")||
+                row.optInt("letteringRegions",-1)!=0||row.optInt("outsideArtworkChanges",-1)!=0)return false
+        }
+        return true
+    }
     internal fun letteringReadback(result:NexusBookOcr.Result,receipt:JSONObject,w:Int,h:Int){
         ocrCoverage(result,w,h)
         val retained=receipt.optJSONObject("source_layout")?.optJSONArray("untouched")
@@ -1858,6 +1906,7 @@ internal object NexusBookEnglishStaging {
                         row.optString("policy")==POLICY&&row.optString("source")==sourceSha&&row.optString("sourceSha256")==sha&&
                             row.optString("terms")==terms.policy&&row.optString("sourcePath")==path&&row.optLong("sourceBytes")==entry.length&&
                             row.optInt("page",-1)==i&&row.optBoolean("complete")&&row.has("reading")&&
+                            (row.optBoolean("hasEnglish")||row.has("visualNeutralEvidence"))&&
                             row.optString("letteringPolicy")==NexusComicEdition.LETTERING_POLICY&&
                             row.optString("languageAuthorityPolicy")==NexusEnglishAuthority.POLICY&&
                             row.optString("nativeLatinModelRevision")==passages.authority.verifier?.revision.orEmpty()&&
@@ -1889,6 +1938,7 @@ internal object NexusBookEnglishStaging {
                             }
                             var outputSha=sha;var outputBytes=entry.length
                             var lettering=0;var outputModel="";var reading:JSONObject?=null;var dialogueMethod=""
+                            var neutralEvidence:JSONObject?=null
                             if(foreign.isNotEmpty()){
                                 val observed=foreign.mapNotNull{NexusTranslationQueue.scriptEvidence(it.text).language}.toSet()
                                 val mixed=declared=="mul"||observed.size>1
@@ -1930,6 +1980,7 @@ internal object NexusBookEnglishStaging {
                                         // sound effects is intentionally unchanged.
                                         // Reuse exact original member bytes.
                                         reading=NexusCertifiedComicText.capture(ocr,receipt,bitmap.width,bitmap.height,lang,sha,entry.length,stop)
+                                        neutralEvidence=visualNeutralPage(ocr,receipt,bitmap.width,bitmap.height)
                                     }else{
                                         NexusComicEdition.png(image,rendered,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(work)),stop)
                                         val planned=NexusComicOutputProof.planned(image,stop)
@@ -1946,6 +1997,7 @@ internal object NexusBookEnglishStaging {
                             }else{
                                 if(ocr.regions.any{latin(it.text)})passages.reset()
                                 reading=NexusCertifiedComicText.capture(ocr,null,bitmap.width,bitmap.height,declared,outputSha,outputBytes,stop)
+                                neutralEvidence=visualNeutralPage(ocr,null,bitmap.width,bitmap.height)
                             }
                             JSONObject().put("policy",POLICY).put("source",sourceSha).put("terms",terms.policy)
                                 .put("page",i).put("sourcePath",path).put("sourceSha256",sha).put("sourceBytes",entry.length)
@@ -1954,6 +2006,7 @@ internal object NexusBookEnglishStaging {
                                 .put("letteringRegions",lettering).put("letteringPolicy",NexusComicEdition.LETTERING_POLICY).put("dialogueMethod",dialogueMethod).put("detected",ocr.boxesDetected).put("ocrModel",ocr.modelId+":"+ocr.modelVersion)
                                 .put("outputOcrModel",outputModel).put("hasEnglish",lettering>0||ocr.regions.any{latin(it.text)})
                                 .put("reading",reading?:JSONObject.NULL)
+                                .put("visualNeutralEvidence",neutralEvidence?:JSONObject.NULL)
                                 .put("languageAuthorityPolicy",NexusEnglishAuthority.POLICY)
                                 .put("nativeLatinModelRevision",passages.authority.verifier?.revision.orEmpty())
                                 .put("stats",passages.stats(before,beforeComparison,beforeNative,beforeApproved,beforeAuthority))
@@ -1964,7 +2017,11 @@ internal object NexusBookEnglishStaging {
                     changed=changed||row.getBoolean("changed");hasEnglish=hasEnglish||row.getBoolean("hasEnglish")
                     ocrModels+=row.getString("ocrModel");row.getString("outputOcrModel").takeIf(String::isNotBlank)?.let(ocrModels::add)
                 }
-                if(!hasEnglish||!passages.languageReceipt().optBoolean("qualifiedSourceOrTargetAuthority"))
+                val languageProof=passages.languageReceipt()
+                if(proofs.all{it.optJSONObject("visualNeutralEvidence")!=null})
+                    languageProof.put("visualReadingNeutral",true).put("visualNeutralPages",proofs.size)
+                        .put("visualPolicy","visual-neutral-no-observed-dialogue/1")
+                if((!hasEnglish||!languageProof.optBoolean("qualifiedSourceOrTargetAuthority"))&&!languageProof.optBoolean("visualReadingNeutral"))
                     throw Incomplete("No supported complete English lettering edition could be established from the observed pages")
                 // Prefer the original exact page names when their actual
                 // Reader order agrees. Persist an observed fallback decision
@@ -2070,9 +2127,10 @@ internal object NexusBookEnglishStaging {
                     active(stop);val row=proofs[i]
                     maps.put(map(pages[i],row.getString("sourceSha256"),row.getLong("sourceBytes"),names[i],
                         row.getString("outputSha256"),row.getLong("outputBytes")).put("width",row.getInt("width"))
-                        .put("height",row.getInt("height")).put("letteringRegions",row.getInt("letteringRegions")).put("outsideArtworkChanges",0))
+                        .put("height",row.getInt("height")).put("letteringRegions",row.getInt("letteringRegions")).put("outsideArtworkChanges",0)
+                        .put("visualNeutralEvidence",row.optJSONObject("visualNeutralEvidence")?:JSONObject.NULL))
                 }
-                return Edition(result,pages.size,maps,passages.models+ocrModels,passages.languages,passages.comparisons,passages.translations,needPackage,languageAuthority=passages.languageReceipt(),verifiedOutput=checkNotNull(verifiedOutput))
+                return Edition(result,pages.size,maps,passages.models+ocrModels,passages.languages,passages.comparisons,passages.translations,needPackage,languageAuthority=languageProof,verifiedOutput=checkNotNull(verifiedOutput))
             }
         }
     }
@@ -2788,9 +2846,11 @@ internal object NexusBookEnglishStaging {
             if(row.optString("schema")!=SCHEMA||row.optString("policy")!=POLICY||row.optString("sourceSha256")!=sourceSha||
                 row.optLong("sourceBytes")!=sourceLength||row.optString("terms")!=terms.policy||row.optString("mime")!=certifiedMime||
                 !row.optBoolean("independentTechnicalReadiness")||!row.optBoolean("completeReadingCoverage")||row.optBoolean("ownerAccepted")||
-                row.optJSONObject("englishLanguageAuthority")?.optString("policy")!=NexusEnglishAuthority.POLICY||
-                row.optJSONObject("englishLanguageAuthority")?.optBoolean("qualifiedSourceOrTargetAuthority")!=true)return null
+                row.optJSONObject("englishLanguageAuthority")?.optString("policy")!=NexusEnglishAuthority.POLICY)return null
             val languageProof=row.getJSONObject("englishLanguageAuthority")
+            if(!languageProof.optBoolean("qualifiedSourceOrTargetAuthority")&&
+                !(certifiedMime==zipMime&&row.optBoolean("languageNeutralReading")&&
+                    visualNeutralReading(languageProof,row.optJSONArray("memberMap"),row.optInt("readerUnits"))))return null
             val proofModel=if(languageProof.isNull("nativeLatinModelRevision"))"" else languageProof.optString("nativeLatinModelRevision")
             if(proofModel!=expectedLatinModel)return null
             val changed=row.getBoolean("changed")
@@ -2817,9 +2877,10 @@ internal object NexusBookEnglishStaging {
                 NexusPrivateResumableHash.measure(source,sourceHashJournal,sourceHashScope,stop).sha!=sourceSha)||
                 NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
                 throw Incomplete("The exact source or approved terminology changed during English edition construction")
-            if(!edition.languageAuthority.optBoolean("qualifiedSourceOrTargetAuthority"))
-                throw Incomplete("This source has no positive English attestation, native English-target production, or exact approved English wording")
             val certifiedMime=if(mime==epub||mime=="text/plain"||pdfAdmission in setOf("written","standalone"))epub else zipMime
+            val neutral=certifiedMime==zipMime&&visualNeutralReading(edition.languageAuthority,edition.maps,edition.units)
+            if(!edition.languageAuthority.optBoolean("qualifiedSourceOrTargetAuthority")&&!neutral)
+                throw Incomplete("This source has no positive English attestation, native English-target production, exact approved English wording or independently checked visual-only reading")
             edition.verifiedOutput?.takeIf{it.file==edition.file&&it.current()}?.let{currentOutput=it}
             val measuredOutput=outputProof(edition.file)
             val outputHash=measuredOutput.requireCurrent()
@@ -2827,7 +2888,8 @@ internal object NexusBookEnglishStaging {
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
                 .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
-                .put("actualSourceLanguages",JSONArray((edition.languages+listOfNotNull(declared?.takeUnless{it=="mul"})).sorted()))
+                .put("actualSourceLanguages",JSONArray((edition.languages+(if(neutral)emptyList()else listOfNotNull(declared?.takeUnless{it=="mul"}))).sorted()))
+                .put("declaredSourceLanguage",declared?:JSONObject.NULL).put("languageNeutralReading",neutral)
                 .put("sourceLanguageAuthorityConflict",declared=="mul")
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)
                 .put("ownerAccepted",false).put("completeReadingCoverage",true).put("independentTechnicalReadiness",true)
