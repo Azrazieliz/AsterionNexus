@@ -1662,12 +1662,16 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                     numeric.reserve(knowledge_bytes.len()as u64)?;
                     let (combined,mut proof)=motion_composition::compose(&raw,&donor_bytes,&knowledge_bytes,frames,fps,closed,&mut numeric,c)?;
                     proof["knowledgeMotion"]=knowledge_witness["motion"].clone();
+                    proof["donorMotion"]=witness["motion"].clone();
                     proof["donorDerivativeSha256"]=json!(format!("{:x}",Sha256::digest(&donor_bytes)));
                     proof["knowledgeDerivativeSha256"]=json!(format!("{:x}",Sha256::digest(&knowledge_bytes)));
                     witness["motion"]["composition"]=proof;
                     // Independent donor-source curve continuity does not qualify
                     // the subsequently reconciled output's subframe animation.
-                    witness["motion"]["editableContinuity"]["compositionChangesOverlappingCurves"]=json!(true);
+                    witness["motion"]["editableContinuity"]=json!({"schema":"asterion.e04-source-curve-continuity/1",
+                        "serializedKeysAndInterpolationVerified":true,"sourceCurveAndSkinCompared":false,
+                        "compositionChangesOverlappingCurves":true,"composedPresentationClock":true,
+                        "independentMotionQualityVerified":false});
                     (combined,witness)
                 }else{retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?}
             }else if q.get("motionSourceFd").is_some(){return Err("E_BINDING: exact motion source metadata and descriptor".into());}

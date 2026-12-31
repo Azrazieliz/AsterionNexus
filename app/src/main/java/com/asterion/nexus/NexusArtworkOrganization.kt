@@ -39,7 +39,7 @@ object NexusArtworkOrganization{
     }
 
     @Synchronized private fun route(c:Context,r:StandaloneRuntime.NexusCloudArtworkRequest):Map<String,Any>{
-        fun blocked(reason:String)=mapOf("ok" to false,"status" to "cloud_review_required","message" to reason)
+        fun blocked(reason:String,requiresReview:Boolean=false)=mapOf("ok" to false,"status" to if(requiresReview)"cloud_review_required" else "cloud_retry_required","message" to reason)
         val selected=runCatching{FgTeraboxDocumentsProvider.scopedFile(Uri.parse(r.sourceUri))}
             .getOrElse{return blocked("Explicitly scoped artwork source required")}
         val power=AppPower.ticket(c)
@@ -91,11 +91,11 @@ object NexusArtworkOrganization{
                 pin.modified?:return blocked("Exact artwork revision unavailable"),remote.md5)
             val cosplayer=if(category=="cosplay")NexusAcquiredOrganization.cosplayer(c,selected.scope,selection)
                 ?:NexusCanonicalNaming.known(c,r.sha)?.takeIf{it.kind=="cosplay"}?.cosplayer
-                ?:return blocked("Cosplayer identity is unresolved") else null
+                ?:return blocked("Cosplayer identity is unresolved",requiresReview=true) else null
             val prefix=if(cosplayer!=null){
                 val character=r.folders.lastOrNull()
                 if(r.folders.size!=2||character==null||r.prefix!=character+" - "+r.folders.first())
-                    return blocked("Cosplay Character identity is unresolved")
+                    return blocked("Cosplay Character identity is unresolved",requiresReview=true)
                 character+" - "+cosplayer
             }else r.prefix
             fun current()=!stop()&&StandaloneRuntime.nexusRatingSource(r.imageId)==pin&&
@@ -138,7 +138,7 @@ object NexusArtworkOrganization{
                 if(!row.folder)sourceName(row.name,row.id) else if(parent==target)sequence.accept(row.name)
             }
             check(current()){"Recognition or the original changed"}
-            if(companions.protects(name))return blocked("This original has companion files. Review them together.")
+            if(companions.protects(name))return blocked("This original has companion files. Review them together.",requiresReview=true)
             val targetFromCatalogue=if(parent==target)sourceFromCatalogue else catalog(target,arrayOf(prefix)){candidate,_->sequence.accept(candidate)}
             if(parent!=target&&!targetFromCatalogue)NexusOrganizationListing.walk(c,cloud,selected.scope,target,::stopFast,expectedParentId=targetId){_,row->
                 sequence.accept(row.name)

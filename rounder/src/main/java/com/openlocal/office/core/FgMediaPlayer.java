@@ -51,6 +51,14 @@ public final class FgMediaPlayer implements AutoCloseable {
     private boolean seekAcknowledged=false,frameArrived=false,completed=false;
     private final android.os.Handler frameHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable frameDeadline;
+    private final FgSeekRequests seekRequests=new FgSeekRequests();
+    private final Runnable dispatchSeek=this::dispatchLatestSeek;
+    private final java.util.concurrent.atomic.AtomicInteger bufferedFrameWitness=new java.util.concurrent.atomic.AtomicInteger();
+    private FgMediaByteWindow retainedMedia;
+    private Runnable streamRecovery;
+    private int recoveryAttempt;
+    private boolean recoverOnResume;
+    private long cloudRetryAt;
     private final int previousOrientation;
     private final int previousSystemUi;
     private final boolean wasFullscreen;
@@ -161,12 +169,19 @@ public final class FgMediaPlayer implements AutoCloseable {
         frameCurtain.setVisibility(video?View.VISIBLE:View.GONE);
         frameCurtain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(frameCurtain,new FrameLayout.LayoutParams(-1,-1));
-        player=new ExoPlayer.Builder(activity).build();
+        player=new ExoPlayer.Builder(activity).setLoadControl(
+            new androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000,50_000,1_000,1_000)
+                .setBackBuffer(20_000,true).build()).build();
         try {
         player.setSeekParameters(SeekParameters.EXACT);
         player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(video?C.AUDIO_CONTENT_TYPE_MOVIE:C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
         player.setHandleAudioBecomingNoisy(true);
+        // Retain the last real decoded frame while a discontinuity is
+        // being resolved. Do not mask an otherwise playable buffered seek
+        // with an opaque opening curtain.
+        display.setKeepContentOnPlayerReset(true);
         display.setPlayer(player);
         final Button audioToggle=new Button(activity);
         audioToggle.setAllCaps(false);audioToggle.setTextColor(-1);
@@ -488,10 +503,11 @@ public final class FgMediaPlayer implements AutoCloseable {
                 if(closed)return;
                 long end=player.getDuration(),ms=checkpointPositionMs();
                 if(!dragging[0]){
-                    elapsed.setText(pendingPosition>=0?"→ "+clockText(pendingPosition):ms>=0?clockText(ms):"–:–");
-                    scrub.setContentDescription(pendingPosition>=0?"Waiting for "+clockText(pendingPosition):"Playback position");
+                    long wanted=seekRequests.targetOr(pendingPosition);
+                    elapsed.setText(wanted>=0?"→ "+clockText(wanted):ms>=0?clockText(ms):"–:–");
+                    scrub.setContentDescription(wanted>=0?"Waiting for "+clockText(wanted):"Playback position");
                     if(end>0){
-                        long shown=pendingPosition>=0?pendingPosition:Math.max(0,ms);
+                        long shown=wanted>=0?wanted:Math.max(0,ms);
                         scrub.setProgress((int)Math.min(1000,shown*1000L/end));
                     }
                 }
@@ -620,7 +636,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             try{
                 long position=requestedPositionMs();
                 boolean shouldPlay=player.getPlayWhenReady();
-                if(teraboxDirect)playTeraboxRanges(position,shouldPlay);
+                if(teraboxDirect)retryExistingCloudSource(position,shouldPlay,true);
                 else if(growing!=null&&transientMediaFile!=null&&!growing.cancelled){
                     beginFrameWait(position,true);
                     player.seekTo(position);player.prepare();player.setPlayWhenReady(shouldPlay);
@@ -635,6 +651,8 @@ public final class FgMediaPlayer implements AutoCloseable {
                 if(closed)return;
                 bufferingSequence[0]++;
                 if(state==Player.STATE_READY){
+                    recoveryAttempt=0;recoverOnResume=false;cloudRetryAt=0L;
+                    if(streamRecovery!=null){frameHandler.removeCallbacks(streamRecovery);streamRecovery=null;}
                     endHandled=false;
                     if(pendingPosition>=0){
                         if(!video||!player.getCurrentTracks().isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO))
@@ -657,7 +675,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     },14000L);
                 }
                 else if(state==Player.STATE_ENDED){
-                    if(endHandled)return;
+                    if(endHandled||seekRequests.pending())return;
                     endHandled=true;
                     if(pendingPosition>=0){
                         showMessage("Reached end before the requested position was ready. Tap to retry.");
@@ -678,13 +696,17 @@ public final class FgMediaPlayer implements AutoCloseable {
                     if(pendingPosition<0){
                         if(Math.abs(oldPosition.positionMs-newPosition.positionMs)<120L)return;
                         if(confirmedPosition>=0)confirmedPosition=Math.max(0L,oldPosition.positionMs);
+                        frameReason="seek";
                         beginFrameWait(Math.max(0,newPosition.positionMs),true);
                     }else seekAcknowledged=true;
+                    if(firstFrameReported&&pendingPosition>=0&&!seekRequests.pending())
+                        bufferedFrameWitness.set(seekGeneration);
                 }
             }
             @Override public void onRenderedFirstFrame(){
                 if(closed)return;
-                if(pendingPosition>=0&&seekAcknowledged){
+                if(pendingPosition>=0&&seekAcknowledged&&!seekRequests.pending()){
+                    bufferedFrameWitness.set(0);
                     frameArrived=true;
                     if(player.getPlaybackState()==Player.STATE_READY)finishFrameWait();
                 }else if(pendingPosition<0){
@@ -704,10 +726,13 @@ public final class FgMediaPlayer implements AutoCloseable {
                 status.setClickable(false);
                 if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
                 Log.e("FG_MEDIA","PLAYBACK_ERROR code="+error.getErrorCodeName(),error);
-                if(teraboxDirect&&!externalSubtitles.isEmpty()&&!sidecarFallback){
-                    // A missing/stale/unsupported optional sidecar must not
-                    // prevent the original video (and embedded tracks) opening.
-                    sidecarFallback=true;long position=Math.max(0L,player.getCurrentPosition());
+                if(teraboxDirect&&transientCloudFailure(error)){
+                    retainCloudRecovery(error);return;
+                }
+                if(teraboxDirect&&!externalSubtitles.isEmpty()&&!sidecarFallback&&definiteSidecarFailure(error)){
+                    // Only a positively identified optional source may be
+                    // dropped. Main-video failures keep all known subtitles.
+                    sidecarFallback=true;long position=requestedPositionMs();
                     boolean playing=player.getPlayWhenReady();
                     frameHandler.post(()->{if(!closed)playTeraboxRanges(position,playing);});
                     return;
@@ -723,6 +748,19 @@ public final class FgMediaPlayer implements AutoCloseable {
                     fallbackStarted=true;copyThenPlay();
                 }else showMessage("Unable to decode or play this file: "+error.getMessage());
             }
+        });
+        // A seek within already queued video samples may not reinitialize
+        // the decoder and consequently may not issue onRenderedFirstFrame.
+        // Observe an actual renderer frame after that seek's discontinuity,
+        // never merely the optimistic value returned by getCurrentPosition.
+        if(video)player.setVideoFrameMetadataListener((presentationTimeUs,releaseTimeNs,format,mediaFormat)->{
+            int witness=bufferedFrameWitness.getAndSet(0);
+            if(witness==0)return;
+            frameHandler.post(()->{
+                if(closed||witness!=seekGeneration||pendingPosition<0||!seekAcknowledged||seekRequests.pending())return;
+                frameArrived=true;
+                if(player.getPlaybackState()==Player.STATE_READY)finishFrameWait();
+            });
         });
         // TeraBox uses native ranges. Nexus's private results and Library
         // originals stay with their provider. Other granted Android files
@@ -817,7 +855,10 @@ public final class FgMediaPlayer implements AutoCloseable {
     }
 
     public static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
-        return new ProgressiveMediaSource.Factory(() -> new FgTeraboxMediaDataSource(context, uri))
+        return cloudMediaSource(context,uri,FgMediaByteWindow.session());
+    }
+    private static ProgressiveMediaSource cloudMediaSource(android.content.Context context,Uri uri,FgMediaByteWindow window){
+        return new ProgressiveMediaSource.Factory(() -> new FgTeraboxMediaDataSource(context,uri,uri,window))
             .createMediaSource(MediaItem.fromUri(uri));
     }
 
@@ -829,14 +870,15 @@ public final class FgMediaPlayer implements AutoCloseable {
                 var revision=FgTeraboxDocumentsProvider.revisionForUri(current);
                 activeCloudUse=FgActiveOriginalUse.read(activity,file.scope,file.path,revision==null?0L:revision.objectId);
             }
+            if(retainedMedia==null)retainedMedia=FgMediaByteWindow.session();
             beginFrameWait(position,true);
             Log.i("FG_MEDIA","TERABOX_DIRECT_RANGE_PLAY");
             if(!externalSubtitles.isEmpty()&&!sidecarFallback){
                 var item=new MediaItem.Builder().setUri(original).setSubtitleConfigurations(externalSubtitles).build();
                 var factory=new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                    (androidx.media3.datasource.DataSource.Factory)()->new FgTeraboxMediaDataSource(activity,null));
+                    (androidx.media3.datasource.DataSource.Factory)()->new FgTeraboxMediaDataSource(activity,null,original,retainedMedia));
                 player.setMediaSource(factory.createMediaSource(item),position);
-            }else player.setMediaSource(cloudMediaSource(activity,original),position);
+            }else player.setMediaSource(cloudMediaSource(activity,original,retainedMedia),position);
             player.prepare();player.setPlayWhenReady(shouldPlay);
         }catch(Exception error){
             Log.e("FG_MEDIA","TERABOX_RANGE_PREPARE_FAILED",error);
@@ -844,6 +886,61 @@ public final class FgMediaPlayer implements AutoCloseable {
             status.setClickable(true);
         }
     }
+    private static long providerRetryAt(Throwable failure){
+        for(int i=0;i<12&&failure!=null;i++,failure=failure.getCause())
+            if(failure instanceof FgProviderRateGate.RateLimitedException rate)return rate.retryAtMs;
+        return 0L;
+    }
+    private static boolean transientCloudFailure(PlaybackException failure){
+        return providerRetryAt(failure)>0L||FgCloudTransportFault.interrupted(failure)||
+            failure.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED||
+            failure.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT;
+    }
+    private static boolean definiteSidecarFailure(Throwable failure){
+        for(int i=0;i<12&&failure!=null;i++,failure=failure.getCause())
+            if(failure instanceof FgTeraboxMediaDataSource.SourceFailure source)return source.sidecar;
+        return false;
+    }
+    private void retainCloudRecovery(Throwable failure){
+        if(closed)return;
+        long backoff=Math.min(30_000L,750L<<Math.min(5,recoveryAttempt++));
+        cloudRetryAt=Math.max(System.currentTimeMillis()+backoff,providerRetryAt(failure));
+        showMessage("Waiting for TeraBox connection · retrying automatically");
+        status.setClickable(true);
+        if(lifecyclePaused){recoverOnResume=true;return;}
+        scheduleCloudRecovery();
+    }
+    private void scheduleCloudRecovery(){
+        if(closed)return;
+        if(streamRecovery!=null)frameHandler.removeCallbacks(streamRecovery);
+        final Runnable next=()->{
+            streamRecovery=null;
+            if(closed)return;
+            if(lifecyclePaused){recoverOnResume=true;return;}
+            retryExistingCloudSource(requestedPositionMs(),player.getPlayWhenReady(),false);
+        };
+        streamRecovery=next;
+        frameHandler.postDelayed(next,Math.max(0L,cloudRetryAt-System.currentTimeMillis()));
+    }
+    /** Re-prepare the same admitted MediaSource, preserving its byte
+     * session, selected audio/subtitles and previous play/pause intent.
+     * Only an explicit retry of a stuck live loader stops that loader. */
+    private void retryExistingCloudSource(long position,boolean shouldPlay,boolean manual){
+        if(closed)return;
+        frameHandler.removeCallbacks(dispatchSeek);seekRequests.clear();
+        if(streamRecovery!=null){frameHandler.removeCallbacks(streamRecovery);streamRecovery=null;}
+        recoverOnResume=false;cloudRetryAt=0L;
+        frameReason="retry";
+        if(activeCloudUse==null||player.getMediaItemCount()==0){
+            playTeraboxRanges(position,shouldPlay&&!lifecyclePaused);return;
+        }
+        beginFrameWait(position,true);
+        if(manual&&player.getPlaybackState()!=Player.STATE_IDLE)player.stop();
+        player.seekTo(position);
+        player.prepare();
+        player.setPlayWhenReady(shouldPlay&&!lifecyclePaused);
+    }
+
     private static String clockText(long ms){
         long seconds=Math.max(0,ms/1000L);
         return String.format(java.util.Locale.ROOT,"%02d:%02d",
@@ -876,8 +973,9 @@ public final class FgMediaPlayer implements AutoCloseable {
         pendingEndMode=-1;endHandled=false;
         completed=false;frameArrived=false;seekAcknowledged=acknowledged;
         final int generation=++seekGeneration;
+        bufferedFrameWitness.set(0);
         clearOpeningPoster();
-        if(video)frameCurtain.setVisibility(View.VISIBLE);
+        if(video)frameCurtain.setVisibility(firstFrameReported?View.GONE:View.VISIBLE);
         status.setClickable(false);
         showMessage("Opening "+clockText(pendingPosition)+" · waiting for "+(video?"video frame":"audio"));
         if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
@@ -895,7 +993,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         if(closed||pendingPosition<0)return;
         if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
         confirmedPosition=Math.max(0L,player.getCurrentPosition());
-        pendingPosition=-1L;frameArrived=false;seekAcknowledged=false;
+        pendingPosition=-1L;frameArrived=false;seekAcknowledged=false;bufferedFrameWitness.set(0);
         clearOpeningPoster();
         frameCurtain.setVisibility(View.GONE);
         status.setClickable(false);showMessage("");
@@ -903,26 +1001,49 @@ public final class FgMediaPlayer implements AutoCloseable {
     private void requestSeek(long requested){
         if(closed)return;
         long duration=player.getDuration();
-        long target=Math.max(0L,duration>0?Math.min(requested,Math.max(0L,duration-1L)):requested);
+        long target=FgSeekRequests.clamp(requested,duration);
         if(duration>0&&!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))return;
-        if(pendingPosition<0&&player.getPlaybackState()==Player.STATE_READY&&
+        if(!seekRequests.pending()&&pendingPosition<0&&player.getPlaybackState()==Player.STATE_READY&&
             Math.abs(player.getCurrentPosition()-target)<120L)return;
         checkpointPositionMs();
+        seekRequests.offer(target,duration);
+        pendingEndMode=-1;endHandled=false;completed=false;
+        bufferedFrameWitness.set(0);
+        // Accumulate +/- gestures against the latest requested destination.
+        // A rapid burst cancels its earlier dispatch rather than reopening
+        // byte ranges for positions that will never be watched.
+        frameHandler.removeCallbacks(dispatchSeek);
+        frameHandler.postDelayed(dispatchSeek,pendingPosition>=0||player.getPlaybackState()==Player.STATE_BUFFERING?260L:140L);
+    }
+    private void dispatchLatestSeek(){
+        if(closed)return;
+        long target=seekRequests.consume();
+        if(target<0)return;
+        if(streamRecovery!=null||recoverOnResume){
+            // Preserve a provider cooldown while still accepting the latest
+            // seek intent. Recovery's one pending retry reads this target.
+            pendingPosition=target;frameReason="seek";
+            return;
+        }
+        if(teraboxDirect&&player.getPlayerError()!=null){
+            retryExistingCloudSource(target,player.getPlayWhenReady(),false);return;
+        }
         frameReason="seek";
         beginFrameWait(target,player.getCurrentTimeline().isEmpty());
         player.seekTo(target);
     }
+
     /** Restore the selected Nexus preview position in the existing player. */
     public void seekToPosition(long positionMs){
         if(!closed&&positionMs>=0)requestSeek(positionMs);
     }
     public long requestedPositionMs(){
         if(closed)return 0L;
-        return pendingPosition>=0?pendingPosition:Math.max(0L,player.getCurrentPosition());
+        return seekRequests.targetOr(pendingPosition>=0?pendingPosition:Math.max(0L,player.getCurrentPosition()));
     }
     public long checkpointPositionMs(){
         if(closed)return -1L;
-        if(pendingPosition<0&&confirmedPosition>=0&&player.getPlaybackState()==Player.STATE_READY)
+        if(!seekRequests.pending()&&pendingPosition<0&&confirmedPosition>=0&&player.getPlaybackState()==Player.STATE_READY)
             confirmedPosition=Math.max(0L,player.getCurrentPosition());
         return confirmedPosition;
     }
@@ -938,12 +1059,19 @@ public final class FgMediaPlayer implements AutoCloseable {
     public void pausePlayback(){
         if(!closed){
             resumeRequestedAtPause=playbackRequested();lifecyclePaused=true;player.pause();
+            if(streamRecovery!=null){
+                frameHandler.removeCallbacks(streamRecovery);streamRecovery=null;recoverOnResume=true;
+            }
         }
     }
     public void resumeForeground(boolean requested){
         if(closed)return;
         lifecyclePaused=false;resumeRequestedAtPause=false;
-        if(pendingEndMode>=0)dispatchEnd();
+        if(recoverOnResume&&teraboxDirect){
+            recoverOnResume=false;
+            player.setPlayWhenReady(requested&&!completed);
+            scheduleCloudRecovery();
+        }else if(pendingEndMode>=0)dispatchEnd();
         else if(requested&&!completed)player.play();
     }
     public void resumePlayback(){resumeForeground(true);}
@@ -1181,11 +1309,14 @@ public final class FgMediaPlayer implements AutoCloseable {
         if(audioSubscription!=null){try{audioSubscription.close();}catch(Exception ignored){}audioSubscription=null;}
         clearOpeningPoster();
         if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
+        frameHandler.removeCallbacks(dispatchSeek);seekRequests.clear();bufferedFrameWitness.set(0);
+        if(streamRecovery!=null){frameHandler.removeCallbacks(streamRecovery);streamRecovery=null;}
         if(growing!=null){growing.cancelled=true;growing.wake();}
         if(audioPage!=null)audioPage.close();
         if(playbackTracks!=null)playbackTracks.close();
         try{player.stop();}catch(RuntimeException ignored){}
         try{player.release();}catch(RuntimeException ignored){}
+        if(retainedMedia!=null){retainedMedia.close();retainedMedia=null;}
         if(activeCloudUse!=null){activeCloudUse.close();activeCloudUse=null;}
         io.shutdownNow();
         File scratch=transientMediaFile;

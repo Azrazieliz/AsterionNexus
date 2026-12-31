@@ -18,7 +18,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
 import java.security.MessageDigest
 
 /** Actual learned geometry can be exercised before publication. This trial
@@ -136,7 +135,7 @@ internal object NexusGeometryPrivateTrial {
                 require(hash(model,signal)==receipt.getString("sha256"))
                 val shapeRequested=listOf("heldout","development").any{field->identity.optJSONObject(field)
                     ?.optJSONObject("observation")?.has("worldShapeEvidence")==true}
-                val observation=RandomAccessFile(model,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,opening.admission.maximumStoreBytes,opening.admission.resources.getLong("memory_bytes")/8,shapeReadback=shapeRequested)}
+                val observation=RandomAccessFile(model,"r").use{file->NexusGeometryTrialObservation.inspect(file,signal::throwIfCanceled,opening.admission.maximumStoreBytes,opening.admission.resources.getLong("memory_bytes")/8,shapeReadback=shapeRequested)}
                 receipt.put("observation",observation)
                 identity.optJSONObject("heldout")?.let{reference->
                     val actual=reference.getJSONObject("observation");val comparison=JSONObject()

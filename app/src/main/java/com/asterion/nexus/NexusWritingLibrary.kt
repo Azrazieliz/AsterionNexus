@@ -7,6 +7,7 @@ import android.util.AtomicFile
 import androidx.work.*
 import java.io.File
 import java.io.FilterInputStream
+import java.io.RandomAccessFile
 import org.json.JSONObject
 
 /** Ordinary manuscripts become real Library originals without a separate
@@ -52,7 +53,21 @@ internal object NexusWritingLibrary {
             runCatching{enqueue(c,f.name.removeSuffix(".bak").removeSuffix(".json"))}
         }
     }
-    @Synchronized fun publish(c:Context,value:Pending,signal:CancellationSignal):NexusRegistry.Item?{
+    fun publish(c:Context,value:Pending,signal:CancellationSignal):NexusRegistry.Item?{
+        val path=File(root(c),value.id+".publication.lock")
+        require(path.canonicalFile==path)
+        // Serialize only an identical immutable manuscript delivery, not
+        // unrelated novels, songs, or other creative projects.
+        RandomAccessFile(path,"rw").use{handle->
+            var lock:java.nio.channels.FileLock?=null
+            while(lock==null){signal.throwIfCanceled()
+                lock=try{handle.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+                if(lock==null)Thread.sleep(25L)
+            }
+            checkNotNull(lock).use{return publishLocked(c,value,signal)}
+        }
+    }
+    private fun publishLocked(c:Context,value:Pending,signal:CancellationSignal):NexusRegistry.Item?{
         val (saved,source)=resolve(c,value.id)
         require(saved.sha==value.sha)
         val receipt=File(source.parentFile,"receipt.json");require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length(),12))
@@ -92,14 +107,8 @@ internal object NexusWritingLibrary {
                 NexusPhoneReview.load(AtomicFile(File(root(c),saved.id+".book")))!=null)
         val isNovel=readingEdition(kind,native.getBoolean("complete"),autonomous,existingLegacy!=null,existingBook)
         val stopping={signal.isCanceled||Thread.currentThread().isInterrupted}
-        val manuscriptProof=if(isNovel){
-            val directory=bookWork();require(directory.mkdirs()||directory.isDirectory)
-            NexusPrivateResumableHash.measure(source,File(directory,"authored-manuscript.sha.json"),
-                "nexus.authored-manuscript/1:${saved.id}:${saved.sha}",stopping).also{
-                require(it.bytes==saved.bytes&&it.requireCurrent()==saved.sha){"Retained generated content changed"}
-            }
-        }else{NexusIntegratedResults.verify(source,saved,signal);null}
         val key=if(isNovel)bookKey else legacyKey
+        var verifiedOutput=false
         val item=if(isNovel){
             val rows=index.getJSONArray("sections")
             val chapters=List(rows.length()){i->
@@ -117,12 +126,20 @@ internal object NexusWritingLibrary {
             val already=registry.findSourceIdentity(KIND,"device",key)
             val stage=File(root(c),saved.id+".epub.part")
             require(stage.canonicalFile==stage)
-            if(prior!=null&&already!=null){
-                require(prior.getString("source")==saved.sha&&prior.getString("index")==p.digest(index)&&
-                    prior.getString("sha")==already.sha256&&prior.getLong("bytes")==already.length&&
-                    already.mime=="application/epub+zip"&&registry.retainedOutput(already))
+            if(prior!=null&&already!=null)require(prior.getString("source")==saved.sha&&prior.getString("index")==p.digest(index)&&
+                prior.getString("sha")==already.sha256&&prior.getLong("bytes")==already.length&&already.mime=="application/epub+zip")
+            if(prior!=null&&already!=null&&registry.retainedOutput(already)){
+                // Actual verified Gallery receipt already represents this
+                // exact complete manuscript and chapter index. Do not
+                // restart a large source hash solely to settle the worker.
+                verifiedOutput=true
                 stage.delete();bookWork().deleteRecursively();already
             }else{
+                val directory=bookWork();require(directory.mkdirs()||directory.isDirectory)
+                val manuscriptProof=NexusPrivateResumableHash.measure(source,File(directory,"authored-manuscript.sha.json"),
+                    "nexus.authored-manuscript/1:${saved.id}:${saved.sha}",stopping).also{
+                    require(it.bytes==saved.bytes&&it.requireCurrent()==saved.sha){"Retained generated content changed"}
+                }
                 val legacy=prior!=null&&!prior.has("format")
                 if(prior?.has("format")==true)require(prior.getString("format")==NexusAuthoredEpubAssembly.FORMAT)
                 run{
@@ -199,24 +216,33 @@ internal object NexusWritingLibrary {
                     work?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
                     val bytes=proof.getLong("bytes");val sha=proof.getString("sha")
                     val exact=checkNotNull(verifiedFile);val measured=checkNotNull(verifiedHash)
-                    require(checkNotNull(manuscriptProof).requireCurrent()==saved.sha&&measured.bytes==bytes&&measured.requireCurrent()==sha)
-                    val retained=already?:exact.inputStream().use{stream->
+                    require(manuscriptProof.requireCurrent()==saved.sha&&measured.bytes==bytes&&measured.requireCurrent()==sha)
+                    val retained=already?.takeIf{registry.retainedOutput(it)}?:exact.inputStream().use{stream->
                         val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
                         registry.ingest(checked,name+"-"+saved.sha.take(12)+".epub","application/epub+zip",KIND,"device",key,bytes,sha)
                     }
                     require(retained.sha256==sha&&retained.length==bytes&&registry.retainedOutput(retained))
+                    verifiedOutput=true
                     stage.delete();bookWork().deleteRecursively();retained
                 }
                 // Failed or paused final SHA verification retains only the
                 // exact private derived staging file and hash frontier.
                 // Historical source/result artifacts are never removed.
             }
-        }else registry.findSourceIdentity(KIND,"device",key)?:source.inputStream().use{stream->
-            val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
-            registry.ingest(checked,"${kind.title.replace(" / ","-")}-${saved.sha.take(12)}.txt","text/plain",KIND,"device",key,saved.bytes,saved.sha)
+        }else{
+            val existing=registry.findSourceIdentity(KIND,"device",key)
+            if(existing!=null)require(existing.sha256==saved.sha&&existing.length==saved.bytes&&existing.mime=="text/plain")
+            if(existing!=null&&registry.retainedOutput(existing)){verifiedOutput=true;existing}
+            else{
+                NexusIntegratedResults.verify(source,saved,signal)
+                source.inputStream().use{stream->
+                    val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
+                    registry.ingest(checked,"${kind.title.replace(" / ","-")}-${saved.sha.take(12)}.txt","text/plain",KIND,"device",key,saved.bytes,saved.sha)
+                }
+            }
         }
-        if(!isNovel)require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.retainedOutput(item))
-        else require(item.mime=="application/epub+zip"&&registry.retainedOutput(item))
+        if(!isNovel)require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&(verifiedOutput||registry.retainedOutput(item)))
+        else require(item.mime=="application/epub+zip"&&(verifiedOutput||registry.retainedOutput(item)))
         work?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
         signal.throwIfCanceled();NexusCloudPublication.enqueueIfConnected(c,item)
         file(c,value.id).delete();return item

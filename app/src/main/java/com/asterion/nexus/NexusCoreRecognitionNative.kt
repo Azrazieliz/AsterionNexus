@@ -865,13 +865,13 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 evidence.put("filingHold",failure.javaClass.simpleName)
                 null
             }else null
-            val filing=if(route?.originalCharacter==true&&publication!=null){
-                evidence.put("filingHold","Exact current Download attribution names a known canonical Character; visual open-set result remains in Review")
+            val filing=if((route?.originalCharacter==true||route?.scenery==true)&&publication!=null){
+                evidence.put("filingHold","Exact current Download attribution names a known canonical Character; the conflicting visual scene/open-set result remains in Review")
                 null
             }else route
             filing?.let{evidence.put("filingTaxonomy",JSONObject().put("namespace",it.taxonomy.namespace)
                 .put("revision",it.taxonomy.revision).put("sha",it.taxonomy.sha))
-                .put("originalCharacter",it.originalCharacter).put("filingSubjects",JSONArray(it.subjects.map{subject->
+                .put("originalCharacter",it.originalCharacter).put("scenery",it.scenery).put("filingSubjects",JSONArray(it.subjects.map{subject->
                 JSONObject().put("identity",subject.identity).put("name",subject.name).put("series",subject.seriesName)
                     .put("seriesCode",subject.seriesCode).put("prominence",subject.prominence)
             }))}
@@ -1575,9 +1575,6 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     hypothesis!=null&&hypothesis.optString("state")=="supported-no-known-match"&&
                     hypothesis.optBoolean("candidateCoverageComplete")&&hypothesis.optInt("missingCandidateComparisons",-1)==0
             })return null
-        val catalog=rows.single{it.profile=="K07"}
-        if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
-        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return null
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null
@@ -1596,8 +1593,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                       scene:JSONObject?,taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>,
                       recognized:List<Pair<Int,CoreOwnerArtworkAnalysis.RecognizedSubject>>,
                       signal:CancellationSignal,current:()->Unit,decisionCalibrations:JSONObject?=null):CoreOwnerArtworkAnalysis.NativeRoute? {
-        if(subjects.length()==0||scene==null)return null
+        if(scene==null)return null
         val sceneRows=scene.optJSONArray("rows")?:return null
+        val catalog=rows.single{it.profile=="K07"}
+        if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
+        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
+        if(subjects.length()==0){
+            // A complete, independently calibrated zero-subject scene is
+            // not an Original Character and does not need a K01 identity.
+            // Scenery traversal has its own K07 family order; never invent
+            // a content rating to satisfy the Character route.
+            val groups=query(native,pin,id,"/payload/subjects") as JSONArray
+            signal.throwIfCanceled();current()
+            if(!NexusE08SceneryEvidence.confirmed(groups,subjects,scene,calibrated))return null
+            return CoreOwnerArtworkAnalysis.NativeRoute(knowledgePin(catalog),emptyList(),scenery=true)
+        }
         val observations=(0 until sceneRows.length()).map{sceneRows.getJSONObject(it)}
         // An occluded detail or an unrelated unresolved illustration tag
         // does not overturn an independently calibrated Character identity.

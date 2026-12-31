@@ -22,6 +22,9 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     private Uri requestedUri;
     private FgTeraboxClient cloud;
     private final Context app;
+    private final FgMediaByteWindow window;
+    private final Uri mainUri;
+    private FgMediaByteWindow.Identity retainedIdentity;
     private String openedScope;
     private String cloudPath;
     private long remaining=C.LENGTH_UNSET;
@@ -29,7 +32,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     private FgActiveOriginalUse.Lease activeUse;
     private boolean closed;
     private FgCloudRevision.Selection revision;
-    private long position;
+    private long position,sourceLength=-1;
     private byte[] block;
     private long blockStart=-1;
     private boolean segmented;
@@ -46,8 +49,30 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     }
 
     public FgTeraboxMediaDataSource(Context context,Uri uri){
-        contentUri=uri;
+        this(context,uri,uri,FgMediaByteWindow.session());
+    }
+    FgTeraboxMediaDataSource(Context context,Uri uri,Uri mainUri,FgMediaByteWindow window){
+        contentUri=uri;this.mainUri=mainUri;this.window=window;
         app=context.getApplicationContext();
+    }
+    /** Distinguish an optional subtitle transport failure from main-video
+     * transport failure. A generic player exception is never sufficient
+     * evidence to silently throw away the already selected subtitle. */
+    static final class SourceFailure extends IOException {
+        final boolean sidecar;
+        SourceFailure(boolean sidecar,Throwable cause){
+            super(sidecar?"Selected sidecar unavailable":"Selected media unavailable",cause);
+            this.sidecar=sidecar;
+        }
+    }
+    private SourceFailure sourceFailure(Throwable cause){
+        return new SourceFailure(mainUri!=null&&requestedUri!=null&&!mainUri.equals(requestedUri),cause);
+    }
+    private void openAtPosition()throws Exception{
+        if(stream!=null||segmented)return;
+        long length=sourceLength;
+        try{stream=cloud.openRangeStream(cloudPath,position,length,revision);}
+        catch(IOException rejected){if(!recoverable(rejected))throw rejected;enterSegments();}
     }
     @Override public long open(DataSpec spec)throws IOException {
         try{
@@ -55,7 +80,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             // releases only the current response, not the entire instance.
             try{if(stream!=null)stream.close();}
             finally{stream=null;if(activeUse!=null){activeUse.close();activeUse=null;}}
-            closed=false;segmented=false;block=null;blockStart=-1;
+            closed=false;segmented=false;block=null;blockStart=-1;revision=null;retainedIdentity=null;
             // DefaultMediaSourceFactory may construct separate instances
             // for video and verified sidecar subtitle data. Each dynamic
             // instance must bind the actual request URI, never the main video.
@@ -72,7 +97,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             position=spec.position;
             remaining=spec.length;
             if(position<0)throw new IOException("Invalid media position");
-            long length=FgTeraboxDocumentsProvider.sizeHint(current);
+            long length=FgTeraboxDocumentsProvider.sizeHint(current);sourceLength=length;
             if(length>=0){
                 long available=Math.max(0,length-position);
                 remaining=remaining==C.LENGTH_UNSET?available:Math.min(remaining,available);
@@ -80,24 +105,41 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             if(remaining==0)return 0;
             revision=FgTeraboxDocumentsProvider.revisionForUri(current);
             activeUse=FgActiveOriginalUse.read(app,openedScope,cloudPath,revision==null?0L:revision.objectId);
-            try{stream=cloud.openRangeStream(cloudPath,position,length,revision);}
-            catch(IOException rejected){if(!recoverable(rejected))throw rejected;enterSegments();}
+            retainedIdentity=FgMediaByteWindow.identity(openedScope,revision);
+            // Exact previously delivered bytes can satisfy a buffered seek
+            // before a new HTTP response is needed. Unqualified legacy reads
+            // keep their original eager transport behavior.
+            if(retainedIdentity==null)openAtPosition();
             cloud.requireScope(openedScope);
             return remaining;
         }catch(Exception e){
             if(stream!=null)try{stream.close();}catch(IOException ignored){}
             stream=null;remaining=C.LENGTH_UNSET;closed=true;
             if(activeUse!=null){activeUse.close();activeUse=null;}
-            throw new IOException("Cannot open TeraBox media",e);
+            throw sourceFailure(e);
         }
     }
     @Override public int read(byte[] destination,int offset,int length)throws IOException {
+        try{return readSelected(destination,offset,length);}
+        catch(IOException failure){throw sourceFailure(failure);}
+        catch(Exception failure){throw sourceFailure(failure);}
+    }
+    private int readSelected(byte[] destination,int offset,int length)throws Exception{
         if(closed)throw new IOException("Player stream not open");
         if(length==0)return 0;
         if(remaining==0)return C.RESULT_END_OF_INPUT;
         int requested=remaining<0?length:(int)Math.min((long)length,remaining);
         cloud.requireScope(openedScope);
         int count=-1;
+        if(!segmented&&stream==null){
+            final int reused=window.read(retainedIdentity,position,destination,offset,requested);
+            if(reused>0){
+                cloud.requireScope(openedScope);
+                position+=reused;if(remaining>=0)remaining-=reused;
+                return reused;
+            }
+            openAtPosition();
+        }
         if(!segmented){
             if(stream==null)throw new IOException("Player stream not open");
             try{count=stream.read(destination,offset,requested);}
@@ -127,6 +169,8 @@ public final class FgTeraboxMediaDataSource implements DataSource {
                 System.arraycopy(block,start,destination,offset,count);
             }catch(Exception unavailable){throw new IOException("Cannot continue exact original media range",unavailable);}
         }
+        if(count>0)try{window.retain(retainedIdentity,position,destination,offset,count);}
+        catch(OutOfMemoryError pressure){window.close();/* Optional seek cache, not a playback requirement. */}
         position+=count;
         if(remaining>=0)remaining-=count;
         return count;
@@ -135,7 +179,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     @Override public Map<String,List<String>> getResponseHeaders(){return Collections.emptyMap();}
     @Override public void addTransferListener(TransferListener listener){}
     @Override public void close()throws IOException{
-        closed=true;block=null;blockStart=-1;
+        closed=true;block=null;blockStart=-1;retainedIdentity=null;
         try{if(stream!=null)stream.close();}
         finally{stream=null;if(activeUse!=null){activeUse.close();activeUse=null;}}
     }

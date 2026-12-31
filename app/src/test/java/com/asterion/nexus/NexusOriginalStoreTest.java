@@ -144,4 +144,65 @@ public class NexusOriginalStoreTest {
         assertTrue(staged.isFile());
         assertFalse(new File(new File(root,"originals"),sha).exists());
     }
+
+    @Test public void independentSourcesPrepareConcurrentlyBeforeAnyPublication() throws Exception {
+        File root=Files.createTempDirectory("nexus-parallel-stage").toFile();
+        java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CountDownLatch both=new java.util.concurrent.CountDownLatch(2);
+        java.util.concurrent.CountDownLatch admission=new java.util.concurrent.CountDownLatch(1);
+        try{
+            java.util.List<java.util.concurrent.Future<NexusOriginalStore.PreparedOriginal>> jobs=new java.util.ArrayList<>();
+            for(byte seed:new byte[]{1,2})jobs.add(pool.submit(()->{
+                InputStream source=new ByteArrayInputStream(new byte[]{seed,3,4}){
+                    boolean waited;
+                    @Override public synchronized int read(byte[] b,int off,int len){
+                        if(!waited){
+                            waited=true;both.countDown();
+                            try{if(!admission.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("Another original was serialized");}
+                            catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new AssertionError(stopped);}
+                        }
+                        return super.read(b,off,len);
+                    }
+                };
+                return NexusOriginalStore.prepare(source,root,3,null,null);
+            }));
+            assertTrue(both.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            admission.countDown();
+            try(NexusOriginalStore.PreparedOriginal a=jobs.get(0).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                NexusOriginalStore.PreparedOriginal b=jobs.get(1).get(5,java.util.concurrent.TimeUnit.SECONDS)){
+                assertEquals(0,new File(root,"originals").list().length);
+                NexusOriginalStore.VerifiedFile first=a.publish(),second=b.publish();
+                assertNotEquals(first.sha256,second.sha256);
+                assertTrue(NexusOriginalStore.matches(first.file,first.length,first.sha256));
+                assertTrue(NexusOriginalStore.matches(second.file,second.length,second.sha256));
+            }
+        }finally{
+            admission.countDown();pool.shutdownNow();
+            try(java.util.stream.Stream<Path> files=Files.walk(root.toPath())){
+                for(Path path:files.sorted(java.util.Comparator.reverseOrder()).toList())Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test public void concurrentSameContentAdoptionKeepsOneVerifiedOriginal() throws Exception {
+        File root=Files.createTempDirectory("nexus-parallel-same-content").toFile();
+        java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try{
+            byte[] source="independent repeated original".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.util.concurrent.Callable<NexusOriginalStore.VerifiedFile> ingest=()->
+                NexusOriginalStore.ingest(new ByteArrayInputStream(source),root,source.length,null);
+            var one=pool.submit(ingest);var two=pool.submit(ingest);
+            var first=one.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            var second=two.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(first.file,second.file);
+            assertNotEquals(first.created,second.created);
+            assertTrue(NexusOriginalStore.matches(first.file,first.length,first.sha256));
+            assertEquals(1,new File(root,"originals").list().length);
+        }finally{
+            pool.shutdownNow();
+            try(java.util.stream.Stream<Path> files=Files.walk(root.toPath())){
+                for(Path path:files.sorted(java.util.Comparator.reverseOrder()).toList())Files.deleteIfExists(path);
+            }
+        }
+    }
 }

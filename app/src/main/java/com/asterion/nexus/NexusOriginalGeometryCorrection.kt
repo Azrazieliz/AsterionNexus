@@ -6,7 +6,6 @@ import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
 
 /** Ordinary E03 matched-seed alternative after independently observing a
  * concrete defect in the actual native GLB. The existing lab's normalized
@@ -22,7 +21,7 @@ internal object NexusOriginalGeometryCorrection {
         return NexusGeneratedResultLease.acquire(c,uri,saved,signal).use{lease->
             lease.inspect(c,uri,signal){file,_->
                 RandomAccessFile(file,"r").use{r->
-                    NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
+                    NexusGeometryTrialObservation.inspect(r,
                         signal::throwIfCanceled,grant.maximumStoreBytes,grant.resources.getLong("memory_bytes")/8,assemblyReadback=true)
                 }.put("outputSha256",saved.sha)
             }

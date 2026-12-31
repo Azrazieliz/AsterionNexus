@@ -20,8 +20,9 @@ internal object NexusGeometryMaterialEdit {
     data class Result(val sha:String,val bytes:Long,val retainedBufferSha:String)
     private data class Scene(val json:JSONObject,val tail:Long)
     private val p=NexusCorpusProtocol
-    private fun read(file:File,signal:CancellationSignal):Scene{
-        NexusGeometryRetained.checkGlb(file,file.length(),signal::throwIfCanceled)
+    private fun read(file:File,signal:CancellationSignal):Scene=read(file,signal::throwIfCanceled)
+    private fun read(file:File,active:()->Unit):Scene{
+        NexusGeometryRetained.checkGlb(file,file.length(),active)
         return RandomAccessFile(file,"r").use{r->
             r.seek(12);val size=Integer.reverseBytes(r.readInt()).toLong() and 0xffff_ffffL
             val heap=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
@@ -52,10 +53,11 @@ internal object NexusGeometryMaterialEdit {
         }
         return results
     }
-    private fun digest(file:File,offset:Long,signal:CancellationSignal):String{
+    private fun digest(file:File,offset:Long,signal:CancellationSignal):String=digest(file,offset,signal::throwIfCanceled)
+    private fun digest(file:File,offset:Long,active:()->Unit):String{
         val md=MessageDigest.getInstance("SHA-256")
         RandomAccessFile(file,"r").use{r->r.seek(offset);val bytes=ByteArray(65536)
-            while(true){signal.throwIfCanceled();val n=r.read(bytes);if(n<0)break;if(n>0)md.update(bytes,0,n)}}
+            while(true){active();val n=r.read(bytes);if(n<0)break;if(n>0)md.update(bytes,0,n)}}
         return p.hex(md.digest())
     }
     fun verify(file:File,sha:String,signal:CancellationSignal){
@@ -76,6 +78,25 @@ internal object NexusGeometryMaterialEdit {
         val newMaterial=materials.length();materials.put(cloned)
         primitive.put("material",newMaterial)
         return edited
+    }
+    /** An interrupted edit may have fully written its exact candidate but
+     * died before publishing its pointer. Independently prove the requested
+     * scene and retained BIN on recovery; never rebuild a completed copy. */
+    fun recover(source:File,expectedSha:String,target:File,edit:Edit,signal:CancellationSignal):Result=
+        recoverExact(source,expectedSha,target,edit,signal::throwIfCanceled)
+    internal fun recoverExact(source:File,expectedSha:String,target:File,edit:Edit,active:()->Unit):Result{
+        require(source.canonicalFile!=target.canonicalFile&&digest(source,0,active)==expectedSha)
+        val before=read(source,active)
+        val expected=editedScene(before.json,edit)
+        val actual=read(target,active)
+        val retainedBuffer=digest(source,before.tail,active)
+        require(p.same(actual.json,expected)&&digest(target,actual.tail,active)==retainedBuffer){
+            "The interrupted material revision does not match the retained source and requested edit"
+        }
+        val sha=digest(target,0,active)
+        NexusGeometryRetained.observeEditable(target,target.length(),sha,active)
+        require(digest(source,0,active)==expectedSha)
+        return Result(sha,target.length(),retainedBuffer)
     }
     fun revise(source:File,expectedSha:String,target:File,edit:Edit,signal:CancellationSignal):Result{
         require(source.canonicalFile!=target.canonicalFile&&digest(source,0,signal)==expectedSha)

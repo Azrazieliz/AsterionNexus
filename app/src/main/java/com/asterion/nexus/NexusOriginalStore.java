@@ -28,6 +28,54 @@ public final class NexusOriginalStore {
     @FunctionalInterface interface ContentVerifier { void verify(File staged) throws IOException; }
     static VerifiedFile ingest(InputStream input,File privateRoot,long expectedLength,String expectedSha256,
                                ContentVerifier verifier) throws IOException {
+        try(PreparedOriginal prepared=prepare(input,privateRoot,expectedLength,expectedSha256,verifier)){
+            return prepared.publish();
+        }
+    }
+
+    /** Private stage and independent readback are deliberately outside the
+     * Registry publication transaction. Final adoption checks the exact
+     * verified inode and atomically renames it; no partially received original
+     * is visible to the index. Distinct transfers may prepare concurrently. */
+    static final class PreparedOriginal implements AutoCloseable {
+        private final File root,part;
+        private final String sha;
+        private final long length;
+        private final java.nio.file.attribute.BasicFileAttributes verified;
+        private PreparedOriginal(File root,File part,String sha,long length,
+            java.nio.file.attribute.BasicFileAttributes verified){
+            this.root=root;this.part=part;this.sha=sha;this.length=length;this.verified=verified;
+        }
+        private boolean sameVerifiedFile(File f)throws IOException{
+            java.nio.file.attribute.BasicFileAttributes current=Files.readAttributes(f.toPath(),
+                java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            return current.isRegularFile()&&current.size()==length&&verified.fileKey()!=null&&
+                verified.fileKey().equals(current.fileKey())&&verified.lastModifiedTime().equals(current.lastModifiedTime());
+        }
+        VerifiedFile publish()throws IOException{
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original intake cancelled");
+            return locked(root,sha,()->{
+                File published=new File(new File(root,"originals"),sha);
+                if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS)){
+                    if(!matches(published,length,sha))
+                        throw new IOException("Existing original failed integrity verification");
+                    return new VerifiedFile(sha,length,published,false);
+                }
+                // Filesystems without a reported fileKey keep the original
+                // full digest verifier, not a length-only authorization.
+                if(!sameVerifiedFile(part)&&!matches(part,length,sha))
+                    throw new IOException("Prepared original changed before publication");
+                try{Files.move(part.toPath(),published.toPath(),StandardCopyOption.ATOMIC_MOVE);}
+                catch(AtomicMoveNotSupportedException e){throw new IOException("Atomic original publication unavailable",e);}
+                if(!sameVerifiedFile(published)&&!matches(published,length,sha))
+                    throw new IOException("Published original failed readback verification");
+                return new VerifiedFile(sha,length,published,true);
+            });
+        }
+        @Override public void close()throws IOException{Files.deleteIfExists(part.toPath());}
+    }
+    static PreparedOriginal prepare(InputStream input,File privateRoot,long expectedLength,String expectedSha256,
+                                    ContentVerifier verifier)throws IOException{
         if(input==null||privateRoot==null)throw new IllegalArgumentException("Missing original input");
         if(expectedLength < -1L)throw new IllegalArgumentException("Invalid expected size");
         if(expectedSha256!=null&&!expectedSha256.matches("[a-fA-F0-9]{64}"))
@@ -35,6 +83,7 @@ public final class NexusOriginalStore {
         File staging=new File(privateRoot,"staging"), originals=new File(privateRoot,"originals");
         directory(staging);directory(originals);
         File part=File.createTempFile("original-",".part",staging);
+        boolean success=false;
         try {
             MessageDigest sha=digest();
             long bytes=0;
@@ -60,21 +109,17 @@ public final class NexusOriginalStore {
             if(expectedSha256!=null&&!contentId.equalsIgnoreCase(expectedSha256))
                 throw new IOException("Original digest mismatch");
             if(verifier!=null)verifier.verify(part);
-            final long verifiedLength=bytes;
-            return locked(privateRoot,contentId,()->{
-                File published=new File(originals,contentId);
-                if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS)){
-                    if(!matches(published,verifiedLength,contentId))
-                        throw new IOException("Existing original failed integrity verification");
-                    return new VerifiedFile(contentId,verifiedLength,published,false);
-                }
-                try { Files.move(part.toPath(),published.toPath(),StandardCopyOption.ATOMIC_MOVE); }
-                catch(AtomicMoveNotSupportedException e){throw new IOException("Atomic original publication unavailable",e);}
-                if(!matches(published,verifiedLength,contentId))
-                    throw new IOException("Published original failed readback verification");
-                return new VerifiedFile(contentId,verifiedLength,published,true);
-            });
-        } finally {Files.deleteIfExists(part.toPath());}
+            // Independently read the exact staged bytes, even when the stream
+            // supplied a valid hash. Record filesystem identity only AFTER
+            // hashing, so a private atomic move can prove it is that file.
+            if(!matches(part,bytes,contentId))
+                throw new IOException("Prepared original failed readback verification");
+            java.nio.file.attribute.BasicFileAttributes attrs=Files.readAttributes(part.toPath(),
+                java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            if(!attrs.isRegularFile()||attrs.size()!=bytes)throw new IOException("Prepared original changed");
+            PreparedOriginal prepared=new PreparedOriginal(privateRoot,part,contentId,bytes,attrs);
+            success=true;return prepared;
+        }finally{if(!success)Files.deleteIfExists(part.toPath());}
     }
     /** Internal destination witness, not a transfer grant. All fields are
      * already validated by the exact Gallery route and the on-disk seal. */
@@ -528,12 +573,34 @@ public final class NexusOriginalStore {
     }
     /** Both ingestion and repair serialize publication across the app's
      * independent Android processes. Lock files contain no owner data. */
-    private static synchronized <T> T locked(File root,String sha,IO<T> action)throws IOException{
+    private static final class LockRef {
+        final java.util.concurrent.locks.ReentrantLock local=new java.util.concurrent.locks.ReentrantLock();
+        int users;
+    }
+    private static final java.util.concurrent.ConcurrentHashMap<Path,LockRef> CONTENT_LOCKS=
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private static <T> T locked(File root,String sha,IO<T> action)throws IOException{
         File locks=new File(root,"locks");directory(locks);
-        try(FileChannel channel=FileChannel.open(new File(locks,sha+".lock").toPath(),
-                StandardOpenOption.CREATE,StandardOpenOption.WRITE);
-            FileLock ignored=channel.lock()){
-            return action.run();
+        Path path=new File(locks,sha+".lock").getCanonicalFile().toPath();
+        LockRef ref=CONTENT_LOCKS.compute(path,(key,existing)->{
+            LockRef value=existing==null?new LockRef():existing;value.users++;return value;
+        });
+        boolean held=false;
+        try{
+            try{ref.local.lockInterruptibly();held=true;}
+            catch(InterruptedException stopped){
+                Thread.currentThread().interrupt();throw new InterruptedIOException("Original content lock interrupted");
+            }
+            try(FileChannel channel=FileChannel.open(path,StandardOpenOption.CREATE,StandardOpenOption.WRITE);
+                FileLock ignored=channel.lock()){
+                return action.run();
+            }
+        }finally{
+            if(held)ref.local.unlock();
+            CONTENT_LOCKS.compute(path,(key,current)->{
+                if(current!=ref)throw new IllegalStateException("Content lock identity changed");
+                return --current.users==0?null:current;
+            });
         }
     }
     /** Caller must have independently verified and durably recorded a

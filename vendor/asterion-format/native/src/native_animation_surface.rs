@@ -377,6 +377,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let mut geometry=digest(&serde_json::to_vec(&json!(["perspective-material-footprint/1",mesh,q["placement"],q["texture"]["sha256"]]))?);
     if drive.is_some(){geometry=digest(&serde_json::to_vec(&json!([geometry,q["shapeWindow"]]))?);}
     if let Some(window)=speech_window{geometry=digest(&serde_json::to_vec(&json!([geometry,window]))?);}
+    if let Some(windows)=q.get("additionalSpeechWindows"){geometry=digest(&serde_json::to_vec(&json!([geometry,windows]))?);}
     let mut evidence=Sha256::new();
     if rig.is_some(){
         evidence.update(b"e04.pivot-pose-observation/1");

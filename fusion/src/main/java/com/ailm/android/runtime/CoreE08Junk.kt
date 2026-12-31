@@ -124,7 +124,11 @@ internal object CoreE08Junk {
             CoreOwnerArtworkAnalysis.RecognizedSubject(row.getString("identity"),row.getString("name"),row.getString("seriesCode"),
                 row.getString("series"),row.getDouble("prominence"),pin(match.getJSONObject("knowledge")))
         }
-        CoreOwnerArtworkAnalysis.NativeRoute(taxonomy,subjects,e.optBoolean("originalCharacter"))
+        val scenery=e.optBoolean("scenery")
+        if(scenery)require(e.optString("interpretation")=="grounded-interpretation"&&
+            e.getJSONArray("subjects").length()==0&&e.getJSONArray("nativeSubjectSlots").length()==0&&
+            accepted.length()==0&&rows.length()==0)
+        CoreOwnerArtworkAnalysis.NativeRoute(taxonomy,subjects,e.optBoolean("originalCharacter"),scenery)
     }.getOrNull()
 
     /** Retain only explicit owner decisions with the actual retained visual

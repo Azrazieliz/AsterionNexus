@@ -95,6 +95,7 @@ impl Rig{
                 let candidate=shape::Shape::read(entry,total,b)?;
                 // Independent speech actors must have measured disjoint
                 // rest influence, not just distinct author labels.
+                b.charge((result.len()as u64+1).checked_mul(64).ok_or("E_LIMIT: independent shape overlap work")?,0)?;b.check()?;
                 if morph.as_ref().is_some_and(|p|!p.brush.disjoint(&candidate.brush))||
                     result.iter().any(|p|!p.brush.disjoint(&candidate.brush)){
                     return Err("E_BINDING: independent shape supports overlap; select distinct non-overlapping actor regions".into());

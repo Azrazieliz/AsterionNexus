@@ -26,7 +26,12 @@ internal object AutomationPathPolicy {
         characters: List<ResolvedCharacterPathInput>,
         originalCharacter: Boolean = false,
         originalCharacterClusterId: String = "",
+        scenery: Boolean = false,
     ): AutomationPathPlan? {
+        if (scenery) {
+            if(originalCharacter||characters.isNotEmpty())return null
+            return AutomationPathPlan(listOf("Scenery"),listOf("Scenery"),"","")
+        }
         if (originalCharacter) {
             return AutomationPathPlan(
                 folderSegments = listOf("Original Characters"),

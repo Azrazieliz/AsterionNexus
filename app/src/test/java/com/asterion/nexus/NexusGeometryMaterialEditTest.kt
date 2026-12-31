@@ -33,4 +33,34 @@ class NexusGeometryMaterialEditTest {
         assertFalse(after.getJSONObject(0).has("material"));assertEquals(0,after.getJSONObject(1).getInt("material"))
         assertEquals(1,edited.getJSONArray("materials").length());assertFalse(source.has("materials"))
     }
+
+    @Test fun interruptedCompleteRevisionIsReopenedWithoutRewritingItsGlb(){
+        val source=JSONObject("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":48}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}],"materials":[{"pbrMetallicRoughness":{"metallicFactor":0.2}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}""")
+        val dir=java.nio.file.Files.createTempDirectory("geometry-material-recover").toFile()
+        fun write(file:java.io.File,scene:JSONObject,alterGeometry:Boolean=false){
+            val raw=scene.toString().toByteArray();val n=(raw.size+3) and -4
+            val b=java.nio.ByteBuffer.allocate(12+8+n+8+48).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            b.putInt(0x46546c67).putInt(2).putInt(b.capacity()).putInt(n).putInt(0x4e4f534a).put(raw)
+            repeat(n-raw.size){b.put(32.toByte())};b.putInt(48).putInt(0x004e4942)
+            for(v in floatArrayOf(0f,0f,0f,if(alterGeometry)4f else 2f,0f,0f,0f,3f,0f))b.putFloat(v)
+            b.putInt(0).putInt(1).putInt(2);file.writeBytes(b.array())
+        }
+        fun sha(file:java.io.File)=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
+        try{
+            val original=java.io.File(dir,"original.glb").canonicalFile;val stage=java.io.File(dir,"material.part").canonicalFile
+            write(original,source)
+            val requested=NexusGeometryMaterialEdit.Edit(0,0,listOf(.2,.3,.4,1.0),.7,.1)
+            val scene=NexusGeometryMaterialEdit.editedScene(source,requested)
+            write(stage,scene)
+            val before=stage.readBytes();val originalSha=sha(original)
+            val recovered=NexusGeometryMaterialEdit.recoverExact(original,originalSha,stage,requested,{})
+            assertEquals(sha(stage),recovered.sha);assertEquals(stage.length(),recovered.bytes);assertArrayEquals(before,stage.readBytes())
+            assertEquals(originalSha,sha(original))
+            assertTrue(runCatching{NexusGeometryMaterialEdit.recoverExact(original,originalSha,stage,requested.copy(metallic=.6),{})}.isFailure)
+            write(stage,scene,true)
+            assertTrue(runCatching{NexusGeometryMaterialEdit.recoverExact(original,originalSha,stage,requested,{})}.isFailure)
+            stage.writeBytes(before.copyOf(before.size-4))
+            assertTrue(runCatching{NexusGeometryMaterialEdit.recoverExact(original,originalSha,stage,requested,{})}.isFailure)
+        }finally{dir.deleteRecursively()}
+    }
 }

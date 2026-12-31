@@ -665,9 +665,33 @@ public final class NexusRegistry {
     private Item ingest(InputStream input,String displayName,String mime,String sourceKind,
                        String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
                        boolean staging) throws IOException {
-        Item item=NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
+        if(sourceIdentifier==null||sourceIdentifier.isBlank())
+            throw new IllegalArgumentException("Selected source identity required");
+        String kind=label(sourceKind,"local").toLowerCase(Locale.ROOT);
+        if(kind.equals("nexus-comic-release")||kind.equals("nexus-translation"))
+            throw new IOException("Reviewed books require a verified edition handoff");
+        String account=label(accountKey,"device");
+        String origin=NexusOriginalStore.sourceKey(sourceIdentifier);
+        String type=registeredMime(displayName,mime);
+        boolean recoverableArtwork=staging&&type.startsWith("image/")&&
+            (kind.equals("downloader/x")||kind.equals("downloader/kuroha"));
+        if(recoverableArtwork){
+            // Preserve historic keyed prefix and storage reservations until
+            // their own exact transfer ledger completes this acquisition.
+            return NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
                 sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,staging));
-        return item;
+        }
+        NexusOriginalStore.ContentVerifier verifier=kind.equals("asterion-package")?NexusAsterionPackage::validateImport:null;
+        // Independent source copy, decoding/validation and complete hash
+        // readback are not a global publication critical section. Retain the
+        // existing lock around final file adoption plus registered outbox.
+        try(NexusOriginalStore.PreparedOriginal prepared=
+                 NexusOriginalStore.prepare(input,privateRoot,expectedLength,expectedSha,verifier)){
+            return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+                NexusOriginalStore.VerifiedFile bytes=prepared.publish();
+                return registerVerified(bytes,displayName,type,kind,account,origin,staging,null,null,null);
+            });
+        }
     }
     private static String registeredMime(String displayName,String mime){
         String type=label(mime,"application/octet-stream").toLowerCase(Locale.ROOT);

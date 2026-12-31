@@ -384,7 +384,10 @@ object StandaloneRuntime {
                 val explicitOriginal=rawQuery("SELECT COUNT(*),COUNT(CASE WHEN status='original_character' THEN 1 END) FROM fusion_image_subjects WHERE image_id=?",
                     arrayOf(imageId.toString())).use{it.moveToFirst()&&it.getInt(0)==1&&it.getInt(1)==1}
                 val original=body.optBoolean("originalCharacter")||explicitOriginal
-                if(original&&(subjects.length()==0||explicitOriginal))JSONObject().put("members",JSONArray()).put("originalCharacter",true)
+                val scenery=body.optBoolean("scenery")&&CoreE08Junk.retainedRoute(body)?.scenery==true&&
+                    rawQuery("SELECT 1 FROM fusion_image_subjects WHERE image_id=? LIMIT 1",arrayOf(imageId.toString())).use{!it.moveToFirst()}
+                if(scenery&&!original)JSONObject().put("members",JSONArray()).put("originalCharacter",false).put("scenery",true)
+                else if(original&&(subjects.length()==0||explicitOriginal))JSONObject().put("members",JSONArray()).put("originalCharacter",true)
                 else if(!original&&subjects.length()>0){
                     val accepted=(0 until subjects.length()).map{i->JSONObject(subjects.getJSONObject(i).toString()).put("index",i)}
                     if(accepted.associate{it.getInt("index") to it.getString("identity")}!=current)return@transaction false
@@ -423,6 +426,14 @@ object StandaloneRuntime {
             val wanted=if(route.isNull("category"))null else route.optString("category")
             if(runCatching{nexusArtworkCategoryEvidence?.invoke(source)==wanted}.getOrDefault(false).not())return false
             if(route.optBoolean("originalCharacter"))return rows.isEmpty()&&resolutionStore.currentResolvedSubjectIdentities(imageId).isEmpty()
+            if(route.optBoolean("scenery")){
+                val selected=choice?.ref?:return false
+                val revision=ReviewProcessing.revision(imageId,source)?:return false
+                val retained=CoreOwnerArtworkEvidence.retainedLearning(db,selected,imageId,revision)?:return false
+                val native=CoreE08Junk.retainedRoute(JSONObject(retained.evidence))?:return false
+                return rows.isEmpty()&&native.scenery&&ownerArtworkAnalysis?.routeCurrent(selected,native)==true&&
+                    db.rawQuery("SELECT 1 FROM fusion_image_subjects WHERE image_id=? LIMIT 1",arrayOf(imageId.toString())).use{!it.moveToFirst()}
+            }
             if(rows.associate{it.getInt("index") to it.getString("identity")}!=resolutionStore.currentResolvedSubjectIdentities(imageId))return false
             val active=choice?.let{ownerArtworkAnalysis?.reviewedIdentities(it.ref,rows.map{row->row.getString("identity")})}?:return false
             return active.size==rows.size&&active.zip(rows).all{(id,row)->
@@ -435,7 +446,7 @@ object StandaloneRuntime {
         }
         if(rows.any{prominence[it.getInt("index")]?.let{v->v in 0.0..1.0}!=true})return mapOf("ok" to false,"status" to "retry_required","message" to "Accepted subject layout unavailable.")
         val plan=AutomationPathPolicy.plan(rows.map{row->ResolvedCharacterPathInput(row.getInt("index"),prominence.getValue(row.getInt("index")),
-            row.getString("name"),row.getString("seriesCode"),row.getString("series"))},originalCharacter=route.optBoolean("originalCharacter"))
+            row.getString("name"),row.getString("seriesCode"),row.getString("series"))},originalCharacter=route.optBoolean("originalCharacter"),scenery=route.optBoolean("scenery"))
             ?:return mapOf("ok" to false,"status" to "retry_required","message" to "Canonical route unavailable.")
         val move=hostArtworkMove(record,plan.folderSegments,plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - "),
             record.filename.substringAfterLast('.',""),generation,source,decisionCurrent=::identityCurrent)
@@ -4080,6 +4091,7 @@ object StandaloneRuntime {
         if(raw.optJSONObject("original")?.optString("sha256")!=source.sha256)return
         val reviewed=readyOwnerRoute(image)
         fun acceptedSubjectsCurrent(route:CoreOwnerArtworkAnalysis.NativeRoute):Boolean {
+            if(route.scenery)return db.rawQuery("SELECT 1 FROM fusion_image_subjects WHERE image_id=? LIMIT 1",arrayOf(image.toString())).use{!it.moveToFirst()}
             if(route.originalCharacter)return resolutionStore.currentResolvedSubjectIdentities(image).isEmpty()
             val accepted=raw.optJSONArray("acceptedSeriesSubjects")?:return false
             val rows=(0 until accepted.length()).map(accepted::getJSONObject)
@@ -4098,7 +4110,7 @@ object StandaloneRuntime {
         }
         val plan=reviewed?.plan()?:native?.let{route->AutomationPathPolicy.plan(route.subjects.mapIndexed{index,subject->
             ResolvedCharacterPathInput(index,subject.prominence,subject.name,subject.seriesCode,subject.seriesName)
-        },originalCharacter=route.originalCharacter)}?:return
+        },originalCharacter=route.originalCharacter,scenery=route.scenery)}?:return
         val record=repository.getImageRecordsByIds(listOf(image)).singleOrNull()?:return
         fun current():Boolean = active()&&nexusRatingSource(image)==source&&selectedArtworkRatingEdition()==choice&&
             !nexusArtworkCatalogStore().hasSourceConflict(image)&&CoreE08Junk.decision(db,image,source)!=true&&
@@ -4107,7 +4119,24 @@ object StandaloneRuntime {
         if(!current())return
         val move=hostArtworkMove(record,plan.folderSegments,plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - "),
             record.filename.substringAfterLast('.',""),generation,source,decisionCurrent=::current)?:return
-        if(!FusionOrganizationReceipt.committed(move)||move["move_id"]?.toString().isNullOrBlank()&&!verifiedCanonicalNoop(move,source))return
+        if(!FusionOrganizationReceipt.committed(move)||move["move_id"]?.toString().isNullOrBlank()&&!verifiedCanonicalNoop(move,source)){
+            // A retry can uncover a genuine companion/identity ambiguity.
+            // Only that explicit classification enters Review; provider or
+            // verification failures leave the independent filing agenda.
+            if(move["status"]=="cloud_review_required"&&!anyReview()&&current())
+                database.writableDatabase.transaction(exclusive=false){
+                    if(!active()||!automationOrganizationEnabled()||nexusRatingSource(image)!=source||
+                        selectedArtworkRatingEdition()!=choice||anyReview()||nexusArtworkCatalogStore().hasSourceConflict(image)||
+                        CoreOwnerArtworkEvidence.read(this,image,revision,choice.ref)?.receipt!=saved.receipt)return@transaction
+                    resolutionStore.queueReview(image,"owner_analysis_review",
+                        move["message"]?.toString()?.take(240)?:"The verified original has an unresolved organization ambiguity.",
+                        mapOf("processing_revision" to revision,"analysis_key" to analysisReviewKey(revision,choice.ref,saved.receipt),
+                            "suggestions" to CoreOwnerArtworkEvidence.nativeSuggestions(retained.evidence),
+                            "native_recognition" to retained.evidence))
+                    resolutionStore.markAutomationState(image,"review_pending",true,false,true)
+                }
+            return
+        }
         // The exact committed move is a historical fact even if its owner
         // switch changes after the remote operation. Reconcile only the
         // verified destination and never initiate another mutation here.
@@ -4809,7 +4838,7 @@ object StandaloneRuntime {
             val nativePlan = nativeRoute?.let{ route->
                 AutomationPathPolicy.plan(route.subjects.mapIndexed{index,subject->
                     ResolvedCharacterPathInput(index,subject.prominence,subject.name,subject.seriesCode,subject.seriesName)
-                },originalCharacter=route.originalCharacter)
+                },originalCharacter=route.originalCharacter,scenery=route.scenery)
             }
             // Persist the native source-bound evidence before cloud mutation,
             // but never advance the image cursor until the mover has verified
@@ -4836,14 +4865,16 @@ object StandaloneRuntime {
             }}
             val category=predict?.invoke()
             val plan = deferred?.plan() ?: nativePlan
-            val move = if (plan != null && generation != null && automationOrganizationEnabled() && record.uri == input.uri) {
+            fun sceneryCurrent()=nativeRoute?.scenery!=true||database.readableDatabase.rawQuery(
+                "SELECT 1 FROM fusion_image_subjects WHERE image_id=? LIMIT 1",arrayOf(imageId.toString())).use{!it.moveToFirst()}
+            val move = if (plan != null && generation != null && automationOrganizationEnabled() && record.uri == input.uri&&sceneryCurrent()) {
                 val prefix = plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - ")
                 current()
                 hostArtworkMove(record,plan.folderSegments,prefix,record.filename.substringAfterLast('.',""),generation,
                     input,categoryEvidence=category,categoryCurrent=predict) {
                     scopeCurrent()&&automationOrganizationEnabled()&&nexusRatingSource(imageId)==input&&
                         (if(deferred!=null)readyOwnerRoute(imageId)==deferred
-                        else nativeRoute!=null&&port.routeCurrent(ref,nativeRoute))
+                        else nativeRoute!=null&&sceneryCurrent()&&port.routeCurrent(ref,nativeRoute))
                 }
             } else null
             val committed = move != null && FusionOrganizationReceipt.committed(move) &&
@@ -4886,10 +4917,13 @@ object StandaloneRuntime {
                             execSQL("""UPDATE review_items SET status='auto_resolved',last_updated_ms=?
                                 WHERE image_id=? AND review_type='owner_analysis_review' AND status='pending'""",
                                 arrayOf(System.currentTimeMillis(),imageId))
-                        } else if (!alreadyFiled && generation!=null && plan!=null && !automationOrganizationEnabled()) {
-                            // Recognition and learning are complete; the exact accepted
-                            // filing grant remains independently pending. No new Review
-                            // decision or repeated visual inference is needed.
+                        } else if (!alreadyFiled && generation!=null && plan!=null && sceneryCurrent()&&
+                            (!automationOrganizationEnabled()||move?.get("status")!="cloud_review_required")) {
+                            // Recognition and learning are complete even if
+                            // the provider is offline, a move needs its
+                            // journal reconciled, or organization is paused.
+                            // The verified filing lane reopens the retained
+                            // decision; technical failures are not Review.
                             organizationPending=true
                             resolutionStore.markAutomationState(imageId,"organization_pending",true,false,false)
                         } else if (!alreadyFiled) {
@@ -4922,7 +4956,7 @@ object StandaloneRuntime {
             if (!saved) return interruptedAutomationResult()
             if(organizationPending)return mapOf("ok" to true,"status" to "native_organization_pending",
                 "automation_state" to "organization_pending","native_population_acquired" to populationAcquired,
-                "message" to "Exact recognition saved; automatic organization is disabled.")
+                "message" to "Exact recognition saved; verified organization remains pending.")
             if (committed && move != null) return mapOf(
                 "ok" to true, "status" to "owner_analysis_filed", "automation_state" to "complete",
                 "organization" to move, "workflow" to mapOf("queued_for_review" to false),

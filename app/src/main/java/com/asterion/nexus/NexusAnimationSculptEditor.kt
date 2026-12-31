@@ -110,8 +110,12 @@ import kotlin.math.roundToInt
         if(target.response==null)TextButton(enabled=enabled,onClick={
             change(rig.copy(morph=null,additionalMorphs=rig.additionalMorphs+target))
         }){Text("Retain shape and edit another")}
-        E04ShapeResponseEditor(take,selected,enabled,target){change(rig.copy(morph=it))}
-        E04SpeechShapeEditor(mesh,take,selected,enabled,target){change(rig.copy(morph=it))}
+        // A selected actor owns its own editing state and cancellable
+        // pronunciation study. Switching actors must not retain old sliders.
+        key(target.vertex){
+            E04ShapeResponseEditor(take,selected,enabled,target){change(rig.copy(morph=it))}
+            E04SpeechShapeEditor(mesh,take,selected,enabled,target){change(rig.copy(morph=it))}
+        }
         TextButton(enabled=enabled,onClick={change(rig.copy(morph=null))}){Text("Remove shape and its keys")}
     }
     val points=study
@@ -227,7 +231,7 @@ import kotlin.math.roundToInt
  * editor never guesses which point is a mouth or which actor is speaking. */
 @Composable private fun E04SpeechShapeEditor(mesh:E04Surface,take:E04Take,selected:Int,enabled:Boolean,target:E04Sculpt,change:(E04Sculpt)->Unit){
     val app=LocalContext.current.applicationContext
-    val id=take.shots[selected].id
+    val id=take.shots[selected].id+":"+target.vertex
     var open by remember(id){mutableStateOf(target.speech!=null)}
     TextButton(enabled=enabled,onClick={open=!open}){Text(if(open)"Hide articulation" else "Map speech to this mouth shape")}
     if(!open)return

@@ -22,11 +22,11 @@ import java.io.File
 internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostIdle:Boolean){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
-    val prefs=remember(app){app.getSharedPreferences("nexus-geometry-materials",Context.MODE_PRIVATE)}
-    val slot="latest:"+NexusCorpusProtocol.digest(project.orEmpty())
-    val directory=remember(app){File(app.noBackupFilesDir,"nexus-geometry-material-revisions").canonicalFile.also{check(it.isDirectory||it.mkdirs())}}
+    val projectKey=project.orEmpty()
+    val revisions=NexusGeometryMaterialRevisionJobs
     var source by remember(project){mutableStateOf<E04ModelSource?>(null)}
-    var retained by remember(project){mutableStateOf<JSONObject?>(prefs.getString(slot,null)?.let(::JSONObject))}
+    var retained by remember(project){mutableStateOf(revisions.latest(app,projectKey))}
+    var pending by remember(project){mutableStateOf(revisions.pending(app,projectKey))}
     var editingLatest by remember(project){mutableStateOf(false)}
     var surfaces by remember(project){mutableStateOf<List<NexusGeometryMaterialEdit.Surface>>(emptyList())}
     var surface by remember(project){mutableStateOf<NexusGeometryMaterialEdit.Surface?>(null)}
@@ -46,13 +46,7 @@ internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostId
             catch(e:Exception){status=if(s.isCanceled)"Stopped; previous material revisions retained" else e.message?:"Material editing unavailable"}
             finally{if(busy===s)busy=null}}
     }
-    fun file(row:JSONObject):File{
-        val sha=row.getString("sha256")
-        require(NexusCorpusProtocol.sha.matches(sha)&&row.getString("project")==project.orEmpty())
-        return File(directory,"$sha.glb").canonicalFile.also{
-            require(it.parentFile==directory&&it.isFile&&it.length()==row.getLong("bytes"))
-        }
-    }
+    fun file(row:JSONObject):File=revisions.file(app,projectKey,row)
     fun <T> open(signal:CancellationSignal,block:(File,String)->T):T{
         if(editingLatest){
             val row=checkNotNull(retained)
@@ -70,6 +64,18 @@ internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostId
         surfaces=withContext(Dispatchers.IO){open(signal){f,_->NexusGeometryMaterialEdit.surfaces(f,signal)}}
         require(surfaces.isNotEmpty()){"No editable model surfaces were found"}
         surface=null;choose=true
+    }
+    suspend fun complete(request:JSONObject,signal:CancellationSignal){
+        val row=withContext(Dispatchers.IO){revisions.execute(app,request,signal)}
+        retained=row;pending=null;editingLatest=true
+        status="Retained editable material revision · "+row.getString("sha256").take(12)
+        surfaces=withContext(Dispatchers.IO){open(signal){f,_->NexusGeometryMaterialEdit.surfaces(f,signal)}}
+    }
+    LaunchedEffect(project,hostIdle){
+        if(hostIdle&&busy==null)pending?.let{request->run{signal->
+            status="Continuing the retained material revision"
+            complete(request,signal)
+        }}
     }
     val modelFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)run{signal->
@@ -105,32 +111,25 @@ internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostId
             }
         }
         OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose original model")}
-        if(retained!=null)OutlinedButton(enabled=idle,onClick={run{signal->editingLatest=true;refresh(signal)}}){Text("Continue latest material revision")}
+        if(retained!=null||pending!=null)OutlinedButton(enabled=idle,onClick={run{signal->
+            val request=pending
+            if(request!=null)complete(request,signal)else editingLatest=true
+            refresh(signal)
+        }}){Text("Continue latest material revision")}
         if(surfaces.isNotEmpty())OutlinedButton(enabled=idle,onClick={choose=true}){Text(surface?.name?:"Choose actual surface")}
         surface?.let{chosen->
             OutlinedTextField(color,{color=it},enabled=idle,label={Text("Base colour RGBA (0–1, comma separated)")},singleLine=true)
             OutlinedTextField(metal,{metal=it},enabled=idle,label={Text("Metallic (0–1)")},singleLine=true)
             OutlinedTextField(rough,{rough=it},enabled=idle,label={Text("Roughness (0–1)")},singleLine=true)
-            Button(enabled=idle,onClick={
+            Button(enabled=idle&&pending==null,onClick={
                 run{signal->
                     val edit=NexusGeometryMaterialEdit.Edit(chosen.mesh,chosen.primitive,color.split(',').map{it.trim().toDouble()},metal.toDouble(),rough.toDouble())
                     status="Revising selected surface"
-                    val row=withContext(Dispatchers.IO){
-                        open(signal){original,originalSha->
-                            val temporary=File.createTempFile("material-",".part",directory)
-                            try{
-                                val result=NexusGeometryMaterialEdit.revise(original,originalSha,temporary,edit,signal)
-                                val path=File(directory,result.sha+".glb")
-                                if(path.exists())NexusGeometryMaterialEdit.verify(path,result.sha,signal)
-                                else check(temporary.renameTo(path)){"Could not retain the verified revision"}
-                                JSONObject().put("project",project.orEmpty()).put("sourceSha256",originalSha)
-                                    .put("sha256",result.sha).put("bytes",result.bytes).put("preservedBufferSha256",result.retainedBufferSha)
-                            }finally{temporary.delete()}
-                        }
+                    val request=withContext(Dispatchers.IO){
+                        val sourcePin=revisions.source(app,projectKey,source,retained.takeIf{editingLatest})
+                        revisions.begin(app,projectKey,sourcePin,edit)
                     }
-                    check(prefs.edit().putString(slot,row.toString()).commit())
-                    retained=row;editingLatest=true;status="Retained editable material revision · "+row.getString("sha256").take(12)
-                    surfaces=withContext(Dispatchers.IO){open(signal){f,_->NexusGeometryMaterialEdit.surfaces(f,signal)}}
+                    pending=request;complete(request,signal)
                 }
             }){Text("Save revised surface")}
         }
