@@ -213,25 +213,25 @@ pub(crate) fn targets(graph:&Value,velocity:&Tensor,coarse:&Tensor,b:&mut Budget
             old["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]=json!({"schema":format!("asterion.{}-same-original-interventions/1",id.to_lowercase()),"regions":true,"contours":id=="E01","typedObservedFields":lesson::typed_observation::RELATIONAL_POLICY,"reviewedSpatialFields":lesson::typed_observation::SPATIAL_POLICY});
             let old=lesson::radiance::construct(&old,&mut b)?.unwrap();let old=lesson::foundation::construct(&old,&mut b)?.unwrap();
             let old=lesson::foundation_context::construct(&old,&mut b)?.unwrap();let old=lesson::scene_grid::construct(&old,&mut b)?.unwrap();
-            let old=super::construct(&old,&mut b)?.unwrap();let next=construct(&old,&mut b)?.unwrap();
+            let old=super::super::construct(&old,&mut b)?.unwrap();let next=construct(&old,&mut b)?.unwrap();
             assert_eq!(exact_successor(&old,&next,&mut b)?.len(),4);assert_eq!(capacity(&old,&mut b)?["newParameters"],95232);
             let a=&old["architecture"];let z=&next["architecture"];
             assert!(a["parameters"].as_object().unwrap().iter().all(|(k,v)|z["parameters"][k]==*v));assert_eq!(z["parameters"][format!("{PREFIX}out.weight")]["initializer"],json!({"kind":"constant","value":0.0}));
-            for role in super::roles(a).unwrap(){
+            for role in super::super::roles(a).unwrap(){
                 let graph=&z["programs"][role];let(_,base,g)=split_anchor(graph,&mut b)?;
-                assert_eq!(super::rows(graph)?[..=base],super::rows(&a["programs"][role])?[..=base]);
+                assert_eq!(super::super::rows(graph)?[..=base],super::super::rows(&a["programs"][role])?[..=base]);
                 let mut values=vec![0f32;g.n()*g.l];let mut mask=vec![1f32;values.len()];
                 for c in 0..g.l{values[c*g.n()]=100.;mask[c*g.n()]=0.;mask[c*g.n()+1]=0.5;values[c*g.n()+1]=29.;}
                 let velocity=Tensor::new(vec![1,g.l,g.h,g.w],values)?;let valid=Tensor::new(velocity.shape.clone(),mask)?;
-                let (_,coarse,_)=super::targets(graph,&velocity,&valid,&mut b)?;
+                let (_,coarse,_)=super::super::targets(graph,&velocity,&valid,&mut b)?;
                 let high=targets(graph,&velocity,&coarse,&mut b)?;
                 assert_eq!(coarse.values[0],1.);assert_eq!(high.values[1],28.);
                 let mut sum=0f32;for y in 0..g.f{for x in 0..g.f{let i=y*g.w+x;sum+=high.values[i]*valid.values[i];}}
                 assert!(sum.abs()<1e-6);
                 let mut n=ni::Budget::new(1<<28,100_000_000);
-                let routed=ni::route_specialists(graph,&json!([super::ID]),&mut n,&cancel)?.0;
+                let routed=ni::route_specialists(graph,&json!([super::super::ID]),&mut n,&cancel)?.0;
                 assert!(routed["parameters"].as_object().unwrap().keys().all(|k|!k.starts_with(PREFIX)));
-                assert!(routed["parameters"].as_object().unwrap().keys().any(|k|k.starts_with(super::PREFIX)));
+                assert!(routed["parameters"].as_object().unwrap().keys().any(|k|k.starts_with(super::super::PREFIX)));
             }
         }Ok(())
     }

@@ -331,7 +331,7 @@ mod tests{
         let original=json!(42u64);let first=authored_seed(&original).unwrap();
         assert_eq!(original,json!(42));assert_eq!(first,authored_seed(&original).unwrap());
         assert_ne!(first,authored_seed(&json!(43u64)).unwrap());assert!(decode_seed(Some(&first)).is_ok());
-        let explicit=json!([9u8;32]);assert_eq!(authored_seed(&explicit).unwrap(),explicit);
+        let explicit=json!(vec![9u8;32]);assert_eq!(authored_seed(&explicit).unwrap(),explicit);
         assert_eq!(authored_seed(&first).unwrap(),first);assert!(authored_seed(&json!(-1)).is_err());
     }
     #[test]

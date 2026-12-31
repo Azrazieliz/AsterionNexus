@@ -168,7 +168,7 @@ mod deep_specialist_tests{
             let original=radiance::construct(&original,&mut b)?.unwrap();
             let original=construct(&original,&mut b)?.unwrap();
             let plan=super::super::growth::plan(&original,&json!([{"id":"global-local","width":4096,"depth":13}]),&mut b)?;
-            let expanded=crate::initial_acquisition::rebuild_neutral_architecture(&original,&plan,&mut b)?;
+            let expanded=crate::native_session::rebuild_neutral_architecture(&original,&plan,&mut b)?;
             let fresh=super::super::growth::exact_successor(&original,&expanded,&expanded,&mut b)?;
             assert!(!fresh.is_empty());crate::native_session::verify_artwork_corpus_heads(&expanded["architecture"],&mut b)?;
             assert_eq!(original["acquisition"],expanded["acquisition"]);

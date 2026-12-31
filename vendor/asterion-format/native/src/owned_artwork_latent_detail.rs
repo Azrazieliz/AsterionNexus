@@ -167,7 +167,7 @@ pub(crate) fn capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
             assert_eq!(rows(new)?.get(..rows(old_g)?.len()),Some(rows(old_g)?.as_slice()));
             assert_eq!(new["outputs"]["reconstruction"],old_g["outputs"]["reconstruction"]);
             assert!(a["parameters"].as_object().unwrap().iter().all(|(key,v)|z["parameters"][key]==*v));
-            let published=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(z,&mut b)?;
+            let published=crate::native_session::artwork_corpus_publication_heads(z,&mut b)?;
             let head=&published[ID]["graph"];assert_eq!(head["inputs"]["latent"]["shape"],json!([1,16,32,32]));
             assert_eq!(head["inputs"]["base"]["shape"],json!([1,4,512,512]));
             assert_eq!(head["parameters"].as_object().unwrap().len(),4);

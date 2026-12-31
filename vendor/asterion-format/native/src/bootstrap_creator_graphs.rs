@@ -324,6 +324,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
 
 #[cfg(test)]
 mod shared_decoder_specialists{
+    use crate::operative::Limits;
     use super::*;
     use std::sync::atomic::AtomicBool;
     #[test]

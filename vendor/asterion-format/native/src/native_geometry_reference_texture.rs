@@ -428,7 +428,7 @@ fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BT
         let sources=refs.iter().map(|r|json!({"handle":r["source"],"sha256":r["source"]["sourceResourceSha256"]})).collect::<Vec<_>>();
         let proof=json!({"schema":"asterion.e03-reference-texture-sources/1","cameras":cameras,"sources":sources});
         let mat=json!({"id":"shared","base_color":[1.,1.,1.,1.],"normalTexture":{"shape":[1,1,4],"values":[128,128,255,255]},
-            "texture_rgba":{"shape":[8,8,4],"values":[128,128,128,255].repeat(64)}});
+            "texture_rgba":{"shape":[8,8,4],"values":([128,128,128,255].repeat(64))}});
         let part=|x:f64,z:f64|json!({"vertices":[[x*z,2.*z,z],[(x+11.)*z,2.*z,z],[x*z,13.*z,z]],"triangles":[[0,1,2]],"uv":[[0,0],[1,0],[0,1]],"material":0,"faceMaterials":[0]});
         // Two disjoint visible parts with identical UV islands and a
         // third part perfectly occluded by the left one.

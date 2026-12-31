@@ -409,7 +409,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         assert_eq!(next.joint.len(),2);
         for path in next.joint.values(){assert!(path.iter().any(|(_,_,earlier,a)|*earlier&&a["sourceLiteralSha256"]=="earlier"));
             assert!(path.iter().any(|(_,_,earlier,a)|!*earlier&&a["sourceLiteralSha256"]=="draft"));}
-        let d=Diagnosis{parser:json!("same"),prior:graph,current:next,feedback:Value::Null,joint:true,access:None};
+        let d=Diagnosis{parser:json!("same"),prior:graph,current:next,feedback:Value::Null,joint:true,access:None,scoped:None};
         let corrected=claim("before","A","C","city");
         assert_eq!(compare_observation(&d,&json!({"claims":[bc,ba_causal,quote]}),&mut b)?["improved"],false);
         assert_eq!(compare_observation(&d,&json!({"claims":[corrected,bc,quote]}),&mut b)?["improved"],false);
@@ -430,7 +430,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         let graph=prior_graph(&prior,&json!("same"),&mut b)?;
         let current=reading(&json!({"claims":[reverse,quote,temporal]}),&graph,&mut b)?;
         assert_eq!(current.conflicts.len(),1);
-        let d=Diagnosis{parser:json!("same"),prior:graph,current,feedback:Value::Null,joint:false,access:None};
+        let d=Diagnosis{parser:json!("same"),prior:graph,current,feedback:Value::Null,joint:false,access:None,scoped:None};
         let direct=claim("causes","arrival","farewell","city");
         assert_eq!(compare_observation(&d,&json!({"claims":[direct,quote,temporal]}),&mut b)?["improved"],false);
         assert_eq!(compare_observation(&d,&json!({"claims":[quote,temporal]}),&mut b)?["improved"],false);

@@ -495,12 +495,12 @@ mod survey_index_tests{
         let prior=json!({"surveys":old,"evaluation":{"survey":first}});
         let(_,next)=fit(&json!(rows),"K04",&Value::Null,&prior,&mut b)?;
         let partition=&next["styleDetailPartition"];
-        let fit=partition["fitRoots"].as_array().unwrap();
+        let fitted_roots=partition["fitRoots"].as_array().unwrap();
         let held=partition["heldRoots"].as_array().unwrap();
         assert_eq!(held.len(),2);
         assert!(held.iter().any(|r|r==&rows[3]["sha256"]));
         assert!(held.iter().any(|r|r==&rows[6]["sha256"]));
-        assert!(fit.iter().all(|r|!held.contains(r)));
+        assert!(fitted_roots.iter().all(|r|!held.contains(r)));
         assert_eq!(partition["newDistinctControl"],true);
         let(_,duplicate)=fit(&json!(old),"K04",&Value::Null,&prior,&mut b)?;
         assert_eq!(duplicate["styleDetailPartition"]["newDistinctControl"],false);
