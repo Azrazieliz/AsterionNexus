@@ -4,6 +4,8 @@ import java.text.Normalizer
 import java.util.Locale
 import java.net.URI
 import java.net.URLDecoder
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Search evidence is positive entity correspondence, not index insertion
  * order. Never infer ownership, equivalence or appreciation from its score. */
@@ -46,8 +48,62 @@ internal object NexusDownloadSearchRelevance {
     }
     fun publisher(query:String,title:String,description:String?,url:String):Int=
         correspondence(query,listOf(title,description.orEmpty(),urlEvidence(url)))
+    private fun exactUrl(query:String,url:String):Boolean = runCatching {
+        val a=URI(query.trim()).normalize()
+        val b=URI(url.trim()).normalize()
+        a.scheme?.lowercase(Locale.ROOT) in setOf("http","https")&&
+            a.scheme.equals(b.scheme,true)&&a.host!=null&&a.host.equals(b.host,true)&&a.port==b.port&&
+            a.rawPath.orEmpty().trimEnd('/')==b.rawPath.orEmpty().trimEnd('/')&&a.rawQuery==b.rawQuery
+    }.getOrDefault(false)
+    private fun isLocator(value:String)=value.startsWith("http://",true)||value.startsWith("https://",true)||value.startsWith("magnet:",true)
     fun work(query:String,title:String,fields:Iterable<String>,url:String):Int=
-        maxOf(correspondence(query,listOf(title)+fields),correspondence(query,listOf(urlEvidence(url)))/2)
+        if(exactUrl(query,url))100 else if(isLocator(query.trim()))0 else
+            correspondence(query,(listOf(title)+fields).filterNot(::isLocator))
+
+    /** Typed entity descriptors only. Arbitrary provenance, URLs, serialized
+     * transport fields, and JSON object keys cannot qualify a work. */
+    fun workFields(row:JSONObject):List<String> = buildList{
+        fun values(value:Any?){
+            when(value){
+                is String->if(!isLocator(value.trim()))add(value)
+                is JSONArray->for(i in 0 until value.length())values(value.opt(i))
+            }
+        }
+        for(key in listOf("title","originalTitle","translatedTitle","alternativeTitle","alternativeNames","aliases",
+            "searchIdentityAliases","creator","creditedNames","artist","artistName","author","authors","performer",
+            "performers","character","characterName","series","seriesName","bookTitle","recordingTitle",
+            "username","handle","artistId","postId","episode","tags","genre","genres"))values(row.opt(key))
+    }
+
+    /** A returned post needs actual provider identity. A search hit naming
+     * an account does not authorize unrelated quoted/replied media. */
+    fun providerSelection(url:String,row:JSONObject):Boolean = runCatching {
+        val uri=URI(url);val host=uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+        val parts=uri.path.orEmpty().trim('/').split('/').filter(String::isNotBlank)
+        when(host){
+            "pixiv.net"->row.optString("site")=="Pixiv"&&parts.size>=2&&when(parts[0]){
+                "users"->row.optString("artistId")==parts[1]&&parts[1].matches(Regex("[1-9][0-9]*"))
+                "artworks"->row.optString("postId")==parts[1]&&parts[1].matches(Regex("[1-9][0-9]*"))
+                else->false
+            }
+            "x.com","twitter.com"->row.optString("site")=="X"&&when {
+                parts.size==1->row.optString("artist").equals(parts[0],true)&&parts[0].matches(Regex("[A-Za-z0-9_]{1,15}"))
+                parts.size>=3&&parts[parts.lastIndex-1]=="status"->row.optString("postId")==parts.last()&&parts.last().matches(Regex("[1-9][0-9]*"))
+                else->false
+            }
+            else->false
+        }
+    }.getOrDefault(false)
+
+    fun qualifiedWork(query:String,title:String,row:JSONObject,memberUrls:List<String>):Boolean =
+        work(query,title,workFields(row),row.optString("workUrl"))>0||
+            providerSelection(query,row)||memberUrls.any{exactUrl(query,it)}
+
+    fun publisherBoundWork(query:String,hitTitle:String,hitUrl:String,title:String,row:JSONObject,memberUrls:List<String>):Boolean=
+        qualifiedWork(query,title,row,memberUrls)||
+            correspondence(query,listOf(hitTitle))>0&&
+                (providerSelection(hitUrl,row)||memberUrls.size==1&&
+                    exactUrl(hitUrl,row.optString("workUrl"))&&exactUrl(hitUrl,memberUrls.single()))
     /** Only lexical forms of the same requested spelling. No speculative
      * unrelated interests or fixed per-site name lists. */
     fun normalizedVariants(query:String):List<String>{

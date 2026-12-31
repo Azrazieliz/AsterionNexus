@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,24) {
+    context.applicationContext,"nexus-download-revision11.db",null,25) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -128,6 +128,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeAcquisitionNaming(db)
         upgradeOwnerAcquisitionChoices(db)
         upgradeMediaSearch(db)
+        upgradeQualifiedSearchMembership(db)
     }
     /** Media discovery indexes semantic fields only. The legacy full-text
      * index remains available to dependency invalidation, never as search
@@ -267,7 +268,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..23&&newVersion==24){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..24&&newVersion==25){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -290,7 +291,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=20)upgradeRatingPolicyRestores(db)
         if(oldVersion<=21)upgradeAcquisitionNaming(db)
         if(oldVersion<=22)upgradeOwnerAcquisitionChoices(db)
-        upgradeMediaSearch(db)
+        if(oldVersion<=23)upgradeMediaSearch(db)
+        upgradeQualifiedSearchMembership(db)
+    }
+    /** Historic observations are preserved as discovery history, but only a
+     * current adapter proof may admit them as results. */
+    private fun upgradeQualifiedSearchMembership(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE search_results ADD COLUMN qualified INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX search_results_qualified ON search_results(module,query,qualified,work_id)")
     }
     /** Only new deliberate UI selection transactions can create these
      * events. Never backfill from old explicit flags, imported favourites,
@@ -904,7 +912,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * durable. A stopped/restarted page is idempotent and never skips data.
      * Each accepted page advances generation, not merely explicit reset. */
     fun recordPage(source:Source,scope:Scope,query:String?,page:Page,expectedGeneration:Long?=null,
-                   objective:Objective?=null,objectiveWorkIds:Set<String> = emptySet()){
+                   objective:Objective?=null,objectiveWorkIds:Set<String> = emptySet(),
+                   qualifiedSearchWorkIds:Set<String> = emptySet()){
+        require(qualifiedSearchWorkIds.isEmpty()||scope==Scope.SEARCH&&!query.isNullOrBlank())
+        require(qualifiedSearchWorkIds.all{id->page.works.any{it.id==id}})
         require(objectiveWorkIds.isEmpty()||objective!=null&&NexusDownloadV11SubjectPolicy.maintainsSelectedBook(objective))
         require(objective==null||scope==Scope.OBJECTIVE&&objective.module==source.module)
         require(objectiveWorkIds.all{id->page.works.any{it.id==id}})
@@ -948,10 +959,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 // the admitted work. A result may not contain the queried
                 // term literally (translated titles, tags or recognized
                 // aliases). Do not reconstruct query membership from text.
-                if(scope==Scope.SEARCH&&!query.isNullOrBlank()&&!query.startsWith("legacy-catalogue:"))
+                if(scope==Scope.SEARCH&&!query.isNullOrBlank()&&!query.startsWith("legacy-catalogue:")){
+                    val qualified=it.id in qualifiedSearchWorkIds
                     db.insertWithOnConflict("search_results",null,values("source_id" to source.id,
                         "module" to it.module,"query" to query.trim(),"work_id" to it.id,
-                        "observed_at" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_REPLACE)
+                        "observed_at" to System.currentTimeMillis(),"qualified" to qualified),
+                        if(qualified)SQLiteDatabase.CONFLICT_REPLACE else SQLiteDatabase.CONFLICT_IGNORE)
+                }
                 if(objective!=null&&it.id in objectiveWorkIds)linkObjective(db,it.id,objective)
             }
         }
@@ -1109,7 +1123,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 args.add(tokens.joinToString(" "){ "\"${it}*\"" })
             }
             if(observedMatches){
-                choices.add("EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id)")
+                choices.add("EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id)")
                 args.add(query.trim())
                 // Descriptor identities are directly selectable even before
                 // the torrent inventory has been resolved. All other
@@ -1128,7 +1142,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(term.isNullOrBlank()||!observed||NexusDownloadV11WatchPolicy.isResultKey(term))return "0" to emptyList()
         val q=NexusDownloadSearchRelevance.normalize(term.trim())
         return """CASE WHEN lower(w.title)=? THEN 120 WHEN instr(lower(w.title),?)>0 THEN 100
-            WHEN EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id) THEN 80
+            WHEN EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id) THEN 80
             WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END""" to listOf(q,q,term.trim(),q)
     }
     fun catalogueSlice(module:String?,sourceId:String?,query:String?,observedMatches:Boolean,
@@ -1175,7 +1189,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(sourceId!=null){where.add("p.source_id=?");args.add(sourceId)}
         return this.query(readableDatabase,"""SELECT p.source_id,p.module,p.complete,p.updated,
             (SELECT COUNT(*) FROM search_results r JOIN works w ON w.id=r.work_id
-                WHERE r.module=p.module AND r.source_id=p.source_id AND r.query=p.query AND
+                WHERE r.module=p.module AND r.source_id=p.source_id AND r.query=p.query AND r.qualified=1 AND
                 instr(w.metadata,'"searchCandidate":true')=0 AND (w.inventory=1 OR w.module='Torrents' AND w.kind='torrent')) AS observed
             FROM positions p WHERE """+where.joinToString(" AND ")+" ORDER BY p.module,p.source_id",args){
             SearchCoverage(it.s("source_id"),it.s("module"),it.n("observed").coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),it.b("complete"),it.n("updated"))
@@ -2131,6 +2145,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         require((NexusDownloadV11SubjectPolicy.maintainsSelectedBook(o)||reference&&o.action=="current-reference")&&o.module!="Games"||
             o.action==NexusControlDownloadAuthority.ACTION&&workId==NexusControlDownloadAuthority.workId(o.id)&&NexusControlDownloadAuthority.current(app,o))
         require(query(db,"SELECT module FROM works WHERE id=?",listOf(workId)){it.s("module")}.single()==o.module)
+        if(NexusDownloadV11SubjectPolicy.legacySelectedBook(o)){
+            val exact=query(db,"SELECT identity,metadata FROM works WHERE id=?",listOf(workId)){it.s("identity") to it.s("metadata")}.single()
+            require(NexusDownloadV11SubjectPolicy.linkedLegacyBook(app,o,exact.first,exact.second)){"Migrated book requires exact current destination and selected source"}
+        }
         val revision=objectiveRevision(o)
         // v2 rows acquire their first exact revision upon a live association.
         db.update("objectives",values("revision" to revision),"id=? AND revision=''",arrayOf(o.id))
@@ -2146,9 +2164,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         NexusControlDownloadAuthority.workId(it.id)==workId&&NexusControlDownloadAuthority.current(app,it)
     }==true
     private fun hasActiveObjective(db:SQLiteDatabase,workId:String,referenceAllowed:Boolean=false)=query(db,
-        """SELECT a.work_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND ((o.action='control-exact' OR o.action='maintain' AND o.module='Books') OR (?='yes' AND o.action='current-reference')) LIMIT 1""",
-        listOf(workId,if(referenceAllowed)"yes" else "no")){it.s("work_id")}.isNotEmpty()
+        """SELECT o.* FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND ((o.action='control-exact' OR o.action='maintain' AND o.module='Books') OR (?='yes' AND o.action='current-reference'))""",
+        listOf(workId,if(referenceAllowed)"yes" else "no"),::objective).any{o->
+            if(!NexusDownloadV11SubjectPolicy.legacySelectedBook(o))true
+            else query(db,"SELECT identity,metadata FROM works WHERE id=?",listOf(workId)){it.s("identity") to it.s("metadata")}
+                .singleOrNull()?.let{NexusDownloadV11SubjectPolicy.linkedLegacyBook(app,o,it.first,it.second)}==true
+        }
     /** E03's existing native geometry input is an exact raster original,
      * not a package, catalogue preview or arbitrary remote URL. A current
      * owner-signed objective must name every part of this source identity. */

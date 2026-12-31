@@ -930,7 +930,9 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 removalSuggestions.forEach{item->
                     Text(item.label+" · "+item.kind+" · "+item.module,style=MaterialTheme.typography.titleSmall)
                     val follow=item.followSource!=null&&item.followProfile!=null
-                    Text(item.poorlyRated.toString()+" of "+item.rated+" independently rated works were "+
+                    val evidenceLabel=if(item.suggestedCohorts==0)"personally rated works" else
+                        "assessed works (${item.rated-item.suggestedCohorts} personal, ${item.suggestedCohorts} suggested)"
+                    Text(item.poorlyRated.toString()+" of "+item.rated+" "+evidenceLabel+" were "+
                         if(follow)"above +50. Consider following this artist." else "below −50. Consider whether to remove this source or subject; nothing was removed.",
                         style=MaterialTheme.typography.bodySmall)
                     if(follow)TextButton(onClick={
@@ -1268,3 +1270,4 @@ private fun downloadWorkFacts(work:NexusDownloadV11Contract.Work,meta:JSONObject
     }
     evidence?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
 }
+

@@ -196,10 +196,10 @@ internal object NexusDownloadV11Runtime {
             val objectives=db.objectives(module).filter{it.enabled}
             val probe=transient("https://www.bing.com/",module,"Objective discovery")
             for(o in objectives)consider(p.getLong(pollKey(probe,Scope.OBJECTIVE,o.id),0L))
-            for(source in db.sources(module).filter(Source::enabled)){
+            for(source in db.sources(module).filter{it.enabled&&json(it.metadata).optString("legacyExactObjective").isBlank()}){
                 for(scope in listOf(Scope.HISTORY,Scope.RELEASES))consider(p.getLong(pollKey(source,scope,null),0L))
                 if(NexusDownloadV11Artworks.supports(source))consider(p.getLong(pollKey(source,Scope.OBJECTIVE,NexusDownloadV11Artworks.FOLLOWING_ROSTER_QUERY),0L))
-                for(o in objectives)if((o.action in setOf("maintain","recommend",NexusDownloadV11SubjectPolicy.MONITOR))&&json(o.metadata).optString("relatedOrigin").isBlank())
+                for(o in objectives)if((o.action in setOf("maintain","recommend",NexusDownloadV11SubjectPolicy.MONITOR))&&!NexusDownloadV11SubjectPolicy.legacySelectedBook(o)&&json(o.metadata).optString("relatedOrigin").isBlank())
                     consider(p.getLong(pollKey(source,Scope.OBJECTIVE,o.id),0L))
             }
         }
@@ -427,8 +427,16 @@ internal object NexusDownloadV11Runtime {
                     catch(e:Exception){
                         checkActive(stop);db.deferSearch(source,retainedQuery,position.generation,60_000L);return@use
                     }
-                    checkActive(stop);db.recordPage(source,Scope.SEARCH,retainedQuery,page,position.generation)
-                    if(sourceId==null)for(w in page.works.filter{it.completeInventory&&!NexusDownloadPublisherAccess.blocks(it)})
+                    checkActive(stop)
+                    val qualified=page.works.filter{w->
+                        !NexusDownloadPublisherAccess.blocks(w)&&
+                            (w.completeInventory&&w.members.isNotEmpty()&&w.kind !in setOf("preview","trailer","excerpt")||
+                                w.module=="Torrents"&&w.kind=="torrent")&&
+                            NexusDownloadSearchRelevance.qualifiedWork(term,w.title,json(w.metadata),w.members.map{it.url})
+                    }
+                    db.recordPage(source,Scope.SEARCH,retainedQuery,page,position.generation,
+                        qualifiedSearchWorkIds=qualified.map{it.id}.toSet())
+                    if(sourceId==null)for(w in qualified)
                         retainAliases(db,module?:"Unassigned",retainedQuery,observedSearchAliases(term,json(w.metadata)).filter{it!=term})
                     if(!page.complete&&page.nextCursor==position.cursor&&page.works.isEmpty())
                         db.deferSearch(source,retainedQuery,Math.addExact(position.generation,1),60_000L)
@@ -468,16 +476,8 @@ internal object NexusDownloadV11Runtime {
                         for(w in selectable){
                             val receiving=if(w.module=="Unassigned")observedSearchModule(w)?:"Unassigned" else w.module
                             val facts=json(w.metadata)
-                            val fields=listOf("creator","artist","series","artistName","username","handle").map{facts.optString(it)}+
-                                listOf("aliases","creditedNames","tags").flatMap{key->
-                                    val arr=facts.optJSONArray(key)
-                                    if(arr==null)listOf(facts.optString(key)) else (0 until arr.length()).map{arr.optString(it)}
-                                }
-                            val relevant=NexusDownloadSearchRelevance.work(selectedTerm,w.title,fields,facts.optString("workUrl"))>0 ||
-                                probe.method in setOf("pixiv","x","torrent")&&
-                                    NexusDownloadSearchRelevance.publisher(selectedTerm,probe.title,null,probe.url)>0 ||
-                                w.members.size==1&&facts.optString("workUrl")==probe.url&&w.members.single().url==probe.url&&
-                                    NexusDownloadSearchRelevance.publisher(selectedTerm,probe.title,null,probe.url)>0
+                            val relevant=NexusDownloadSearchRelevance.publisherBoundWork(selectedTerm,probe.title,
+                                probe.url,w.title,facts,w.members.map{it.url})
                             if(!relevant)continue
                             val discoveredAliases=observedSearchAliases(selectedTerm,facts).filter{it!=term}
                             retainAliases(db,module?:"Unassigned",retainedQuery,discoveredAliases)
@@ -492,10 +492,11 @@ internal object NexusDownloadV11Runtime {
                                     val exact=searchProbe(json(w.metadata).optString("workUrl",probe.url),receiving,w.title,variant)
                                     if(db.searchProbeUnseen(exact,retainedQuery))
                                         db.recordPage(exact,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
-                                }else db.recordPage(target,Scope.SEARCH,retainedQuery,Page(listOf(resolved),null,true))
+                                }else db.recordPage(target,Scope.SEARCH,retainedQuery,Page(listOf(resolved),null,true),qualifiedSearchWorkIds=setOf(resolved.id))
                             }
                         }
-                        db.recordPage(probe,Scope.SEARCH,retainedQuery,page.copy(works=local),position.generation)
+                        db.recordPage(probe,Scope.SEARCH,retainedQuery,page.copy(works=local),position.generation,
+                            qualifiedSearchWorkIds=local.map{it.id}.toSet())
                         if(!page.complete&&page.nextCursor==position.cursor&&local.isEmpty())
                             db.deferSearch(probe,retainedQuery,Math.addExact(position.generation,1),60_000L)
                         changed(c)
@@ -597,7 +598,7 @@ internal object NexusDownloadV11Runtime {
             // unfamiliar typed release page). Preserve and return the
             // observed job, and let its separate metadata worker resolve
             // it. No original member is selected simply by pasting a page.
-            NexusDownloadV11Store(c).use{it.recordPage(s,Scope.SEARCH,url,page)}
+            NexusDownloadV11Store(c).use{it.recordPage(s,Scope.SEARCH,url,page,qualifiedSearchWorkIds=page.works.filter{w->w.kind=="torrent"&&NexusDownloadSearchRelevance.qualifiedWork(url,w.title,json(w.metadata),w.members.map{it.url})}.map{w->w.id}.toSet())}
             if(page.works.isNotEmpty())kick(c,module)
             return page.works
         }
@@ -606,7 +607,7 @@ internal object NexusDownloadV11Runtime {
             it.members.any{m->SearchRanking.canonicalKey(m.url)==SearchRanking.canonicalKey(url)}}
         val chosen=when{exact.size==1->exact;exact.isEmpty()&&candidates.size==1->candidates;else->emptyList()}
         NexusDownloadV11Store(c).use{store->
-            store.recordPage(s,Scope.SEARCH,url,page)
+            store.recordPage(s,Scope.SEARCH,url,page,qualifiedSearchWorkIds=chosen.map{it.id}.toSet())
             for(w in chosen)if(w.module!="Torrents"&&w.kind!="torrent")selectTransfer(c,store,w.id,userInitiated=userInitiated)
         }
         if(chosen.isNotEmpty())kick(c,module)
@@ -793,7 +794,7 @@ internal object NexusDownloadV11Runtime {
             .putLong(pages,Math.addExact(state.getLong(pages,0).coerceAtLeast(0),1L)).apply()
     }
     private fun objectiveAuthorizes(w:Work,o:NexusDownloadV11Store.Objective):Boolean =
-        NexusDownloadV11SubjectPolicy.maintainsSelectedBook(o)&&matchesScope(w,o)&&objectiveMatches(w,o)
+        NexusDownloadV11SubjectPolicy.maintainsSelectedBook(o)&&!NexusDownloadV11SubjectPolicy.legacySelectedBook(o)&&matchesScope(w,o)&&objectiveMatches(w,o)
     private fun objectiveMatches(w:Work,o:NexusDownloadV11Store.Objective):Boolean {
         // Preferences may use descriptive facets for discovery, never an
         // independent acquisition grant. Subject monitoring uses identities.
@@ -1022,6 +1023,47 @@ internal object NexusDownloadV11Runtime {
         if(objective.action==NexusAssetKnowledgeDiscovery.ACTION&&!NexusAssetKnowledgeDiscovery.current(c,objective))return false
         val term=objectiveTerm(c,objective,key)
         val objectiveMeta=json(objective.metadata)
+        if(NexusDownloadV11SubjectPolicy.legacySelectedBook(objective)){
+            val authority=NexusDownloadV11SubjectPolicy
+            val url=objectiveMeta.optString("exactWorkUrl")
+            if(!authority.currentLegacyBook(c,objective)||!SearchRanking.validUrl(url)){
+                p.edit().putLong(key,now+RELEASE_POLL_MS).apply();return false
+            }
+            val scope=objectiveMeta.optString("uploadScope");val destination=objectiveMeta.optString("legacyDestination")
+            val category=objectiveMeta.optString("legacyCategory")
+            val raw=transient(url,module,objective.subject)
+            val source=raw.copy(id=digest(raw.id+objectiveMeta.optString("legacyRequest")),enabled=true,
+                metadata=json(raw.metadata).put("bookFormat",objectiveMeta.optString("bookFormat"))
+                    .put("legacyExactObjective",objective.id).toString())
+            val before=NexusDownloadV11Store(c).use{db->
+                if(!db.objectiveCurrent(objective))return false
+                db.putSource(source)
+                val old=db.position(source.id,module,Scope.OBJECTIVE,objective.id)
+                if(old.complete)db.resetPosition(source.id,module,Scope.OBJECTIVE,objective.id)else old
+            }
+            return try{
+                val liveStop={stop()||!authority.currentLegacyBook(c,objective)||
+                    !NexusDownloadV11Store(c).use{it.objectiveCurrent(objective)}}
+                val page=adapter(source).discover(c,source,Scope.SEARCH,before.cursor,url,liveStop)
+                checkActive(liveStop)
+                val works=page.works.filter{w->w.module=="Books"&&w.members.all{it.destinationModule==null||it.destinationModule=="Books"}&&
+                    authority.exactLegacyBook(objective,w.identity,w.metadata)}.map{w->scoreForReceivingModule(c,w.copy(
+                    explicit=false,required=false,metadata=json(w.metadata)
+                        .put("legacyExactObjective",objective.id)
+                        .put("legacyDestination",destination).put("uploadScope",scope).put("destinationCategory",category)
+                        .put("destinationFolder",destination).put("legacyRequest",objectiveMeta.optString("legacyRequest"))
+                        .put("legacyCategory",category).put("legacyAccountVerified",true).put("legacyDestinationVerified",true)
+                        .toString()),objective)}
+                NexusDownloadV11Store(c).use{db->
+                    if(!db.objectiveCurrent(objective)||!authority.currentLegacyBook(c,objective))return false
+                    db.recordPage(source,Scope.OBJECTIVE,objective.id,page.copy(works=works),before.generation,objective,
+                        works.filter{it.completeInventory&&it.members.isNotEmpty()&&!NexusDownloadPublisherAccess.blocks(it)}.map(Work::id).toSet())
+                }
+                p.edit().putLong(key,now+if(page.complete||page.nextCursor==null||page.nextCursor==before.cursor)RELEASE_POLL_MS else 0L).apply()
+                works.isNotEmpty()||page.nextCursor!=before.cursor
+            }catch(interrupted:InterruptedException){throw interrupted}
+            catch(problem:Exception){p.edit().putLong(key,now+60_000L).apply();false}
+        }
         if(objective.action=="resume-exact"){
             val url=objectiveMeta.optString("exactWorkUrl")
             val scope=objectiveMeta.optString("uploadScope");val destination=objectiveMeta.optString("legacyDestination")
@@ -1194,7 +1236,7 @@ internal object NexusDownloadV11Runtime {
         val refreshed=AtomicBoolean(false)
         NexusDownloadV11Discovery.run(stop=stop,tasks={
             val storeState=NexusDownloadV11Store(c).use{db->
-                Triple(db.sources(module).filter(Source::enabled),
+                Triple(db.sources(module).filter{it.enabled&&json(it.metadata).optString("legacyExactObjective").isBlank()},
                     db.objectives(module).filter{it.enabled},
                     if(module=="Torrents")db.pendingDescriptors(24)else emptyList())
             }
@@ -1325,7 +1367,7 @@ internal object NexusDownloadV11Runtime {
                     if(due(key))task(key,group(s)){poll(c,s,Scope.OBJECTIVE,query,stop)}
                 }
                 for(objective in objectives){
-                    if((objective.action in setOf("maintain","recommend",NexusDownloadV11SubjectPolicy.MONITOR))&&json(objective.metadata).optString("relatedOrigin").isBlank()){
+                    if((objective.action in setOf("maintain","recommend",NexusDownloadV11SubjectPolicy.MONITOR))&&!NexusDownloadV11SubjectPolicy.legacySelectedBook(objective)&&json(objective.metadata).optString("relatedOrigin").isBlank()){
                         val key=pollKey(s,Scope.OBJECTIVE,objective.id)
                         if(due(key))task(key,group(s)){poll(c,s,Scope.OBJECTIVE,objective.subject,stop,objective)}
                     }
@@ -1776,7 +1818,8 @@ internal object NexusDownloadV11Runtime {
             val groups:List<List<Member>> = when{
                 completeAssembly->listOf(w.members)
                 a===NexusDownloadV11Torrents->missing.groupBy{it.destinationModule}.flatMap{(module,group)->
-                    if(module in setOf("Games","3D Assets"))listOf(group) else group.map(::listOf)
+                    if(module=="Books")listOf(w.members.filter{it.destinationModule=="Books"})
+                    else if(module in setOf("Games","3D Assets"))listOf(group) else group.map(::listOf)
                 }
                 a===NexusDownloadV11Specialist&&w.module in setOf("Games","3D Assets")->listOf(missing)
                 else->missing.map(::listOf)
@@ -1809,9 +1852,20 @@ internal object NexusDownloadV11Runtime {
                 // Proof of the receiving root is checked before fetching new
                 // originals, not after accumulating undeliverable phone data.
                 val routes=group.groupBy{it.destinationModule?:w.module}
+                // Claim subsets must not turn a loose selection into a
+                // complete title. Reopen the exact descriptor catalogue,
+                // independently of unrelated audio/cosplay obligations.
+                val torrentBook=if(a===NexusDownloadV11Torrents&&routes.containsKey("Books")){
+                    val full=checkNotNull(store.work(w.id))
+                    val selected=routes.getValue("Books")
+                    require(full.completeInventory&&selected.map{it.id}.toSet()==full.members.filter{it.destinationModule=="Books"}.map{it.id}.toSet()){
+                        "Select the whole intended book edition before delivery"
+                    }
+                    NexusDownloadV11Torrents.bookEdition(w,selected)
+                }else null
                 for((receiving,members) in routes){
                     val member=members.first()
-                    val format=json(w.metadata).optString("bookFormat")
+                    val format=json((torrentBook?:w).metadata).optString("bookFormat")
                     val mime=if(receiving=="Books"&&format=="illustrated")"application/zip" else if(receiving=="Books"&&format=="written")"application/epub+zip" else member.mime
                     val name=if(mime=="application/zip"&&receiving=="Books")"package.zip" else member.name
                     val placeholder=Output(File(groupDir,"unmaterialized"),name,mime,receiving,members.map{it.id},name)
@@ -1921,7 +1975,7 @@ internal object NexusDownloadV11Runtime {
                         // conflate one known member with unknown/mixed spans.
                         val (prepared,sha)=if(canonical.module=="Books"){
                             val original=canonical.copy(metadata=provenance.toString())
-                            val assessed=NexusDownloadV11BookLanguage.assess(w,original,englishChapters.keys+retainedPages.keys)
+                            val assessed=NexusDownloadV11BookLanguage.assess(torrentBook?:w,original,englishChapters.keys+retainedPages.keys)
                             provenance.put("sourceLanguageAssessment",assessed.provenance.put("sourcePackageSha256",sourceSha).put("sourcePackageBytes",canonical.file.length()))
                             NexusDownloadV11EnglishAdmission.prepare(c,original.copy(metadata=provenance.toString()),sourceSha,assessed.sourceHint,groupDir,stop)
                         }else canonical.copy(metadata=provenance.toString()) to sourceSha

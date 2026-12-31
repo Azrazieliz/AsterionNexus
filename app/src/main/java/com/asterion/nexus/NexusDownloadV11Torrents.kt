@@ -41,6 +41,9 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     private fun extension(path:String)=path.substringAfterLast('.',"").lowercase(Locale.ROOT)
     private fun mime(path:String):String=when(extension(path)){
         "cbz"->"application/vnd.comicbook+zip"
+        "zip"->"application/zip"
+        "rar"->"application/x-rar-compressed"
+        "7z"->"application/x-7z-compressed"
         "epub"->"application/epub+zip"
         "glb"->"model/gltf-binary"
         "gltf"->"model/gltf+json"
@@ -413,6 +416,48 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         }finally{if(stage.exists())stage.delete()}
     }
 
+    /** A torrent is a container, not a book title. Only a single standalone
+     * archive or a same-title explicitly numbered volume roster may enter
+     * the normal whole-edition assembler; neither filename order nor the
+     * torrent's own title proves chapter coverage. */
+    internal fun bookEdition(work:NexusDownloadV11Contract.Work,members:List<NexusDownloadV11Contract.Member>):NexusDownloadV11Contract.Work {
+        require(members.isNotEmpty()&&members.all{it.destinationModule=="Books"})
+        val extensions=members.map{extension(it.name)}.toSet()
+        val bookMeta=json(work.metadata)
+        val written=extensions==setOf("epub")||extensions==setOf("pdf")&&bookMeta.optString("bookFormat")=="written"
+        require(written||extensions.all{it in setOf("zip","cbz")}||extensions==setOf("pdf")&&bookMeta.optString("bookFormat")=="illustrated"){
+            "The selected book source requires a supported complete reading edition"
+        }
+        val volume=Regex("""(?i)^(.+?)[ ._\-]+(?:vol(?:ume)?|v)[ ._\-]*([0-9]+)$""")
+        val chapter=Regex("""(?i)(?:^|[ ._\-])(?:chapter|ch|part|episode)[ ._\-]*[0-9]+(?:$|[ ._\-])""")
+        val stems=members.map{it.name.substringBeforeLast('.')}
+        require(stems.none{chapter.containsMatchIn(it)}){"Loose chapters require verified title inventory; not published as separate books"}
+        val labels=stems.map(volume::matchEntire)
+        val title:String
+        val ordered:List<NexusDownloadV11Contract.Member>
+        if(members.size==1&&labels.single()==null){
+            title=stems.single();ordered=members
+        }else{
+            require(members.size>1&&labels.all{it!=null}&&extensions!=setOf("pdf")){"Ambiguous book titles in this torrent; select a distinct complete edition"}
+            val rows=members.indices.map{i->
+                val match=checkNotNull(labels[i]);Triple(match.groupValues[1].trim(),match.groupValues[2].toInt(),members[i])
+            }
+            val names=rows.map{it.first.lowercase(Locale.ROOT)}.distinct()
+            require(names.size==1&&rows.map{it.second}.sorted()==(1..members.size).toList()){
+                "Missing or ambiguous volume membership; retain sources until complete title coverage is available"
+            }
+            title=rows.first().first
+            ordered=rows.sortedBy{it.second}.map{(_,ordinal,member)->
+                member.copy(metadata=json(member.metadata).put("volumeOrdinal",ordinal).toString())
+            }
+        }
+        require(title.isNotBlank())
+        return work.copy(module="Books",title=title,members=ordered,completeInventory=true,
+            metadata=bookMeta.put("bookFormat",if(written)"written" else "illustrated")
+                .put("torrentEditionRosterVerified",true).put("torrentExternalPublishedInventoryVerified",false)
+                .put("declaredMemberCount",ordered.size).toString())
+    }
+
     /** Preserve each required relative path. When an entire verified game
      * or asset group would need nonexistent remote subdirectories, retain
      * its original members in one independently reopened lossless ZIP. */
@@ -420,6 +465,17 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         val result=ArrayList<NexusDownloadV11Contract.Output>()
         val intended=explicitModule(json(work.metadata).optString("intendedModule"))
         for((module,members) in work.members.groupBy{it.destinationModule?:work.module}){
+            if(module=="Cosplays"){
+                val receiving=work.copy(module=module,members=members)
+                result+=NexusDownloadV11Web.outputs(context,source.copy(module=module),receiving,files,directory,stop)
+                continue
+            }
+            if(module=="Books"){
+                val edition=bookEdition(work,members)
+                result+=NexusDownloadV11Specialist.assembleBook(edition,files.filterKeys{key->members.any{it.id==key}},
+                    directory,stop,emptyMap(),context=context)
+                continue
+            }
             val direct=members.map{m->NexusDownloadV11Contract.Output(files.getValue(m.id),m.name,m.mime,module,listOf(m.id),m.relativePath)}
             if(module !in setOf("Games","3D Assets")||members.size<=1||direct.all{NexusDownloadV11Publication.canPlace(context,work,it)}){
                 result.addAll(direct);continue

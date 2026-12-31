@@ -30,12 +30,40 @@ internal object NexusDownloadV11SubjectPolicy {
     private fun metadata(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
     private fun normalized(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
         .trim().replace(Regex("\\s+")," ").lowercase(java.util.Locale.ROOT)
+    fun legacySelectedBook(o:NexusDownloadV11Store.Objective):Boolean {
+        if(o.module!="Books"||o.action!="maintain")return false
+        val m=metadata(o.metadata)
+        return m.optString("legacyIntent")=="maintained-series"&&m.optBoolean("legacyAccountVerified")&&
+            m.optBoolean("legacyDestinationVerified")&&m.optString("exactWorkUrl").isNotBlank()
+    }
+    fun currentLegacyBook(c:android.content.Context,o:NexusDownloadV11Store.Objective):Boolean {
+        if(!legacySelectedBook(o))return false
+        val m=metadata(o.metadata)
+        val scope=m.optString("uploadScope");val category=m.optString("legacyCategory")
+        val destination=m.optString("legacyDestination")
+        return scope.isNotBlank()&&destination.isNotBlank()&&category.isNotBlank()&&
+            com.azrael.pixivdumpsync.NduSettings.configured(c)&&
+            scope==com.azrael.pixivdumpsync.NduSettings.currentAccountScope(c)&&
+            NexusPublicationFolders.configuredForJob(c,scope,category)==destination
+    }
+    fun exactLegacyBook(o:NexusDownloadV11Store.Objective,identity:String,raw:String):Boolean{
+        if(!legacySelectedBook(o))return false
+        val objective=metadata(o.metadata);val work=metadata(raw)
+        val url=objective.optString("exactWorkUrl")
+        return (NexusControlDownloadAuthority.sameExact(identity,url)||
+            NexusControlDownloadAuthority.sameExact(work.optString("workUrl"),url))
+    }
+    fun linkedLegacyBook(c:android.content.Context,o:NexusDownloadV11Store.Objective,identity:String,raw:String):Boolean{
+        val objective=metadata(o.metadata);val work=metadata(raw)
+        return currentLegacyBook(c,o)&&exactLegacyBook(o,identity,raw)&&
+            work.optString("legacyExactObjective")==o.id&&
+            listOf("uploadScope","legacyDestination","legacyCategory","legacyRequest").all{work.optString(it)==objective.optString(it)}
+    }
     fun maintainsSelectedBook(o:NexusDownloadV11Store.Objective):Boolean {
         if(o.module!="Books"||o.action!="maintain")return false
         val m=metadata(o.metadata)
         return (o.id.startsWith("related:")&&m.optString("relatedOrigin").isNotBlank()&&m.optString("relatedAddress").isNotBlank())||
-            (m.optString("legacyIntent")=="maintained-series"&&m.optBoolean("legacyAccountVerified")&&
-                m.optBoolean("legacyDestinationVerified")&&m.optString("exactWorkUrl").isNotBlank())
+            legacySelectedBook(o)
     }
     fun normalizedObjective(o:NexusDownloadV11Store.Objective):NexusDownloadV11Store.Objective =
         if(o.action=="maintain"&&o.module!="Games"&&!maintainsSelectedBook(o))

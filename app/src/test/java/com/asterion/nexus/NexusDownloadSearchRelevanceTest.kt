@@ -2,6 +2,8 @@ package com.asterion.nexus
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
+import org.json.JSONArray
 
 class NexusDownloadSearchRelevanceTest {
     @Test fun observedCreatorAliasesAndJapaneseTitlesAreNotSubstringNoise(){
@@ -32,5 +34,23 @@ class NexusDownloadSearchRelevanceTest {
             NexusDownloadSearchRelevance.qualifiedAliasVariants("marmaladestar",observed).toSet())
         assertTrue(NexusDownloadSearchRelevance.qualifiedAliasVariants("landscape illustration",observed).isEmpty())
         assertTrue("auroraatlas" in NexusDownloadSearchRelevance.normalizedVariants("Aurora Atlas"))
+    }
+
+    @Test fun incidentalWorkLocatorCannotQualifyButVerifiedAliasesCan(){
+        val irrelevant=JSONObject().put("workUrl","https://synthetic.example/quartz").put("creator","Other")
+            .put("provenance",JSONObject().put("query","Quartz"))
+        val actual=JSONObject().put("workUrl","https://synthetic.example/work/5")
+            .put("searchIdentityAliases",JSONArray().put(JSONArray().put("クォーツ").put("Quartz")))
+        assertFalse(NexusDownloadSearchRelevance.qualifiedWork("Quartz","Compressor",irrelevant,emptyList()))
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("Quartz","庭",actual,emptyList()))
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("https://synthetic.example/quartz","Compressor",irrelevant,emptyList()))
+    }
+    @Test fun matchedProfileHitDoesNotAuthorizeUnrelatedQuotedWork(){
+        val artist=JSONObject().put("site","Pixiv").put("artistId","42").put("postId","77")
+        val unrelated=JSONObject().put("site","Pixiv").put("artistId","43").put("postId","78")
+        val profile="https://www.pixiv.net/users/42"
+        assertTrue(NexusDownloadSearchRelevance.publisherBoundWork("Quartz","Quartz creator",profile,"庭",artist,emptyList()))
+        assertFalse(NexusDownloadSearchRelevance.publisherBoundWork("Quartz","Quartz creator",profile,"Unrelated",unrelated,emptyList()))
+        assertFalse(NexusDownloadSearchRelevance.publisherBoundWork("Quartz","Another creator",profile,"庭",artist,emptyList()))
     }
 }

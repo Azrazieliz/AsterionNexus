@@ -776,9 +776,7 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun matchQuery(work:Work,query:String?):Boolean{
         if(query.isNullOrBlank())return true
         val row=JSONObject(work.metadata)
-        val fields=listOf(opt(row,"creator").orEmpty(),opt(row,"series").orEmpty(),opt(row,"episode").orEmpty())+
-            strings(row.opt("tags"))+strings(row.opt("creditedNames"))+strings(row.opt("aliases"))
-        return NexusDownloadSearchRelevance.work(query,work.title,fields,opt(row,"workUrl").orEmpty())>0
+        return NexusDownloadSearchRelevance.qualifiedWork(query,work.title,row,work.members.map{it.url})
     }
     private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,recipes:NexusDownloadV11RecipeMemory.Session,stop:()->Boolean):Work{
         var firstObserved=page(context,source,card.url,stop){doc->
@@ -1313,7 +1311,7 @@ internal object NexusDownloadV11Web : Adapter {
                     JSONObject().put("workUrl",address).apply{if(proseDirect!=null)put("bookFormat","written")}.toString(),"original",required=source.module=="Cosplays")
                 return Page(listOf(work).filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)||
                     meta(source).optBoolean("searchProbe")&&query!=null&&
-                    NexusDownloadSearchRelevance.publisher(query,source.title,null,address)>0},null,true)
+                    NexusDownloadSearchRelevance.publisherBoundWork(query,source.title,address,work.title,JSONObject(work.metadata),work.members.map{it.url})},null,true)
             }
             // The streaming fallback is deliberately restricted to ordinary
             // registered generic sections without a learned/custom selector.
