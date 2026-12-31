@@ -1328,7 +1328,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
         if !missing.is_empty(){let length=missing.iter().filter_map(|v|v["role"].as_str()).try_fold(32usize,|sum,value|sum.checked_add(value.len()).and_then(|n|n.checked_add(2)).ok_or("E_LIMIT: native missing-content message"))?;
             let _message=ui.scopes(&f,(length as u64).checked_mul(2).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: native message allocation")?)?;
             let mut message=String::with_capacity(length);message.push_str("Incomplete native content: ");for(index,role)in missing.iter().filter_map(|v|v["role"].as_str()).enumerate(){if index!=0{message.push_str(", ");}message.push_str(role);}
-            if y<height-40.{ui.error(&mut f,[24.,y,available,100.],&message)?;}f.diagnostic=Some(message);}
+            // Keep missing-role diagnostics available to the host without exposing internal role names in the ordinary character atlas.
+            if !atlas&&y<height-40.{ui.error(&mut f,[24.,y,available,100.],&message)?;}f.diagnostic=Some(message);}
         if let Some(hit)=f.hits.iter_mut().find(|h|h.action["method"]=="viewPan"){hit.action["max"]=json!((y+scroll-height+72.).max(0.));}
     }
     // Persistent header is painted last and owns its input extent.
@@ -1982,7 +1983,7 @@ mod gallery_atlas_tests {
         session.request(&tab("identity"),cancel.clone())?;
         let state=session.request(&json!({"method":"viewState"}),cancel.clone())?;
         assert_eq!(state["selected"]["object"],authored.to_string());
-        assert_eq!(state["scroll"],12);
+        assert_eq!(state["scroll"].as_f64(),Some(12.0));
         assert!(session.request(&tab("invented"),cancel).is_err());
         Ok(())
     }
