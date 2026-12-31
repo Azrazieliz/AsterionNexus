@@ -71,10 +71,10 @@ internal object NexusResponsiveMotion {
         val d=drivers.getJSONObject(id);d.optString("basis")=="responsive-state"&&d.optString("effect")=="displacement"&&
             d.optString("frame")=="normalised-screen-xy-down"&&d.optString("units")=="frame-fraction"&&region.matches(d.optString("target"))
     }
-    internal fun sampleTemporal(drivers:JSONObject,frames:Int,fps:Int,loop:Boolean,check:()->Unit={},invoke:(JSONObject)->JSONObject):Field{
+    internal fun sampleTemporal(drivers:JSONObject,frames:Int,fps:Int,loop:Boolean,check:()->Unit={},sink:MutableList<Array<DoubleArray?>>?=null,invoke:(JSONObject)->JSONObject):Field{
         require(frames>=2&&fps>0)
         val paths=temporalChannels(drivers);require(paths.isNotEmpty()){"No authored temporal screen-displacement channel"}
-        val positions=ArrayList<Array<DoubleArray?>>(frames)
+        val positions=sink?:ArrayList<Array<DoubleArray?>>(frames)
         val roster=drivers.keys().asSequence().toSet()
         val opening=hashMapOf<String,DoubleArray>();val closing=hashMapOf<String,DoubleArray>()
         // Batch the real native output; all frames are evaluated, including
@@ -125,10 +125,16 @@ internal object NexusResponsiveMotion {
         if(a==null)return checkNotNull(z)
         if(z==null)return a
         require(a.positions.size==z.positions.size)
-        return Field(a.positions.indices.map{i->Array(16){k->
-            val x=a.positions[i][k];val y=z.positions[i][k]
-            if(x==null)y else if(y==null)x else DoubleArray(2){j->x[j]+y[j]}
-        }},a.paths+z.paths)
+        return Field(object:AbstractList<Array<DoubleArray?>>(){
+            override val size:Int get()=a.positions.size
+            private var last=-1;private var cached:Array<DoubleArray?>?=null
+            override fun get(index:Int):Array<DoubleArray?>{
+                if(last==index)return checkNotNull(cached)
+                val left=a.positions[index];val right=z.positions[index]
+                return Array(16){k->val x=left[k];val y=right[k]
+                    if(x==null)y else if(y==null)x else DoubleArray(2){j->x[j]+y[j]}}.also{last=index;cached=it}
+            }
+        },a.paths+z.paths)
     }
     /** The signed law sees actual geometry and timing, plus any explicitly
      * authored context. Never guess wind, contact, force or hidden depth. */
@@ -166,13 +172,13 @@ internal object NexusResponsiveMotion {
      * A block is an output-size tile, not a duration cap. The integrator's
      * time/state never resets at a tile boundary. */
     internal fun sample(drivers:JSONObject,context:JSONObject,frames:Int,fps:Int,loop:Boolean,
-                        check:()->Unit={},timeline:JSONObject?=null,invoke:(JSONObject)->JSONObject):Field{
+                        check:()->Unit={},timeline:JSONObject?=null,sink:MutableList<Array<DoubleArray?>>?=null,invoke:(JSONObject)->JSONObject):Field{
         require(frames>=2&&fps>0)
         val paths=channels(drivers)
         val dimensions=drivers.keys().asSequence().filter{drivers.getJSONObject(it).optString("basis")=="responsive-state"}
             .associateWith{drivers.getJSONObject(it).getJSONObject("response").getJSONArray("initial").length()}
         require(dimensions.isNotEmpty()&&dimensions.values.all{it>0})
-        val positions=ArrayList<Array<DoubleArray?>>(frames)
+        val positions=sink?:ArrayList<Array<DoubleArray?>>(frames)
         var state:JSONObject?=null
         var nextFrame=1
         var currentTime=0.0
@@ -259,16 +265,16 @@ internal object NexusResponsiveMotion {
     fun open(c:Context,row:JSONObject,parents:List<Int>,positions:List<List<Double>>,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Field{
         return openWithContext(c,row,frames,fps,loop,signal){motion->context(parents,positions,frames,fps,motion)}
     }
-    fun openScreen(c:Context,row:JSONObject,width:Int,height:Int,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Field{
+    fun openScreen(c:Context,row:JSONObject,width:Int,height:Int,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,paging:java.io.File?=null):Field{
         require(width>0&&height>0)
-        return openWithContext(c,row,frames,fps,loop,signal){motion->
+        return openWithContext(c,row,frames,fps,loop,signal,paging){motion->
             val value=motion.optJSONObject("context")?.let(p::copy)?:JSONObject()
             require(!value.has("rig")&&!value.has("shot")&&!value.has("screen"))
             value.put("screen",JSONObject().put("frame","normalised-screen-xy-down").put("width",width).put("height",height))
                 .put("shot",JSONObject().put("fps",fps).put("frames",frames).put("duration",(frames-1).toDouble()/fps))
         }
     }
-    private fun openWithContext(c:Context,row:JSONObject,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,receiver:(JSONObject)->JSONObject):Field{
+    private fun openWithContext(c:Context,row:JSONObject,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,paging:java.io.File?=null,receiver:(JSONObject)->JSONObject):Field{
         require(accepts(row));val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
         return NexusVisualKnowledge.read(c,exact,signal){native->
             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
@@ -287,11 +293,19 @@ internal object NexusResponsiveMotion {
             val drivers=motion.getJSONObject("drivers")
             fun invoke(operation:String,inputs:JSONObject)=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",operation)
                 .put("inputs",inputs).toString())).getJSONObject("result")
+
+            val receiverContext=if(exports.has("motion.respond")&&hasResponsive(drivers))receiver(motion)else JSONObject()
+            fun capture(branch:String,produce:(MutableList<Array<DoubleArray?>>?)->Field):Field{
+                if(paging==null)return produce(null)
+                val binding=p.digest(JSONObject().put("schema","e04.paged-native-motion/1").put("source",pin(row))
+                    .put("branch",branch).put("context",receiverContext).put("frames",frames).put("fps",fps).put("loop",loop))
+                return NexusResponsiveMotionPaging.capture(paging,binding,frames,signal){produce(it)}
+            }
             val responsive=if(exports.has("motion.respond")&&hasResponsive(drivers)){
-                sample(drivers,receiver(motion),frames,fps,loop,signal::throwIfCanceled,motion.optJSONObject("contextTimeline")){inputs->invoke("motion.respond",inputs)}
+                capture("responsive"){sink->sample(drivers,receiverContext,frames,fps,loop,signal::throwIfCanceled,motion.optJSONObject("contextTimeline"),sink){inputs->invoke("motion.respond",inputs)}}
             }else null
             val temporal=if(exports.has("motion.sample-timeline")&&hasTemporal(drivers)){
-                sampleTemporal(drivers,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-timeline",inputs)}
+                capture("temporal"){sink->sampleTemporal(drivers,frames,fps,loop,signal::throwIfCanceled,sink){inputs->invoke("motion.sample-timeline",inputs)}}
             }else null
             // Separate exact source-owned driver roster: never change the
             // existing responsive integrator, its state dimensions, or the
@@ -305,7 +319,7 @@ internal object NexusResponsiveMotion {
                     val d=extension.getJSONObject(id)
                     !drivers.has(id)&&d.getString("target") !in existingTargets
                 }){"The source Motion extension overlaps the current independently authored driver roster"}
-                if(hasTemporal(extension))sampleTemporal(extension,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-authored-timeline",inputs)}
+                if(hasTemporal(extension))capture("composed"){sink->sampleTemporal(extension,frames,fps,loop,signal::throwIfCanceled,sink){inputs->invoke("motion.sample-authored-timeline",inputs)}}
                 else null
             }else null
             require(responsive!=null||temporal!=null||composed!=null){"The selected Motion has no authored displacement in this rig's screen coordinate system"}

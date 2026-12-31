@@ -3473,7 +3473,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             currentB.members.singleOrNull()?.id!=bMember||!comparablePublisherMedia(currentA,currentB))return@tx false
         fun retained(work:String,member:String,receipt:Receipt):MediaPackage?=
             mediaPackages(db,work).singleOrNull{p->p.member==member&&p.retiredBy==null&&sameReceipt(p.receipt,receipt)&&
-                query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
+                query(db,"""SELECT o.id FROM objects o JOIN bindings b ON b.object_id=o.id
+                    JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+                    WHERE o.id=? AND o.valid=1 AND m.work_id=? AND m.id=? AND m.active=1 AND m.removed=0""",
+                    listOf(p.id.toString(),work,member)){it.n("id")}.isNotEmpty()}
         val old=retained(a.id,aMember,aReceipt)?:return@tx false
         val fresh=retained(b.id,bMember,bReceipt)?:return@tx false
         // Pair evidence is retained for each exact package. A future
@@ -3494,7 +3497,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         JOIN media_packages peer ON peer.work_id=json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.peerWork') AND
             peer.object_id=json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.peerObject')
         JOIN objects other ON other.id=peer.object_id
-        WHERE p.work_id=w.id AND p.retired_by IS NULL AND peer.retired_by IS NULL AND o.valid=1 AND other.valid=1 AND o.account=? AND other.account=o.account AND
+        WHERE p.work_id=w.id AND w.removed=0 AND p.retired_by IS NULL AND peer.retired_by IS NULL AND o.valid=1 AND other.valid=1 AND o.account=? AND other.account=o.account AND
+            EXISTS(SELECT 1 FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+                WHERE b.object_id=p.object_id AND m.work_id=p.work_id AND m.id=p.member_id AND m.active=1 AND m.removed=0) AND
+            EXISTS(SELECT 1 FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+                JOIN works pw ON pw.id=m.work_id WHERE b.object_id=peer.object_id AND m.work_id=peer.work_id AND m.id=peer.member_id
+                AND m.active=1 AND m.removed=0 AND pw.removed=0) AND
             json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.schema')='nexus.decoded-cut-preference-binding/1' AND
             json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.preferred')=1 AND
             json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.objectSha')=o.sha AND json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.peerSha')=other.sha AND

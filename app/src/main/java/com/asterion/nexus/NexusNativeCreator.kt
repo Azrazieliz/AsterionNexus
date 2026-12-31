@@ -253,21 +253,33 @@ internal object NexusNativeCreator {
     private fun read(file:AtomicFile):JSONObject?{
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
         return file.openRead().use{input->
-            val bytes=java.io.ByteArrayOutputStream()
-            val block=ByteArray(8192);val limit=5*1024*1024
-            while(true){
-                val n=input.read(block);if(n<0)break
-                require(n>0&&n<=limit-bytes.size()){"Creator host journal exceeds its bounded extent"}
-                bytes.write(block,0,n)
+            val extent=input.channel.size()
+            val limit=NexusJournalWire.residentLimit(12)
+            require(extent>0L){"Incomplete Creator host journal"}
+            if(extent>limit.toLong())throw NexusResidentBudget.MemoryPressure()
+            NexusJournalWire.admit(extent.toInt(),limit,12)
+            val bytes=ByteArray(extent.toInt())
+            var at=0
+            while(at<bytes.size){
+                val n=input.read(bytes,at,bytes.size-at);require(n>0){"Incomplete Creator host journal"}
+                at+=n
             }
-            JSONObject(bytes.toByteArray().toString(Charsets.UTF_8))
+            require(input.read()==-1){"Creator host journal changed during reopening"}
+            NexusJournalWire.decode(bytes,limit)
         }
     }
     private fun write(file:AtomicFile,state:JSONObject,beforeCommit:()->Unit={}){
-        val bytes=P.utf8(state.toString())
-        require(bytes.size<=5*1024*1024)
+        val text=state.toString()
+        val extent=NexusJournalWire.utf8Extent(text)
+        if(!NexusJournalWire.admitLocal(extent,4))throw NexusResidentBudget.MemoryPressure()
+        val dir=checkNotNull(file.baseFile.parentFile)
+        require(NexusPhoneBudget.spendable(dir)>=extent){"Insufficient private work storage for the retained Creator journal"}
+        val bytes=P.utf8(text);require(bytes.size.toLong()==extent)
         val out=file.startWrite()
-        try{out.write(bytes);beforeCommit();file.finishWrite(out)}catch(e:Throwable){file.failWrite(out);throw e}
+        try{
+            val pending=NexusJournalWire.Pending(out,extent,{NexusPhoneBudget.spendable(dir)},{})
+            pending.write(bytes);pending.finish();beforeCommit();file.finishWrite(out)
+        }catch(e:Throwable){file.failWrite(out);throw e}
     }
     /** Historical UI evidence only. Never authorizes an operation or grants
      * continued access to a revoked corpus, evaluator or signing key. */

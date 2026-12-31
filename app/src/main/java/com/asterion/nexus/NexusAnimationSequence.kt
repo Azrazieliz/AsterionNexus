@@ -439,10 +439,9 @@ internal object NexusAnimationSequence {
             }else invoke(JSONObject().put("mode","inspect").apply{if(take.studioBrief!=null)put("studioControls",true)})
             val width=layout.getInt("width");val height=layout.getInt("height")
             val window=layout.getInt("frames");require(authoredMotion||window>=4)
+            val screenMotionPages=if(authoredMotion||composedScreen.isNotEmpty())store.directory(base,"screen-motion-pages")else null
             val screenFields=if(composedScreen.isEmpty())emptyList()else{
-                val memory=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
-                require(Math.multiplyExact(total.toLong(),Math.multiplyExact(composedScreen.size.toLong(),2048L))<memory){"The selected screen Motion timeline exceeds current available memory."}
-                composedScreen.map{NexusResponsiveMotion.openScreen(c,it,width,height,total,take.fps,take.studioLoop,signal)}
+                composedScreen.map{NexusResponsiveMotion.openScreen(c,it,width,height,total,take.fps,take.studioLoop,signal,checkNotNull(screenMotionPages))}
             }
             if(route!=null)require(take.shots.all{it.frames>window}){"Each reviewed camera shot must exceed $window frames."}
             val pictureCount=draft?.frames?:total
@@ -616,9 +615,7 @@ internal object NexusAnimationSequence {
                     if(authoredMotion){
                         val rest=checkNotNull(identity);val original=shot.originalKeys.first().original
                         val restSha=sha(rest);val restWire=hex(rest)
-                        val memory=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
-                        require(Math.multiplyExact(total.toLong(),Math.multiplyExact(selected.size.toLong(),2048L))<memory){"The selected Motion state timeline exceeds current available memory."}
-                        val fields=selected.map{NexusResponsiveMotion.openScreen(c,it,width,height,total,take.fps,take.studioLoop,signal)}
+                        val fields=selected.map{NexusResponsiveMotion.openScreen(c,it,width,height,total,take.fps,take.studioLoop,signal,checkNotNull(screenMotionPages))}
                         val content=MessageDigest.getInstance("SHA-256");val law=MessageDigest.getInstance("SHA-256");var gaps=0L
                         var opening:ByteArray?=null
                         var lastCheck=0L

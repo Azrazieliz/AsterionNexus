@@ -420,13 +420,16 @@ internal object NexusVideoSpatialEdition {
     }
     data class CutPreference(val prior:NexusVideoEditionPolicy.Rendition,val next:NexusVideoEditionPolicy.Rendition,
                         val width:Int,val height:Int,val preferred:Int,val frames:Long,val digest:String,val durationUs:Long,
-                        val priorDetailFrames:Long,val nextDetailFrames:Long,val maxPlaneMean:Double,val mask:List<NexusVideoEditionPolicy.Mask>){
+                        val priorDetailFrames:Long,val nextDetailFrames:Long,val maxPlaneMean:Double,val mask:List<NexusVideoEditionPolicy.Mask>,
+                        val mainAudio:NexusVideoDecodedAudioCorrespondence.Proof?=null){
         fun json()=JSONObject().put("schema","nexus.decoded-cut-preference/1").put("priorWidth",prior.width).put("priorHeight",prior.height)
             .put("priorEdition",prior.edition.name).put("nextWidth",next.width).put("nextHeight",next.height).put("nextEdition",next.edition.name)
             .put("gridWidth",width).put("gridHeight",height).put("preferred",preferred).put("frames",frames)
             .put("digest",digest).put("durationUs",durationUs).put("priorDetailFrames",priorDetailFrames).put("nextDetailFrames",nextDetailFrames)
             .put("maximumFramePlaneMeanError",maxPlaneMean).put("mask",org.json.JSONArray(mask.map{org.json.JSONArray(listOf(it.left,it.top,it.right,it.bottom))}))
             .put("exactEquivalence",false).put("retirementAuthorized",false)
+            .put("audioAuthority",if(mainAudio==null)"exact-container-and-packets" else "complete-native-main-pcm")
+            .also{row->mainAudio?.let{row.put("mainAudio",it.json())}}
     }
     /** Distinct verified current objects may have slightly different native
      * raster geometry and compression. Full decoded presentation comparison
@@ -459,12 +462,22 @@ internal object NexusVideoSpatialEdition {
         val before=stamp(prior);val after=stamp(next)
         val a=NexusDownloadV11MediaEvidence.inspectSpatial(prior,stop);val b=NexusDownloadV11MediaEvidence.inspectSpatial(next,stop)
         val x=a.geometry?:return null;val y=b.geometry?:return null
-        if(a.proof!=b.proof||a.videoTrack!=b.videoTrack||a.frames!=b.frames||a.frames<=0)return null
+        if(a.frames!=b.frames||a.frames<=0)return null
+        val av=a.proof.tracks[a.videoTrack];val bv=b.proof.tracks[b.videoTrack]
+        if(av.clockUs!=bv.clockUs||av.first!=bv.first||av.last!=bv.last||av.count!=bv.count)return null
         val old=NexusVideoEditionPolicy.Rendition(x.width,x.height,null,oldEdition)
         val fresh=NexusVideoEditionPolicy.Rendition(y.width,y.height,null,newEdition)
         val preferred=NexusVideoEditionPolicy.preferredPair(old,fresh)?:return null
         val grid=NexusVideoEditionPolicy.correspondenceGrid(x.width,x.height,y.width,y.height)?:return null
         val masks=if(oldEdition!=newEdition)declaredMask else emptyList()
+        // Independent packetization/metadata may differ only for this
+        // non-retirement route. Require a uniquely established main audio
+        // in each file and the actual complete decoded PCM/timeline proof.
+        val mainAudio=if(a.proof==b.proof&&a.videoTrack==b.videoTrack)null else {
+            val ai=a.proof.tracks.withIndex().filter{it.value.handler=="soun"}.singleOrNull()?:return null
+            val bi=b.proof.tracks.withIndex().filter{it.value.handler=="soun"}.singleOrNull()?:return null
+            NexusVideoDecodedAudioCorrespondence.compare(prior,next,ai.index,bi.index,ai.value,bi.value,stop)?:return null
+        }
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
         val dead={cancelled.get()||stop()}
         val qa=java.util.concurrent.ArrayBlockingQueue<ProjectedFrame>(1);val qb=java.util.concurrent.ArrayBlockingQueue<ProjectedFrame>(1)
@@ -486,6 +499,7 @@ internal object NexusVideoSpatialEdition {
         try{
             val digest=MessageDigest.getInstance("SHA-256");field(digest,"complete-decoded-cut-correspondence/1")
             number(digest,a.frames);number(digest,grid.first.toLong());number(digest,grid.second.toLong())
+            mainAudio?.let{field(digest,it.digest);number(digest,it.sampleFrames);number(digest,it.durationUs)}
             var frames=0L;var peak=0.0
             while(frames<a.frames){
                 val aa=receive(qa,wa);val bb=receive(qb,wb)
@@ -507,7 +521,7 @@ internal object NexusVideoSpatialEdition {
             confirmBytes(prior,priorSha,before.st_size,stop);confirmBytes(next,nextSha,after.st_size,stop)
             active(stop);require(same(before,stamp(prior))&&same(after,stamp(next)))
             return CutPreference(old,fresh,grid.first,grid.second,preferred,frames,hex(digest),
-                a.proof.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs},aa.detailFrames,bb.detailFrames,peak,masks)
+                a.proof.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs},aa.detailFrames,bb.detailFrames,peak,masks,mainAudio)
         }catch(e:InterruptedException){
             Thread.currentThread().interrupt();throw InterruptedIOException("Complete cut correspondence paused").also{it.initCause(e)}
         }finally{

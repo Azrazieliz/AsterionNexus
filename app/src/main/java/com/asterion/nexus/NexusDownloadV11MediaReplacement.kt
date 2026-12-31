@@ -373,6 +373,16 @@ internal object NexusDownloadV11MediaReplacement {
                 proof.optInt("preferred",-1)!=preferred||proof.optInt("gridWidth")!=grid.first||proof.optInt("gridHeight")!=grid.second||
                 proof.optJSONArray("mask")?.toString()!=masks.toString()||proof.optLong("frames")<=0L||proof.optLong("durationUs")<=0||
                 !proof.optString("digest").matches(Regex("[0-9a-f]{64}"))||proof.optDouble("maximumFramePlaneMeanError").let{!it.isFinite()||it !in 0.0..4.0})return
+            if(proof.optString("audioAuthority")=="complete-native-main-pcm"){
+                val audio=proof.optJSONObject("mainAudio")?:return
+                val rate=audio.optInt("sampleRate");val channels=audio.optInt("channels");val frames=audio.optLong("sampleFrames")
+                if(audio.optString("schema")!="nexus.decoded-cut-main-audio/1"||rate<=0||channels<=0||frames<=0||
+                    audio.optLong("firstUs",-1)<0||audio.optLong("durationUs")<=0||audio.optLong("durationUs")>proof.optLong("durationUs")||
+                    !audio.optString("digest").matches(Regex("[0-9a-f]{64}"))||audio.optBoolean("retirementAuthorized",true)||
+                    audio.optDouble("maximumRelativeError").let{!it.isFinite()||it !in 0.0..0.01})return
+                val endpoint=runCatching{Math.addExact(audio.getLong("firstUs"),Math.multiplyExact(frames,1_000_000L)/rate)}.getOrNull()?:return
+                if(kotlin.math.abs(endpoint-audio.getLong("durationUs"))>1_000_000L/rate+1)return
+            }else if(proof.has("audioAuthority")&&proof.optString("audioAuthority")!="exact-container-and-packets")return
             if(store.recordDecodedCutPreference(a,oldMemberId,old,b,member,next,pair.first.key,proof)){
                 j.put("state","held").put("reason","Preferred decoded rendition retained; both original objects preserved")
                 save(c,module,key,j)
