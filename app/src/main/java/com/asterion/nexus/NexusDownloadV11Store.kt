@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,25) {
+    context.applicationContext,"nexus-download-revision11.db",null,26) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -129,6 +129,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeOwnerAcquisitionChoices(db)
         upgradeMediaSearch(db)
         upgradeQualifiedSearchMembership(db)
+        reopenUnqualifiedSearches(db)
     }
     /** Media discovery indexes semantic fields only. The legacy full-text
      * index remains available to dependency invalidation, never as search
@@ -139,10 +140,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val safe="CASE WHEN json_valid($row.metadata) THEN $row.metadata ELSE '{}' END"
             val fields=listOf("title","originalTitle","translatedTitle","alternativeTitle","alternativeNames","aliases",
                 "searchIdentityAliases","creator","creditedNames","artist","author","authors","performer","performers",
-                "character","characterName","series","seriesName","bookTitle","recordingTitle","username","tags","genre","genres")
+                "character","characterName","series","seriesName","bookTitle","recordingTitle","username","handle","artistId","postId","episode","tags","genre","genres")
             return fields.joinToString(" || ' ' || "){field->
                 """COALESCE((SELECT group_concat(value,' ') FROM json_tree($safe,'$.$field')
-                    WHERE type='text' AND value NOT LIKE 'http://%' AND value NOT LIKE 'https://%' AND value NOT LIKE 'magnet:%'),'')"""
+                    WHERE type='text' AND (parent IS NULL OR typeof(key)='integer' AND substr(path,length('$.$field')+1) NOT LIKE '%.%')
+                    AND trim(value) NOT LIKE 'http://%' AND trim(value) NOT LIKE 'https://%' AND trim(value) NOT LIKE 'magnet:%'),'')"""
             }
         }
         db.execSQL("INSERT INTO works_media_search(docid,title,descriptors) SELECT w.rowid,w.title,${descriptors("w")} FROM works w")
@@ -268,7 +270,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..24&&newVersion==25){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..25&&newVersion==26){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -291,14 +293,39 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=20)upgradeRatingPolicyRestores(db)
         if(oldVersion<=21)upgradeAcquisitionNaming(db)
         if(oldVersion<=22)upgradeOwnerAcquisitionChoices(db)
-        if(oldVersion<=23)upgradeMediaSearch(db)
-        upgradeQualifiedSearchMembership(db)
+        if(oldVersion>=24){
+            // Only the private search accelerator is rebuilt; never the
+            // Gallery, source inventory, ownership or publication ledger.
+            db.execSQL("DROP TRIGGER IF EXISTS works_media_search_insert")
+            db.execSQL("DROP TRIGGER IF EXISTS works_media_search_update")
+            db.execSQL("DROP TRIGGER IF EXISTS works_media_search_delete")
+            db.execSQL("DROP TABLE IF EXISTS works_media_search")
+        }
+        upgradeMediaSearch(db)
+        if(oldVersion<=24)upgradeQualifiedSearchMembership(db)
+        reopenUnqualifiedSearches(db)
     }
     /** Historic observations are preserved as discovery history, but only a
      * current adapter proof may admit them as results. */
     private fun upgradeQualifiedSearchMembership(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE search_results ADD COLUMN qualified INTEGER NOT NULL DEFAULT 0")
         db.execSQL("CREATE INDEX search_results_qualified ON search_results(module,query,qualified,work_id)")
+    }
+    /** A completed old query must not remain exhausted after its unreliable
+     * memberships are withheld. Reopen only affected search frontiers
+     * (not HISTORY, RELEASES, OBJECTIVE, or Games). No network work starts
+     * until an ordinary search or existing independent objective requests it. */
+    private fun reopenUnqualifiedSearches(db:SQLiteDatabase){
+        db.execSQL("UPDATE search_results SET qualified=1 WHERE module='Games'")
+        val affected="""scope='SEARCH' AND module<>'Games' AND query NOT LIKE 'legacy-catalogue:%'
+            AND query IN (SELECT query FROM search_results WHERE qualified=0 AND module<>'Games')"""
+        db.execSQL("CREATE TEMP TABLE search_reopen_epochs AS SELECT DISTINCT epoch FROM catalogue_cursor_refs WHERE "+affected)
+        db.delete("catalogue_cursor_refs",affected,null)
+        db.execSQL("""DELETE FROM catalogue_cursor_rows WHERE epoch IN (SELECT epoch FROM search_reopen_epochs)
+            AND NOT EXISTS(SELECT 1 FROM catalogue_cursor_refs r WHERE r.epoch=catalogue_cursor_rows.epoch)""")
+        db.execSQL("DROP TABLE search_reopen_epochs")
+        db.delete("position_cursor_chunks",affected,null)
+        db.execSQL("UPDATE positions SET cursor=NULL,cursor_chunked=0,complete=0,updated=0,generation=generation+1 WHERE "+affected)
     }
     /** Only new deliberate UI selection transactions can create these
      * events. Never backfill from old explicit flags, imported favourites,
