@@ -72,7 +72,7 @@ internal object NexusDownloadSearchRelevance {
         for(key in listOf("title","originalTitle","translatedTitle","alternativeTitle","alternativeNames","aliases",
             "searchIdentityAliases","creator","creditedNames","artist","artistName","author","authors","performer",
             "performers","character","characterName","series","seriesName","bookTitle","recordingTitle",
-            "username","handle","artistId","postId","episode","tags","genre","genres"))values(row.opt(key))
+            "username","handle","artistId","postId","episode","tags","genre","genres","gameTitle","releaseRole","gameVersion","releaseVersion","version","platform"))values(row.opt(key))
     }
 
     /** A returned post needs actual provider identity. A search hit naming

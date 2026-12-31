@@ -221,4 +221,16 @@ class NexusAnimationStudioPlanTest {
         assertEquals(120,take.check())
         assertEquals(plan,take.studioBrief)
     }
+    @Test fun ordinarySourceFreeLoopOptsIntoLearnedOpeningClosureWithoutChangingOldWire(){
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"An invented continuous cycle.",emptyList(),emptyList(),10,24,true)
+        assertTrue(take.studioGeneratedClosure)
+        assertEquals(240,take.check())
+        assertEquals("learned-opening-closure/1",take.json().getString("studioGeneratedClosure"))
+        assertEquals(take,E04Take.read(take.json()))
+        val old=take.copy(studioGeneratedClosure=false)
+        assertFalse(old.json().has("studioGeneratedClosure"))
+        assertEquals(old,E04Take.read(old.json()))
+        val sourced=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",emptyList(),listOf(original('b')),10,24,true)
+        assertFalse(sourced.studioGeneratedClosure)
+    }
 }

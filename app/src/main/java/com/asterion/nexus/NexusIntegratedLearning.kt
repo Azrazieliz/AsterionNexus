@@ -133,9 +133,19 @@ internal object NexusIntegratedLearning {
     fun completed(c: Context, profile: String, signal: CancellationSignal) {
         try {
             reconcile(c,profile,signal)
+            // Writer completion only wakes an older, genuinely paired
+            // retained checkpoint that is still waiting for its interpreter.
+            // Independent production/learning lineages are not re-lowered
+            // as a side effect of another specialist's numerical progress.
             if(profile=="E07") for(role in NexusIntegratedExecutables.profiles.filter{it!="E07"}) {
                 signal.throwIfCanceled()
-                runCatching { reconcile(c,role,signal,allowCampaignBudget=false) }.onFailure { signal.throwIfCanceled() }
+                runCatching {
+                    val waiting=checkpoint(c,role)
+                    if(waiting?.optBoolean("complete")==true&&requiresRetainedWriting(c,role)&&
+                        !NexusIntegratedExecutables.isCurrentCheckpoint(c,role,waiting.getString("checkpointSha256"))){
+                        reconcile(c,role,signal,allowCampaignBudget=false)
+                    }
+                }.onFailure { signal.throwIfCanceled() }
             }
         } catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(failure:Exception){

@@ -133,7 +133,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         return Destination(root,rootId,relativeDirectory)
     }
     private fun ensureFolder(c:Context,account:NduSettings.UploadAccount,cloud:FgTeraboxClient,destination:Destination,stop:()->Boolean):Pair<String,Long>{
-        fun current()=!stop()&&!Thread.currentThread().isInterrupted&&NduSettings.stillAuthorized(c,account)
+        fun current()=!stop()&&!Thread.currentThread().isInterrupted&&NduSettings.stillAuthorized(c,account)&&runCatching{com.openlocal.office.core.FgDownloadNetwork.checkCurrentIfScoped()}.isSuccess
         fun checkRoot(){require(current());cloud.requireScope(account.browserScope);require(cloud.directoryIdentity(account.browserScope,destination.base)==destination.baseId){"Verified Library category root changed"}}
         checkRoot()
         var parent=destination.base;var id=destination.baseId
@@ -166,6 +166,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         .put("checksum",r.checksum).put("modified",modified).put("name",name).put("mime",mime)
     private fun proofKey(r:NexusDownloadV11Contract.Receipt)=digest("remote\n"+r.account+"\n"+r.remoteId+"\n"+r.sha256)
     private fun admit(c:Context,cloud:FgTeraboxClient,r:NexusDownloadV11Contract.Receipt,modified:Long,name:String,mime:String){
+        com.openlocal.office.core.FgDownloadNetwork.checkCurrentIfScoped()
         require(modified>0)
         cloud.requireScope(r.account)
         NexusRegistry(c).registerVerifiedRemote(r.sha256,r.account,r.remoteId,r.path,r.bytes,r.checksum,mime,name)
@@ -262,6 +263,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
 
     override fun publish(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output,
                          sha256:String,stop:()->Boolean):NexusDownloadV11Contract.Receipt{
+        com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c);val cloud=FgTeraboxClient.forScope(c,owner.browserScope)
         require(sha256.matches(Regex("[0-9a-f]{64}"))&&output.file.canonicalFile==output.file&&output.file.isFile)
@@ -347,6 +349,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 save(c,key,state)
                 val remote=NexusCloudPublication.publishPrivateV11(c,owner,output.file,sha256,requested,folder,
                     state.getLong("folderId"),stop,recovering=recovering,preparedPlan=manifest){done->
+                    network.checkCurrent()
                     require(done.fullReadbackVerified&&done.readbackSha256==sha256&&done.path==finalPath)
                     val r=NexusDownloadV11Contract.Receipt(owner.browserScope,done.path,done.fsId,done.size,sha256,checkNotNull(done.remoteMd5).lowercase(java.util.Locale.ROOT))
                     admit(c,cloud,r,done.remoteModifiedSeconds,requested,output.mime)
@@ -357,6 +360,8 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 r
             }
         }
+        }
+
     }
 
     /** Before downloading additional bytes, prove the receiving category
@@ -365,13 +370,17 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
     internal fun preflightKey(work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output):String =
         output.module+":"+category(work,output).orEmpty()+":"+JSONObject(output.metadata).optString("destinationFolder")
     internal fun preflight(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output){
+        com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c)
         val cloud=FgTeraboxClient.forScope(c,owner.browserScope)
         require(destination(c,owner,cloud,work,output).baseId>0)
+        }
+
     }
 
     internal fun canPlace(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output):Boolean{
+        com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext;val owner=account(c);val cloud=FgTeraboxClient.forScope(c,owner.browserScope)
         return try{
             val target=destination(c,owner,cloud,work,output)
@@ -381,9 +390,12 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             require(target.baseId>0)
             true
         }catch(_:DestinationMappingRequired){false}
+        }
+
     }
 
     override fun canReuse(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output,receipt:NexusDownloadV11Contract.Receipt):Boolean{
+        com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c);if(owner.browserScope!=receipt.account)return false
         val known=NexusRegistry(c).remote(receipt.account,receipt.remoteId)?:return false
@@ -394,9 +406,12 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         // A series/character organization move below the mapped Library
         // root does not demand a second copy of the exact same original.
         return parent==folder||(!output.relativePath.contains('/')&&parent.startsWith(folder.trimEnd('/')+"/"))
+        }
+
     }
 
     fun restore(context:Context,receipt:NexusDownloadV11Contract.Receipt,destination:File,stop:()->Boolean):File{
+        com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c);require(owner.browserScope==receipt.account)
         val known=NexusRegistry(c).remote(receipt.account,receipt.remoteId)?:throw IOException("Retained exact cloud binding unavailable")
@@ -406,9 +421,12 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         pin.requireRetained(receipt.account,known.path,receipt.remoteId,receipt.bytes,receipt.checksum)
         val remote=NduRemoteReceipt(known.path,receipt.bytes,receipt.remoteId,receipt.checksum,System.currentTimeMillis(),row.getLong("server_mtime"))
         return NexusCloudPublication.restorePrivateV11(c,receipt.account,remote,receipt.sha256,destination,stop)
+        }
+
     }
 
     override fun verify(context:Context,receipt:NexusDownloadV11Contract.Receipt,stop:()->Boolean):Boolean{
+        com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c);require(owner.browserScope==receipt.account){"Receipt belongs to another account"}
         val cloud=FgTeraboxClient.forScope(c,receipt.account)
@@ -449,5 +467,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             NexusCloudPublication.forgetPrivateV11(c,actual.account,actual.remoteId,actual.sha256)
         }
         return true
+        }
+
     }
 }

@@ -13,23 +13,24 @@ import java.io.File
 internal object NexusOriginalEnsemble{
     const val POLICY="asterion.sound-original-ensemble-context/1"
     private val p=NexusCorpusProtocol
-    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null){
+    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null,val additionalArtistShas:List<String> = emptyList()){
         init{require(brief.isNotBlank()&&roles.size>=(if(lyrics==null)2 else 1)&&roles.distinct().size==roles.size&&roles.all{it.isNotBlank()}&&
             bpm in 30..300&&beats in 1..16&&bars>0&&seed.isNotBlank()&&(artistSha==null||p.sha.matches(artistSha))&&
             (lyrics==null||lyrics.isNotBlank()&&macro)&&(!vocalArtist||lyrics!=null&&artistSha!=null))
+            require(additionalArtistShas.all(p.sha::matches)&&additionalArtistShas.distinct().size==additionalArtistShas.size&&(artistSha==null||artistSha !in additionalArtistShas))
             musicalContext?.let{NexusOriginalMusicDirection.checkContext(it);require(artistSha==null)}
             instrumentalForm?.let{require(lyrics==null&&macro&&artistSha==null);NexusOriginalInstrumentalForm.read(it,roles,bars)}
             authoredSinger?.let{NexusOriginalArtistVoice.validateSinger(it);require(lyrics!=null&&artistSha==null&&!vocalArtist)}
             authoredDuet?.let{NexusOriginalDuet.validate(it);val authored=checkNotNull(NexusOriginalMusicDirection.parse(it.getJSONObject("writer").getJSONObject("receipt").getString("text")))
                 require(lyrics==it.getString("lyrics")&&artistSha==null&&!vocalArtist&&authoredSinger==null&&p.uuid.matches(seed)&&roles==authored.roles&&bpm==authored.bpm&&beats==authored.beats&&bars==authored.bars)}}
         fun wire()=JSONObject().put("policy",POLICY).put("brief",brief).put("roles",JSONArray(roles)).put("bpm",bpm)
-            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)}}
+            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)};if(additionalArtistShas.isNotEmpty())put("additionalArtistShas",JSONArray(additionalArtistShas))}
         companion object{
             fun read(q:JSONObject):Plan{
                 require(q.getString("policy")==POLICY&&(!q.has("macroPolicy")||q.getString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY)&&(!q.has("measuredHarmonyPolicy")||q.getString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY))
                 val roles=q.getJSONArray("roles")
                 return Plan(q.getString("brief"),List(roles.length(),roles::getString),q.getInt("bpm"),q.getInt("beats"),
-                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"))
+                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"),q.optJSONArray("additionalArtistShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty())
             }
         }
     }
@@ -83,6 +84,12 @@ internal object NexusOriginalEnsemble{
         val artist=plan.artistSha?.let{sha->requireNotNull(NexusVisualKnowledge.list(c,"E05",signal).singleOrNull{
             it.optString("sha256")==sha&&it.optString("project").let{v->v.isBlank()||v==project}
         }){"The selected Artist revision changed. Choose it again."}.also{NexusKnowledgeFiles.requireStudySelection(c,it)}}
+        val extraArtists=if(plan.additionalArtistShas.isEmpty())emptyList()else{
+            val rows=NexusVisualKnowledge.list(c,"E05",signal)
+            plan.additionalArtistShas.map{sha->requireNotNull(rows.singleOrNull{
+                it.optString("sha256")==sha&&it.optString("project").let{v->v.isBlank()||v==project}
+            }){"An additional Artist edition is unavailable. Reopen its exact selection."}.also{NexusKnowledgeFiles.requireStudySelection(c,it)}}
+        }
         val identityGuidance=plan.musicalContext?.let{context->
             require(context.getJSONObject("definition").getString("project")==project)
             NexusOriginalMusicDirection.guidance(context)
@@ -116,7 +123,8 @@ internal object NexusOriginalEnsemble{
         // assigning foreground priority to a particular named instrument.
         val level=1.0/kotlin.math.sqrt((plan.roles.size+if(vocal!=null)1 else 0).toDouble())
         vocal?.let{
-            NexusSoundLibrary.publish(c,it.saved,signal)
+            // The component remains an exact private native project result.
+            // Publish only the finished mix as the ordinary Gallery work.
             stems+=it.saved;inputs+=NexusRetainedSoundMix.Layer(it.sound,0,level)
             observations+=Witness(it.sound,it.sections,level,layout.rate)
             trajectories+=NexusEnsembleMacroTrajectory.Source(it.sound,it.trajectory,level)
@@ -129,7 +137,7 @@ internal object NexusOriginalEnsemble{
             val saved=NexusArrangement.run(c,pin,briefs[i],listOf("Original acoustic ensemble part"),plan.bpm,plan.beats,plan.bars,
                 p.digest("$identity/role/$i"),artist,signal,maximumWave=maximum,project=project,autoGoal=true,
                 sharedRhythmOrigin=if(songClock==null)0L else null,durationUs=songClock?.micros,harmonicGoal=true,wholeForm=true,
-                ensembleCompanions=support,timbreGoal=layout.timbreGoal,ensembleMacro=plan.macro,ensembleTrajectory=trajectory,songClock=songClock,originalRoleContexts=roleForm){status->
+                ensembleCompanions=support,timbreGoal=layout.timbreGoal,ensembleMacro=plan.macro,ensembleTrajectory=trajectory,songClock=songClock,originalRoleContexts=roleForm,additionalArtists=extraArtists){status->
                     progress("Part ${i+1}/${plan.roles.size} · $status")
                 }
             val sound=E04Sound.approve(c,saved,signal,project)
@@ -154,7 +162,6 @@ internal object NexusOriginalEnsemble{
             if(plan.macro)trajectories+=NexusEnsembleMacroTrajectory.Source(sound,outcome.getJSONObject("ensembleMacroTrajectory"),level)
             // Validate all exact section clocks before retaining another role.
             companion(observations,ends)
-            NexusSoundLibrary.publish(c,saved,signal)
             stems+=saved;inputs+=NexusRetainedSoundMix.Layer(sound,0,level)
         }
         current();progress("Mixing all original parts on their common sample clock…")

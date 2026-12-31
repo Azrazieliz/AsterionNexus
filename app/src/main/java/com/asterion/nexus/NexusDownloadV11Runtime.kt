@@ -529,11 +529,16 @@ internal object NexusDownloadV11Runtime {
     }
     private fun discoveryWatch(c:Context,o:NexusDownloadV11Store.Objective,pollKey:String,now:Long,stop:()->Boolean):Boolean{
         val term=o.subject.trim();val query=NexusDownloadV11WatchPolicy.resultKey(o.id)
-        val externalOnly=json(o.metadata).optBoolean("externalOnly")
-        val liveStop={stop()||!NexusDownloadV11Store(c).use{it.objectiveCurrent(o)}}
+        val facts=json(o.metadata)
+        val externalOnly=facts.optBoolean("externalOnly")
+        val maintainedGame=facts.optString("gameMaintenanceBase").takeIf{it.isNotBlank()}
+        if(maintainedGame!=null&&!NexusDownloadV11Store(c).use{it.selectedGameBaseCurrent(maintainedGame)}){
+            prefs(c).edit().putLong(pollKey,now+RELEASE_POLL_MS).apply();return false
+        }
+        val liveStop={stop()||!NexusDownloadV11Store(c).use{it.objectiveCurrent(o)&&(maintainedGame==null||it.selectedGameBaseCurrent(maintainedGame))}}
         fun pending(reset:Boolean):Boolean=NexusDownloadV11Store(c).use{db->
             val public=transient("https://www.bing.com/",o.module,"Public web search")
-            val sources=(if(externalOnly)emptyList()else db.sources(o.module).filter(Source::enabled))+public
+            val sources=(if(externalOnly)emptyList()else db.sources(o.module).filter{it.enabled&&NexusDownloadV11SourceFrontier.registered(it)})+public
             val unfinished=sources.any{!db.position(it.id,it.module,Scope.SEARCH,query).complete}||db.pendingSearchProbes(o.module,query,1,false).isNotEmpty()||db.legacySearchProbes(o.module,query,1).isNotEmpty()||db.searchAliasSources(o.module,query,true,false,1).isNotEmpty()
             if(!unfinished&&reset){
                 for(source in sources)db.resetPosition(source.id,source.module,Scope.SEARCH,query)
@@ -550,6 +555,9 @@ internal object NexusDownloadV11Runtime {
         return try{
             checkActive(liveStop)
             pending(true)
+            if(maintainedGame!=null)NexusDownloadV11Store(c).use{db->
+                retainAliases(db,"Games",query,listOf("$term update","$term patch","$term DLC","$term expansion","$term English patch"))
+            }
             val observed=searchPass(c,o.module,null,term,query,externalOnly,liveStop)
             checkActive(liveStop)
             prefs(c).edit().putLong(pollKey,now+if(pending(false))60_000L else RELEASE_POLL_MS).apply()
@@ -1258,6 +1266,17 @@ internal object NexusDownloadV11Runtime {
                 task("maintenance","local-maintenance"){
                     reclaimVerifiedStages(c,module,stop)
                     reclaimCompletedWorkspaces(c,module,stop)
+                    var gameSweepProgress=false
+                    if(module=="Games"){
+                        val account=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+                        val sweep=account?.let{"game-maintenance-seed:"+digest(it)}
+                        if(sweep!=null&&!prefs(c).getBoolean(sweep+":completed",false)){
+                            val after=prefs(c).getLong(sweep,0L)
+                            val next=NexusDownloadV11Store(c).use{it.seedSelectedGameMaintenance(after)}
+                            gameSweepProgress=next>after
+                            prefs(c).edit().putLong(sweep,next).putBoolean(sweep+":completed",!gameSweepProgress).apply()
+                        }
+                    }
                     var bookSweepProgress=false
                     if(module=="Books"){
                         NexusDownloadV11BookReplacement.recover(c,stop)
@@ -1281,7 +1300,7 @@ internal object NexusDownloadV11Runtime {
                     }
                     NexusDownloadV11MediaReplacement.recover(c,module,stop)
                     val choices=runCatching{NexusDownloadV11Store(c).use{it.drainOwnerAcquisitionChoices(module,stop)}}.getOrDefault(false)
-                    (if(refreshed.compareAndSet(false,true))updateCataloguePreference(c,module,stop)else false)||choices||bookSweepProgress
+                    (if(refreshed.compareAndSet(false,true))updateCataloguePreference(c,module,stop)else false)||choices||bookSweepProgress||gameSweepProgress
                 }
                 // Maintenance will remain a candidate until it has actually
                 // entered a slot; the discovery pump parks it when complete.

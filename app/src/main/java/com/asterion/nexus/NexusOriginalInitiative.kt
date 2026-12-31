@@ -2757,33 +2757,14 @@ internal object NexusOriginalInitiative {
                 phase(c,w,"await-reference","Exact required native original unavailable; reopening source before resume");return true
             }
             if(profile in setOf("E01","E02")&&job.getString("state")=="blocked"&&job.has("technicalFailure")){
-                if(w.has("artworkRepairOf")){
-                    w.put("unresolvedArtworkDefect",job.getJSONObject("technicalFailure"))
-                    failure(c,w,"artwork-native-construction-defect",job.getJSONObject("technicalFailure"))
-                    phase(c,w,"unfinished","Actual construction defect remains after native corrective production; prior exact work retained")
-                    return true
-                }
-                val q=job.getJSONObject("request")
+                // A failed continuous creation is not authorization to create
+                // another competing artwork for the same request. Preserve
+                // exact partial work and its measured deficiency for the
+                // independent specialist-improvement mechanism.
                 val evidence=job.getJSONObject("technicalFailure")
-                val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
-                val defects=plan.defects(evidence.getJSONObject("observed"))
-                require(defects.isNotEmpty())
-                val sources=q.getJSONArray("knowledge")
-                val knowledge=(0 until sources.length()).map{i->
-                    val ref=sources.getJSONObject(i);val pin=NexusPrivateReviewSource.parse(c,Uri.parse(ref.getString("uri")))
-                    val row=NexusKnowledgeFiles.metadata(c,pin)
-                    require(row.getString("manifestChunk")==ref.getString("manifest")&&NexusKnowledgeFiles.binding(row)==pin)
-                    NexusKnowledgeFiles.requireStudySelection(c,row);row
-                }
-                val original=q.getString("originalBrief")
-                val correction=original+"\nCorrect this exact observed construction failure without changing the established scene: "+defects.joinToString("; ")
-                val candidate=NexusArtworkJobs.forOriginal(c,w.getString("project"),profile,w.getString("id"),id)?.getString("id")
-                    ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,q.getInt("width"),q.getInt("height"),
-                        p.digest(JSONObject().put("parent",id).put("defects",JSONArray(defects))),w.getString("project"),plan,signal,
-                        originalInitiative=w.getString("id"),originalBrief=correction,originalRepairOf=id,
-                        requiredArtworkHead=w.optJSONObject("specialistProposal")?.optJSONObject("composition")?.getString("head"))
-                w.put("artworkRepairOf",id).put("artworkRepairWitness",evidence).put("job",candidate)
-                phase(c,w,"await-output","Measured native artwork construction failure; corrective original generation retained for comparison")
+                w.put("unresolvedArtworkDefect",evidence)
+                failure(c,w,"artwork-native-construction-defect",evidence)
+                phase(c,w,"unfinished","Actual construction defect remains; the single creation and exact learning evidence are retained")
                 return true
             }
             if(profile=="E03"&&job.getString("state")=="blocked"&&w.has("geometryRepairOf")){

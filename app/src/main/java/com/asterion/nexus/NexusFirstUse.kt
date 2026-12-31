@@ -144,11 +144,11 @@ internal object NexusFirstUse {
             trial && edition -> "A trial is waiting for review. Only the prior general edition can open here."
             trial -> "A trial is waiting for review. Check its evidence in Results."
             learning == "running" -> "Learning is in progress. No new edition is assumed."
-            pending && needsWriting -> "This lesson is saved. Set up Writing once to interpret requests, then return here. Don’t repeat this lesson."
+            pending && needsWriting -> "This older paired checkpoint is saved and needs its learned interpreter to prepare. Independent creation and new native training remain available."
             pending -> "This lesson is saved. Prepare it for use without repeating learning."
             interrupted -> "Learning paused. Open the same lesson to resume from its saved progress."
             edition -> "A saved edition is indexed. Its signature and dependencies are checked before use."
-            needsWriting -> "Writing interprets requests for this workspace. Learn it once, or save this specialist’s checkpoint first."
+            needsWriting -> "A retained paired checkpoint needs its interpreter; independent creation remains available."
             else -> "Choose originals you can use. Learning stays on this phone."
         }
     }
@@ -261,7 +261,7 @@ internal fun NexusFirstUsePanel(
                         imageOpen==NexusFirstUse.ImageOpen.SAVED_EDITION->
                             "No saved image edition passed reopening. Your lesson, if saved, is unchanged."
                         saved?.pending == true && saved?.needsWriting == true ->
-                            "The lesson is saved. Set up Writing, then prepare this tool again."
+                            "This paired lesson is saved. Prepare its interpreter to recover the exact older edition, or use independent production."
                         saved?.pending == true -> "The saved lesson couldn’t open. Recheck preparation in Advanced. Don’t repeat learning."
                         else -> "No saved general edition passed reopening. Restore a private checkpoint or choose approved originals."
                     }
@@ -358,7 +358,7 @@ internal fun NexusFirstUsePanel(
             val label=when(next){
                 NexusFirstUse.ImageAction.CREATE->if(observed.edition)"Open manual canvas" else "Reopen saved edition in manual canvas"
                 NexusFirstUse.ImageAction.PREPARE->"Prepare saved lesson and open manual canvas"
-                NexusFirstUse.ImageAction.WRITING->"Set up Writing for image requests"
+                NexusFirstUse.ImageAction.WRITING->"Recover paired image checkpoint"
                 NexusFirstUse.ImageAction.REVIEW->"Review the image trial"
                 NexusFirstUse.ImageAction.LEARN->if(profile=="E01")"Choose learning images" else "Start a lighting lesson"
                 NexusFirstUse.ImageAction.RESUME->"Resume the image lesson"
@@ -369,7 +369,7 @@ internal fun NexusFirstUsePanel(
                     "The manual canvas accepts a written direction. This is separate from signed Knowledge tasks."
                     else "Nexus will verify the saved edition before opening the canvas."
                 NexusFirstUse.ImageAction.PREPARE->"Your lesson is saved. Prepare its image edition without repeating learning."
-                NexusFirstUse.ImageAction.WRITING->"Your image lesson is saved. Nexus needs Writing once to understand image descriptions. Return here after setup."
+                NexusFirstUse.ImageAction.WRITING->"This older paired image lesson retains an interpreter dependency. Independent image creation and native training do not need this recovery."
                 NexusFirstUse.ImageAction.REVIEW->"This trial is not approved to create images. Open its saved review."
                 NexusFirstUse.ImageAction.LEARN,NexusFirstUse.ImageAction.RESUME->
                     "There’s no ready image edition yet. Learn from originals you approve on this phone."
@@ -431,7 +431,6 @@ internal fun NexusFirstUsePanel(
             Text(problem,color = MaterialTheme.colorScheme.error)
         }
         if(profile=="E05")OutlinedButton(onClick={NexusSoundEditActivity.open(activity)},enabled=free,modifier=Modifier.fillMaxWidth()){Text("Edit Library recording")}
-        if(profile=="E05")OutlinedButton(onClick={NexusSoundMixActivity.open(activity,project)},enabled=free,modifier=Modifier.fillMaxWidth()){Text("Mix existing Sound / Voice")}
         if(profile=="E07")TextButton(onClick={
             activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
         },enabled=free){Text("Saved documents")}
@@ -455,7 +454,7 @@ internal fun NexusFirstUsePanel(
             Text(guide.inputs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (NexusFirstUse.offerWriting(observed)) {
             OutlinedButton(enabled = free, onClick = { learn("E07") }) {
-                Text("Set up Writing for this tool")
+                Text("Recover interpreter for retained paired edition")
             }
         }
     } else if (unavailable) {

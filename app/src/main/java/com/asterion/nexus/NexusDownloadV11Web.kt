@@ -1058,6 +1058,48 @@ internal object NexusDownloadV11Web : Adapter {
                 }else "unknown"
             }else if(declaredKind=="unknown"&&r.optBoolean("completeWork"))"original" else declaredKind
         }else "original"
+        // Independently discovered editions need positive, direct publisher
+        // cut authority. Do not copy identity or censorship state from a
+        // related item, arbitrary title, recipe, recommendation or URL token.
+        if(complete&&kind=="original"&&members.size==1&&members.single().mime.startsWith("video/")){
+            val sourceWitness=data.optJSONObject("publisherMediaEdition")
+            val primary=candidates.singleOrNull{it.mime.startsWith("video/")||manifest(it.mime)}
+            val exactEntity=entities.filter{entity->subject(entity)?.let{raw->
+                AdaptiveProviderUrl.resolve(first.location(),raw)?.let{AdaptiveProviderUrl.sameSelection(first.location(),it)}==true
+            }==true&&opt(entity,"identifier")==sourceWitness?.optString("publisherIdentity")&&
+                opt(entity,"version")==sourceWitness?.optString("version")}.singleOrNull()
+            if(primary!=null&&sourceWitness!=null&&exactEntity!=null){
+                // Only the actual selected original source. Parent and child
+                // declarations must agree whenever both are present.
+                val originalElements=first.select("video").mapNotNull{video->
+                    val selected=selectedMediaSource(video)?:return@mapNotNull null
+                    val raw=listOf("data-original-url","data-download-url","data-file-url","src")
+                        .firstNotNullOfOrNull{selected.attr(it).takeIf(String::isNotBlank)}
+                    val locator=raw?.let{AdaptiveProviderUrl.resolve(first.location(),it)}
+                    if(locator==primary.locator)listOf(video,selected).distinct()else null
+                }.flatten()
+                val cuts=(listOfNotNull(opt(exactEntity,"cutIdentifier"),opt(exactEntity,"cutIdentity"))+
+                    originalElements.flatMap{listOf(it.attr("data-cut-id"),it.attr("data-cut-identity"))})
+                    .map(String::trim).filter(String::isNotBlank).distinct()
+                val declarations=(listOfNotNull(opt(exactEntity,"censorship"),opt(exactEntity,"videoEdition"))+
+                    originalElements.flatMap{listOf(it.attr("data-censorship"),it.attr("data-edition"))})
+                    .map(NexusVideoEditionPolicy::declaration).filter{it!=NexusVideoEditionPolicy.Edition.UNKNOWN}.distinct()
+                val cut=cuts.singleOrNull()
+                val censorship=declarations.singleOrNull()
+                val global=NexusVideoEditionPolicy.comparisonIdentity(sourceWitness.optString("publisherIdentity"),cut)
+                if(global!=null&&censorship!=null&&cuts.size<=1){
+                    val witness=JSONObject().put("schema","nexus.publisher-video-cut/1")
+                        .put("sourceId",source.id).put("landingUrl",declared).put("publisherIdentity",sourceWitness.getString("publisherIdentity"))
+                        .put("version",edition).put("member",members.single().id).put("cut",cut?:JSONObject.NULL)
+                        .put("censorship",censorship.name)
+                    // Optional explicit fixed changed region; its actual
+                    // shape and unaffected decoded coverage are checked
+                    // again at comparison. No region is inferred here.
+                    if(cut!=null)exactEntity.optJSONArray("cutMask")?.let{witness.put("mask",it)}
+                    data.put("publisherVideoCut",witness)
+                }
+            }
+        }
         return NexusDownloadObservedCatalogue.annotate(Work(id,source.id,source.module,title,source.id+":"+declared,edition,members,complete,data.toString(),kind,
             required=source.module=="Cosplays"))
     }

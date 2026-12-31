@@ -45,7 +45,7 @@ internal object NexusVideoSpatialEdition {
         return intArrayOf(standard,range,transfer)
     }
     private fun frame(image:Image,expected:NexusAvcSpatialEvidence.Geometry,scale:Int,
-                      d:MessageDigest,stop:()->Boolean):Boolean{
+                      d:MessageDigest,stop:()->Boolean,masks:List<NexusVideoEditionPolicy.Mask> = emptyList()):Boolean{
         val crop=image.cropRect
         require(image.format==ImageFormat.YUV_420_888&&image.planes.size==3&&crop.left==0&&crop.top==0&&
             crop.width()==expected.width&&crop.height()==expected.height&&crop.right<=image.width&&crop.bottom<=image.height)
@@ -86,7 +86,8 @@ internal object NexusVideoSpatialEdition {
                     }
                     // Integer area average with deterministic nearest rounding.
                     val average=((sum+area/2)/area).toInt()
-                    row[x]=average.toByte()
+                    val masked=masks.any{it.covers(x,y,width,height)}
+                    row[x]=if(masked)0.toByte() else average.toByte()
                     if(spatialLuma){
                         var coherent=false
                         if(low<=average-2&&highValue>=average+2){
@@ -110,7 +111,7 @@ internal object NexusVideoSpatialEdition {
                                 }
                             }
                         }
-                        currentNovel[x]=coherent
+                        currentNovel[x]=coherent&&!masked
                     }
                 }
                 d.update(row)
@@ -129,7 +130,7 @@ internal object NexusVideoSpatialEdition {
         }
         return details
     }
-    private fun decode(file:File,inspection:NexusDownloadV11MediaEvidence.SpatialInspection,scale:Int,stop:()->Boolean):Decoded{
+    private fun decode(file:File,inspection:NexusDownloadV11MediaEvidence.SpatialInspection,scale:Int,stop:()->Boolean,masks:List<NexusVideoEditionPolicy.Mask> = emptyList()):Decoded{
         val geometry=checkNotNull(inspection.geometry)
         val ex=MediaExtractor();var codec:MediaCodec?=null;var started=false
         try{
@@ -187,7 +188,7 @@ internal object NexusVideoSpatialEdition {
                         require(observedColor==null||observedColor!!.contentEquals(actual));observedColor=actual
                         number(digest,pts);actual.forEach{number(digest,it.toLong())}
                         val image=decoder.getOutputImage(i)?:throw IOException("Native decoder did not expose actual decoded YUV planes")
-                        if(image.use{frame(it,geometry,scale,digest,stop)})detail++
+                        if(image.use{frame(it,geometry,scale,digest,stop,masks)})detail++
                         previousPts=pts;received=Math.addExact(received,1)
                         require(received<=inspection.frames)
                     }
@@ -305,6 +306,57 @@ internal object NexusVideoSpatialEdition {
         active(stop);require(same(before,stamp(prior))&&same(after,stamp(next)))
         return Proof(geometry.width,geometry.height,geometry.width,geometry.height,decodedA.frames,decodedA.digest,
             decodedA.detailFrames,a.proof.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs},decodedA.decoder)
+    }
+    /** Independent publisher cut witness does not itself justify deletion.
+     * Each encoded track/timing/caption/metadata fact is compared exactly,
+     * and every decoded frame must have the same normalized unaffected
+     * Y/U/V projection, including its real timestamp and colour domain.
+     * Explicit differing regions are only used across differing editions. */
+    data class CutProof(val prior:NexusVideoEditionPolicy.Rendition,val next:NexusVideoEditionPolicy.Rendition,
+                        val grid:NexusVideoEditionPolicy.CutGrid,val frames:Long,val digest:String,val durationUs:Long,
+                        val priorDetailFrames:Long,val nextDetailFrames:Long,val mask:List<NexusVideoEditionPolicy.Mask>){
+        fun json()=JSONObject().put("priorWidth",prior.width).put("priorHeight",prior.height).put("priorEdition",prior.edition.name)
+            .put("nextWidth",next.width).put("nextHeight",next.height).put("nextEdition",next.edition.name)
+            .put("gridWidth",grid.width).put("gridHeight",grid.height).put("priorScale",grid.priorScale).put("nextScale",grid.nextScale)
+            .put("frames",frames).put("digest",digest).put("durationUs",durationUs)
+            .put("priorDetailFrames",priorDetailFrames).put("nextDetailFrames",nextDetailFrames)
+            .put("mask",org.json.JSONArray(mask.map{org.json.JSONArray(listOf(it.left,it.top,it.right,it.bottom))}))
+    }
+    fun cutImprovement(prior:File,next:File,priorSha:String,nextSha:String,
+                       oldEdition:NexusVideoEditionPolicy.Edition,newEdition:NexusVideoEditionPolicy.Edition,
+                       declaredMask:List<NexusVideoEditionPolicy.Mask>,stop:()->Boolean):CutProof?{
+        val before=stamp(prior);val after=stamp(next)
+        val a=NexusDownloadV11MediaEvidence.inspectSpatial(prior,stop)
+        val b=NexusDownloadV11MediaEvidence.inspectSpatial(next,stop)
+        val x=a.geometry?:return null;val y=b.geometry?:return null
+        // Spatial inspection's structural proof deliberately ignores AVC
+        // VCL packet contents, but retains all meaningful non-VCL, exact
+        // presentation clocks and the other tracks' original bytes.
+        if(a.proof!=b.proof||a.videoTrack!=b.videoTrack||a.frames!=b.frames||a.frames<=0)return null
+        val old=NexusVideoEditionPolicy.Rendition(x.width,x.height,null,oldEdition)
+        val fresh=NexusVideoEditionPolicy.Rendition(y.width,y.height,null,newEdition)
+        if(!NexusVideoEditionPolicy.preferredReplacement(old,fresh))return null
+        val grid=NexusVideoEditionPolicy.cutGrid(x.width,x.height,y.width,y.height)?:return null
+        val mask=if(oldEdition!=newEdition)declaredMask else emptyList()
+        // An almost entirely masked image cannot establish a cut. Count the
+        // actual unmasked projection cells, including the chroma support.
+        for(scale in listOf(1,2)){
+            val width=grid.width/scale;val height=grid.height/scale
+            val cells=width.toLong()*height
+            var visible=0L
+            for(row in 0 until height){active(stop);for(column in 0 until width)
+                if(mask.none{it.covers(column,row,width,height)})visible++}
+            if(visible<=cells/2)return null
+        }
+        val aa=decode(prior,a,grid.priorScale,stop,mask)
+        val bb=decode(next,b,grid.nextScale,stop,mask)
+        if(aa.decoder!=bb.decoder||aa.digest!=bb.digest||aa.frames!=bb.frames)return null
+        if(fresh.pixels>old.pixels&&bb.detailFrames<minOf(2L,bb.frames))return null
+        if(oldEdition==newEdition&&grid.priorScale>1&&bb.detailFrames<=aa.detailFrames)return null
+        confirmBytes(prior,priorSha,before.st_size,stop);confirmBytes(next,nextSha,after.st_size,stop)
+        active(stop);require(same(before,stamp(prior))&&same(after,stamp(next)))
+        return CutProof(old,fresh,grid,aa.frames,aa.digest,
+            a.proof.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs},aa.detailFrames,bb.detailFrames,mask)
     }
     fun improvement(prior:File,next:File,priorSha:String,nextSha:String,stop:()->Boolean):Proof?{
         val priorStamp=stamp(prior);val nextStamp=stamp(next)

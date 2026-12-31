@@ -14,8 +14,8 @@ import java.net.URL
 import java.util.Locale
 
 /** Per-provider network route. This does not fabricate exit addresses or
- * silently install, rent or activate VPN/proxy services. System VPNs are
- * already honored by ordinary Android HTTP connections.
+ * silently install, rent or activate VPN/proxy services. A Download connection is admitted only on a verified full-tunnel
+ * Android VPN, never an exposed ordinary connection.
  */
 internal object NetworkRoute {
     private const val PREFS="asterion_network_routes_v1"
@@ -246,18 +246,18 @@ internal object NetworkRoute {
 
     fun acquisitionRoute(context:Context,publisher:String,selected:String=publisher):Route{
         val requested=requestedAcquisitionRoute(context,publisher,selected)
-        if(requested.mode=="direct")androidNetwork(context)
+        androidNetwork(context)
         return requested
     }
-    /** Android decides whether this process uses Wi-Fi, mobile data, or
-     * an enabled VPN. Nexus never requires any specific transport. */
-    internal fun androidNetwork(context:Context):Network{
-        val cm=context.getSystemService(ConnectivityManager::class.java)
-            ?:throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
-        val network=cm.activeNetwork?:throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
-        if(cm.getNetworkCapabilities(network)==null)
-            throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
-        return network
+    /** Download may only use the exact active Android full-tunnel VPN.
+     * This observes dual-stack transport coverage, not the identity of the
+     * VPN owner application, which Android does not expose to this client. */
+    internal fun androidNetwork(context:Context):Network=try{
+        com.openlocal.office.core.FgDownloadNetwork.requiredNetwork(context)
+    }catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,lost)}
+    internal fun requireBoundNetwork(context:Context,network:Network){
+        try{com.openlocal.office.core.FgDownloadNetwork.checkNetwork(context,network)}
+        catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)}
     }
 
     internal fun requireSystemTransport(route:Route){
@@ -380,10 +380,8 @@ internal object NetworkRoute {
             private val configured:Route,private val generation:String?,private val network:Network){
         fun checkCurrent(){
             val current=metadataConfiguration(context,origin)
-            val manager=networkManager(context)
-            val capabilities=manager.getNetworkCapabilities(network)
-            if(current.route!=configured||current.generation!=generation||
-                manager.activeNetwork!=network||capabilities==null)
+            requireBoundNetwork(context,network)
+            if(current.route!=configured||current.generation!=generation)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
         }
         fun open(target:URI):HttpURLConnection{
@@ -411,7 +409,7 @@ internal object NetworkRoute {
         require(exactMetadataOrigin(origin,origin))
         val app=context.applicationContext
         val chosen=metadataConfiguration(app,origin)
-        val network=networkManager(app).activeNetwork?:throw NoRouteToHostException("Android network unavailable")
+        val network=androidNetwork(app)
         return MetadataBinding(app,origin,chosen.route,chosen.generation,network).also{it.checkCurrent()}
     }
 

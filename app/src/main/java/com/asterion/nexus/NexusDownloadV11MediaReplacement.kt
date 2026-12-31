@@ -38,6 +38,35 @@ internal object NexusDownloadV11MediaReplacement {
     private fun save(c:Context,module:String,key:String,j:JSONObject){val a=journal(c,module,key);val out=a.startWrite();try{out.write(j.toString().toByteArray());a.finishWrite(out)}catch(t:Throwable){a.failWrite(out);throw t}}
     private fun receipt(r:Receipt)=JSONObject().put("account",r.account).put("path",r.path).put("id",r.remoteId).put("bytes",r.bytes).put("sha256",r.sha256).put("md5",r.checksum)
     private fun receipt(r:JSONObject)=Receipt(r.getString("account"),r.getString("path"),r.getLong("id"),r.getLong("bytes"),r.getString("sha256"),r.getString("md5"))
+    private const val CUT_METHOD="independent-publisher-exact-complete-cut-edition-priority/1"
+    private data class CutWitness(val key:String,val edition:NexusVideoEditionPolicy.Edition,val mask:List<NexusVideoEditionPolicy.Mask>)
+    private fun cutWitness(w:Work):CutWitness? { return runCatching{
+        if(!w.completeInventory||w.kind!="original"||w.members.size!=1||!w.members.single().mime.startsWith("video/"))return null
+        val data=JSONObject(w.metadata);val selected=data.getJSONObject("publisherVideoCut")
+        val media=data.getJSONObject("publisherMediaEdition")
+        if(selected.optString("schema")!="nexus.publisher-video-cut/1"||media.optString("schema")!="nexus.publisher-media-edition/1"||
+            selected.optString("sourceId")!=w.sourceId||media.optString("sourceId")!=w.sourceId||
+            selected.optString("landingUrl")!=media.optString("landingUrl")||w.identity!=w.sourceId+":"+selected.optString("landingUrl")||
+            selected.optString("publisherIdentity")!=media.optString("publisherIdentity")||selected.optString("version")!=w.edition||
+            media.optString("version")!=w.edition||selected.optString("member")!=w.members.single().id)return null
+        val qualifier=selected.optString("cut").takeIf{!selected.isNull("cut")&&it.isNotBlank()}
+        val key=NexusVideoEditionPolicy.comparisonIdentity(selected.optString("publisherIdentity"),qualifier)?:return null
+        val edition=NexusVideoEditionPolicy.Edition.valueOf(selected.getString("censorship"))
+        if(edition==NexusVideoEditionPolicy.Edition.UNKNOWN)return null
+        val masks=selected.optJSONArray("mask")?.let{rows->(0 until rows.length()).map{i->
+            val row=rows.getJSONArray(i);require(row.length()==4)
+            NexusVideoEditionPolicy.Mask(row.getInt(0),row.getInt(1),row.getInt(2),row.getInt(3))
+        }}.orEmpty()
+        if(masks.isNotEmpty()&&(edition!=NexusVideoEditionPolicy.Edition.CENSORED||qualifier==null))return null
+        CutWitness(key,edition,masks)
+    }.getOrNull() }
+    private fun sameCut(store:NexusDownloadV11Store,prior:Work,next:Work):Pair<CutWitness,CutWitness>?{
+        if(!store.comparablePublisherMedia(prior,next))return null
+        val a=cutWitness(prior)?:return null;val b=cutWitness(next)?:return null
+        return (a to b).takeIf{a.key==b.key}
+    }
+    private fun maskFor(a:CutWitness,b:CutWitness):List<NexusVideoEditionPolicy.Mask> =
+        if(a.edition==b.edition)emptyList()else if(a.edition==NexusVideoEditionPolicy.Edition.CENSORED)a.mask else b.mask
     fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,raw:Output,sha:String,dir:File,stop:()->Boolean):Output{
         // Network/source metadata can describe the release, never assert a
         // private retirement journal or award itself verified ownership.
@@ -63,7 +92,12 @@ internal object NexusDownloadV11MediaReplacement {
         val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",w.members.size==1)
             .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)
         val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha}.filter{candidate->
-            if(video)true else {
+            if(video){
+                val previous=JSONObject(candidate.metadata).optString("mediaPredecessorWork",w.id)
+                val a=if(previous!=w.id)store.work(previous)?.let(::cutWitness)else null
+                val b=cutWitness(w)
+                a==null||b==null||a.key==b.key
+            }else {
                 val previous=JSONObject(candidate.metadata).optString("mediaPredecessorWork",w.id)
                 if(previous==w.id)candidate.memberIds==listOf(member.id)
                 else !ugoira&&store.work(previous)?.let{priorWork->
@@ -213,15 +247,32 @@ internal object NexusDownloadV11MediaReplacement {
                     .put("priorEvidence",previous.json()).put("nextEvidence",next.json())
                 save(c,w.module,key,row);return bound()
             }
+            val earlierCatalogue=if(oldWork!=w.id)store.work(oldWork)else null
+            val cutPair=earlierCatalogue?.let{sameCut(store,it,w)}
+            // Explicit and contradictory cut labels must not be reduced to
+            // a common title or incidental packet/size improvement.
+            if(earlierCatalogue!=null){
+                val a=cutWitness(earlierCatalogue);val b=cutWitness(w)
+                if(a!=null&&b!=null&&a.key!=b.key)return prepared.copy(metadata=meta.put("mediaEditionHold","Distinct publisher cut qualifiers").toString())
+            }
             val next=NexusDownloadV11MediaEvidence.inspect(output.file,stop)
             val exactCanonical=oldWork==w.id&&oldMember==member.id&&pm.optBoolean("mediaEditionCandidate")&&
                 pm.optString("mediaWork")==w.id&&pm.optString("mediaIdentity")==w.identity&&
                 pm.optString("mediaEdition")==w.edition&&pm.optString("mediaSource")==w.sourceId
-            if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes&&!exactCanonical)
+            if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes&&!exactCanonical&&cutPair==null)
                 return prepared.copy(metadata=meta.put("mediaEditionHold","No evidenced additional timed text or storage improvement").toString())
             NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
             val previous=NexusDownloadV11MediaEvidence.inspect(file,stop)
             var method=NexusDownloadV11MediaEvidence.improvementKind(previous,next,old.receipt.bytes,output.file.length())
+            val cutProof=if(cutPair!=null&&(method==null||cutPair.first.edition!=cutPair.second.edition))try{
+                val (a,b)=cutPair
+                NexusVideoSpatialEdition.cutImprovement(file,output.file,old.receipt.sha256,sha,a.edition,b.edition,maskFor(a,b),stop)
+            }catch(cancel:InterruptedIOException){throw cancel}
+            catch(error:Exception){active(stop);null}
+            else null
+            if(cutProof!=null)method=CUT_METHOD
+            else if(cutPair!=null&&cutPair.first.edition!=cutPair.second.edition)
+                return prepared.copy(metadata=meta.put("mediaEditionHold","No exact verified same-cut edition priority improvement").toString())
             val spatial=if(method==null&&exactCanonical&&NexusVideoSpatialEdition.mayImprove(file,output.file))
                 NexusVideoSpatialEdition.improvement(file,output.file,old.receipt.sha256,sha,stop) else null
             if(spatial!=null)method="same-member-exact-complete-decoded-avc-spatial-superset/1"
@@ -231,6 +282,7 @@ internal object NexusDownloadV11MediaReplacement {
                 .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember).put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
                 .put("method",method).put("durationUs",duration).put("priorEvidence",previous.json()).put("nextEvidence",next.json())
             if(spatial!=null)row.put("spatialVideo",spatial.json())
+            if(cutProof!=null)row.put("publisherCutKey",checkNotNull(cutPair).first.key).put("cutVideo",cutProof.json())
             save(c,w.module,key,row);return bound()
         }catch(e:InterruptedIOException){throw e}
         catch(e:OutOfMemoryError){active(stop);return prepared.copy(metadata=meta.put("mediaEditionHold","Not enough current decoder workspace for exact rendition proof").toString())}
@@ -262,6 +314,7 @@ internal object NexusDownloadV11MediaReplacement {
         }}
     }
     private fun settle(c:Context,store:NexusDownloadV11Store,key:String,j:JSONObject,stop:()->Boolean){
+        com.openlocal.office.core.FgDownloadNetwork.begin(c).use{network->
         val recovery=NexusDownloadV11RetirementRecovery
         if(recovery.terminal(j.optString("state")))return
         val old=receipt(j.getJSONObject("old"));val next=receipt(j.getJSONObject("new"));val work=j.getString("work");val member=j.getString("member");val module=j.getString("module")
@@ -283,6 +336,22 @@ internal object NexusDownloadV11MediaReplacement {
             val previous=store.work(oldWorkId);val replacement=store.work(work)
             previous!=null&&replacement!=null&&store.comparablePublisherNonvideo(previous,replacement)&&
                 previous.members.single().id==oldMemberId&&replacement.members.single().id==member
+        }
+        if(j.optString("method")==CUT_METHOD){
+            val a=store.work(oldWorkId)?:return;val b=store.work(work)?:return
+            val pair=sameCut(store,a,b)?:return
+            val proof=j.optJSONObject("cutVideo")?:return
+            val prior=NexusVideoEditionPolicy.Rendition(proof.optInt("priorWidth"),proof.optInt("priorHeight"),null,pair.first.edition)
+            val fresh=NexusVideoEditionPolicy.Rendition(proof.optInt("nextWidth"),proof.optInt("nextHeight"),null,pair.second.edition)
+            val grid=NexusVideoEditionPolicy.cutGrid(prior.width?:0,prior.height?:0,fresh.width?:0,fresh.height?:0)?:return
+            val masks=org.json.JSONArray(maskFor(pair.first,pair.second).map{org.json.JSONArray(listOf(it.left,it.top,it.right,it.bottom))})
+            if(j.optString("publisherCutKey")!=pair.first.key||a.members.single().id!=oldMemberId||b.members.single().id!=member||
+                proof.optString("priorEdition")!=pair.first.edition.name||proof.optString("nextEdition")!=pair.second.edition.name||
+                !NexusVideoEditionPolicy.preferredReplacement(prior,fresh)||proof.optInt("gridWidth")!=grid.width||proof.optInt("gridHeight")!=grid.height||
+                proof.optInt("priorScale")!=grid.priorScale||proof.optInt("nextScale")!=grid.nextScale||
+                proof.optJSONArray("mask")?.toString()!=masks.toString()||proof.optLong("frames")<=0L||
+                proof.optLong("durationUs")!=j.getLong("durationUs")||!proof.optString("digest").matches(Regex("[0-9a-f]{64}"))||
+                fresh.pixels>prior.pixels&&proof.optLong("nextDetailFrames")<minOf(2L,proof.optLong("frames")))return
         }
         val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return
         require(owner.browser==old.account&&next.account==old.account&&old.remoteId!=next.remoteId)
@@ -442,6 +511,7 @@ internal object NexusDownloadV11MediaReplacement {
                 val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,module,key,j);finishLocal(result)
                 }
             }finally{store.releaseMediaRetirement(work,member,old,next)}
+        }
         }
     }
 }

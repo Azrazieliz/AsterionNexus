@@ -40,6 +40,7 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
         var row by remember{mutableStateOf<JSONObject?>(null)}
         var fields by remember{mutableStateOf<JSONObject?>(null)}
         var chosen by remember{mutableStateOf("")}
+        var originalName by rememberSaveable{mutableStateOf("")}
         var text by remember{mutableStateOf("")}
         var numericValues by remember{mutableStateOf<List<String>>(emptyList())}
         var status by remember{mutableStateOf("")}
@@ -106,6 +107,13 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
             }
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(status.isNotBlank())Text(status)
+            if(row?.optJSONObject("originalProjectIdentity")?.optBoolean("unnamedOriginal")==true&&row?.optString("authoredOriginalName").orEmpty().isBlank()){
+                OutlinedTextField(originalName,{originalName=it},label={Text("Name this original Character")},singleLine=true,enabled=!busy)
+                Button(enabled=!busy&&signerAvailable&&originalName.isNotBlank(),onClick={execute{signal->
+                    withContext(Dispatchers.IO){NexusKnowledgeFiles.nameAuthoredOriginal(app,checkNotNull(row),originalName,signal)}
+                    originalName="";refresh(signal);status="Original Character named. The same signed identity remains; K07 association can now proceed."
+                }}){Text("Save name")}
+            }
             val choices=fields?.optJSONObject("fields")
             if(choices!=null&&choices.length()==0){
                 Text("This edition does not yet expose a native reconciled edit field. Its existing knowledge remains usable; a missing update law is not a successful evolution.")

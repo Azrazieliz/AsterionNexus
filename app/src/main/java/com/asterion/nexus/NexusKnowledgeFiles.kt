@@ -504,6 +504,98 @@ internal object NexusKnowledgeFiles {
         }
         return null
     }
+
+    /** Name an independently authored, still unnamed Character. The native
+     * constructor derives the one changed signed root from its exact parent;
+     * it does not accept a replacement profile or appearance from the host. */
+    fun nameAuthoredOriginal(c:Context,selectedRow:JSONObject,name:String,signal:CancellationSignal):JSONObject{
+        val pin=binding(selectedRow);val title=name.trim()
+        require(pin.profile=="K01"&&title.isNotBlank()&&title.none{Character.isISOControl(it)})
+        val dir=folder(c,pin.namespace)
+        RandomAccessFile(File(dir,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is being revised")).use{
+                val actual=requireNotNull(selected(c,dir));require(binding(actual)==pin){"Reopen the current Character revision"}
+                val proof=actual.getJSONObject("originalProjectIdentity")
+                require(actual.optBoolean("authoredOriginalDesign")&&proof.optBoolean("unnamedOriginal")&&
+                    actual.optString("authoredOriginalName").isBlank()&&title!=proof.getString("identity"))
+                val currentIdentity=NexusK01IdentificationIntake.inspect(c,actual,signal).getJSONObject("identity")
+                require(currentIdentity.getString("canonicalForm")==NexusOriginalCharacterDesign.localIdentity(proof)&&
+                    currentIdentity.getString("name")==proof.getString("identity"))
+                val source=file(c,pin,signal)
+                val admission=evolutionAdmission(actual)
+                NexusPhoneBudget.ready(c,signal)
+                val maximum=minOf(admission.maximumStoreBytes,NexusPhoneBudget.spendable(dir),
+                    NexusNativeTaskOptions.positiveInteger(admission.resources,"output_bytes"))
+                require(maximum>=pin.bytes){"Not enough admitted workspace for the existing Character and its new signed name"}
+                val stage=File(dir,"name-"+java.util.UUID.randomUUID()+".asterion")
+                try{
+                    val request=p.copy(admission.trust).put("construct",true).put("edit",true)
+                        .put("namespace",pin.namespace).put("profile","K01").put("authorityEpoch",System.currentTimeMillis())
+                        .put("maximumCandidateBytes",maximum).put("baseFile",source.path).put("expectedRevision",pin.revision)
+                        .put("stagingPath",stage.path).put("path",File(dir,"operative-target.asterion").path)
+                        .put("budget",NexusNativeTaskOptions.checkedSessionBudget(NexusNativeTaskOptions.sessionBudget(admission),admission))
+                        .put("nameOriginalCharacter",JSONObject().put("identityKey",proof.getString("identityKey")).put("name",title))
+                        .put("records",JSONObject().apply{for(table in listOf("objects","assertions","relations","mechanisms"))put(table,JSONObject())})
+                        .put("exports",JSONObject()).put("chunks",JSONArray()).put("ownedRoots",JSONArray())
+                        .put("evidenceRoots",JSONArray()).put("validationReceipts",JSONArray())
+                    NexusResidentBudget.requireOpening(c,request)
+                    val result=withOwnerSigner(c,actual,null,signal){signer->
+                        NexusFirstFiles.constructIntegrated(p.copy(request).put("signingKeyFile",signer.path).toString(),signal)
+                    }
+                    val revision=result.getString("revision");val sha=result.getString("candidateSha256")
+                    val bytes=result.getLong("candidateBytes");val manifest=result.getString("manifestChunk")
+                    require(result.getString("profile")=="K01"&&result.getString("namespace")==pin.namespace&&
+                        result.getBoolean("nativeProfileValid")&&result.getBoolean("closureVerified")&&!result.getBoolean("published")&&
+                        revision!=pin.revision&&p.sha.matches(revision)&&p.sha.matches(sha)&&p.sha.matches(manifest)&&
+                        result.getString("candidateFile")==stage.path&&stage.length()==bytes&&bytes in 1..maximum)
+                    val opening=knowledgeOpening(admission,admission.trust,bytes)
+                    val nextAdmission=NexusNativeTaskOptions.parse(opening.toString())
+                    val options=p.copy(nextAdmission.trust).put("revision",revision).put("preservedBaselineSha256",sha).put("compute",false).put("edit",false)
+                    NexusNativeTaskOptions.applyOpeningGrant(options,nextAdmission)
+                    NexusResidentBudget.requireOpening(c,options)
+                    val nextPin=NexusPrivateReviewSource.Binding("knowledge",sha,pin.namespace,"K01",revision,sha,bytes)
+                    val caps=NativePackage.openEmbedded(stage,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+                        signal.setOnCancelListener(native::cancel)
+                        try{
+                            val info=JSONObject(native.request("""{"method":"inspect"}"""))
+                            require(p.same(info.getJSONObject("discovery").getJSONObject("autonomousOriginalCharacter"),proof))
+                            val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+                            val report=closure.getJSONObject("report")
+                            require(closure.getBoolean("complete")&&report.getString("signedManifestChunk")==manifest&&
+                                report.getString("revision")==revision&&report.getString("namespace")==pin.namespace&&
+                                report.getLong("physicalBytes")==bytes&&report.getLong("committedBytes")==bytes)
+                            require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
+                            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                                .put("namespace",pin.namespace).put("revision",revision)
+                            val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
+                            val objectId=metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                            val identity=JSONObject(native.request(query("get").put("kind","objects").put("id",objectId)
+                                .put("pointer","/payload/data/character/identity").put("limit",1).toString()))
+                                .getJSONArray("records").getJSONObject(0).getJSONObject("value")
+                            require(identity.getString("name")==title&&identity.getString("canonicalForm")==currentIdentity.getString("canonicalForm"))
+                            NexusKnowledgeCapabilities.fromVerified(native,nextPin,manifest,signal)
+                        }finally{signal.setOnCancelListener(null)}
+                    }
+                    signal.throwIfCanceled()
+                    val row=p.copy(actual).put("title",title).put("authoredOriginalName",title)
+                        .put("revision",revision).put("sha256",sha).put("bytes",bytes).put("manifestChunk",manifest)
+                        .put("opening",opening).put("evolutionOpening",fullEvolutionOpening(admission))
+                        .put("previousRevision",pin.revision).put("previousSha",pin.sha).put("qualityAccepted",false)
+                        .put("created",System.currentTimeMillis())
+                    for(stale in listOf("identificationRegistration","canonicalAssociation","creatorReviewDigest","knowledgeStatus","missingObligations"))
+                        row.remove(stale)
+                    NexusKnowledgeCapabilities.apply(row,caps)
+                    val target=File(dir,sha+".asterion");require(target.canonicalFile==target)
+                    if(!target.exists())require(stage.renameTo(target))else require(target.length()==bytes)
+                    save(c,File(dir,sha+".json"),row);save(c,File(dir,"head.json"),row)
+                    NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+                    runCatching{NexusK07IntakeQueue.characterChanged(c,row)}
+                    return row
+                }finally{if(stage.exists())stage.delete()}
+            }
+        }
+    }
+
     fun directEvolution(c:Context,selectedRow:JSONObject,request:JSONObject,key:android.net.Uri?,signal:CancellationSignal,beforeCommit:()->Unit={}):JSONObject{
         val pin=binding(selectedRow)
         require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
@@ -605,6 +697,7 @@ internal object NexusKnowledgeFiles {
                                     .put("pointer","/payload/data/character/identity").put("limit",1).toString()))
                                     .getJSONArray("records").getJSONObject(0).getJSONObject("value")
                                 verified.put("profileObject",objectId).put("localIdentity",identity.getString("canonicalForm"))
+                                    .put("actualIdentityName",identity.optString("name"))
                             }
                             val exactPin=NexusPrivateReviewSource.Binding("knowledge",sha,pin.namespace,pin.profile,revision,sha,bytes)
                             verified.put("signedCapabilities",NexusKnowledgeCapabilities.fromVerified(native,exactPin,manifest,signal))
@@ -633,6 +726,11 @@ internal object NexusKnowledgeFiles {
                         row.remove("canonicalAssociation")
                         row.remove("knowledgeStatus");row.remove("missingObligations");row.remove("incomplete")
                         val identity=verified.getString("localIdentity")
+                        actual.optJSONObject("originalProjectIdentity")?.takeIf{it.optBoolean("unnamedOriginal")}?.let{proof->
+                            val named=verified.optString("actualIdentityName").trim()
+                            if(identity==NexusOriginalCharacterDesign.localIdentity(proof)&&named.isNotBlank()&&named!=proof.optString("identity"))
+                                row.put("title",named).put("authoredOriginalName",named)
+                        }
                         // Initial admission remains a fact about the lineage,
                         // but a K07 comparison must attach the new exact head.
                         if(actual.optBoolean("independentCreatorAdmitted")||actual.optBoolean("collectionIndependentlyAdmitted")){

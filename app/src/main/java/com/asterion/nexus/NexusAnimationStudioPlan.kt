@@ -8,7 +8,7 @@ import java.util.UUID
  * independently of the bounded per-shot directions. This is a timeline
  * compiler; native learned scene construction remains in E04. */
 internal object NexusAnimationStudioPlan {
-    enum class Mode(val label:String){PLANNED("Planned animation"),REFERENCE("Animate an illustration"),RIG("Animate a 3D model")}
+    enum class Mode(val label:String){PLANNED("Planned animation"),REFERENCE("Animate an illustration"),RIG("Render with a 3D model")}
     enum class Format(val label:String){VIDEO("Video"),APNG("Animated image (APNG)")}
     private val p=NexusCorpusProtocol
     private val paragraph=Regex("\\r?\\n\\s*\\r?\\n|(?m)\\r?\\n(?=\\s*(?:Shot|Scene|Cut)\\s+\\d+\\s*[:.—-])",RegexOption.IGNORE_CASE)
@@ -107,7 +107,11 @@ internal object NexusAnimationStudioPlan {
         val minimum=assigned.mapIndexed{i,items->maxOf(1,items.size+if(sections.size==1&&loop&&items.isNotEmpty())1 else 0,
             if(lastExtra&&i==sections.lastIndex&&items.size==1)2 else 1,
             if(cap==null)1 else directionMinimum(sections[i]+direction,cap))}
-        val minimumClock=if(exactRigClock&&mode==Mode.RIG&&sections.size>1)minimum.mapIndexed{i,n->if(i==0)maxOf(n,2)else n}else minimum
+        val minimumClock=minimum.mapIndexed{i,n->when{
+            loop&&references.isEmpty()&&mode!=Mode.RIG&&total>=3&&i==sections.lastIndex->maxOf(n,3)
+            exactRigClock&&mode==Mode.RIG&&sections.size>1&&i==0->maxOf(n,2)
+            else->n
+        }}
         val frames=allocate(total,minimumClock,sections.map{it.codePointCount(0,it.length).coerceAtLeast(1)})
         return AuthoredClock(brief,direction,sections,assigned,frames,lastExtra)
     }
@@ -228,7 +232,8 @@ internal object NexusAnimationStudioPlan {
             studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=if(authoredMotion)resolution?:references.single().let{it.width to it.height}else resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
             studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion,
             studioPlateContinuations=if(!authoredMotion&&mode!=Mode.RIG)plateContinuations(shots)else emptyList(),
-            studioAppearanceHistory=!authoredMotion&&mode!=Mode.RIG)
+            studioAppearanceHistory=!authoredMotion&&mode!=Mode.RIG,studioDetailContinuity=!authoredMotion&&resolution!=null,
+            studioGeneratedClosure=loop&&!authoredMotion&&mode!=Mode.RIG&&references.isEmpty()&&total>=3)
         require(take.check()==total);return take
     }
 }

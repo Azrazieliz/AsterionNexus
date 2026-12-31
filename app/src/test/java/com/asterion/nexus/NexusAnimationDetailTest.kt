@@ -23,4 +23,21 @@ class NexusAnimationDetailTest {
         val output=NexusAnimationDetail.preserveTrajectory(l,detail,coarse,0,{})
         assertTrue(output.indices.all{i->(output[i].toInt() and 255)==if(i%4==3)255 else 60})
     }
+    @Test fun temporalSeamUsesReciprocalObservedCoarseShiftAndAbstainsOnFlatAmbiguity(){
+        val w=16;val h=16
+        val old=ByteArray(w*h*4){i->val x=(i/4)%w;val y=i/4/w
+            when(i%4){0->x*11;1->y*13;2->(x*5+y*7);else->255}.toByte()}
+        val current=ByteArray(old.size)
+        for(y in 0 until h)for(x in 0 until w){
+            val prior=(y*w+(x-1).coerceAtLeast(0))*4
+            old.copyInto(current,(y*w+x)*4,prior,prior+4)
+        }
+        val seam=NexusAnimationDetail.Boundary()
+        val forward=checkNotNull(seam.match(current,old,w,h,7,8))
+        assertEquals(6,forward.x);assertEquals(8,forward.y);assertEquals(0,forward.loss)
+        val reverse=checkNotNull(seam.match(old,current,w,h,forward.x,forward.y))
+        assertEquals(7,reverse.x);assertEquals(8,reverse.y)
+        val flat=ByteArray(w*h*4){if(it%4==3)255.toByte()else 60}
+        assertNull(seam.match(flat,flat,w,h,7,8))
+    }
 }

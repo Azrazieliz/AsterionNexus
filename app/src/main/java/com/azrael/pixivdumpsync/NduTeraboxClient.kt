@@ -108,7 +108,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
              host.endsWith(".terabox.com") || host.endsWith(".nephobox.com"))) {
             "Refusing untrusted TeraBox endpoint"
         }
-        val conn=URL(url).openConnection() as HttpURLConnection
+        val conn=com.openlocal.office.core.FgDownloadNetwork.open(app,URL(url))
         conn.instanceFollowRedirects=false
         conn.requestMethod=method
         conn.connectTimeout=20000
@@ -191,6 +191,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
         }
     }
     private fun requireCurrent(){
+        com.openlocal.office.core.FgDownloadNetwork.checkLiveIfScoped()
         if(!NduSettings.stillAuthorized(app,account))throw java.io.IOException("Filesystem session changed")
         if(NduSettings.expired(app))throw SessionRejected(-6)
     }
@@ -231,7 +232,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
             FgProviderRateGate.admit(app)
             if(url.protocol!="https"||url.host.lowercase(Locale.ROOT) !in trusted||
                 url.userInfo!=null||url.port !in setOf(-1,443))throw java.io.IOException("Untrusted TeraBox web redirect")
-            val web=url.openConnection() as HttpURLConnection
+            val web=com.openlocal.office.core.FgDownloadNetwork.open(app,url)
             web.instanceFollowRedirects=false
             web.connectTimeout=10000;web.readTimeout=20000
             web.setRequestProperty("Cookie","ndus=$ndus")
@@ -808,6 +809,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                                     val buffer=ByteArray(128*1024)
                                     while(true){
                                         NduBoundUpload.active(cancelled)
+                                        com.openlocal.office.core.FgDownloadNetwork.checkLiveIfScoped()
                                         val n=input.read(buffer);if(n<0)break
                                         if(n==0)throw java.io.IOException("Upload part made no progress")
                                         output.write(buffer,0,n)

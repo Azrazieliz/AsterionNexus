@@ -1007,7 +1007,6 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             NexusVoiceArtistPicker(activity,pin,project,idle)
             TextButton(enabled=idle,onClick={NexusSoundEditActivity.open(activity)}){Text("Edit existing vocal recording")}
             TextButton(enabled=idle,onClick={dialogue=true}){Text("Create dialogue")}
-            TextButton(enabled=idle,onClick={NexusSoundMixActivity.open(activity,project,true)}){Text("Assemble dialogue / voices")}
         }
         if(!measured)savedDirection?.let{plan->
             TextButton(enabled=idle,onClick={

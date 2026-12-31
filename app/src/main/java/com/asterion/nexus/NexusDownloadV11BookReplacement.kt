@@ -181,6 +181,7 @@ internal object NexusDownloadV11BookReplacement {
         }}
     }
     private fun settle(c:Context,store:NexusDownloadV11Store,key:String,j:JSONObject,stop:()->Boolean){
+        com.openlocal.office.core.FgDownloadNetwork.begin(c).use{network->
         val recovery=NexusDownloadV11RetirementRecovery
         if(recovery.terminal(j.optString("state")))return
         val old=receipt(j.getJSONObject("old"));val newer=receipt(j.getJSONObject("new"));val work=j.getString("work")
@@ -270,6 +271,7 @@ internal object NexusDownloadV11BookReplacement {
                 val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,key,j);finishLocal(result)
                 }
             }finally{store.releaseBookRetirement(work,old,newer)}
+        }
         }
     }
 }

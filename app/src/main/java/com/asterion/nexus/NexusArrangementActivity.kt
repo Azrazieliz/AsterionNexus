@@ -16,7 +16,8 @@ import org.json.JSONObject
 
 class NexusArrangementActivity:ComponentActivity(){
     companion object{const val ELAPSED_SOUND="com.asterion.nexus.elapsed-sound"
-        const val SIGNED_AUDIO_TASK="com.asterion.nexus.signed-audio-task"}
+        const val SIGNED_AUDIO_TASK="com.asterion.nexus.signed-audio-task"
+        const val ORIGINAL_ENSEMBLE="com.asterion.nexus.original-ensemble"}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
@@ -26,7 +27,13 @@ class NexusArrangementActivity:ComponentActivity(){
         if(ordinary&&claimsReview){finish();return}
         setContent{NexusSkin{
             when{
-                ordinary&&(pin.profile!="E06"||intent.getBooleanExtra(SIGNED_AUDIO_TASK,false))->NexusApprovedAudioScreen(this@NexusArrangementActivity,pin,intent.getStringExtra("project").orEmpty())
+                intent.getBooleanExtra(ORIGINAL_ENSEMBLE,false)&&pin.profile=="E05"&&!claimsReview->Surface(Modifier.fillMaxSize()){
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                        NexusOriginalEnsembleEditor(applicationContext,pin,intent.getStringExtra("project").orEmpty(),
+                            onListen={item->NexusFileOpen.open(this@NexusArrangementActivity,NexusLibraryProvider.uriForItem(applicationContext,item),item.mime,item.displayName)}){finish()}
+                    }
+                }
+                ordinary&&intent.getBooleanExtra(SIGNED_AUDIO_TASK,false)->NexusApprovedAudioScreen(this@NexusArrangementActivity,pin,intent.getStringExtra("project").orEmpty())
                 pin.profile=="E06"->NexusVoicePhraseEditor(this@NexusArrangementActivity,pin)
                 else->Arrange(pin)
             }
@@ -112,6 +119,18 @@ class NexusArrangementActivity:ComponentActivity(){
                     "Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning."
                 else "Describe what you want to hear. Nexus uses your words for one short section with the current timing. Sound options lets you add more sections.")
                 val idle=job==null&&!retaking
+                if(permit==null){
+                    OutlinedButton(enabled=idle,onClick={
+                        startActivity(android.content.Intent(this@NexusArrangementActivity,NexusArrangementActivity::class.java)
+                            .setData(NexusPrivateReviewSource.uri(this@NexusArrangementActivity,pin)).putExtra("project",project)
+                            .putExtra(ORIGINAL_ENSEMBLE,true))
+                    }){Text("Create original song or complete arrangement")}
+                    TextButton(enabled=idle,onClick={
+                        startActivity(android.content.Intent(this@NexusArrangementActivity,NexusArrangementActivity::class.java)
+                            .setData(NexusPrivateReviewSource.uri(this@NexusArrangementActivity,pin)).putExtra("project",project)
+                            .putExtra(NexusFirstUse.SIMPLE_TASK,true).putExtra(SIGNED_AUDIO_TASK,true))
+                    }){Text("Open signed task")}
+                }
                 if(!elapsed&&showDetails&&brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
                     brief="Soft felt piano over brushed drums"
                     score=if(permit==null)"D minor, bass pulse and a rising piano line"

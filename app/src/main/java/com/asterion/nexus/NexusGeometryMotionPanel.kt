@@ -101,10 +101,12 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
     LaunchedEffect(project){
         val signal=CancellationSignal()
         try{
-            motions=withContext(Dispatchers.IO){
+            // A temporarily unavailable Knowledge catalogue cannot prevent
+            // reopening an independently retained editable clip.
+            motions=try{withContext(Dispatchers.IO){
                 NexusKnowledgeFiles.entries(app,signal).filter{it.optString("profile")=="K06"&&
                     it.optString("project").let{p->p.isBlank()||p==projectKey}&&NexusMotionPhaseCooperation.hasTrajectory(it)}
-            }
+            }}catch(cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
             val row=prefs.getString(slot,null)?.let(::JSONObject)
             if(row!=null){
                 val clip=withContext(Dispatchers.IO){open(row,signal)}

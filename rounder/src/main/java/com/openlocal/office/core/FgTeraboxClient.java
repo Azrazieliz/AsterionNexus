@@ -191,6 +191,7 @@ public final class FgTeraboxClient {
         return new FgCloudReaderAuthority.Slot(scope,owner.sealed,owner.iv,true);
     }
     public void requireScope(String scope)throws IOException{
+        FgDownloadNetwork.checkLiveIfScoped();
         if(readerLease!=null){
             if(!readerLease.scope.equals(scope)||!FgCloudReaderAuthority.current(app,scope,readerLease.permit))
                 throw new IOException("Cloud reader session changed or disconnected; reopen the selected file");
@@ -609,7 +610,7 @@ public final class FgTeraboxClient {
             .appendQueryParameter("clienttype","0");
         for(Map.Entry<String,String> entry:args.entrySet())
             if(!"web".equals(entry.getKey()))url.appendQueryParameter(entry.getKey(),entry.getValue());
-        HttpURLConnection connection=(HttpURLConnection)new URL(url.build().toString()).openConnection();
+        HttpURLConnection connection=FgDownloadNetwork.open(app,new URL(url.build().toString()));
         connection.setConnectTimeout(8500);
         connection.setReadTimeout(35000);
         connection.setInstanceFollowRedirects(false);
@@ -714,7 +715,7 @@ public final class FgTeraboxClient {
             if(!"https".equalsIgnoreCase(url.getProtocol())||!permittedWriteHost(url.getHost()))return null;
             FgProviderRateGate.admit(app);
             requireWriteOwner(owner);
-            HttpURLConnection web=(HttpURLConnection)url.openConnection();
+            HttpURLConnection web=FgDownloadNetwork.open(app,url);
             web.setInstanceFollowRedirects(false);
             web.setConnectTimeout(5500);
             web.setReadTimeout(10000);
@@ -861,7 +862,7 @@ public final class FgTeraboxClient {
         if(!token.isEmpty())url.appendQueryParameter("jsToken",token);
         for(Map.Entry<String,String> arg:query.entrySet())
             url.appendQueryParameter(arg.getKey(),arg.getValue());
-        HttpURLConnection conn=(HttpURLConnection)new URL(url.build().toString()).openConnection();
+        HttpURLConnection conn=FgDownloadNetwork.open(app,new URL(url.build().toString()));
         conn.setInstanceFollowRedirects(false);
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(8500);
@@ -1972,7 +1973,7 @@ public final class FgTeraboxClient {
                 if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
                     throw new IOException("Insecure TeraBox media redirect");
                 FgProviderRateGate.admit(app);
-                HttpURLConnection c=(HttpURLConnection)url.openConnection();
+                HttpURLConnection c=FgDownloadNetwork.open(app,url);
                 if(freshLink||revision!=null){
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control","no-cache, no-transform");
@@ -2181,6 +2182,7 @@ public final class FgTeraboxClient {
     }
 
     private static void requireRangeAccess(android.os.CancellationSignal signal)throws InterruptedIOException{
+        FgDownloadNetwork.checkLiveIfScoped();
         if(Thread.currentThread().isInterrupted()||(signal!=null&&signal.isCanceled()))
             throw new InterruptedIOException("Original range interrupted");
     }
@@ -2212,7 +2214,7 @@ public final class FgTeraboxClient {
                 FgProviderRateGate.admit(app);
                 requireRangeAccess(signal);
                 if(indexed!=null)indexed.requireAccess();
-                HttpURLConnection c=(HttpURLConnection)url.openConnection();
+                HttpURLConnection c=FgDownloadNetwork.open(app,url);
                 if(indexed!=null){
                     String validator=indexed.lease.condition(indexed.origin(url));
                     if(validator!=null)c.setRequestProperty("If-Match",validator);
@@ -2484,7 +2486,7 @@ public final class FgTeraboxClient {
         // TeraBox may redirect thumbnails to a signed CDN.
         for(int hop=0;hop<6;hop++){
             FgProviderRateGate.admit(app);
-            HttpURLConnection request=(HttpURLConnection)url.openConnection();
+            HttpURLConnection request=FgDownloadNetwork.open(app,url);
             request.setInstanceFollowRedirects(false);
             request.setConnectTimeout(7000);
             request.setReadTimeout(12000);

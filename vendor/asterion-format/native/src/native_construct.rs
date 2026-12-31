@@ -247,6 +247,26 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
     }
     construct_variant(q,Path::new(operative::field(q,"path")?),cancel,key,budget,None)
 }
+fn named_original_profile(discovery:&Value,name:&Value,mut previous:Value)->Result<Value>{
+    let proof=&discovery["autonomousOriginalCharacter"];
+    let key=operative::field(proof,"identityKey")?;
+    if proof["schema"]!="nexus.original-character-design/1"||proof["unnamedOriginal"]!=true||
+        proof["ownerAccepted"]!=false||proof["independentIdentityAccepted"]!=false||
+        key.len()!=64||!key.bytes().all(|c|c.is_ascii_hexdigit())||name["identityKey"]!=key{
+        return Err("E_AUTHORITY: current signed unnamed original proof required".into());
+    }
+    let selected=operative::field(name,"name")?;
+    if selected.trim()!=selected||selected.chars().any(|c|c.is_control())||selected==proof["identity"].as_str().unwrap_or_default(){
+        return Err("E_TYPE: actual original Character name".into());
+    }
+    let identity=&mut previous["payload"]["data"]["character"]["identity"];
+    if identity["canonicalForm"]!=format!("original-project:{key}")||identity["name"]!=proof["identity"]{
+        return Err("E_IDENTITY: original already named or stable identity differs".into());
+    }
+    identity["name"]=json!(selected);
+    Ok(previous)
+}
+
 fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
         clinical:Option<&Value>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
@@ -454,6 +474,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
         let mut canonical_replacements=BTreeMap::<Digest,ChunkRef>::new();
         let mut canonical_profile_replacement:Option<(String,Digest)>=None;
         let mut learned_profile_replacement:Option<(String,Digest)>=None;
+        let mut original_name_records=BTreeMap::<String,Value>::new();
         let mut learned_replacements=BTreeMap::<Digest,ChunkRef>::new();
         if q.get("canonicalSeriesMaintenance").is_some()&&q.get("canonicalMaintenance").is_some(){
             return Err("E_CONFLICT: one canonical maintenance transaction per guarded publication".into());
@@ -546,6 +567,28 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             }
             learned_profile_replacement=Some((object,old_hash));
         }
+
+        // A later actual owner naming is a narrow signed original-identity
+        // operation, not a learned identity replacement. Derive the only
+        // changed value from the exact previous native root and retain every
+        // representation, operation, provenance and unrelated record.
+        if let Some(name)=q.get("nameOriginalCharacter"){
+            if profile!=Profile::Knowledge(1)||existing.is_none()||learned_profile_replacement.is_some()||
+                !canonical_records.is_empty()||!nexus_records.is_empty()||
+                ["objects","assertions","relations","mechanisms"].iter().any(|k|q["records"][*k].as_object().is_none_or(|v|!v.is_empty()))||
+                q["chunks"].as_array().is_none_or(|v|!v.is_empty())||q["exports"].as_object().is_none_or(|v|!v.is_empty())||
+                ["ownedRoots","evidenceRoots","validationReceipts"].iter().any(|k|q[*k].as_array().is_none_or(|v|!v.is_empty()))||
+                q.get("dependencies").is_some()||q.get("discovery").is_some()||
+                q.get("sourcePack").is_some()||q.get("nexusOriginals").is_some(){
+                return Err("E_PERMISSION: isolated signed original Character naming".into());
+            }
+            let discovery=crate::native_session::projection_bounded(&manifest.discovery,memory/8)?;
+            let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual owner profile")?.object.to_string();
+            let(_,previous,old_hash)=stored_record(&writer,&manifest,&object,memory)?;
+            let previous=named_original_profile(&discovery,name,previous)?;
+            learned_profile_replacement=Some((object.clone(),old_hash));
+            original_name_records.insert(object,previous);
+        }
         // A compact signed profile must not be undermined by a later
         // resource-only edit that omits the profile from this construction.
         if profile==Profile::Knowledge(3)&&existing.is_some(){
@@ -571,7 +614,8 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             let values=q["records"][table].as_object().ok_or("E_TYPE: required four native record tables")?;
             let mut index=MerkleMap{root:manifest.semantic_roots.get(table).copied()};
             for (id,record) in values.iter().chain(nexus_records.iter().filter(|_|table=="objects"))
-                .chain(canonical_records.iter().filter(|_|table=="objects")){
+                .chain(canonical_records.iter().filter(|_|table=="objects"))
+                .chain(original_name_records.iter().filter(|_|table=="objects")){
                 writer.budget.get_mut().branch()?;
                 let size=crate::native_program::value_bytes(record,memory/8,0)?;
                 retained_records=retained_records.checked_add(size+512).filter(|n|*n<=memory/8).ok_or("E_RESOURCE_EXHAUSTED: construction record table retention")?;
@@ -1003,6 +1047,22 @@ mod stage_visibility_tests{
         let store=1u64<<30;let mut limits=operative::Limits::signed_construction();
         limits.work=store*256;limits.read_bytes=store*4;limits.output_bytes=64<<20;limits
     }
+    #[test]
+    fn original_naming_never_replaces_identity_or_appearance()->Result<()>{
+        let key="a".repeat(64);let identity=format!("original-project:{key}");
+        let proof=json!({"autonomousOriginalCharacter":{"schema":"nexus.original-character-design/1","unnamedOriginal":true,
+            "ownerAccepted":false,"independentIdentityAccepted":false,"identityKey":key,"identity":"private original"}});
+        let before=json!({"payload":{"data":{"character":{"identity":{"name":"private original","canonicalForm":identity},"appearance":{"hair":"blue"}}},"operations":{}}});
+        let name=json!({"identityKey":key,"name":"Élan"});
+        let after=named_original_profile(&proof,&name,before.clone())?;
+        let mut expected=before.clone();expected["payload"]["data"]["character"]["identity"]["name"]=json!("Élan");
+        assert_eq!(after,expected);
+        assert!(named_original_profile(&proof,&name,after).is_err());
+        assert!(named_original_profile(&json!({}),&name,before.clone()).is_err());
+        assert!(named_original_profile(&proof,&json!({"identityKey":"b".repeat(64),"name":"wrong"}),before).is_err());
+        Ok(())
+    }
+
     #[test]
     fn standalone_image_seeds_sign_real_source_only_profiles()->Result<()>{
         let cancel=AtomicBool::new(false);

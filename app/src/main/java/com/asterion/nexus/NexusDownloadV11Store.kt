@@ -1955,8 +1955,36 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         return src.enabled
     }
+    private fun selectedGameBaseCurrent(db:SQLiteDatabase,id:String):Boolean{
+        val account=currentBrowser()
+        if(account.isBlank())return false
+        val base=query(db,"SELECT * FROM works WHERE id=? AND module='Games' AND explicit=1 AND inventory=1 AND removed=0",
+            listOf(id)){work(db,it)}.singleOrNull()?:return false
+        if(base.members.isEmpty()||NexusDownloadV11Specialist.gameUpdate(base))return false
+        val owned=query(db,"""SELECT DISTINCT m.id FROM members m JOIN bindings b ON b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version
+            JOIN objects o ON o.id=b.object_id WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND o.account=? AND o.valid=1""",listOf(id,account)){it.s("id")}.toSet()
+        return base.members.all{it.id in owned}
+    }
+    fun selectedGameBaseCurrent(id:String):Boolean=selectedGameBaseCurrent(readableDatabase,id)
+    private fun deriveGameMaintenance(db:SQLiteDatabase,base:Work){
+        if(!selectedGameBaseCurrent(db,base.id))return
+        val id="game-maintenance:"+digest(base.id)
+        if(objective(db,id)!=null)return
+        val title=json(base.metadata).optString("gameTitle").ifBlank{base.title}
+        if(title.isBlank())return
+        putObjective(db,Objective(id,"Games",title,emptyList(),"past+future",NexusDownloadV11WatchPolicy.ACTION,
+            JSONObject().put("gameMaintenanceBase",base.id).toString()))
+    }
+    fun seedSelectedGameMaintenance(after:Long,limit:Int=32):Long=tx{db->
+        require(after>=0&&limit>0)
+        val rows=query(db,"SELECT rowid,id FROM works WHERE module='Games' AND explicit=1 AND inventory=1 AND removed=0 AND rowid>? ORDER BY rowid LIMIT ?",
+            listOf(after.toString(),limit.toString())){it.n("rowid") to it.s("id")}
+        for((_,id) in rows)query(db,"SELECT * FROM works WHERE id=?",listOf(id)){work(db,it)}.singleOrNull()?.let{deriveGameMaintenance(db,it)}
+        rows.lastOrNull()?.first?:after
+    }
     private fun refreshGameMaintenance(db:SQLiteDatabase,base:Work){
         if(base.module!="Games"||NexusDownloadV11Specialist.gameUpdate(base))return
+        deriveGameMaintenance(db,base)
         for(candidate in query(db,"""SELECT * FROM works WHERE module='Games' AND removed=0 AND id<>?
             AND json_valid(metadata) AND json_extract(metadata,'$.baseEdition')=?""",
             listOf(base.id,base.edition)){work(db,it)}){

@@ -70,6 +70,7 @@ internal object NexusK01IdentificationIntake {
         val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
         require(pin.profile=="K01"&&pin.revision==reference.getString("revision"))
         val verified=inspect(c,row,signal)
+        require(nameReady(row,verified.getJSONObject("identity"))){"Name the original Character before canonical association"}
         val actual=verified.getJSONObject("source")
         for(key in listOf("namespace","revision","object","manifestChunk","sha256","localIdentity"))
             require(actual.getString(key)==reference.getString(key))

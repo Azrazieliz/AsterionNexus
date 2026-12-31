@@ -553,6 +553,17 @@ internal object NexusAnimationSequence {
                 codec.write(animation,::pictureRoom){sink->
                 var done=0;var nextFrame=0
                 var sharedPlateTail:ByteArray?=null
+                val generatedClosure=take.studioGeneratedClosure&&draft==null
+                var openingPlane:ByteArray?=null;var closingFrom:ByteArray?=null
+                var openingCoarse:ByteArray?=null;var openingOutput:ByteArray?=null
+                var loopSourceClosed=false;var loopCoarseClosed=false;var loopDetailReused=false;var loopOutputCount=0
+                val retainedClosure=parent?.record?.optJSONObject("generatedLoopClosure")
+                if(generatedClosure&&retainedClosure!=null&&take.reviseOnly!=take.shots.first().id){
+                    val digest=retainedClosure.getString("openingPlane");require(p.sha.matches(digest))
+                    val file=File(identities,digest);require(file.isFile&&file.canonicalFile==file&&file.length()==stride.toLong())
+                    openingPlane=file.readBytes().also{require(sha(it)==digest)}
+                }
+                val detailBoundary=if(take.studioDetailContinuity)NexusAnimationDetail.Boundary()else null
                 val planeAnchors=if(causalCuts)store.directory(base,"source-plane-boundaries")else null
                 val historyAnchors=if(observedHistory)store.directory(base,"observed-appearance-history")else null
                 fun availableHistoryMemory():Long=Runtime.getRuntime().let{r->
@@ -654,7 +665,7 @@ internal object NexusAnimationSequence {
                     val limit=if(openingOnly)1 else draft?.frames?:shot.frames
                     val incomingPlane=causalCuts&&shot.id in take.studioPlateContinuations&&shot.surface==null&&take.shots.getOrNull(i-1)?.surface==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null
                     val outgoingPlane=causalCuts&&shot.surface==null&&take.shots.getOrNull(i+1)?.let{next->next.id in take.studioPlateContinuations&&next.surface==null&&next.originalKeys.isEmpty()&&next.keyIn==null}==true
-                    val promotion=if(openingOnly||prior!=null||approvedTask!=null||take.studioRigTimeline&&i>0||incomingPlane||observedHistory)null else
+                    val promotion=if(generatedClosure||openingOnly||prior!=null||approvedTask!=null||take.studioRigTimeline&&i>0||incomingPlane||observedHistory)null else
                         NexusAnimationDraft.latest(base,key,shot,take.fps){signal.throwIfCanceled()}?.let{saved->
                             require(route==null){"This draft belongs to the general Director. Start a new reviewed take."}
                             report("Rechecking the retained draft for shot "+(i+1))
@@ -668,16 +679,40 @@ internal object NexusAnimationSequence {
                     val plates=MessageDigest.getInstance("SHA-256")
                     val screenEvidence=MessageDigest.getInstance("SHA-256");var screenGaps=0L;var screenFrames=0
                     val detailDigest=MessageDigest.getInstance("SHA-256");var detailWindows=0
+                    var detailSeams=0;var detailAccepted=0;var detailDeferred=0;var detailCells=0L;var detailBefore=0L;var detailAfter=0L
                     var gaps=0L
                     var directionalWindows=0;var heldoutDirectionalBefore=0.0;var heldoutDirectionalAfter=0.0
                     var adaptiveWindows=0;var adaptiveClockWindows=0;var adaptiveVerifiedCells=0L;var adaptiveTracks=0L
                     fun emit(bytes:ByteArray){
                         signal.throwIfCanceled()
+                        val actual=if(generatedClosure){
+                            if(loopOutputCount==0){
+                                val free=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+                                if(free<2L*bytes.size)throw NexusResidentBudget.MemoryPressure()
+                                openingOutput=bytes.copyOf();if(prior!=null&&take.reviseOnly!=shot.id)openingCoarse=bytes.copyOf()
+                            }
+                            if(loopOutputCount==total-1){
+                                val opening=checkNotNull(openingOutput)
+                                if(prior!=null&&shot.id!=take.reviseOnly){
+                                    require(bytes.contentEquals(opening)&&retainedClosure?.getString("openingPlane")==openingPlane?.let(::sha)){
+                                        "The repaired opening no longer matches the retained loop closure. Regenerate the whole loop."
+                                    }
+                                    loopSourceClosed=true;loopCoarseClosed=true;bytes
+                                }else{
+                                    require(loopSourceClosed&&loopCoarseClosed)
+                                    // Exact source-plane and coarse closure have already been generated and observed.
+                                    // Preserve the established opening's fine-detail identity at this same terminal picture.
+                                    if(detail!=null&&!bytes.contentEquals(opening)){loopDetailReused=true;opening}
+                                    else bytes.also{require(it.contentEquals(opening))}
+                                }
+                            }else bytes
+                        }else bytes
+                        loopOutputCount++
                         require(NexusPhoneBudget.spendable(work)>pictureReserve){"Storage reserve reached. The completed Animation windows are safe."}
-                        promotion?.accept(bytes)
-                        if(opaque)for(alpha in 3 until bytes.size step 4){if((alpha and 0xffff)==3)signal.throwIfCanceled();if(bytes[alpha].toInt()!=-1){opaque=false;break}}
-                        content.update(bytes)
-                        sink.frame(bytes)
+                        promotion?.accept(actual)
+                        if(opaque)for(alpha in 3 until actual.size step 4){if((alpha and 0xffff)==3)signal.throwIfCanceled();if(actual[alpha].toInt()!=-1){opaque=false;break}}
+                        content.update(actual)
+                        sink.frame(actual)
                         require(animation.length()<=maximum){"The animation exceeds this edition's output allowance"}
                     }
                     if(prior!=null&&shot.id!=take.reviseOnly){
@@ -732,9 +767,11 @@ internal object NexusAnimationSequence {
                         sharedPlateTail?.takeIf{it.size==Math.multiplyExact(2,stride)}else null
                     var previous:ByteArray?=boundary
                     if(observedHistory&&!incomingPlane)history?.clear()
+                    if(!incomingPlane&&!(take.studioRigTimeline&&i>0&&shot.originalKeys.isEmpty()))detailBoundary?.clear()
                     if(causalCuts&&!incomingPlane)sharedPlateTail=null
                     if(take.studioRigTimeline&&(shot.originalKeys.isNotEmpty()||shot.keyIn!=null||prior!=null||draft!=null))sharedPlateTail=null
                     var offset=0;var directionIndex=0
+                    val closureStart=if(generatedClosure&&i==take.shots.lastIndex&&!openingOnly)2 else -1
                     while(offset<limit){
                         while(offset>=directions[directionIndex].end)directionIndex++
                         val direction=directions[directionIndex];require(offset in direction.first until direction.end)
@@ -756,6 +793,11 @@ internal object NexusAnimationSequence {
                         identity?.let{source.put("anchor",hex(it))}
                         if(characterAnchors.length()>0)source.put("characterAnchors",characterAnchors)
                         keys.attach(source,offset)
+                        if(closureStart>=0&&offset>=closureStart){
+                            val from=closingFrom?:checkNotNull(previous).copyOfRange(stride,2*stride).also{closingFrom=it}
+                            source.put("keys",JSONObject().put("from",hex(from)).put("to",hex(checkNotNull(openingPlane)))
+                                .put("duration",shot.frames-closureStart+1).put("offset",offset-closureStart+1))
+                        }
                         if(take.studioKeyContinuity&&source.has("keys"))source.put("registeredDrawingResidual",JSONObject().put("schema",E04Take.KEY_CONTINUITY).put("consumedDirectionFrames",direction.end-offset))
                         shot.transport?.let{source.put("transport",it.json())}
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
@@ -775,11 +817,16 @@ internal object NexusAnimationSequence {
                         // Consume only actual frames inside this direction's
                         // interval. The unused decoder tail is not a new
                         // motion history or an extra published frame.
-                        val available=minOf(clip.frames,direction.end-offset)
+                        val available=minOf(clip.frames,direction.end-offset,if(closureStart>=0&&offset<closureStart)closureStart-offset else Int.MAX_VALUE)
                         val emitted=keys.emitted(if(available==clip.frames)clip.bytes else clip.bytes.copyOf(available*stride))
                         if(openingOnly)break
                         val count=minOf(limit-offset,emitted.size/stride)
                         val used=if(count*stride==emitted.size)emitted else emitted.copyOf(count*stride)
+                        if(generatedClosure&&first==0&&offset==0){openingPlane=used.copyOfRange(0,stride)}
+                        if(closureStart>=0&&offset+count==shot.frames){
+                            require(used.copyOfRange(used.size-stride,used.size).contentEquals(checkNotNull(openingPlane))){"The learned closing motion has not returned to the generated opening plane."}
+                            loopSourceClosed=true
+                        }
                         if(shot.surface==null)history?.observe(used,Math.addExact(first,offset),signal::throwIfCanceled)
                         if(offset+count<limit)previous=keys.prior(previous,used)
                         if(draft==null&&(take.studioRigTimeline&&prior==null||causalCuts&&(incomingPlane||outgoingPlane)))
@@ -812,6 +859,11 @@ internal object NexusAnimationSequence {
                         val backdrop=unpack(projection.getString("orderedRgba"),used.size)
                         require(sha(backdrop)==projection.getString("sha256"))
                         val pixels=general?.composite(offset,count,width,height,take.fps,backdrop,::invoke)?:backdrop
+                        if(generatedClosure&&first==0&&offset==0)openingCoarse=pixels.copyOfRange(0,stride)
+                        if(closureStart>=0&&offset+count==shot.frames){
+                            require(pixels.copyOfRange(pixels.size-stride,pixels.size).contentEquals(checkNotNull(openingCoarse))){"The rendered camera/motion does not close on the opening picture."}
+                            loopCoarseClosed=true
+                        }
                         if(bracket)require(pixels.contentEquals(used)){"Neutral projection changed a measured plate."}
                         if(mesh==null){
                             require(!projection.has("surfaceEvidence")&&projection.getString("projection")==
@@ -821,8 +873,13 @@ internal object NexusAnimationSequence {
                         val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
                         if(detail!=null){
                             val detailReceipt=NexusAnimationDetail.render(detail,base,pixels,count,direction.text,semantic,pin.sha,seed,
-                                take.studioSteps?:layout.getInt("flowSteps"),signal,::invoke,report,::emit)
+                                take.studioSteps?:layout.getInt("flowSteps"),signal,::invoke,report,::emit,detailBoundary)
                             detailDigest.update(p.utf8(p.canonical(detailReceipt)));detailWindows++
+                            detailReceipt.optJSONArray("temporalBoundaryEvidence")?.let{rows->for(k in 0 until rows.length()){
+                                val seam=rows.getJSONObject(k);if(seam.optBoolean("resourceDeferred")){detailDeferred++;continue}
+                                detailSeams++;if(seam.getBoolean("accepted"))detailAccepted++
+                                detailCells=Math.addExact(detailCells,seam.getLong("reciprocalCells"));detailBefore=Math.addExact(detailBefore,seam.getLong("residualLossBefore"));detailAfter=Math.addExact(detailAfter,seam.getLong("residualLossEmitted"))
+                            }}
                         }
                         repeat(count){j->
                             val missingPixels=missing.getLong(j)
@@ -870,7 +927,7 @@ internal object NexusAnimationSequence {
                                 .put("verifiedAdaptiveRegistrationCellUses",adaptiveVerifiedCells)
                                 .put("sourceWindowAlignmentOnly",true).put("semanticIdentityEstablished",false))}
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
-                        .apply{if(screenFrames>0)put("composedScreenMotion",JSONObject().put("schema","nexus.e04.learned-screen-composition/1").put("lawSources",JSONArray(composedScreen.map(NexusResponsiveMotion::pin))).put("frames",screenFrames).put("unobservedTransformPixels",screenGaps).put("digest",p.hex(screenEvidence.digest())).put("semanticCorrespondenceEstablished",false));semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
+                        .apply{if(screenFrames>0)put("composedScreenMotion",JSONObject().put("schema","nexus.e04.learned-screen-composition/1").put("lawSources",JSONArray(composedScreen.map(NexusResponsiveMotion::pin))).put("frames",screenFrames).put("unobservedTransformPixels",screenGaps).put("digest",p.hex(screenEvidence.digest())).put("semanticCorrespondenceEstablished",false));semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest())).apply{if(take.studioDetailContinuity)put("boundary",JSONObject().put("schema",NexusAnimationDetail.Boundary.SCHEMA).put("comparedFrames",detailSeams).put("acceptedFrames",detailAccepted).put("resourceDeferred",detailDeferred).put("reciprocalCells",detailCells).put("residualLossBefore",detailBefore).put("residualLossEmitted",detailAfter).put("semanticIdentityEstablished",false))}) }))
                     methodology?.let{state->
                         val evidence=shotEvidence.getJSONObject(shotEvidence.length()-1)
                         state.advanceObserved("render-shot-"+(i+1),JSONObject().put("shot",shot.id).put("rgbaSha256",evidence.getString("rgbaSha256")),
@@ -879,6 +936,15 @@ internal object NexusAnimationSequence {
                     }
                 }
                 prior?.finish()
+                if(generatedClosure){
+                    require(loopOutputCount==total&&loopSourceClosed&&loopCoarseClosed)
+                    val opening=checkNotNull(openingPlane);val openingSha=sha(opening)
+                    store.write(File(identities,openingSha),opening)
+                    record.put("generatedLoopClosure",JSONObject().put("schema","learned-opening-closure/1").put("openingPlane",openingSha)
+                        .put("openingOutput",sha(checkNotNull(openingOutput))).put("exactTerminalOutput",true)
+                        .put("detailOpeningReused",loopDetailReused).put("learnedClosingFrames",take.shots.last().frames-2)
+                        .put("semanticMotionOrArtisticQualityEstablished",false))
+                }
                 }
             }
             report("Checking the picture clock and every frame")
