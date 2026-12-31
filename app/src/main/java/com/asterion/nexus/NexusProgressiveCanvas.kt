@@ -1336,7 +1336,7 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkPhase",phase)
                             if(phase=="foundation"&&mode=="layout")acquiredOwnerReferences?.layout?.let{q.put("artworkOwnerReferenceLayout",it)}
                             if(phase=="material-light"&&!textureCodec)acquiredOwnerReferences?.let{q.put("artworkOwnerReferenceBank",it.bank)}
-                            if(record.has("artworkMatchedStyleDetailProtocol")){
+                            if(!textureCodec&&record.has("artworkMatchedStyleDetailProtocol")){
                                 q.put("artworkStyleDetail","asterion.k04-coarse-matched-detail/1")
                                 subordinateStyle?.let{q.put("artworkSubordinateStyleLaw",it.rule)}
                             }
@@ -1345,7 +1345,7 @@ internal object NexusProgressiveCanvas {
                             if(!textureCodec)relationalContext(q)
                             if(latentDetailActive&&!textureCodec&&phase in setOf("foundation","fine-construction")&&artwork.renderingProtocol=="coverage-native/2")q.put("artworkLatentDetail",LATENT_DETAIL)
                             if(independentDetailActive&&!textureCodec&&phase in setOf("foundation","fine-construction")&&artwork.renderingProtocol=="coverage-native/2")q.put("artworkIndependentDetailFlow",INDEPENDENT_DETAIL_FLOW)
-                            if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture){q.put("artworkTexturePacked",true)
+                            if(textureCodec){q.remove("artworkDetailCompositionControls");q.put("artworkTextureCodec",true);if(packedTexture){q.put("artworkTexturePacked",true)
                                 packedRoute?.let{q.put("artworkTextureSpecialists",it.wire())}}}
                             else artwork.steps?.let{q.put("artworkSteps",it)}
                         }
@@ -1355,10 +1355,10 @@ internal object NexusProgressiveCanvas {
                         }
                         val fineWindow="$w/$h/$x/$y"
                         if(src!=null){
-                            identityPlans?.let{plans->if(!fineReference||!fineReferenceFallbacks.has(fineWindow)){
+                            if(!textureCodec)identityPlans?.let{plans->if(!fineReference||!fineReferenceFallbacks.has(fineWindow)){
                                 q.put("artworkIdentityReferencePlans",plans).put("artworkIdentityParent",checkNotNull(identityParent))
                                 if(fineReference)q.put("artworkFineReference",true)}}
-                            styleFrame?.let{q.put("artworkStyleRankFrame",it)}
+                            if(!textureCodec)styleFrame?.let{q.put("artworkStyleRankFrame",it)}
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
                         }
@@ -1370,7 +1370,7 @@ internal object NexusProgressiveCanvas {
                             if(fineReference){q.remove("artworkFineReference");deferFineReference(fineWindow,"transport-capacity")}
                         }
                         val physicalWindow="$w/$h/$x/$y"
-                        val detailSource=physicalDetailSource
+                        val detailSource=if(textureCodec)null else physicalDetailSource
                         if(detailSource!=null&&src!=null&&overview==null&&!physicalDetailFallbacks.has(physicalWindow)){
                             val authority=detailSource.getJSONObject("authority")
                             val physicalSeed=p.digest(record.getString("seed")+"/authored-physical/"+authority.getString("physicalSourceSha256"))
@@ -2446,13 +2446,14 @@ internal object NexusProgressiveCanvas {
                                     // Texture residual is an internal fine-construction operation
                                     // on this same raster, not an independently ranked generation.
                                     var integratedTexture:JSONObject?=null
+                                    var finePreTextureSha:String?=null
                                     val textureScale=spec.optInt("artworkTextureScale",0)
                                     if(phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&artwork.textureCodecAlternative&&
-                                        spec.optBoolean("artworkTextureCodec")&&textureScale>=2&&fineShared==null&&structure==null&&identityPlans==null&&physicalFine==null){
+                                        spec.optBoolean("artworkTextureCodec")&&textureScale>=2){
                                         val detail=coverLayer(File(dir,"artwork-texture.rgba"),width,height)
                                         val merged=coverLayer(File(dir,"artwork-texture-anchored.rgba"),width,height)
                                         val bytes=Math.multiplyExact(Math.multiplyExact(width.toLong(),height.toLong()),8L)
-                                        val predecessor=rasterDigest(trial,signal)
+                                        val predecessor=rasterDigest(trial,signal);finePreTextureSha=predecessor
                                         val texturePlan=AtomicFile(File(dir,"artwork-continuous-texture-$layoutSeed.signed"))
                                         val previous=NexusPhoneReview.load(texturePlan)
                                         previous?.let{require(it.getString("work")==workId&&it.getString("parent")==predecessor)}
@@ -2468,17 +2469,20 @@ internal object NexusProgressiveCanvas {
                                                 }
                                                 integratedTexture=NexusArtworkTextureResidual.compose(trial.file,detail.file,merged.file,width,height,textureScale){signal.throwIfCanceled()}
                                                     .put("parentRasterSha256",predecessor).put("continuousFineConstruction",true)
+                                                    .put("resultRasterSha256",rasterDigest(merged,signal))
                                                 merged.file.copyTo(trial.file,overwrite=true)
                                             }finally{textureCodec=false;detail.file.delete();merged.file.delete()}
                                         }
                                     }
                                     val measured=observe(trial,parentObservation)
                                     val audit=auditArtwork(trial,true,forceTexture=detailRanking)
-                                    fineShared?.let{require(it.getString("candidateSha256")==audit.getString("rgbaSha256"))}
+                                    val exactPreTextureSha=finePreTextureSha?:audit.getString("rgbaSha256")
+                                    fineShared?.let{require(it.getString("candidateSha256")==exactPreTextureSha)}
                                     overlap?.let{audit.put("nativeWindowOverlap",it.receipt())}
-                                    structure?.let{proof->require(proof.getString("candidateSha256")==audit.getString("rgbaSha256"));audit.put("nativeWindowOverlap",proof.getJSONObject("nativeWindowOverlap"))}
+                                    structure?.let{proof->require(proof.getString("candidateSha256")==exactPreTextureSha);audit.put("nativeWindowOverlap",proof.getJSONObject("nativeWindowOverlap"))}
+                                    integratedTexture?.let{proof->require(proof.getString("parentRasterSha256")==exactPreTextureSha&&proof.getString("resultRasterSha256")==audit.getString("rgbaSha256"));audit.put("nativePreTextureRasterSha256",exactPreTextureSha)}
                                     val trialSha=audit.getString("rgbaSha256")
-                                    val specialist=finishSpecialistCandidate(layoutSeed,trialSha,flow=fineShared==null)
+                                    val specialist=finishSpecialistCandidate(layoutSeed,exactPreTextureSha,flow=fineShared==null)
                                     val referenceFeedback=referenceAssessment(trial,trialSha,acquiredIdentityEvidence)
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))

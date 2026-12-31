@@ -977,8 +977,45 @@ impl NativeSession{
                     if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual binding conflicts with its signed input".into());}
                 }
             }
-            super::action_forms::validate_contextual_parameter_choices(&object["payload"],&supplied,b)?;
-            self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
+            // The complete K02 form may have been opened from a Purpose or
+            // Taxonomy card. At execution resolve the same signed Laboratory
+            // producer declaration as prepare(), rather than trusting a
+            // request-selected foreign role or arbitrary operation name.
+            let mut method_lab=None;
+            if source.reader.manifest().manifest.profile==Some(Profile::Knowledge(2))&&name=="methodology.produce-task"{
+                if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){
+                    return Err("E_PERMISSION: open the exact Methodology before starting its Laboratory".into());
+                }
+                if object["payload"]["producerRole"].is_null(){
+                    let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Methodology profile")?;
+                    let profile=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: Methodology profile record")?;
+                    let ids=profile["payload"]["content"]["methodology.laboratory"].as_array().filter(|ids|ids.len()==1)
+                        .ok_or("E_INCOMPLETE: unique actual Methodology Laboratory")?;
+                    let id=ids[0].as_str().ok_or("E_TYPE: Methodology Laboratory identity")?;
+                    method_lab=Some(source.record("objects",id,b)?.ok_or("E_INCOMPLETE: Methodology Laboratory record")?);
+                }
+                let declared=&method_lab.as_ref().unwrap_or(&object)["payload"];
+                if !declared["producerRole"].is_string(){return Err("E_INCOMPLETE: signed Methodology producer role".into());}
+                let (offers,_)=self.action_cooperation(declared,b,&cancel)?;
+                let selected=supplied.get("producer").ok_or("E_INCOMPLETE: a compatible native Executable must be selected")?;
+                if selected.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+                    "namespace"|"revision"|"operation"|"constructionRole"|"lease"|"lease_epoch"|"generation"|"binding"|"inputs"))){
+                    return Err("E_PERMISSION: exact signed producer selection only".into());
+                }
+                let producer=offers.iter().find(|offer|{
+                    let exact=["namespace","revision","operation","constructionRole","lease","lease_epoch","generation","binding"];
+                    exact.iter().all(|key|selected.get(*key)==offer.get(*key))
+                }).ok_or("E_REVOKED: selected producer is not an exact currently bound Methodology offer")?;
+                let role=operative::field(producer,"constructionRole")?;
+                let input_roles=producer["contract"]["inputs"].as_object().ok_or("E_INCOMPLETE: selected producer contract")?;
+                let arguments=selected["inputs"].as_object().ok_or("E_TYPE: selected producer inputs")?;
+                if !input_roles.contains_key(role)||arguments.keys().any(|key|!input_roles.contains_key(key)||key==role||matches!(key.as_str(),"instruction"|"seed"|"revision")){
+                    return Err("E_SCOPE: Methodology producer inputs must bind its actual native contract".into());
+                }
+            }
+            let effective_payload=&method_lab.as_ref().unwrap_or(&object)["payload"];
+            super::action_forms::validate_contextual_parameter_choices(effective_payload,&supplied,b)?;
+            self.validate_action_cooperation(effective_payload,&supplied,&contract,b,&cancel)?;
             if object["payload"]["nativeVectorPrevious"]==true{
                 self.validate_vector_task_prior(&source,&name,&supplied,b,&cancel)?;
             }
