@@ -1575,6 +1575,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     hypothesis!=null&&hypothesis.optString("state")=="supported-no-known-match"&&
                     hypothesis.optBoolean("candidateCoverageComplete")&&hypothesis.optInt("missingCandidateComparisons",-1)==0
             })return null
+        val catalog=rows.single{it.profile=="K07"}
+        if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
+        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return null
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null
@@ -1614,9 +1617,6 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         // Keep the content classification independently observed below.
         val ratings=observations.filter{it.optString("family")=="RT"&&it.getJSONObject("observation").optString("status")=="accepted"}
         if(ratings.size!=1||ratings.single().getJSONObject("observation").optJSONArray("values")?.length()!=1)return null
-        val catalog=rows.single{it.profile=="K07"}
-        if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
-        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return null
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null

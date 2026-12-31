@@ -85,8 +85,8 @@ internal object NexusRetainedSoundMix {
             NexusJournalWire.decode(it.readBytes(),NexusJournalWire.residentLimit(8))
         }
         fun syncFolder(){
-            val fd=Os.open(folder.path,OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW,0)
-            try{Os.fsync(fd)}finally{Os.close(fd)}
+            val fd=Os.open(folder.path,OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW,0)
+            try{require(OsConstants.S_ISDIR(Os.fstat(fd).st_mode)){"Retained mix folder changed."};Os.fsync(fd)}finally{Os.close(fd)}
         }
         fun write(file:AtomicFile,row:JSONObject){
             val text=row.toString()
