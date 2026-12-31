@@ -116,6 +116,7 @@ jobs:
             composed_overlapping_continuous_events_survive_portable_reopening \
             source_motion_retains_continuous_quaternion_and_subframe_discrete_events \
             shared_clip_camera_cut_does_not_restart_the_actual_skinned_motion \
+            shared_clip_accepts_exact_portable_final_frame_and_rejects_later_ticks \
             authored_e03_local_keys_reopen_actual_skin_and_exact_samples \
             independently_verified_expression_scene_saves_and_reopens_native_pose_without_sidecar \
             exact_face_material_edit_survives_reopen_and_rejects_reassigned_indices \

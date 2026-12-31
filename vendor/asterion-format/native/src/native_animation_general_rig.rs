@@ -300,13 +300,23 @@ fn solve_with_mask(rig:&Rig,initial:&[Quat],target:&[Option<Vec3>],span:f64,came
         if gain<=span*span*1e-10{break;}
     }Ok((q,before,error))
 }
+// The actual GLB clock is binary32 and explicitly rounds toward the
+// preceding representable instant. Use this same conversion at production
+// and shared-window admission, including the final requested frame.
+fn portable_frame_clock(frame:usize,fps:usize)->Result<f32>{
+    if fps==0{return Err("E_CLOCK: positive portable frame rate".into());}
+    let exact=frame as f64/fps as f64;let mut clock=exact as f32;
+    if f64::from(clock)>exact{clock=f32::from_bits(clock.to_bits()-1);}
+    if !clock.is_finite()||(exact-f64::from(clock))*fps as f64>=0.5{return Err("E_CLOCK: portable actual animation samples cannot remain distinct".into());}
+    Ok(clock)
+}
 #[derive(Clone)]struct Track{node:usize,path:&'static str,times:Vec<f32>,values:Vec<f32>,width:usize}
 impl Track{
     fn push(&mut self,frame:usize,fps:usize,values:&[f32],end:bool)->Result<()>{
         if values.len()!=self.width||values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual portable animation sample".into());}
         if !end&&self.values.chunks_exact(self.width).last().is_some_and(|v|v==values){return Ok(());}
-        let exact=frame as f64/fps as f64;let mut clock=exact as f32;if f64::from(clock)>exact{clock=f32::from_bits(clock.to_bits()-1);}
-        if !clock.is_finite()||self.times.last().is_some_and(|v|*v>=clock)||(exact-f64::from(clock))*fps as f64>=0.5{return Err("E_CLOCK: portable actual animation samples cannot remain distinct".into());}
+        let clock=portable_frame_clock(frame,fps)?;
+        if self.times.last().is_some_and(|v|*v>=clock){return Err("E_CLOCK: portable actual animation samples cannot remain distinct".into());}
         self.times.push(clock);self.values.extend_from_slice(values);Ok(())
     }
 }
@@ -1522,7 +1532,7 @@ fn render(raw:&[u8],source_size:usize,q:&Value,stage_cameras:Option<&[[f64;7]]>,
     let travel: [Vec3;2]=serde_json::from_value(clock["travel"].clone())?;
     if q.get("clipOffset").is_some(){
         let last=clip_first.checked_add(count-1).ok_or("E_CLOCK: actual shared clip extent")?;
-        if slot.is_none()||(last as f64/fps as f64)>finite(&clock["lastTime"])?{return Err("E_CLOCK: shared clip sample exceeds actual portable animation".into());}
+        if slot.is_none()||f64::from(portable_frame_clock(last,fps)?)>finite(&clock["lastTime"])?{return Err("E_CLOCK: shared clip sample exceeds actual portable animation".into());}
     }
     let available=b.max_bytes.saturating_sub(b.live_bytes) as usize;
     let budget=crate::scene_asset::RenderBudget{resource_bytes:source_size,decoded_bytes:available,vertices:available/64,triangles:available/16,texture_pixels:available/16,
@@ -2284,6 +2294,28 @@ mod tests{
         let next_cut=render(&[],output.len(),&q,Some(&camera),Some(source),&mut retained,&mut b,&c)?;
         assert_eq!(next_cut["offset"],0);assert_eq!(next_cut["clipOffset"],2);
         assert_eq!(next_cut["sha256"],uninterrupted["sha256"]);assert_ne!(next_cut["sha256"],first["sha256"]);
+        Ok(())
+    }
+    #[test]fn shared_clip_accepts_exact_portable_final_frame_and_rejects_later_ticks()->Result<()>{
+        let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<28,1<<29);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&signal)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&signal)?;
+        let node=doc.nodes().find(|n|n.name()==Some("tip")).unwrap().index();
+        let mut track=Track{node,path:"rotation",width:4,times:Vec::new(),values:Vec::new()};
+        track.push(0,30,&[0.,0.,0.,1.],true)?;
+        track.push(3,30,&qstep([1.,0.,0.],0.1).map(|v|v as f32),true)?;
+        assert!(f64::from(track.times[1])<3f64/30.);
+        let output=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![track],&BTreeSet::from([(node,"rotation")]),&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let mut q=json!({"width":32,"height":32,"count":1,"offset":3,"fps":30});
+        let mut retained=None;let mut b=Numeric::new(1<<28,1<<29);
+        let uninterrupted=render(&output,output.len(),&q,None,None,&mut retained,&mut b,&signal)?;
+        let source=retained.take().ok_or("actual decoded rig fixture")?;
+        let mut b=Numeric::new(1<<28,1<<29);q["offset"]=json!(0);q["clipOffset"]=json!(3);
+        let last=render(&[],output.len(),&q,None,Some(source.clone()),&mut retained,&mut b,&signal)?;
+        assert_eq!(last["sha256"],uninterrupted["sha256"]);
+        let mut b=Numeric::new(1<<28,1<<29);q["clipOffset"]=json!(4);
+        assert!(render(&[],output.len(),&q,None,Some(source),&mut retained,&mut b,&signal).is_err());
         Ok(())
     }
     fn enclosing_fixture()->Result<Vec<u8>>{
