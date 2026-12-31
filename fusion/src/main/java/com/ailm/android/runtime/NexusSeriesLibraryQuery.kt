@@ -71,14 +71,35 @@ class NexusSeriesLibraryQuery(private val database: LocalDatabase) {
     }
     fun originals(account:String,series:String,character:String?,after:Int,limit:Int,signal:CancellationSignal?=null,folderPath:String?=null):List<Original>{
         require(limit>0&&after>=0)
-        val membershipTable=if(folderPath==null)"membership" else "visible_membership"
-        val extra=if(character==null)"" else " AND m.character_id=?"
-        val sql=RELATIONS+""" SELECT DISTINCT i.image_id,i.uri,i.filename,i.mime_type,i.size_bytes,
-            COALESCE(i.modified_at_ms,i.last_modified_ms,0),b.account,b.path,COALESCE(b.remote_id,0),b.checksum
-            FROM $membershipTable m"""+JOINS+" WHERE m.series_code=?"+extra+
-            " AND i.image_id>? AND "+VISIBLE+" ORDER BY i.image_id LIMIT ?"
-        val args=mutableListOf(series);character?.let{args+=it}
-        args+=listOf(after.toString(),account,account)+List(4){folderPath.orEmpty()}+limit.toString()
+        val args=mutableListOf<String>()
+        val visible=VISIBLE
+        val projection="""SELECT DISTINCT i.image_id,i.uri,i.filename,i.mime_type,i.size_bytes,
+            COALESCE(i.modified_at_ms,i.last_modified_ms,0),b.account,b.path,COALESCE(b.remote_id,0),b.checksum"""
+        val selectCharacter=if(character==null)"" else if(folderPath!=null)
+            " AND COALESCE(m.character_id,'~unidentified')=?" else " AND m.character_id=?"
+        val sql=if(folderPath!=null&&series=="~unassigned"){
+            // Synthetic unassigned membership is a per-image absence proof.
+            // Test it only for the current ordered image candidates; never
+            // materialize a UNION of all other Library images on each page.
+            val native="""SELECT 1 FROM fusion_native_series_membership m
+                JOIN fusion_image_fingerprints f ON f.image_id=m.image_id AND f.sha256=m.source_sha
+                WHERE m.image_id=i.image_id AND (${FusionArtworkOrder.currentFingerprint})"""
+            val includeSynthetic=character==null||character=="~unidentified"
+            args+=after.toString();args+=series;character?.let{args+=it}
+            val absent=if(includeSynthetic)" OR NOT EXISTS ($native)"else ""
+            "$projection FROM images i LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id"+
+                " WHERE i.image_id>? AND (EXISTS ($native AND m.series_code=?$selectCharacter)$absent) AND $visible ORDER BY i.image_id LIMIT ?"
+        }else{
+            // The real member query starts at the series/character index and
+            // its exact image ID keyset. Recheck the accepted fingerprint and
+            // source eligibility for each candidate without a catalogue CTE.
+            args+=series;args+=after.toString();character?.let{args+=it}
+            "$projection FROM fusion_native_series_membership m"+JOINS+
+                " JOIN fusion_image_fingerprints f ON f.image_id=m.image_id AND f.sha256=m.source_sha"+
+                " WHERE m.series_code=? AND m.image_id>? AND (${FusionArtworkOrder.currentFingerprint})"+
+                selectCharacter+" AND $visible ORDER BY i.image_id LIMIT ?"
+        }
+        args+=listOf(account,account)+List(4){folderPath.orEmpty()}+limit.toString()
         return database.readableDatabase.rawQuery(sql,args.toTypedArray(),signal).use{rows->
             buildList{while(rows.moveToNext())add(Original(rows.getInt(0),rows.getString(1),rows.getString(2),
                 rows.getString(3)?:"image/*",rows.getLong(4),rows.getLong(5),rows.getString(6),rows.getString(7),

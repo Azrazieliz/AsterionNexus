@@ -12,6 +12,11 @@ class LocalDatabase @JvmOverloads constructor(
     context: Context,
     databaseName: String = DB_NAME,
 ) : SQLiteOpenHelper(context, databaseName, null, DB_VERSION) {
+    // The Gallery, catalogue intake, preference and native Automation share
+    // this internal app database. WAL gives metadata readers independent
+    // snapshot connections while an ordinary durable write transaction runs;
+    // it does not change any original, account or evidence authorization.
+    init { setWriteAheadLoggingEnabled(true) }
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -254,6 +259,10 @@ class LocalDatabase @JvmOverloads constructor(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_pending_page ON review_items(status,last_updated_ms DESC,review_id DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_image_type ON review_items(image_id,review_type)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_images_active_import_order ON images(active, imported_order)")
+        // The ordinary Series → Illustrations keyset may omit a character
+        // filter. Range that series directly by stable image ID rather than
+        // sorting/materializing every subject in the full Library.
+        db.execSQL("CREATE INDEX IF NOT EXISTS fusion_native_series_by_series_image ON fusion_native_series_membership(series_code,image_id,character_id)")
         // One SQLite key index over the local rows, maintained incrementally;
         // never enumerate folders or regenerate previews to read favorites.
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_images_active_favorites ON images(image_id DESC) WHERE active=1 AND favorite=1")
