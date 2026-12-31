@@ -3,7 +3,6 @@ package com.asterion.nexus
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
 
 /** Witness for the actual nativeMeasuredGeometry artifact, not an edit or delivery grant. */
 internal object NexusGeometryRetained {
@@ -55,16 +54,15 @@ internal object NexusGeometryRetained {
     /** Independently reopen the portable model and measure actual active
      * geometry, material UV bindings and assembled skin, not producer metadata.
      * Reserve working space from live heap headroom. The JVM ByteBuffer address
-     * range is an implementation requirement, not a model complexity target. */
+     * limits are avoided through bounded paged reads. */
     fun observeEditable(file:File,bytes:Long,sha:String,active:()->Unit):JSONObject {
         checkGlb(file,bytes,active)
         require(p.sha.matches(sha))
         val runtime=Runtime.getRuntime()
         val free=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
-        require(free>0&&bytes<=Int.MAX_VALUE.toLong()){"Editable model qualification needs an available mapped source workspace"}
+        require(free>32){"Editable model qualification needs an available source workspace"}
         val observation=RandomAccessFile(file,"r").use{r->
-            NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes),
-                active,bytes,free/4,assemblyReadback=true)
+            NexusGeometryTrialObservation.inspect(r,active,bytes,free/4,assemblyReadback=true)
         }
         checkEditableObservation(observation)
         return JSONObject().put("schema","nexus.editable-glb-readback/1").put("artifactSha256",sha)

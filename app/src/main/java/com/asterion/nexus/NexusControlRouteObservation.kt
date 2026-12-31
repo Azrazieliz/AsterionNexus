@@ -44,7 +44,7 @@ object NexusControlRouteObservation {
         if(state=="lost"){
             val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
             if(previous!=null&&previous.optLong("network_handle")==handle&&previous.optLong("elapsed_realtime_ms")<=observed)atomic.delete()
-            return JSONObject().put("ok",true).put("status","completed").put("control_owner_verified",false)
+            return status(c).put("ok",true).put("status","completed")
         }
         val kind=value.getString("kind")
         require(kind in setOf("wireguard","tor"))
@@ -60,7 +60,7 @@ object NexusControlRouteObservation {
         val out=atomic.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
         catch(t:Throwable){atomic.failWrite(out);throw t}
-        return JSONObject().put("ok",true).put("status","completed").put("control_owner_verified",true)
+        return status(c).put("ok",true).put("status","completed")
     }
 
     /** Returns only currently matching signed-owner evidence and a separately
@@ -75,7 +75,10 @@ object NexusControlRouteObservation {
             AsterionPeerTrust.currentApproved(c,PACKAGE,row.optString("signer"))&&
             c.packageManager.getPackagesForUid(row.optInt("owner_uid",-1)).orEmpty().contains(PACKAGE)
         return JSONObject().put("full_tunnel",true).put("control_owner_verified",current).apply{
-            if(current)put("kind",checkNotNull(row).getString("kind"))
+            if(current){
+                put("kind",checkNotNull(row).getString("kind"))
+                put("proof_authority","authenticated Control observation and the exact Android full-tunnel network")
+            }
         }
     }
 }

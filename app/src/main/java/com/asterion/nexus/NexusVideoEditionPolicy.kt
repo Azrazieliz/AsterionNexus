@@ -56,6 +56,21 @@ internal object NexusVideoEditionPolicy {
         val a=aWidth/w;val b=bWidth/w
         return CutGrid(w,h,a,b).takeIf{a==aHeight/h&&b==bHeight/h}
     }
+    /** Both decoded display grids must describe the same aspect to within
+     * an integral-pixel padding/rounding difference. This is eligibility for
+     * non-destructive correspondence, never an exact retirement proof. */
+    fun correspondenceGrid(aWidth:Int,aHeight:Int,bWidth:Int,bHeight:Int):Pair<Int,Int>?{
+        if(minOf(aWidth,aHeight,bWidth,bHeight)<=0)return null
+        val error=kotlin.math.abs(aWidth.toLong()*bHeight-bWidth.toLong()*aHeight)
+        if(error>maxOf(aHeight,bHeight).toLong())return null
+        val w=minOf(aWidth,bWidth) and -2;val h=minOf(aHeight,bHeight) and -2
+        return (w to h).takeIf{w>=2&&h>=2}
+    }
+    fun preferredPair(a:Rendition,b:Rendition):Int?{
+        if(a.edition==Edition.UNKNOWN||b.edition==Edition.UNKNOWN||a.width==null||a.height==null||b.width==null||b.height==null||
+            minOf(a.width,a.height,b.width,b.height)<=0)return null
+        return when{preferredReplacement(a,b)->1;preferredReplacement(b,a)->0;else->null}
+    }
     /** True only when both censorship choices and the actual geometry are
      * known, so an unspecified label can never retire the previous edition.
      * Same-preference resolution upgrades still need decoded spatial detail. */

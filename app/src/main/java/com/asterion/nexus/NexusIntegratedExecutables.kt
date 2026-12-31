@@ -1226,7 +1226,18 @@ internal object NexusIntegratedExecutables {
                 prepared:JSONObject?=null,creatorArtwork:JSONObject?=null): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
         val opening=attenuate(granted,identity)
-        if(creatorArtwork!=null)require(profile in setOf("E01","E02","E03","E04","E05")&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
+        if(creatorArtwork!=null){
+            require(profile in NexusE09ArtworkAdmission.publishedProfiles&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
+            // Adoption of a newly supported independently published phone
+            // edition must never displace an existing validated production
+            // head without the ordinary comparison/rollback admission.
+            if(profile in setOf("E06","E07","E08","E09")){
+                val existing=identity.getJSONArray("revisions")
+                if(existing.length()>0)require((0 until existing.length()).any{existing.getString(it)==creatorArtwork.getString("candidateSha256")}){
+                    "A working edition is retained. The published file remains available; independent matched production comparison is required before replacement."
+                }
+            }
+        }
         require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
         if(prepared!=null){
             // External imports must retain the independent copy below. Only

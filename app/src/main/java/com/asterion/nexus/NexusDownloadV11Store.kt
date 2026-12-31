@@ -1180,7 +1180,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return """(CASE WHEN lower(w.title)=? THEN 120 WHEN instr(lower(w.title),?)>0 THEN 100
             WHEN EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id) THEN 80
             WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END
-            + CASE WHEN w.module='Games' AND lower(COALESCE(json_extract(CASE WHEN json_valid(w.metadata) THEN w.metadata ELSE '{}' END,'$.language'),'')) IN ('en','eng','english','en-us','en-gb') THEN 5 ELSE 0 END)""" to listOf(q,q,term.trim(),q)
+            + CASE WHEN w.module='Games' AND lower(COALESCE(json_extract(CASE WHEN json_valid(w.metadata) THEN w.metadata ELSE '{}' END,'$.language'),'')) IN ('en','eng','english','en-us','en-gb') THEN 5 ELSE 0 END + $currentCutPreferenceRank)""" to listOf(q,q,term.trim(),q,currentBrowser())
     }
     fun catalogueSlice(module:String?,sourceId:String?,query:String?,observedMatches:Boolean,
                        after:CatalogueCursor?,limit:Int=80):CatalogueSlice{
@@ -3457,6 +3457,54 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         history.filter{p->p.retiredBy==null&&!json(p.metadata).has("episodeAssemblySupersession")&&query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
             .distinctBy{it.id}.map{Published(listOf(it.member),it.receipt,json(it.metadata).put("mediaPredecessorWork",it.work).toString())}
     }
+    /** A decoded correspondence selects a catalogue rendition while
+     * preserving two independently verified remote objects. Never installs
+     * ownership aliases or retirement reservations. Current exact receipt
+     * and current publisher authority must both survive the transaction. */
+    fun recordDecodedCutPreference(a:Work,aMember:String,aReceipt:Receipt,b:Work,bMember:String,bReceipt:Receipt,
+                                   cutKey:String,proof:JSONObject):Boolean=tx{db->
+        if(a.id==b.id||aReceipt.account!=bReceipt.account||aReceipt.account!=currentBrowser()||aReceipt.remoteId==bReceipt.remoteId||
+            proof.optString("schema")!="nexus.decoded-cut-preference/1"||proof.optBoolean("exactEquivalence",true)||
+            proof.optBoolean("retirementAuthorized",true)||proof.optInt("preferred",-1) !in 0..1||
+            !proof.optString("digest").matches(Regex("[0-9a-f]{64}")))return@tx false
+        val currentA=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(a.id)){work(db,it)}.singleOrNull()?:return@tx false
+        val currentB=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(b.id)){work(db,it)}.singleOrNull()?:return@tx false
+        if(currentA.metadata!=a.metadata||currentB.metadata!=b.metadata||currentA.members.singleOrNull()?.id!=aMember||
+            currentB.members.singleOrNull()?.id!=bMember||!comparablePublisherMedia(currentA,currentB))return@tx false
+        fun retained(work:String,member:String,receipt:Receipt):MediaPackage?=
+            mediaPackages(db,work).singleOrNull{p->p.member==member&&p.retiredBy==null&&sameReceipt(p.receipt,receipt)&&
+                query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
+        val old=retained(a.id,aMember,aReceipt)?:return@tx false
+        val fresh=retained(b.id,bMember,bReceipt)?:return@tx false
+        // Pair evidence is retained for each exact package. A future
+        // independent source comparison must replace it with current proof,
+        // never infer that a changed remote object retains its preference.
+        val preferred=proof.getInt("preferred")
+        fun retain(p:MediaPackage,peer:MediaPackage,index:Int){
+            val meta=json(p.metadata).put("mediaCutPreference",JSONObject().put("schema","nexus.decoded-cut-preference-binding/1")
+                .put("key",cutKey).put("peerWork",peer.work).put("peerObject",peer.id).put("peerSha",peer.receipt.sha256)
+                .put("objectSha",p.receipt.sha256).put("preferred",preferred==index).put("proof",proof))
+            require(db.update("media_packages",values("metadata" to meta.toString()),"work_id=? AND member_id=? AND object_id=? AND retired_by IS NULL",
+                arrayOf(p.work,p.member,p.id.toString()))==1)
+        }
+        retain(old,fresh,0);retain(fresh,old,1);true
+    }
+    private val currentCutPreferenceRank="""CASE WHEN EXISTS(
+        SELECT 1 FROM media_packages p JOIN objects o ON o.id=p.object_id
+        JOIN media_packages peer ON peer.work_id=json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.peerWork') AND
+            peer.object_id=json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.peerObject')
+        JOIN objects other ON other.id=peer.object_id
+        WHERE p.work_id=w.id AND p.retired_by IS NULL AND peer.retired_by IS NULL AND o.valid=1 AND other.valid=1 AND o.account=? AND other.account=o.account AND
+            json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.schema')='nexus.decoded-cut-preference-binding/1' AND
+            json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.preferred')=1 AND
+            json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.objectSha')=o.sha AND json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.peerSha')=other.sha AND
+            json_extract(CASE WHEN json_valid(peer.metadata) THEN peer.metadata ELSE '{}' END,'$.mediaCutPreference.peerObject')=p.object_id AND
+            json_extract(CASE WHEN json_valid(peer.metadata) THEN peer.metadata ELSE '{}' END,'$.mediaCutPreference.objectSha')=other.sha AND
+            json_extract(CASE WHEN json_valid(peer.metadata) THEN peer.metadata ELSE '{}' END,'$.mediaCutPreference.peerSha')=o.sha AND
+            json_extract(CASE WHEN json_valid(peer.metadata) THEN peer.metadata ELSE '{}' END,'$.mediaCutPreference.key')=
+                json_extract(CASE WHEN json_valid(p.metadata) THEN p.metadata ELSE '{}' END,'$.mediaCutPreference.key') AND
+            json_extract(CASE WHEN json_valid(peer.metadata) THEN peer.metadata ELSE '{}' END,'$.mediaCutPreference.preferred')=0
+        ) THEN 1 ELSE 0 END"""
     private fun mediaRetirement(db:SQLiteDatabase,workId:String,memberId:String,old:Receipt,new:Receipt):Pair<MediaPackage,MediaPackage>?{
         if(old.account!=new.account||old.remoteId==new.remoteId)return null
         val replacement=mediaPackages(db,workId).singleOrNull{it.member==memberId&&sameReceipt(it.receipt,new)}?:return null

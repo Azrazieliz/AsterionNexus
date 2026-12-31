@@ -227,7 +227,7 @@ fn splice_pixel(pixel:&mut [u8],sample:[f64;4]){
 }
 /// Before/after error of the first emitted boundary increment relative to
 /// the actual retained increment, measured after RGBA quantization.
-struct Splice{start:usize,residual:f64,increment_before:f64,increment_after:f64,frames_corrected:usize,motion_pixels:usize,clear_pixels:usize}
+struct Splice{start:usize,residual:f64,increment_before:f64,increment_after:f64,frames_corrected:usize,motion_pixels:usize,clear_pixels:usize,protected_new_pixels:usize}
 #[cfg(test)]
 fn splice(clip:&mut [u8],prior:&[u8],stride:usize,b:&mut Budget<'_>)->Result<Splice>{
     splice_registered(clip,prior,stride,None,b)
@@ -259,8 +259,9 @@ fn splice_registered(clip:&mut [u8],prior:&[u8],stride:usize,motion:Option<&boun
     }
     let start=best.0;
     let stop=(frames-start).min((frames/3).max(2));
-    let mut increment_before=0.;let mut increment_after=0.;
+    let mut increment_before=0.;let mut increment_after=0.;let mut protected_new_pixels=0usize;
     b.charge((stop as u64).checked_mul(stride as u64).and_then(|v|v.checked_mul(96)).ok_or("E_LIMIT: E04 seam correction work")?,0)?;
+    b.charge((stride as u64).checked_mul(24).ok_or("E_LIMIT: E04 uncovered material comparison work")?,0)?;
     for c in (0..stride).step_by(4){
         if c%16384==0{b.check()?;}
         let prior_last=splice_sample(&prior[stride+c..stride+c+4],&table);
@@ -270,8 +271,26 @@ fn splice_registered(clip:&mut [u8],prior:&[u8],stride:usize,motion:Option<&boun
         let generated_velocity:[f64;4]=std::array::from_fn(|k|generated_first[k]-generated_last[k]);
         let mut actual_velocity:[f64;4]=std::array::from_fn(|k|prior_last[k]-prior_first[k]);
         let mut target=std::array::from_fn::<_,4,_>(|k|(prior_last[k]+actual_velocity[k]).clamp(0.,1.));
-        if let Some(motion)=motion{
-            if let Some((prediction,confidence))=motion.at(c/4){
+        let registered=motion.and_then(|m|m.at(c/4));
+        if registered.is_none(){
+            // The decoder actually produced a newly visible region or event.
+            // No observed correspondence authorizes replacing it by a same-pixel
+            // extrapolation. Compare the learned new change with the measured
+            // preceding motion and boundary mismatch; preserve new local events
+            // that cannot be explained by that old motion. Exact alpha
+            // visibility changes also deserve protection.
+            let norm=|value:[f64;4]|libm::sqrt(value.iter().map(|v|v*v).sum::<f64>());
+            let boundary=std::array::from_fn(|k|generated_last[k]-prior_last[k]);
+            let revealed=prior_last[3]==0.&&generated_first[3]>0.;
+            let disappeared=prior_last[3]>0.&&generated_last[3]>0.&&generated_first[3]==0.;
+            let independent=norm(generated_velocity)>norm(actual_velocity)+norm(boundary);
+            if revealed||disappeared||independent{
+                protected_new_pixels=protected_new_pixels.checked_add(1).ok_or("E_LIMIT: E04 new material count")?;
+                continue;
+            }
+        }
+        if motion.is_some(){
+            if let Some((prediction,confidence))=registered{
                 // Continue the actual preceding material's measured
                 // displacement, not the previous same-pixel color delta.
                 target=std::array::from_fn(|k|prediction[k]*confidence+generated_first[k]*(1.-confidence));
@@ -309,7 +328,7 @@ fn splice_registered(clip:&mut [u8],prior:&[u8],stride:usize,motion:Option<&boun
     }
     Ok(Splice{start,residual:libm::sqrt(best.1/stride as f64),increment_before:libm::sqrt(increment_before/stride as f64),
         increment_after:libm::sqrt(increment_after/stride as f64),frames_corrected:stop-1,
-        motion_pixels:motion.map_or(0,|m|m.predicted),clear_pixels:motion.map_or(0,|m|m.clear)})
+        motion_pixels:motion.map_or(0,|m|m.predicted),clear_pixels:motion.map_or(0,|m|m.clear),protected_new_pixels})
 }
 
 // Two approved drawings can bracket a physical shot interval. Interpolate
@@ -1631,7 +1650,7 @@ impl NativeSession{
         result["boundaryResidual"]=seam.as_ref().map_or(Value::Null,|s|json!(s.residual));
         // These observations describe the actual native splice before any
         // separately requested K06 motion retiming/keyframe correction.
-        if let Some(s)=seam{result["boundaryContinuation"]=json!({"space":"linear-premultiplied-rgba","motionPredictedPixels":s.motion_pixels,"observedClearBackingPixels":s.clear_pixels,"futureObservationClaimed":false,
+        if let Some(s)=seam{result["boundaryContinuation"]=json!({"space":"linear-premultiplied-rgba","motionPredictedPixels":s.motion_pixels,"observedClearBackingPixels":s.clear_pixels,"unmatchedLearnedEventPixelsPreserved":s.protected_new_pixels,"futureObservationClaimed":false,
             "beforeMotionRetiming":true,"firstIncrementRmsBefore":s.increment_before,"firstIncrementRmsAfter":s.increment_after,
             "correctedFrames":s.frames_corrected,"tailPreserved":true});}
         result["orderedRgba"]=json!(encode(emitted));
@@ -1695,6 +1714,29 @@ mod movie_budget_tests {
         assert_eq!(clip[at(motion.start,6)],0);assert_eq!(clip[at(motion.start,10)],255);
         assert_eq!(motion.motion_pixels,12);assert_eq!(motion.clear_pixels,12);
         let end=(motion.start+motion.frames_corrected)*stride;assert_eq!(&clip[end..],&untouched[end..]);
+        Ok(())
+    }
+    #[test]
+    fn disoccluded_and_independent_decoded_event_pixels_are_not_replaced_by_old_motion()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let stride=12;
+        let prior=[80,80,80,255,0,0,0,0,100,100,100,255,
+            100,100,100,255,0,0,0,0,100,100,100,255];
+        let mut clip=vec![];
+        for (frame,value) in [72,92,96,98,105,110,115,120].into_iter().enumerate(){
+            clip.extend_from_slice(&[value,value,value,255]);
+            clip.extend_from_slice(if frame<2{&[0,0,0,0]}else{&[30,220,180,255]});
+            clip.extend_from_slice(if frame<2{&[100,100,100,255]}else{&[240,10,20,255]});
+        }
+        let untouched=clip.clone();
+        let seam=splice(&mut clip,&prior,stride,&mut b)?;
+        assert_eq!(seam.start,2);
+        assert!(seam.protected_new_pixels>=2);
+        for frame in seam.start..clip.len()/stride{
+            assert_eq!(&clip[frame*stride+4..(frame+1)*stride],&untouched[frame*stride+4..(frame+1)*stride]);
+        }
+        assert!(seam.increment_after<seam.increment_before);
         Ok(())
     }
     #[test]

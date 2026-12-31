@@ -39,6 +39,7 @@ internal object NexusDownloadV11MediaReplacement {
     private fun receipt(r:Receipt)=JSONObject().put("account",r.account).put("path",r.path).put("id",r.remoteId).put("bytes",r.bytes).put("sha256",r.sha256).put("md5",r.checksum)
     private fun receipt(r:JSONObject)=Receipt(r.getString("account"),r.getString("path"),r.getLong("id"),r.getLong("bytes"),r.getString("sha256"),r.getString("md5"))
     private const val CUT_METHOD="independent-publisher-exact-complete-cut-edition-priority/1"
+    private const val CUT_PREFERENCE="independent-publisher-complete-decoded-cut-preference/1"
     private data class CutWitness(val key:String,val edition:NexusVideoEditionPolicy.Edition,val mask:List<NexusVideoEditionPolicy.Mask>)
     private fun cutWitness(w:Work):CutWitness? { return runCatching{
         if(!w.completeInventory||w.kind!="original"||w.members.size!=1||!w.members.single().mime.startsWith("video/"))return null
@@ -70,7 +71,7 @@ internal object NexusDownloadV11MediaReplacement {
     fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,raw:Output,sha:String,dir:File,stop:()->Boolean):Output{
         // Network/source metadata can describe the release, never assert a
         // private retirement journal or award itself verified ownership.
-        val clean=JSONObject(raw.metadata);for(key in listOf("mediaEditionCandidate","mediaSingleWork","mediaSource","mediaWork","mediaIdentity","mediaEdition","mediaEarlierSha","mediaEarlierWork","mediaEarlierMember","mediaReplacementJournal","mediaPredecessorWork","mediaEditionHold"))clean.remove(key)
+        val clean=JSONObject(raw.metadata);for(key in listOf("mediaEditionCandidate","mediaSingleWork","mediaSource","mediaWork","mediaIdentity","mediaEdition","mediaEarlierSha","mediaEarlierWork","mediaEarlierMember","mediaReplacementJournal","mediaPredecessorWork","mediaEditionHold","mediaCutPreference"))clean.remove(key)
         val output=raw.copy(metadata=clean.toString())
         // A work can contain many independent illustrations, audio tracks
         // or clips. An independently published output may replace only
@@ -271,8 +272,28 @@ internal object NexusDownloadV11MediaReplacement {
             catch(error:Exception){active(stop);null}
             else null
             if(cutProof!=null)method=CUT_METHOD
-            else if(cutPair!=null&&cutPair.first.edition!=cutPair.second.edition)
-                return prepared.copy(metadata=meta.put("mediaEditionHold","No exact verified same-cut edition priority improvement").toString())
+            
+            // The stricter retirement comparison may fail on ordinary
+            // independently encoded 480p/720p display rounding or when the
+            // preferred release arrived first. Assess both directions with
+            // full decoded geometry and identical complete clocks; preserve
+            // both remote objects regardless of the resulting preference.
+            if(cutProof==null&&cutPair!=null&&(method==null||cutPair.first.edition!=cutPair.second.edition)){
+                val preference=try{
+                    val (a,b)=cutPair
+                    NexusVideoSpatialEdition.cutPreference(file,output.file,old.receipt.sha256,sha,a.edition,b.edition,maskFor(a,b),stop)
+                }catch(cancel:InterruptedIOException){throw cancel}
+                catch(error:Exception){active(stop);null}
+                if(preference!=null){
+                    val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
+                        .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember)
+                        .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
+                        .put("method",CUT_PREFERENCE).put("publisherCutKey",cutPair.first.key).put("cutPreference",preference.json())
+                    save(c,w.module,key,row);return bound()
+                }
+                if(cutPair.first.edition!=cutPair.second.edition)
+                    return prepared.copy(metadata=meta.put("mediaEditionHold","No verified same-cut edition correspondence").toString())
+            }
             val spatial=if(method==null&&exactCanonical&&NexusVideoSpatialEdition.mayImprove(file,output.file))
                 NexusVideoSpatialEdition.improvement(file,output.file,old.receipt.sha256,sha,stop) else null
             if(spatial!=null)method="same-member-exact-complete-decoded-avc-spatial-superset/1"
@@ -336,6 +357,27 @@ internal object NexusDownloadV11MediaReplacement {
             val previous=store.work(oldWorkId);val replacement=store.work(work)
             previous!=null&&replacement!=null&&store.comparablePublisherNonvideo(previous,replacement)&&
                 previous.members.single().id==oldMemberId&&replacement.members.single().id==member
+        }
+        if(j.optString("method")==CUT_PREFERENCE){
+            val a=store.work(oldWorkId)?:return;val b=store.work(work)?:return
+            val pair=sameCut(store,a,b)?:return
+            val proof=j.optJSONObject("cutPreference")?:return
+            val prior=NexusVideoEditionPolicy.Rendition(proof.optInt("priorWidth"),proof.optInt("priorHeight"),null,pair.first.edition)
+            val fresh=NexusVideoEditionPolicy.Rendition(proof.optInt("nextWidth"),proof.optInt("nextHeight"),null,pair.second.edition)
+            val grid=NexusVideoEditionPolicy.correspondenceGrid(prior.width?:0,prior.height?:0,fresh.width?:0,fresh.height?:0)?:return
+            val preferred=NexusVideoEditionPolicy.preferredPair(prior,fresh)?:return
+            val masks=org.json.JSONArray(maskFor(pair.first,pair.second).map{org.json.JSONArray(listOf(it.left,it.top,it.right,it.bottom))})
+            if(j.optString("publisherCutKey")!=pair.first.key||a.members.single().id!=oldMemberId||b.members.single().id!=member||
+                proof.optString("schema")!="nexus.decoded-cut-preference/1"||proof.optBoolean("exactEquivalence",true)||proof.optBoolean("retirementAuthorized",true)||
+                proof.optString("priorEdition")!=pair.first.edition.name||proof.optString("nextEdition")!=pair.second.edition.name||
+                proof.optInt("preferred",-1)!=preferred||proof.optInt("gridWidth")!=grid.first||proof.optInt("gridHeight")!=grid.second||
+                proof.optJSONArray("mask")?.toString()!=masks.toString()||proof.optLong("frames")<=0L||proof.optLong("durationUs")<=0||
+                !proof.optString("digest").matches(Regex("[0-9a-f]{64}"))||proof.optDouble("maximumFramePlaneMeanError").let{!it.isFinite()||it !in 0.0..4.0})return
+            if(store.recordDecodedCutPreference(a,oldMemberId,old,b,member,next,pair.first.key,proof)){
+                j.put("state","held").put("reason","Preferred decoded rendition retained; both original objects preserved")
+                save(c,module,key,j)
+            }
+            return // This proof can never reach the provider retirement route.
         }
         if(j.optString("method")==CUT_METHOD){
             val a=store.work(oldWorkId)?:return;val b=store.work(work)?:return

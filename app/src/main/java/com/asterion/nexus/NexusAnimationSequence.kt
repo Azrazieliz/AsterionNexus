@@ -569,7 +569,13 @@ internal object NexusAnimationSequence {
                 fun availableHistoryMemory():Long=Runtime.getRuntime().let{r->
                     minOf(NexusResidentBudget.unclaimed(c)/16,(r.maxMemory()-r.totalMemory()+r.freeMemory()).coerceAtLeast(0L)/8)
                 }
-                val history=if(observedHistory)NexusAnimationAppearanceHistory(stride,availableHistoryMemory(),width)else null
+                val history=if(observedHistory){
+                    val parent=store.directory(base,"observed-appearance-stage")
+                    val stage=store.directory(parent,p.digest(key+(draft?.let{"draft:"+it.index+":"+it.frames}?:"complete")))
+                    val backing=NexusAnimationAppearanceHistory.Backing(stage,checkNotNull(historyAnchors),
+                        {directory,bytes->NexusPhoneBudget.spendable(directory)>=bytes})
+                    NexusAnimationAppearanceHistory(stride,availableHistoryMemory(),width,backing)
+                }else null
                 fun retainHistory(shot:E04Shot):JSONObject?=history?.let{bank->
                     val frames=bank.snapshot{digest,bytes->store.write(File(checkNotNull(historyAnchors),digest),bytes)}
                     if(frames.length()==0)null else JSONObject().put("schema",NexusAnimationAppearanceHistory.SCHEMA).put("shot",shot.id)
@@ -936,6 +942,7 @@ internal object NexusAnimationSequence {
                                 .put("coverageGaps",unseen),::methodPlan)
                     }
                 }
+                history?.finish()
                 prior?.finish()
                 if(generatedClosure){
                     require(loopOutputCount==total&&loopSourceClosed&&loopCoarseClosed)

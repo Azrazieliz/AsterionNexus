@@ -11,6 +11,18 @@ import org.json.JSONObject
  * Creator review receipt. */
 internal object NexusE09ArtworkAdmission {
     private val p=NexusCorpusProtocol
+    val publishedProfiles=(1..9).map{"E0"+it}.toSet()
+    fun publicationSchema(profile:String)=when(profile){
+        "E03"->"nexus.independently-published-geometry/1"
+        "E04"->"nexus.independently-published-animation/1"
+        "E05"->"nexus.independently-published-sound/1"
+        "E06"->"nexus.independently-published-voice/1"
+        "E07"->"nexus.independently-published-writing/1"
+        "E08"->"nexus.independently-published-analysis/1"
+        "E09"->"nexus.independently-published-creator/1"
+        "E01","E02"->"nexus.independently-published-artwork/1"
+        else->error("Unsupported independently published Executable")
+    }
     private val weighted=setOf("context","source-encode","decode","flow","flow-source","native-construction","edit-localization","analytic-drawing")
     private fun descriptor(row:JSONObject):String{
         val sha=row.getString("sha256");val bytes=row.getLong("bytes");val shape=row.getJSONArray("shape")
@@ -49,8 +61,8 @@ internal object NexusE09ArtworkAdmission {
         return models.single()
     }
     fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
-        val schema=when(pin.profile){"E03"->"nexus.independently-published-geometry/1";"E04"->"nexus.independently-published-animation/1";"E05"->"nexus.independently-published-sound/1";else->"nexus.independently-published-artwork/1"}
-        require(proof.getString("schema")==schema&&pin.profile in setOf("E01","E02","E03","E04","E05")&&
+        val schema=publicationSchema(pin.profile)
+        require(proof.getString("schema")==schema&&pin.profile in publishedProfiles&&
             proof.getString("namespace")==pin.namespace&&proof.getString("revision")==pin.revision&&proof.getString("candidateSha256")==pin.sha&&
             proof.getLong("bytes")==pin.bytes&&p.sha.matches(proof.getString("routeDigest"))&&p.sha.matches(proof.getString("producerRevision")))
         val actual=proof.getJSONObject("verification")
@@ -61,7 +73,7 @@ internal object NexusE09ArtworkAdmission {
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
-        require(pin.profile in setOf("E01","E02","E03","E04","E05")&&p.sha.matches(manifest))
+        require(pin.profile in publishedProfiles&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
             configure(q)
@@ -83,6 +95,33 @@ internal object NexusE09ArtworkAdmission {
             val exported=exports.getJSONObject(name).getString("object")
             require(operations.getString(name)==exported)
             return record("mechanisms",exported,type)
+        }
+        if(pin.profile in setOf("E06","E07","E08","E09")){
+            // The independently acquired corpus format is not automatically
+            // the phone sequence ABI. Admit only an exact signed phone route
+            // with enrolled learned dispatches, no invented Genesis records or
+            // implicit E07 dependency. Other published packages remain intact.
+            val metadata=JSONObject().put("profile",pin.profile).put("namespace",pin.namespace)
+                .put("revision",pin.revision).put("manifestChunk",manifest)
+            val actual=checkNotNull(NexusInitialRoutes.observe(metadata,native::request).executable)
+            val acquisition=root.getJSONObject("data").getJSONObject("initialOwnedAcquisition")
+            val role=NexusJointActivation.operation(pin.profile)
+            require(exports.keys().asSequence().filter{it.startsWith("produce/")}.toList()==listOf(role))
+            val production=root.getJSONObject("content").getJSONArray("executable.production")
+            require(production.length()==1)
+            val card=record("objects",production.getString(0),"owned:production-interface")
+            val actions=card.getJSONObject("actions")
+            val selected=if(pin.profile=="E07")actions.optString("produce")else actions.getJSONObject("produce").getString("operation")
+            require(actions.length()==1&&selected==role&&card.getString("mechanism")==exports.getJSONObject(role).getString("object"))
+            if(pin.profile!="E07"){
+                val direct=when(pin.profile){"E06"->"directVoiceOnly";"E08"->"directRecognitionOnly";else->"directCreatorOnly"}
+                require(acquisition.optBoolean(direct)&&acquisition.optString("requestInterpreter")=="not-included"&&
+                    !acquisition.has("requestResolver")&&!exports.has("asterion.request.resolve"))
+                if(pin.profile=="E06")require(exports.has("plan/voice"))
+            }
+            return p.digest(JSONObject().put("candidate",pin.sha).put("revision",pin.revision)
+                .put("manifest",manifest).put("model",actual.model).put("selector",actual.selector)
+                .put("dispatch",actual.dispatch).put("primary",actual.primary).put("weighted",actual.weighted).put("operation",role))
         }
         if(pin.profile=="E05"){
             // Reopen the actual acquired acoustic heads, not a legacy

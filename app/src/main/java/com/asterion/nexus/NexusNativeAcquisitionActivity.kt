@@ -1094,9 +1094,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     }){Text("Save "+kind+" in File Creator")}
                                 }
                             }
-                            if(review.profile in setOf("E01","E02","E03","E04","E05")&&g!=null){
-                                val kind=when(review.profile){"E03"->"Geometry";"E04"->"Animation";"E05"->"Sound";else->"Artwork"}
-                                Text("Independently reviewed "+kind+" file. Use it as the ordinary edition when ready.",style=MaterialTheme.typography.bodySmall)
+                            if(review.profile in NexusE09ArtworkAdmission.publishedProfiles&&g!=null){
+                                val kind=NexusInitialBaselines.profiles.getValue(review.profile)
+                                Text("Independently reviewed "+kind+" file. Ordinary use requires its actual compatible native production route.",style=MaterialTheme.typography.bodySmall)
                                 Button(enabled=!busy,onClick={
                                     run{signal->
                                         val edition=withContext(Dispatchers.IO){NexusNativeCreator.retainPublishedArtwork(applicationContext,g,review,dependencies,actual,signal)}

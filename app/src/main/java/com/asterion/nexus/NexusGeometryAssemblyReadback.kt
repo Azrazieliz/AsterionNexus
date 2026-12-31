@@ -2,15 +2,15 @@ package com.asterion.nexus
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.ByteBuffer
 import kotlin.math.*
 
 /** Independent scene-space readback of actual admitted GLB bytes.
  * Column-major glTF TRS and normalized linear skinning at the exported
  * default pose. Unsupported compressed/sparse/default morph mechanisms
  * remain unmeasured, never reconstructed. No visual or contact verdict. */
-internal class NexusGeometryAssemblyReadback(private val doc:JSONObject,private val binary:ByteBuffer,
+internal class NexusGeometryAssemblyReadback(private val doc:JSONObject,private val binary:NexusGeometryByteAccess,
                                                private val maximumMatrixBytes:Long,check:()->Unit){
+    constructor(doc:JSONObject,binary:java.nio.ByteBuffer,maximumMatrixBytes:Long,check:()->Unit):this(doc,NexusGeometryByteAccess.wrap(binary),maximumMatrixBytes,check)
     private fun array(name:String)=doc.optJSONArray(name)?:JSONArray()
     private val nodes=array("nodes")
     private val world=HashMap<Int,DoubleArray>()
@@ -55,7 +55,7 @@ internal class NexusGeometryAssemblyReadback(private val doc:JSONObject,private 
             }
         }
     }
-    private data class Span(val start:Int,val stride:Int,val component:Int,val size:Int)
+    private data class Span(val start:Long,val stride:Int,val component:Int,val size:Int)
     private fun span(index:Int,type:String,components:Int,count:Int):Span?{
         val a=array("accessors").getJSONObject(index)
         if(a.optString("type")!=type||a.getInt("count")<count||a.has("sparse")||!a.has("bufferView"))return null
@@ -63,14 +63,14 @@ internal class NexusGeometryAssemblyReadback(private val doc:JSONObject,private 
         if(view.optJSONObject("extensions")?.has("EXT_meshopt_compression")==true)return null
         val component=a.getInt("componentType")
         val size=when(component){5121->1;5123->2;5126->4;else->return null}
-        val start=Math.addExact(view.optInt("byteOffset",0),a.optInt("byteOffset",0))
+        val start=Math.addExact(view.optLong("byteOffset",0),a.optLong("byteOffset",0))
         val stride=view.optInt("byteStride",Math.multiplyExact(size,components))
         val extent=Math.addExact(start.toLong(),Math.addExact(Math.multiplyExact((count-1).toLong(),stride.toLong()),Math.multiplyExact(size,components).toLong()))
         require(count>0&&start>=0&&stride>=size*components&&extent<=binary.capacity())
         return Span(start,stride,component,size)
     }
     private fun value(s:Span,i:Int,channel:Int):Double{
-        val at=Math.addExact(s.start,Math.addExact(Math.multiplyExact(s.stride,i),Math.multiplyExact(s.size,channel)))
+        val at=Math.addExact(s.start,Math.addExact(Math.multiplyExact(s.stride.toLong(),i.toLong()),Math.multiplyExact(s.size,channel).toLong()))
         return when(s.component){5121->(binary.get(at).toInt() and 255).toDouble();5123->(binary.getShort(at).toInt() and 65535).toDouble();5126->binary.getFloat(at).toDouble();else->error("Unsupported component")}
     }
     private fun transform(m:DoubleArray,p:DoubleArray)=DoubleArray(3){r->m[r]*p[0]+m[4+r]*p[1]+m[8+r]*p[2]+m[12+r]}

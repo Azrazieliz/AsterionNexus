@@ -47,7 +47,7 @@ internal object NexusSpeechShape{
     fun geometry(mesh:E04Surface,shape:E04Sculpt)=p.digest(JSONObject().put("mesh",mesh.sha)
         .put("palette",checkNotNull(mesh.skin).palette).put("vertex",shape.vertex)
         .put("radius",shape.radius).put("offset",JSONArray(shape.offset)))
-    fun keyDigest(keys:List<E04ShapeKey>)=p.digest(JSONArray(keys.map{it.json()}))
+    fun keyDigest(keys:List<E04ShapeKey>)=p.digest(p.canonical(JSONArray(keys.map{it.json()})))
 
     fun study(c:Context,project:String,cue:E04Cue,signal:CancellationSignal):Study{
         require(cue.sound.profile=="E06")

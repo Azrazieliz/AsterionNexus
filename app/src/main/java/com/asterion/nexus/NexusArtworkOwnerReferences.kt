@@ -68,7 +68,7 @@ internal object NexusArtworkOwnerReferences {
                 .put("sourceCount",sources).put("rows",entries)
         }
     }
-    fun manifest(originals:List<E04Original>):String=p.digest(JSONArray(originals.map{it.json()}))
+    fun manifest(originals:List<E04Original>):String=p.digest(p.canonical(JSONArray(originals.map{it.json()})))
     fun prepare(c:Context,dir:File,originals:List<E04Original>,useLayout:Boolean,
                 revision:String,head:String,w:Int,h:Int,signal:CancellationSignal,
                 request:(JSONObject)->JSONObject,progress:(String)->Unit):Prepared?{
@@ -126,7 +126,7 @@ internal object NexusArtworkOwnerReferences {
             }
             receiptHashes.put(p.digest(observed))
         }
-        val receipts=p.digest(receiptHashes)
+        val receipts=p.digest(p.canonical(receiptHashes))
         val bank=JSONObject().put("schema",BANK).put("revision",revision).put("artworkHead",head).put("sourceCount",originals.size)
             .put("sourceRoster",roster).put("receiptRoster",receipts).put("nativeShape",checkNotNull(nativeShape))
             .put("channelMean",checkNotNull(moments).mean()).put("channelSquareMean",checkNotNull(moments).squareMean())

@@ -21,7 +21,7 @@ final class NexusGltfStructure {
         Object v=o.get(key);
         require(v instanceof Number,"non-numeric "+key);
         double n=((Number)v).doubleValue();
-        require(Double.isFinite(n)&&n>=0&&n<=Integer.MAX_VALUE&&n==Math.floor(n),"invalid integer "+key);
+        require(Double.isFinite(n)&&n>=0&&n<=0xffffffffL&&n==Math.floor(n),"invalid integer "+key);
         return (long)n;
     }
     private static int ref(JSONObject o,String key,int count)throws Exception{
@@ -69,7 +69,7 @@ final class NexusGltfStructure {
         if(shape.equals("MAT3"))return 2*((3*width+3)&~3)+3*width;
         return stride;
     }
-    private static long maxIndex(ByteBuffer binary,Access a,long[] budget)throws IOException{
+    private static long maxIndex(NexusGeometryByteAccess binary,Access a,long[] budget)throws IOException{
         int width=component(a.type);
         Sparse sparse=a.sparse;
         if((a.view!=null&&a.view.compressed)||(sparse!=null&&(sparse.indices.compressed||sparse.values.compressed)))return -1;
@@ -82,20 +82,20 @@ final class NexusGltfStructure {
             long max=0;
             for(long i=0;i<sparse.count;i++){
                 if((i&4095)==0&&Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Model opening cancelled");
-                max=Math.max(max,unsigned(binary,(int)(sparse.values.offset+sparse.valueOffset+i*width),width));
+                max=Math.max(max,unsigned(binary,(sparse.values.offset+sparse.valueOffset+i*width),width));
             }
             return max;
         }
         long step=a.view.stride==0?width:a.view.stride,si=0,next=-1,max=0;
-        if(sparse!=null)next=unsigned(binary,(int)(sparse.indices.offset+sparse.indexOffset),sparse.indexSize);
+        if(sparse!=null)next=unsigned(binary,(sparse.indices.offset+sparse.indexOffset),sparse.indexSize);
         for(long i=0;i<a.count;i++){
             if((i&4095)==0&&Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Model opening cancelled");
             long value;
             if(i==next){
-                value=unsigned(binary,(int)(sparse.values.offset+sparse.valueOffset+si*width),width);
+                value=unsigned(binary,(sparse.values.offset+sparse.valueOffset+si*width),width);
                 si++;
-                next=si<sparse.count?unsigned(binary,(int)(sparse.indices.offset+sparse.indexOffset+si*sparse.indexSize),sparse.indexSize):-1;
-            }else value=unsigned(binary,(int)(a.view.offset+a.offset+i*step),width);
+                next=si<sparse.count?unsigned(binary,(sparse.indices.offset+sparse.indexOffset+si*sparse.indexSize),sparse.indexSize):-1;
+            }else value=unsigned(binary,(a.view.offset+a.offset+i*step),width);
             max=Math.max(max,value);
         }
         return max;
@@ -106,7 +106,7 @@ final class NexusGltfStructure {
         require(offset<=v.length&&size<=v.length-offset,"accessor begins outside view");
         require(count-1<=(v.length-offset-size)/stride,"accessor ends outside view");
     }
-    private static long unsigned(ByteBuffer bin,int offset,int size)throws IOException{
+    private static long unsigned(NexusGeometryByteAccess bin,long offset,int size)throws IOException{
         return switch(size){
             case 1->Byte.toUnsignedInt(bin.get(offset));
             case 2->Short.toUnsignedInt(bin.getShort(offset));
@@ -121,6 +121,10 @@ final class NexusGltfStructure {
         verify(root,binary,declared,maximumAccessorBytes,Long.MAX_VALUE);
     }
     static long verify(JSONObject root,ByteBuffer binary,long declared,long maximumAccessorBytes,long maximumGeometryBytes)throws Exception{
+        return verify(root,NexusGeometryByteAccess.wrap(binary),declared,maximumAccessorBytes,maximumGeometryBytes);
+    }
+    static long verify(JSONObject root,NexusGeometryByteAccess binary,long declared,long maximumAccessorBytes,long maximumGeometryBytes)throws Exception{
+        require(declared<=binary.capacity(),"binary extent mismatch");
         long geometry=0L;
         JSONArray rawViews=list(root,"bufferViews"),rawAccess=list(root,"accessors"),
             images=list(root,"images"),textures=list(root,"textures"),samplers=list(root,"samplers"),
@@ -189,7 +193,7 @@ final class NexusGltfStructure {
                 long prev=-1;
                 for(long j=0;!iv.compressed&&j<n;j++){
                     if((j&4095)==0&&Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Model opening cancelled");
-                    long value=unsigned(binary,(int)(iv.offset+io+j*step),step);
+                    long value=unsigned(binary,(iv.offset+io+j*step),step);
                     require(value>prev&&value<count,"sparse indices not ordered/in range");prev=value;
                 }
             }

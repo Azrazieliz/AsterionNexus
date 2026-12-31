@@ -12,22 +12,30 @@ import kotlin.math.*
 internal object NexusGeometryTrialObservation {
     private fun array(root:JSONObject,name:String)=root.optJSONArray(name)?:JSONArray()
     private fun rows(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it)}
-    private fun extent(buffer:ByteBuffer,doc:JSONObject,a:JSONObject,width:Int,elementBytes:Int):Pair<Int,Int>?{
+    private fun extent(buffer:NexusGeometryByteAccess,doc:JSONObject,a:JSONObject,width:Int,elementBytes:Int):Pair<Long,Int>?{
         if(a.has("sparse")||!a.has("bufferView"))return null
         val view=array(doc,"bufferViews").getJSONObject(a.getInt("bufferView"))
         if(view.optJSONObject("extensions")?.has("EXT_meshopt_compression")==true)return null
-        val start=Math.addExact(view.optInt("byteOffset",0),a.optInt("byteOffset",0));val stride=view.optInt("byteStride",elementBytes)
-        val n=a.getInt("count");require(n>0&&stride>=elementBytes&&width>0)
+        val start=Math.addExact(view.optLong("byteOffset",0),a.optLong("byteOffset",0));val stride=view.optInt("byteStride",elementBytes)
+        val n=a.getLong("count");require(n>0&&stride>=elementBytes&&width>0)
         val end=Math.addExact(start.toLong(),Math.addExact(Math.multiplyExact((n-1).toLong(),stride.toLong()),elementBytes.toLong()))
         require(start>=0&&end<=buffer.capacity());return start to stride
     }
-    private fun observedIndex(b:ByteBuffer,position:Int,type:Int):Long=when(type){
+    private fun observedIndex(b:NexusGeometryByteAccess,position:Long,type:Int):Long=when(type){
         5121->(b.get(position).toInt() and 255).toLong();5123->(b.getShort(position).toInt() and 65535).toLong()
         5125->b.getInt(position).toLong() and 0xffffffffL;else->error("Unknown GLB index representation")
     }
     fun inspect(bytes:ByteBuffer,check:()->Unit,maximumBytes:Long=bytes.remaining().toLong(),metadataBytes:Long=bytes.remaining().toLong(),assemblyReadback:Boolean=false,shapeReadback:Boolean=false):JSONObject{
         check();val admitted=NexusGltfAdmission.inspectForQualification(bytes.duplicate(),maximumBytes,metadataBytes);val doc=admitted.json()
         val binary=bytes.duplicate().apply{position(admitted.offset());limit(Math.addExact(admitted.offset(),admitted.length()))}.slice().order(ByteOrder.LITTLE_ENDIAN)
+        return inspectAdmitted(doc,NexusGeometryByteAccess.wrap(binary),check,metadataBytes,assemblyReadback,shapeReadback)
+    }
+    fun inspect(file:java.io.RandomAccessFile,check:()->Unit,maximumBytes:Long,metadataBytes:Long,assemblyReadback:Boolean=false,shapeReadback:Boolean=false):JSONObject{
+        val pageBytes=metadataBytes/8
+        val admitted=NexusGltfAdmission.inspectForQualification(file,maximumBytes,metadataBytes-pageBytes,pageBytes,Runnable{check()})
+        return inspectAdmitted(admitted.json(),admitted.binary(),check,metadataBytes-pageBytes,assemblyReadback,shapeReadback)
+    }
+    private fun inspectAdmitted(doc:JSONObject,binary:NexusGeometryByteAccess,check:()->Unit,metadataBytes:Long,assemblyReadback:Boolean,shapeReadback:Boolean):JSONObject{
         val nodes=array(doc,"nodes");val meshes=array(doc,"meshes");val accessors=array(doc,"accessors");val scenes=array(doc,"scenes")
         val active=linkedSetOf<Int>();val stack=ArrayDeque<Int>();val roots=scenes.getJSONObject(doc.optInt("scene",0)).getJSONArray("nodes")
         for(i in 0 until roots.length())stack.add(roots.getInt(i))
@@ -51,8 +59,12 @@ internal object NexusGeometryTrialObservation {
             val mesh=meshes.getJSONObject(meshIndex)
             for((primitive,part) in rows(mesh.getJSONArray("primitives")).withIndex()){
                 check();if(part.optInt("mode",4)!=4){unknown++;continue};parts++
-                val attrs=part.getJSONObject("attributes");val pos=accessors.getJSONObject(attrs.getInt("POSITION"));val count=pos.getInt("count")
-                vertices=Math.addExact(vertices,count.toLong());if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
+                val attrs=part.getJSONObject("attributes");val pos=accessors.getJSONObject(attrs.getInt("POSITION"));val vertexCount=pos.getLong("count")
+                vertices=Math.addExact(vertices,vertexCount);if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
+                val indices=if(part.has("indices"))accessors.getJSONObject(part.getInt("indices"))else null
+                val amount=indices?.getLong("count")?:vertexCount;require(amount%3L==0L);triangles=Math.addExact(triangles,amount/3)
+                if(vertexCount>Int.MAX_VALUE||pos.getInt("componentType")!=5126||pos.getString("type")!="VEC3"){unknown++;continue}
+                val count=Math.toIntExact(vertexCount)
                 val placedPrimitive=assembly?.primitive(n,mesh,part,count)
                 val actualAssembly=placedPrimitive.takeIf{assemblyReadback}
                 if(actualAssembly!=null){
@@ -62,32 +74,29 @@ internal object NexusGeometryTrialObservation {
                     defect(n,meshIndex,primitive,"unbound-texture-coordinate","surface-construction",
                         actualAssembly.textureMissing.toLong(),(actualAssembly.textureBindings+actualAssembly.textureMissing).toLong())
                 }
-                val indices=if(part.has("indices"))accessors.getJSONObject(part.getInt("indices"))else null
-                val amount=indices?.getInt("count")?:count;require(amount%3==0);triangles=Math.addExact(triangles,amount.toLong()/3)
-                if(pos.getInt("componentType")!=5126||pos.getString("type")!="VEC3"){unknown++;continue}
                 val coords=extent(binary,doc,pos,4,12);if(coords==null){unknown++;continue}
                 val type=indices?.getInt("componentType")?:0
                 val size=when(type){0,5121->1;5123->2;5125->4;else->error("Unknown GLB index type")}
                 val ix=indices?.let{extent(binary,doc,it,size,size)}
                 if(indices!=null&&ix==null){unknown++;continue}
                 fun point(i:Int):DoubleArray{
-                    require(i in 0 until count);val at=Math.addExact(coords.first,Math.multiplyExact(i,coords.second))
+                    require(i in 0 until count);val at=Math.addExact(coords.first,Math.multiplyExact(i.toLong(),coords.second.toLong()))
                     return DoubleArray(3){k->binary.getFloat(at+4*k).toDouble().also{require(it.isFinite())}}
                 }
-                fun index(i:Int):Int=if(ix==null)i else Math.toIntExact(observedIndex(binary,Math.addExact(ix.first,Math.multiplyExact(i,ix.second)),type))
+                fun index(i:Long):Int=if(ix==null)Math.toIntExact(i) else Math.toIntExact(observedIndex(binary,Math.addExact(ix.first,Math.multiplyExact(i,ix.second.toLong())),type))
                 // One primitive at a time; large originals keep their
                 // area/face observations even when actual memory grant
                 // cannot admit the optional complete incidence workset.
                 val usedBytes=(count.toLong()+7)/8
                 val edgeBytes=Math.multiplyExact(amount.toLong(),8L)
-                val incidence=if(Math.addExact(usedBytes,edgeBytes)<=incidenceBytes)LongArray(amount)else null
+                val incidence=if(amount<=Int.MAX_VALUE&&Math.addExact(usedBytes,edgeBytes)<=incidenceBytes)LongArray(amount.toInt())else null
                 val used=if(usedBytes<=incidenceBytes-(if(incidence==null)0L else edgeBytes))java.util.BitSet(count)else null
                 var localDegenerate=0L;var observedAssembly=0L;var collapsed=0L;var comparableFaces=0L
                 fun edge(a:Int,b:Int)=minOf(a,b).toLong().shl(32) or (maxOf(a,b).toLong() and 0xffffffffL)
                 for(i in 0 until count){if(i%2048==0)check();val v=point(i);for(k in 0..2){lo[k]=min(lo[k],v[k]);hi[k]=max(hi[k],v[k])}}
-                for(i in 0 until amount step 3){if(i%2046==0)check();val ai=index(i);val bi=index(i+1);val ci=index(i+2);val a=point(ai);val b=point(bi);val c=point(ci)
+                for(i in 0L until amount step 3L){if(i%2046L==0L)check();val ai=index(i);val bi=index(i+1);val ci=index(i+2);val a=point(ai);val b=point(bi);val c=point(ci)
                     used?.set(ai);used?.set(bi);used?.set(ci)
-                    incidence?.let{it[i]=edge(ai,bi);it[i+1]=edge(bi,ci);it[i+2]=edge(ci,ai)}
+                    incidence?.let{val first=i.toInt();it[first]=edge(ai,bi);it[first+1]=edge(bi,ci);it[first+2]=edge(ci,ai)}
                     val x=DoubleArray(3){b[it]-a[it]};val y=DoubleArray(3){c[it]-a[it]}
                     val cross=doubleArrayOf(x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]);val twice=hypot(hypot(cross[0],cross[1]),cross[2]);require(twice.isFinite())
                     if(twice==0.0){degenerates++;localDegenerate++} else area+=twice/2;measured++
@@ -148,10 +157,10 @@ internal object NexusGeometryTrialObservation {
                         if(jx!=null&&wx!=null){var noMass=0L;var invalidPalette=0L
                             for(v in 0 until count){if(v%2048==0)check();var sum=0.0;var invalid=false
                                 for(k in 0 until 4){
-                                    val weightOffset=wx.first+v*wx.second+k*ws
+                                    val weightOffset=wx.first+v.toLong()*wx.second+k*ws
                                     val weight=if(wt==5126)binary.getFloat(weightOffset).toDouble() else observedIndex(binary,weightOffset,wt).toDouble()/if(wt==5121)255.0 else 65535.0
                                     require(weight.isFinite()&&weight>=0.0);sum+=weight
-                                    val joint=observedIndex(binary,jx.first+v*jx.second+k*js,jt)
+                                    val joint=observedIndex(binary,jx.first+v.toLong()*jx.second+k*js,jt)
                                     if(weight>0.0&&joint>=palette)invalid=true
                                 }
                                 if(sum==0.0)noMass++;if(invalid)invalidPalette++

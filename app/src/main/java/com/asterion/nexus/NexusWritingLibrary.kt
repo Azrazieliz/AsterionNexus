@@ -26,6 +26,9 @@ internal object NexusWritingLibrary {
             native.getString("executable")==row.getString("executableSha256")&&native.getString("project")==row.getString("project"))
         return Pending(row.getString("id"),f.getString("sha256"))
     }
+    internal fun readingEdition(kind:NexusWritingCreative.Kind,complete:Boolean,autonomous:Boolean,
+                                existingLegacy:Boolean,existingBook:Boolean):Boolean=
+        kind==NexusWritingCreative.Kind.NOVEL&&complete&&(autonomous||!existingLegacy||existingBook)
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-writing-library-pending").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))}
     private fun file(c:Context,id:String):AtomicFile{require(p.uuid.matches(id));return AtomicFile(File(root(c),"$id.json"))}
     @Synchronized fun markPending(c:Context,row:JSONObject){
@@ -57,9 +60,11 @@ internal object NexusWritingLibrary {
         val native=record.getJSONObject("nativeResult")
         val index=NexusAnimationWriting.index(native,saved)
         val registry=NexusRegistry(c)
-        val kind=NexusWritingCreative.Request.read(record.getJSONObject("nativeResult").getJSONObject("creative")).kind
-        // Preserve the old owner's ordinary text workflow; original autonomous
-        // books are delivered as reader editions only when the exact work is finished.
+        val request=NexusWritingCreative.Request.read(native.getJSONObject("creative"))
+        val kind=request.kind
+        // An ordinary complete novel and an independently created complete
+        // novel share the same actual reader-edition production. A private
+        // editable manuscript is retained in both cases.
         val work=NexusOriginalInitiative.manuscriptWork(c,saved,native)
         val autonomous=work!=null
         fun bookWork()=File(root(c),saved.id+".book-work").also{require(it.canonicalFile==it)}
@@ -75,7 +80,17 @@ internal object NexusWritingLibrary {
         val guard=work?.let{NexusOriginalInitiative.powerWatch(c,signal,it)}
         guard.use{
         work?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
-        val isNovel=autonomous&&kind==NexusWritingCreative.Kind.NOVEL
+        val legacyKey="writing/1/"+saved.locator+"/"+saved.sha
+        val bookKey="writing/book/1/"+saved.locator+"/"+saved.sha
+        // A pre-upgrade owner manuscript may already have an exact Gallery
+        // TXT delivery. Preserve it as-is instead of creating a duplicate
+        // automatically on a pending-worker replay. New complete ordinary
+        // novels follow the same EPUB route as autonomous novels.
+        val existingLegacy=if(!autonomous)registry.findSourceIdentity(KIND,"device",legacyKey)else null
+        val existingBook=kind==NexusWritingCreative.Kind.NOVEL&&existingLegacy!=null&&
+            (registry.findSourceIdentity(KIND,"device",bookKey)!=null||
+                NexusPhoneReview.load(AtomicFile(File(root(c),saved.id+".book")))!=null)
+        val isNovel=readingEdition(kind,native.getBoolean("complete"),autonomous,existingLegacy!=null,existingBook)
         val stopping={signal.isCanceled||Thread.currentThread().isInterrupted}
         val manuscriptProof=if(isNovel){
             val directory=bookWork();require(directory.mkdirs()||directory.isDirectory)
@@ -84,16 +99,19 @@ internal object NexusWritingLibrary {
                 require(it.bytes==saved.bytes&&it.requireCurrent()==saved.sha){"Retained generated content changed"}
             }
         }else{NexusIntegratedResults.verify(source,saved,signal);null}
-        val key=if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL)"writing/book/1/"+saved.locator+"/"+saved.sha
-            else "writing/1/"+saved.locator+"/"+saved.sha
-        val item=if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL){
+        val key=if(isNovel)bookKey else legacyKey
+        val item=if(isNovel){
             val rows=index.getJSONArray("sections")
             val chapters=List(rows.length()){i->
                 val section=E04Writing.Passage.read(rows.getJSONObject(i));require(section.complete)
                 NexusAuthoredBookEdition.Chapter(section.offset,section.bytes,section.sha)
             }
-            require(chapters.size==NexusWritingCreative.Request.read(native.getJSONObject("creative")).sections)
-            val title=NexusOriginalInitiative.bookTitle(c,saved,native)
+            require(chapters.size==request.sections)
+            // Use an immutable authored direction for an ordinary work's
+            // title. Renaming a project must not change its in-flight EPUB
+            // identity. Never prescribe the creative language.
+            val title=if(autonomous)NexusOriginalInitiative.bookTitle(c,saved,native)
+                else request.idea.lineSequence().firstOrNull{it.isNotBlank()}?.trim()?.take(80)?:kind.title
             val mark=AtomicFile(File(root(c),saved.id+".book"))
             val prior=NexusPhoneReview.load(mark)
             val already=registry.findSourceIdentity(KIND,"device",key)
@@ -197,7 +215,7 @@ internal object NexusWritingLibrary {
             val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
             registry.ingest(checked,"${kind.title.replace(" / ","-")}-${saved.sha.take(12)}.txt","text/plain",KIND,"device",key,saved.bytes,saved.sha)
         }
-        if(!autonomous||kind!=NexusWritingCreative.Kind.NOVEL)require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.retainedOutput(item))
+        if(!isNovel)require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.retainedOutput(item))
         else require(item.mime=="application/epub+zip"&&registry.retainedOutput(item))
         work?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
         signal.throwIfCanceled();NexusCloudPublication.enqueueIfConnected(c,item)
