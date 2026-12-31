@@ -224,7 +224,7 @@ internal object NexusArrangement {
                     if(durationUs!=null)put("secondsPerSection",durationUs.toDouble()/1e6)
                     else put("bpm",bpm).put("beats",beats).put("barsPerSection",bars)
                 },signal)}
-            procedure?.boundSteps()
+            procedure?.boundSteps(c,basis)
             var learnedRoute:JSONObject?=if(route==null&&approvedTask==null)NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,null)else null
             var conditionedBrief=brief
             fun invoke(q:JSONObject):JSONObject{

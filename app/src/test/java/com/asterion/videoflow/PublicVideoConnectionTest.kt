@@ -85,6 +85,36 @@ class PublicVideoConnectionTest{
         }
     }
 
+    @Test fun revokedRouteCancelsBlockedRequestBeforeReadTimeout(){
+        ServerSocket(0,8,java.net.InetAddress.getByName("127.0.0.1")).use{server->
+            val arrived=java.util.concurrent.CountDownLatch(1)
+            val revoked=java.util.concurrent.atomic.AtomicBoolean(false)
+            val release=java.util.concurrent.CountDownLatch(1)
+            thread(isDaemon=true){
+                server.accept().use{socket->
+                    val input=socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    while(!input.readLine().isNullOrEmpty()){}
+                    arrived.countDown()
+                    release.await(10,TimeUnit.SECONDS)
+                }
+            }
+            val connection=PublicVideoConnection(PublicVideoConnection.builder()
+                .readTimeout(20,TimeUnit.SECONDS).build(),
+                URI("http://127.0.0.1:"+server.localPort+"/original.mp4").toURL()){
+                if(revoked.get())throw java.io.IOException("route revoked")
+            }
+            val read=java.util.concurrent.FutureTask<Throwable?>{
+                runCatching{connection.responseCode}.exceptionOrNull()
+            }
+            thread(isDaemon=true){read.run()}
+            try{
+                assertTrue(arrived.await(3,TimeUnit.SECONDS))
+                revoked.set(true)
+                assertEquals("route revoked",read.get(5,TimeUnit.SECONDS)?.message)
+            }finally{connection.disconnect();release.countDown()}
+        }
+    }
+
     @Test fun originMustStayOnTheExactSelectedPublicHttpsOrigin(){
         val original="https://media.example.org/approved.mp4?v=one"
         assertTrue(PublicVideoConnection.samePublicOrigin(original,"https://media.example.org/renewed.mp4?v=two"))

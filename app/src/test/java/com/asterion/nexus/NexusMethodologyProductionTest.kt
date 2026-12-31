@@ -66,4 +66,54 @@ class NexusMethodologyProductionTest {
         assertFalse(tracker.receipt().getBoolean("independentlyAccepted"))
         assertEquals(3,tracker.receipt().getJSONArray("stages").length())
     }
+
+    @Test fun exactBoundContinuationReopensCompletedFactsAndRejectsChangedSource(){
+        val source="A disposable procedure fixture"
+        val sha=NexusCorpusProtocol.digest(source)
+        val span=JSONArray(listOf(0,2))
+        val authority=JSONObject().put("profile","K02")
+        val input=NexusMethodologyProduction.input("E06",listOf(authority),JSONObject())
+        fun report(vararg ready:String)=JSONObject().put("schema","asterion.methodology-procedure-plan/1")
+            .put("scope","task-state").put("sourceSha256",sha).put("receiverModified",false)
+            .put("canonicalTruth",false).put("independentlyAccepted",false)
+            .put("procedures",JSONArray().put(JSONObject().put("procedure","actual")
+                .put("procedureSourceSpan",span).put("strictEdges",JSONArray())
+                .put("scheduleFrontiers",JSONArray()).put("readyUnderKnownFacts",JSONArray(ready.toList()))
+                .put("blockedByUnconfirmedPredecessors",JSONObject()).put("conditionStates",JSONArray())
+                .put("unresolvedConditions",false).put("cycleOrDependentSteps",JSONArray())
+                .put("reportedCompletionConflicts",JSONArray()).put("conditionalScheduleComplete",true)
+                .put("executionEstablished",false)))
+        val exact=JSONObject().put("source",source).put("intent",JSONObject().put("procedures",JSONArray()
+            .put(JSONObject().put("operationBindings",JSONArray().put(JSONObject().put("step","observe"))))))
+            .put("authority",authority).put("input",input)
+        val initial=NexusMethodologyProduction.context(report("observe"),authority,input,sha)
+        val first=NexusMethodologyProduction.VisualExecution(exact,initial)
+        val done=JSONArray().put(JSONObject().put("procedureSourceSpan",span).put("step","observe"))
+        val actualFacts=NexusCorpusProtocol.copy(input.getJSONObject("facts")).put("measured",42)
+        val roles=JSONObject().put("measured",JSONObject().put("native_type","native:integer"))
+        fun result()=JSONObject().put("schema","asterion.methodology-bound-execution/1")
+            .put("sourceSha256",sha).put("canonicalTruth",false).put("independentlyAccepted",false)
+            .put("facts",actualFacts).put("factRoles",roles).put("completed",done)
+            .put("steps",JSONArray().put(JSONObject().put("step","observe").put("observedCompletion",true)))
+            .put("plan",report())
+        first.runBindings{request->
+            assertEquals(0,request.getJSONArray("completed").length())
+            result()
+        }
+        val persisted=JSONObject(first.checkpoint().toString())
+        val reopened=NexusMethodologyProduction.VisualExecution(exact,initial)
+        reopened.restore(persisted)
+        reopened.runBindings{request->
+            assertEquals(1,request.getJSONArray("completed").length())
+            assertEquals(42,request.getJSONObject("facts").getInt("measured"))
+            assertTrue(NexusCorpusProtocol.same(request.getJSONObject("factRoles"),roles))
+            result().put("steps",JSONArray())
+        }
+        assertEquals(1,reopened.receipt().getJSONArray("boundOperations").length())
+        val changed=NexusCorpusProtocol.copy(exact).put("source","Changed fixture")
+        try{
+            NexusMethodologyProduction.VisualExecution(changed,initial).restore(persisted)
+            fail("A different authored source must not restore prior completion")
+        }catch(_:IllegalArgumentException){}
+    }
 }

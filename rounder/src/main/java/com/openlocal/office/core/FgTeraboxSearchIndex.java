@@ -3053,9 +3053,43 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(generation<=0)return result;
             try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum "+
                 "FROM objects WHERE scope=? AND generation=? AND path>=? AND path<? AND path>? "+
-                "AND folder=0 AND kind IN ('image','video','book','comic','pdf') "+
+                "AND folder=0 "+
                 "AND size>0 AND fs_id>0 AND modified>0 ORDER BY path LIMIT ?",
                 new String[]{scope,Integer.toString(generation),prefix,upper,cursor,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+                while(rows.moveToNext())result.add(new HomeMedia(scope,rows));
+            }
+        }
+        if(!FgTeraboxClient.retainedScopeActive(context,scope))result.clear();
+        return result;
+    }
+
+    /** Resolve a bounded page of known prepared paths in the current
+     * account generation. Path primary-key probes avoid enumerating
+     * unprepared catalogue rows, even in folders with millions of files. */
+    public static java.util.List<HomeMedia> cachedPreparedFolderBanners(Context context,String scope,
+            String folder,java.util.List<String> paths)throws java.io.IOException {
+        ArrayList<HomeMedia> result=new ArrayList<>();
+        if(!FgTeraboxClient.retainedScopeActive(context,scope)||folder==null||!folder.startsWith("/")||paths.isEmpty())return result;
+        if(paths.size()>256)throw new IllegalArgumentException("Invalid bounded banner page");
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return result;
+        String prefix=folder.equals("/")?"/":folder+"/";
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY)){
+            State snapshot=state(db,scope);
+            int generation=snapshot.active>0?snapshot.active:snapshot.building;
+            if(generation<=0)return result;
+            ArrayList<String> args=new ArrayList<>();args.add(scope);args.add(Integer.toString(generation));
+            StringBuilder keys=new StringBuilder();
+            for(String path:paths){
+                if(path==null||!path.startsWith(prefix))continue;
+                if(keys.length()>0)keys.append(',');
+                keys.append('?');args.add(path);
+            }
+            if(keys.length()==0)return result;
+            try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects o "+
+                "WHERE scope=? AND generation=? AND path IN ("+keys+") AND folder=0 AND size>0 AND fs_id>0 AND modified>0 "+
+                "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) ORDER BY path",
+                args.toArray(new String[0]))){
                 while(rows.moveToNext())result.add(new HomeMedia(scope,rows));
             }
         }

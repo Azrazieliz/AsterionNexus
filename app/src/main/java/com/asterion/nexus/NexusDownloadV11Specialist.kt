@@ -619,7 +619,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val entries=if(mode=="illustrated"){
                 if(BookEntryPolicy.series(address))comic(c,stable,address,stop)
                 else NexusDownloadV11AdaptiveIllustrated.inventory(c,source,stable,address,m.optString("language",site.optString("language")),stop)
-            } else if(NovelEpubParser.supportedSeries(address))novel(c,stable,address,m.optString("language",site.optString("language")),stop)
+            } else if(NovelEpubParser.supportedSeries(address))novel(c,source,stable,address,m.optString("language",site.optString("language")),stop)
                 else NexusDownloadV11AdaptiveBook.inventory(c,source,stable,address,m.optString("language",site.optString("language")),stop)
             val facts=metadata(stable.metadata).put("bookFormat",mode).put("bookKind",publicationKind).put("seriesUrl",address)
                 .put("inventorySource","exact-publisher-title")
@@ -782,89 +782,122 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
 
     /** The donor's authorized index and chapter parsers are reused without its
      * independent worker. A partial/free-running index is never called complete. */
-    private fun novel(c:Context,work:Work,address:String,language:String,stop:()->Boolean):List<Member>{
+    private fun novel(c:Context,source:Source,work:Work,address:String,language:String,stop:()->Boolean):List<Member>{
         require(NovelEpubParser.supportedSeries(address)){"No qualified written-series parser for this entry"}
-        // English source editions remain preferred, but a valid original
-        // is not mislabeled or rejected solely because language is unknown.
-        val languageTag=language.trim().takeIf{it.matches(Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*"))}
-            ?:if(language.equals("English",true))"en" else "und"
-        val seen=hashSetOf<String>();val chapters=linkedMapOf<String,NovelChapter>()
-        val revisions=mutableMapOf<String,Pair<String,String>>()
-        var current:String?=address;var expected:Long?=null
-        var firstPositive=false;var firstFull=false;var terminal=false
-        while(current!=null){
-            active(stop);val selected=current
-            require(seen.add(selected)){"Repeated novel index"}
-            val document=NovelEpubService.indexPage(c,selected,address,stop)
-            require(NovelEpubParser.sameReaderPage(selected,document.location()))
-            val coverage=NovelEpubParser.indexCoverage(document,address)
-            if(seen.size==1){
-                require(NexusDownloadV11AdaptiveBook.firstPage(document,document.location())){
-                    "Selected novel index exposes an earlier publisher page"
-                }
-                firstPositive=NexusDownloadV11AdaptiveBook.positiveFirstPage(document);firstFull=coverage.declaredFull
-            }
-            val structured=NexusDownloadV11Web.subjects(document).mapNotNull{row->
+        val languageTag=NexusDownloadV11BookLanguage.language(language)?:language.trim()
+            .takeIf{it.matches(Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*"))}?:"und"
+        val binding=key("legacy-novel-index-v1\n"+source.id+"\n"+source.metadata+"\n"+work.id+"\n"+work.edition+"\n"+address)
+        return NexusPublicationLock.withObjectLock(c.filesDir,"v11-written-index",binding,{stop()}){
+            val seen=linkedSetOf<String>()
+            fun subjects(document:org.jsoup.nodes.Document)=NexusDownloadV11Web.subjects(document).filter{row->
                 val kinds=row.opt("@type").let{value->when(value){
                     is String->listOf(value)
                     is JSONArray->(0 until value.length()).map{value.optString(it)}
                     else->emptyList()
                 }}
-                if(kinds.none{it.substringAfterLast('/').substringAfterLast('#') in setOf("Book","Novel","Manuscript")})return@mapNotNull null
-                val url=row.optString("url").ifBlank{row.optString("@id")}
-                if(url.isBlank()||!com.azrael.galleryflow.AdaptiveProviderUrl.resolve(document.location(),url).let{
-                    it!=null&&(NovelEpubParser.sameReaderPage(address,it)||NovelEpubParser.sameReaderPage(document.location(),it))
-                })return@mapNotNull null
-                listOf("numberOfChapters","chapterCount","totalChapters").mapNotNull{key->row.optString(key).toLongOrNull()}
-            }.flatten()
-            val counts=(listOfNotNull(coverage.expected)+structured).distinct()
-            require(counts.size<=1&&counts.all{it>0}){"Conflicting publisher chapter totals"}
-            val actualCount=counts.singleOrNull()
-            require(actualCount==null||expected==null||actualCount==expected){"Publisher chapter total changed during enumeration"}
-            expected=expected?:actualCount
-            val old=chapters.size
-            for(chapter in NovelEpubParser.chapters(document,address)){
-                val exact=checkNotNull(NovelEpubParser.pageIdentity(chapter.url))
-                val previous=chapters.putIfAbsent(exact,chapter)
-                require(previous==null||previous.number==chapter.number)
+                kinds.any{it.substringAfterLast('/').substringAfterLast('#') in setOf("Book","Novel","Manuscript")}
             }
-            require(chapters.size>old){"No additional chapters on continuation"}
-            // Source-declared exact chapter revisions let the shared
-            // acquisition index update just changed originals. No inferred
-            // modification from the collection's newest chapter number.
-            for(anchor in document.select("a[href]")){
-                val href=NovelEpubParser.pageIdentity(anchor.absUrl("href"))?:continue
-                if(href !in chapters)continue
-                val version=anchor.attr("data-revision").takeIf(String::isNotBlank)
-                val modified=listOf("data-updated","data-last-modified").firstNotNullOfOrNull{a->
-                    anchor.attr(a).takeIf{it.isNotBlank()}
-                }?:anchor.selectFirst("time[datetime]")?.attr("datetime")?.takeIf{it.isNotBlank()}
-                val revision=version?.let{it to "version"}?:modified?.let{it to "modified"}
-                if(revision!=null){
-                    val previous=revisions[href]
-                    require(previous==null||previous.second!=revision.second||previous.first==revision.first){"Conflicting exact chapter revision"}
-                    if(previous==null||previous.second!="version"&&revision.second=="version")revisions[href]=revision
+            fun observe(selected:String):Triple<org.jsoup.nodes.Document,NexusDownloadV11AdaptiveBook.Window,com.azrael.galleryflow.AdaptiveProviderEngine.Continuation>{
+                active(stop)
+                val document=NovelEpubService.indexPage(c,selected,address,stop)
+                require(NovelEpubParser.sameReaderPage(selected,document.location()))
+                val coverage=NovelEpubParser.indexCoverage(document,address)
+                val structured=subjects(document).flatMap{row->
+                    val url=row.optString("url").ifBlank{row.optString("@id")}
+                    if(url.isBlank()||!AdaptiveProviderUrl.resolve(document.location(),url).let{
+                        it!=null&&(NovelEpubParser.sameReaderPage(address,it)||NovelEpubParser.sameReaderPage(document.location(),it))
+                    })emptyList() else listOf("numberOfChapters","chapterCount","totalChapters").mapNotNull{row.optString(it).toLongOrNull()}
                 }
+                val counts=(listOfNotNull(coverage.expected)+structured).distinct()
+                require(counts.size<=1&&counts.all{it>0}){"Conflicting publisher chapter totals"}
+                val chapters=NovelEpubParser.chapters(document,address)
+                require(chapters.isNotEmpty())
+                val revisions=mutableMapOf<String,Pair<String,String>>()
+                val keys=chapters.map{checkNotNull(NovelEpubParser.pageIdentity(it.url))}.toSet()
+                for(anchor in document.select("a[href]")){
+                    val href=NovelEpubParser.pageIdentity(anchor.absUrl("href"))?:continue
+                    if(href !in keys)continue
+                    val version=anchor.attr("data-revision").takeIf(String::isNotBlank)
+                    val modified=listOf("data-updated","data-last-modified").firstNotNullOfOrNull{a->
+                        anchor.attr(a).takeIf{it.isNotBlank()}
+                    }?:anchor.selectFirst("time[datetime]")?.attr("datetime")?.takeIf{it.isNotBlank()}
+                    val revision=version?.let{it to "version"}?:modified?.let{it to "modified"}
+                    if(revision!=null){
+                        val previous=revisions[href]
+                        require(previous==null||previous.second!=revision.second||previous.first==revision.first){"Conflicting exact chapter revision"}
+                        if(previous==null||previous.second!="version"&&revision.second=="version")revisions[href]=revision
+                    }
+                }
+                val window=NexusDownloadV11AdaptiveBook.Window(chapters.map{chapter->
+                    val revision=revisions[NovelEpubParser.pageIdentity(chapter.url)]
+                    NexusDownloadV11AdaptiveBook.Chapter(chapter.url,chapter.number,chapter.title,revision?.first,revision?.second)
+                },counts.singleOrNull(),coverage.declaredFull,null)
+                return Triple(document,window,NovelEpubParser.indexContinuation(document,address,seen))
             }
-            require(expected?.let{chapters.size.toLong()<=it}!=false){"Novel roster exceeds the exact publisher count"}
-            val continuation=NovelEpubParser.indexContinuation(document,address,seen)
-            require(!coverage.declaredFull||continuation.address==null){"Publisher full novel roster contradicts its continuation"}
-            current=continuation.address
-            terminal=continuation.explicitEnd
+            // The live first page is always required. Retained later pages
+            // are eligible only under an independently declared title revision.
+            val first=observe(address)
+            require(NexusDownloadV11AdaptiveBook.firstPage(first.first,first.first.location())){
+                "Selected novel index exposes an earlier publisher page"
+            }
+            val authority=NexusDownloadV11WorkPages.root(first.first,subjects(first.first))
+            val frontier=authority?.let{NexusDownloadV11ChapterCensus.open(c,binding,address,it,first.second,first.third,stop,
+                NovelEpubParser::indexAddress,NovelEpubParser::chapterAddress,NovelEpubParser::sameReaderPage)}
+            val chapters=linkedMapOf<String,NexusDownloadV11AdaptiveBook.Chapter>()
+            var current:String?=address;var expected:Long?=null
+            var terminal=false;var freshRequired=false;var usedRetained=false
+            while(current!=null){
+                active(stop);val selected=current
+                require(seen.none{NovelEpubParser.sameReaderPage(it,selected)}&&seen.add(selected)){"Repeated novel index"}
+                val retained=if(selected==address||freshRequired)null else frontier?.read(selected)
+                if(retained!=null)usedRetained=true
+                val actual=if(selected==address)first else if(retained==null)observe(selected)else null
+                val incoming=actual?.second?:checkNotNull(retained).window
+                val continuation=actual?.third?:checkNotNull(retained).continuation
+                if(actual!=null&&selected!=address){
+                    if(authority==null||!NexusDownloadV11WorkPages.witness(actual.first,address,authority,subjects(actual.first))){
+                        freshRequired=true;frontier?.invalidate()
+                        require(!usedRetained){"Cannot extend retained title census with unversioned page; retry from title"}
+                    }else if(!freshRequired)frontier?.write(selected,incoming,continuation)
+                }
+                if(incoming.expected!=null&&expected!=null&&incoming.expected!=expected){
+                    frontier?.invalidate();error("Publisher chapter total changed during enumeration")
+                }
+                expected=expected?:incoming.expected
+                val count=chapters.size
+                for(chapter in incoming.chapters){
+                    val exact=checkNotNull(NovelEpubParser.pageIdentity(chapter.url));val old=chapters[exact]
+                    if(old!=null&&(old.number!=chapter.number||old.revision!=null&&chapter.revision!=null&&
+                        old.revisionKind==chapter.revisionKind&&old.revision!=chapter.revision)){
+                        frontier?.invalidate();error("Publisher chapter changed during enumeration")
+                    }
+                    if(old==null||old.revision==null&&chapter.revision!=null||
+                        old.revisionKind!="version"&&chapter.revisionKind=="version")chapters[exact]=chapter
+                }
+                require(chapters.size>count&&expected?.let{chapters.size.toLong()<=it}!=false){
+                    frontier?.invalidate();"Repeated or oversized novel roster"
+                }
+                require(!incoming.declaredFull||continuation.address==null){"Publisher full novel roster contradicts its continuation"}
+                current=continuation.address;terminal=continuation.explicitEnd
+                val next=current
+                require(next==null||NovelEpubParser.indexAddress(address,next)&&seen.none{NovelEpubParser.sameReaderPage(it,next)}){"Invalid novel continuation"}
+            }
+            require(chapters.isNotEmpty()&&(expected?.let{chapters.size.toLong()==it}?: (first.second.declaredFull||
+                NexusDownloadV11AdaptiveBook.positiveFirstPage(first.first)&&terminal))){
+                "The complete novel index remains unavailable; no exact count or first-to-terminal publisher roster"
+            }
+            val ordered=chapters.values.sortedWith(compareBy<NexusDownloadV11AdaptiveBook.Chapter>{it.number}.thenBy{it.url})
+            require(ordered.map{it.number}.distinct().size==ordered.size){"Conflicting chapter numbers require an exact volume/edition mapping"}
+            frontier?.finish()
+            ordered.mapIndexed{i,ch->
+                val stableChapter=id(work,checkNotNull(NovelEpubParser.pageIdentity(ch.url)))
+                Member(stableChapter,ch.url,"chapter-"+stableChapter.take(24)+".epub",
+                    mime="application/epub+zip",method="novel-chapter",
+                    metadata=JSONObject().put("seriesUrl",address).put("chapterOrdinal",i+1).put("language",languageTag)
+                        .put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter").apply{
+                            ch.revision?.let{put("sourceRevision",it)};ch.revisionKind?.let{put("sourceRevisionKind",it)}
+                        }.toString())}
         }
-        require(chapters.isNotEmpty()&&(expected?.let{chapters.size.toLong()==it}?: (firstFull||firstPositive&&terminal))){
-            "The complete novel index remains unavailable; no exact count or first-to-terminal publisher roster"
-        }
-        val ordered=chapters.values.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
-        require(ordered.map{it.number}.distinct().size==ordered.size){"Conflicting chapter numbers require an exact volume/edition mapping"}
-        return ordered.mapIndexed{i,ch->
-            val stableChapter=id(work,checkNotNull(NovelEpubParser.pageIdentity(ch.url)))
-            Member(stableChapter,ch.url,"chapter-"+stableChapter.take(24)+".epub",
-            mime="application/epub+zip",method="novel-chapter",
-            metadata=JSONObject().put("seriesUrl",address).put("chapterOrdinal",i+1).put("language",languageTag)
-                .put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter").apply{
-                    NovelEpubParser.pageIdentity(ch.url)?.let{revisions[it]}?.let{put("sourceRevision",it.first);put("sourceRevisionKind",it.second)}
-                }.toString())}
     }
 
     override fun retrieve(context:Context,source:Source,work:Work,member:Member,destination:File,stop:()->Boolean):File{

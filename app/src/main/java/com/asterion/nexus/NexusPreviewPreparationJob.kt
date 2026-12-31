@@ -63,8 +63,16 @@ internal object NexusPreviewPreparation {
     private fun signalPreviewReady(scope:String?=null,path:String?=null){
         synchronized(waiters){
             readyEpoch.value=readyEpoch.value+1L
-            if(scope!=null&&path!=null)waiters[scope to path]?.let{it.flow.value=it.flow.value+1L}
-            else waiters.values.forEach{it.flow.value=it.flow.value+1L}
+            if(scope!=null&&path!=null){
+                waiters[scope to path]?.let{it.flow.value=it.flow.value+1L}
+                // Folder watchers are registered by slash-terminated prefix.
+                // Notify only ancestors of this committed ready candidate.
+                var slash=path.lastIndexOf('/')
+                while(slash>=0){
+                    waiters[scope to path.substring(0,slash+1)]?.let{it.flow.value=it.flow.value+1L}
+                    slash=path.lastIndexOf('/',slash-1)
+                }
+            }else waiters.values.forEach{it.flow.value=it.flow.value+1L}
         }
     }
     // A retry poll for the same visible revision is not another scheduling
@@ -73,7 +81,8 @@ internal object NexusPreviewPreparation {
     private val visibleRequests=android.util.LruCache<String,Long>(512)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,13){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,14){
+        init {setWriteAheadLoggingEnabled(true)}
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,catalogue TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,preview_lane INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
@@ -115,6 +124,7 @@ internal object NexusPreviewPreparation {
         }
         private fun createCoverage(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS preview_results(scope TEXT NOT NULL,folder TEXT NOT NULL,path TEXT NOT NULL,epoch TEXT NOT NULL,revision INTEGER NOT NULL,ready INTEGER NOT NULL,PRIMARY KEY(scope,folder,path),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS preview_banner_ready ON preview_results(scope,path) WHERE ready=1")
             db.execSQL("CREATE TABLE IF NOT EXISTS preview_removal_frontier(scope TEXT NOT NULL,folder TEXT NOT NULL,epoch TEXT NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
             db.execSQL("CREATE TABLE IF NOT EXISTS registry_preview_results(location INTEGER PRIMARY KEY,sha TEXT NOT NULL,ready INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS registry_preview_counts(id INTEGER PRIMARY KEY CHECK(id=1),ready INTEGER NOT NULL,visited INTEGER NOT NULL)")
@@ -170,7 +180,20 @@ internal object NexusPreviewPreparation {
             if(old<11)createBookCoverage(db,true)
             if(old<12)createQualityAgenda(db,true)
             if(old<13)db.execSQL("ALTER TABLE jobs ADD COLUMN preview_lane INTEGER NOT NULL DEFAULT 0")
+            if(old<14)db.execSQL("CREATE INDEX IF NOT EXISTS preview_banner_ready ON preview_results(scope,path) WHERE ready=1")
         }
+    }
+    /** Only previously verified durable results participate in the ordinary
+     * folder lookup. These rows are hints, not pixel or revision authority;
+     * the caller must check the current catalogue and locally retained bytes. */
+    fun bannerReadyPaths(c:Context,scope:String,folder:String,after:String,limit:Int):List<String>{
+        val prefix=folder.trimEnd('/')+"/"
+        val upper=prefix.dropLast(1)+"0"
+        return Db(c).use{h->h.readableDatabase.rawQuery(
+            "SELECT DISTINCT path FROM preview_results WHERE scope=? AND ready=1 AND path>=? AND path<? AND path>? ORDER BY path LIMIT ?",
+            arrayOf(scope,prefix,upper,after,limit.toString())).use{rows->
+                buildList{while(rows.moveToNext())add(rows.getString(0))}
+            }}
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String,val catalogue:String){
         val epoch get()=catalogue+":"+generation
@@ -460,6 +483,7 @@ internal object NexusPreviewPreparation {
                     arrayOf(item.revision,item.media.path,j.scope,j.folder))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
+            if(durable)signalPreviewReady(j.scope,item.media.path)
         }
         if(rows.size<32){finished();return false}
         return true
@@ -881,6 +905,7 @@ internal object NexusPreviewPreparation {
                                 outcome(db,j,prepared.media.path,prepared.revision,true)
                                 db.setTransactionSuccessful()
                             }finally{db.endTransaction()}
+                            signalPreviewReady(j.scope,prepared.media.path)
                         }catch(e:InterruptedException){throw e}
                         catch(e:Exception){
                             if(e is InterruptedIOException&&paused(stop))throw e
@@ -929,6 +954,7 @@ internal object NexusPreviewPreparation {
                             db.execSQL("UPDATE jobs SET revision=?,path=? WHERE scope=? AND folder=?",arrayOf(item.revision,item.media.path,j.scope,j.folder))
                             db.setTransactionSuccessful()
                         }finally{db.endTransaction()}
+                        if(error==null)signalPreviewReady(j.scope,checkNotNull(prepared).media.path)
                         error?.let{if(it is FgProviderRateGate.RateLimitedException||it is FgDerivedPreviewCache.StoragePressure)throw it}
                     }
                     val qualityMore=if(SystemClock.elapsedRealtime()<deadline)qualitySlice(c,db,index,cloud,j,deadline,stop)else false

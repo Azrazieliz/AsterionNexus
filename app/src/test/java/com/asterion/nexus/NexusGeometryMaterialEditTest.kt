@@ -63,4 +63,22 @@ class NexusGeometryMaterialEditTest {
             assertTrue(runCatching{NexusGeometryMaterialEdit.recoverExact(original,originalSha,stage,requested,{})}.isFailure)
         }finally{dir.deleteRecursively()}
     }
+    @Test fun materialCloneRetainsAnimatedAppearanceWithoutChangingSharedOriginalOrRig(){
+        val source=JSONObject("""{"extensionsUsed":["KHR_animation_pointer"],"materials":[{"pbrMetallicRoughness":{"metallicFactor":0.2}},{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0},{"attributes":{"POSITION":1},"material":0}]}],"animations":[{"samplers":[{"input":0,"output":1,"interpolation":"LINEAR"},{"input":0,"output":2,"interpolation":"STEP"},{"input":0,"output":3}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/materials/0/pbrMetallicRoughness/metallicFactor"}}}},{"sampler":1,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/materials/1/emissiveFactor"}}}},{"sampler":2,"target":{"node":1,"path":"rotation"}}]}]}""")
+        val edited=NexusGeometryMaterialEdit.editedScene(source,NexusGeometryMaterialEdit.Edit(0,0,listOf(.2,.3,.4,1.0),.7,.1))
+        val before=source.getJSONArray("animations").getJSONObject(0)
+        val after=edited.getJSONArray("animations").getJSONObject(0)
+        val channels=after.getJSONArray("channels")
+        assertEquals(4,channels.length())
+        for(i in 0..2)assertTrue(NexusCorpusProtocol.same(before.getJSONArray("channels").getJSONObject(i),channels.getJSONObject(i)))
+        assertEquals(before.getJSONArray("samplers").toString(),after.getJSONArray("samplers").toString())
+        val clone=channels.getJSONObject(3)
+        assertEquals(0,clone.getInt("sampler"))
+        assertEquals("/materials/2/pbrMetallicRoughness/metallicFactor",clone.getJSONObject("target").getJSONObject("extensions").getJSONObject("KHR_animation_pointer").getString("pointer"))
+        val editedPrimitives=edited.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives")
+        assertEquals(2,editedPrimitives.getJSONObject(0).getInt("material"))
+        assertEquals(0,editedPrimitives.getJSONObject(1).getInt("material"))
+        assertEquals(3,before.getJSONArray("channels").length())
+    }
+
 }

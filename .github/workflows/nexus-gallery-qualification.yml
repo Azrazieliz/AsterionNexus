@@ -64,6 +64,7 @@ jobs:
           python3 scripts/test_nexus_usage_incremental.py
           python3 scripts/test_admit_asterion_runtime.py
           python3 scripts/test_nexus_core_analysis_recovery_wiring.py
+          python3 scripts/test_crop_publication_authority.py
       - name: Keep source and physical qualification distinct
         if: always()
         run: |
@@ -85,6 +86,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
@@ -99,6 +101,28 @@ jobs:
       - name: Typecheck actual native library with its locked dependencies
         working-directory: vendor/asterion-format/native
         run: cargo +1.101.0 check --locked --lib -j1
+      - name: Execute focused native production and preservation regressions
+        working-directory: vendor/asterion-format/native
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in \
+            ordinary_original_plus_signed_motion_emits_one_reopenable_combined_clip \
+            overlapping_motion_retains_subframe_authored_and_knowledge_events \
+            composed_overlapping_continuous_events_survive_portable_reopening \
+            source_motion_retains_continuous_quaternion_and_subframe_discrete_events \
+            shared_clip_camera_cut_does_not_restart_the_actual_skinned_motion \
+            authored_e03_local_keys_reopen_actual_skin_and_exact_samples \
+            independently_verified_expression_scene_saves_and_reopens_native_pose_without_sidecar \
+            exact_face_material_edit_survives_reopen_and_rejects_reassigned_indices \
+            owned_geometry_expression_preserves_source_identity_without_a_domain_callback
+          do
+            log="$(mktemp)"
+            cargo +1.101.0 test --locked --lib -j1 "$test" -- --test-threads=1 | tee "$log"
+            grep -q '^running 1 test$' "$log"
+            grep -q 'test result: ok. 1 passed; 0 failed' "$log"
+            rm -f "$log"
+          done
       - name: Keep source and device qualification distinct
         if: always()
-        run: echo 'Host native library typechecking does not qualify an Android AAR, QAIRT acceleration, signed knowledge, or physical-device behavior.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Host native typechecking and focused host regressions do not qualify an Android AAR, QAIRT acceleration, signed knowledge, or physical-device behavior.' >> "$GITHUB_STEP_SUMMARY"

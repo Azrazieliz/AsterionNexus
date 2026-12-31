@@ -102,7 +102,7 @@ internal object NexusAnimationRemap{
         val (exact,file)=files.resolve(c,files.uri(c,saved))
         require(exact==saved)
         val meta=File(file.parentFile,"receipt.json")
-        require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..8L*1024*1024)
+        require(meta.canonicalFile==meta&&meta.isFile&&NexusJournalWire.admitLocal(meta.length(),copies=12))
         val plan=JSONObject(meta.readText()).getJSONObject("nativeResult").getString("plan")
         val pin=NexusIntegratedExecutables.retainedBinding(c,"E04",saved.producer)
         return files.sequence(c,pin,plan).also{

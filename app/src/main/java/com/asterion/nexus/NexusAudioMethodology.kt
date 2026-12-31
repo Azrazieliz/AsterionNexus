@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.os.CancellationSignal
+import android.util.AtomicFile
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +42,37 @@ internal object NexusAudioMethodology {
             signal.throwIfCanceled()
             return JSONObject(native.request(args.put("method","nativeMethodologyTask").put("expected",receiver.revision).toString()))
         }
-        fun boundSteps(){tracker.runBindings(::plan)}
+        /** Initial pure bound operations are part of the authored work, not
+         * the short-lived NativePackage. Recover exact successful results
+         * after process death. Remaining deferred operations are rechecked
+         * under current resources. Render observations are deliberately not
+         * reused here: the new clock and final PCM must still be inspected. */
+        fun boundSteps(c:Context,basis:String){
+            if(!tracker.hasBoundOperations())return
+            require(p.sha.matches(basis))
+            val root=File(c.noBackupFilesDir.canonicalFile,"audio-methodology-progress")
+            require(root.canonicalFile==root&&(root.isDirectory||root.mkdirs()||root.isDirectory))
+            val identity=JSONObject().put("basis",basis).put("receiver",receiver.sha)
+                .put("receiverRevision",receiver.revision).put("procedure",tracker.checkpoint().getString("sourceDigest"))
+            val key=p.digest(identity)
+            val file=AtomicFile(File(root,"$key.signed"))
+            val lockFile=File(root,"$key.lock")
+            require(lockFile.canonicalFile==lockFile)
+            RandomAccessFile(lockFile,"rw").use{lock->
+                (lock.channel.tryLock()?:error("Methodology progress in use")).use{
+                    signal.throwIfCanceled()
+                    NexusPhoneReview.loadLocal(file)?.let{previous->
+                        require(p.same(previous.getJSONObject("identity"),identity))
+                        tracker.restore(previous.getJSONObject("checkpoint"))
+                    }
+                    val prior=tracker.checkpoint()
+                    tracker.runBindings(::plan)
+                    val current=tracker.checkpoint()
+                    if(!p.same(prior,current)||!file.baseFile.isFile)
+                        NexusPhoneReview.saveLocal(file,JSONObject().put("identity",identity).put("checkpoint",current))
+                }
+            }
+        }
         // A small explicit vocabulary for actual audio actions; no fuzzy
         // similarity or arbitrary free-form step treated as executable.
         private fun supported(step:String):Set<String> = when(step){

@@ -133,13 +133,14 @@ internal object NexusE08SemanticBootstrap {
         WorkManager.getInstance(c).cancelUniqueWork(WORK)
         Unit
     }
-    fun enqueue(c:Context,again:Boolean=false){
+    fun enqueue(c:Context,again:Boolean=false,waitForAdmission:Boolean=false){
         val old=plan(c)?:return
         if(!old.getBoolean("running"))return
-        WorkManager.getInstance(c).enqueueUniqueWork(WORK,if(again)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+        val admission=WorkManager.getInstance(c).enqueueUniqueWork(WORK,if(again)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<NexusE08SemanticBootstrapWorker>().setInputData(workDataOf("id" to old.getString("id")))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true)
                     .setRequiresStorageNotLow(true).build()).build())
+        if(waitForAdmission)admission.result.get(30,java.util.concurrent.TimeUnit.SECONDS)
     }
     fun run(c:Context,id:String,signal:CancellationSignal):Boolean{
         val old=plan(c)?.takeIf{it.getString("id")==id&&it.getBoolean("running")}?:return false

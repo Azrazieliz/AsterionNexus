@@ -1607,21 +1607,23 @@ private fun folderPreview(
                 return@produceState
             }
         }
-        // Rotate from the last exact descendant, keeping it displayed until
-        // an independently prepared alternative is found. All attempts are
-        // local; scanning an unprepared candidate never creates a repair job.
-        var after=chosenPath.orEmpty()
+        // Keyset over just observed durable candidates, not unprepared
+        // catalogue rows. Every current candidate is independently checked
+        // against the retained source revision and actual on-disk pixels.
+        NexusPreviewPreparation.watch(folder.scope,prefix).use{watch->
         while(true){
+            val observed=watch.version()
             val result=try{runInterruptible(listingDispatcher){
+                var after=chosenPath.orEmpty()
                 var wrapped=false
-                var scanned=0
-                while(scanned<8){
-                    val batch=com.openlocal.office.core.FgTeraboxSearchIndex.cachedFolderBannerCandidates(
-                        context,folder.scope,folder.path,after,64)
-                    if(batch.isEmpty()){
-                        if(wrapped)break
-                        after="";wrapped=true;scanned++;continue
+                while(true){
+                    val paths=NexusPreviewPreparation.bannerReadyPaths(context,folder.scope,folder.path,after,64)
+                    if(paths.isEmpty()){
+                        if(wrapped||chosenPath==null)break
+                        after="";wrapped=true;continue
                     }
+                    val batch=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreparedFolderBanners(
+                        context,folder.scope,folder.path,paths)
                     for(row in batch){
                         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Banner cancelled")
                         val item=CloudMedia(row.scope,row.name,row.path,row.parent,row.size,row.modified,row.page,false,row.objectId,row.checksum)
@@ -1629,8 +1631,8 @@ private fun folderPreview(
                             NexusMediaPreviews.bookCover(item.path),item.size,item.modified,item.objectId,queueMissing=false)
                         if(cached!=null)return@runInterruptible item to cached
                     }
-                    after=batch.last().path
-                    scanned++
+                    after=paths.last()
+                    if(wrapped&&after>=chosenPath.orEmpty())break
                 }
                 null
             }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
@@ -1645,7 +1647,8 @@ private fun folderPreview(
             }
             // Existing valid pixels stay in view. Background preparation
             // keeps traversing the complete catalogue independently.
-            kotlinx.coroutines.delay(15_000)
+            watch.awaitChange(observed)
+        }
         }
     }
     return banner

@@ -1829,6 +1829,38 @@ mod tests{
         assert!(gltf::binary::Glb::from_slice(&output)?.bin.as_deref().unwrap().starts_with(bin));
         Ok(())
     }
+    #[test]fn composed_overlapping_continuous_events_survive_portable_reopening()->Result<()>{
+        let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<29,1<<34);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&signal)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&signal)?;
+        let node=doc.nodes().find(|n|n.name()==Some("root")).unwrap().index();
+        let rest=rig.animated[node].unwrap().translation.map(|v|v as f32);
+        let linear=BTreeSet::from([(node,"translation")]);
+        let track=|times:Vec<f32>,axis:usize,amount:f32|{let mut peak=rest;peak[axis]+=amount;
+            Track{node,path:"translation",width:3,times,values:rest.into_iter().chain(peak).chain(rest).collect()}};
+        let donor=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![track(vec![0.,0.125,0.25],0,0.125)],&linear,&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let knowledge=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![track(vec![0.,0.375,0.5],1,0.125)],&linear,&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let (output,proof)=motion_composition::compose(&raw,&donor,&knowledge,3,2,false,&mut b,&signal)?;
+        assert_eq!(proof["overlappingTracks"],1);
+        assert!(proof["actualCheckedStaticSkinEventAndMidpointSamples"].as_u64().unwrap_or(0)>3);
+        let actual=gltf::binary::Glb::from_slice(&output)?;let actual_bin=actual.bin.as_deref().unwrap();
+        assert!(actual_bin.starts_with(bin));
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&output,&actual.json,actual_bin,None,&mut b,&signal)?;
+        assert_eq!(meta["skins"],j["skins"]);assert_eq!(meta["materials"],j["materials"]);
+        assert_eq!(doc.animations().len(),1);
+        let channel=doc.animations().last().unwrap().channels().next().unwrap();
+        assert_eq!(channel.sampler().interpolation(),gltf::animation::Interpolation::Linear);
+        let reader=channel.reader(|_|Some(actual_bin));
+        assert_eq!(reader.read_inputs().unwrap().collect::<Vec<_>>(),vec![0.,0.125,0.25,0.375,0.5,1.]);
+        let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Translations(v)=>v.collect::<Vec<_>>(),_=>panic!("expected composed translation")};
+        let mut donor_peak=rest;donor_peak[0]+=0.125;let mut both_peak=rest;both_peak[1]+=0.125;
+        // The first donor event and the later independently supplied event
+        // both survive the 2 fps picture clock in the actual portable lane.
+        assert!((values[1][0]-donor_peak[0]).abs()<1e-6);
+        assert!((values[3][1]-both_peak[1]).abs()<1e-6);
+        Ok(())
+    }
     #[test]fn authored_e03_local_keys_reopen_actual_skin_and_exact_samples()->Result<()>{
         let raw=original()?;let cancelled=AtomicBool::new(false);
         let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();

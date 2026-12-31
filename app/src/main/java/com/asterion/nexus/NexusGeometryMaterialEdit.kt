@@ -67,6 +67,7 @@ internal object NexusGeometryMaterialEdit {
     internal fun editedScene(original:JSONObject,edit:Edit):JSONObject{
         val edited=JSONObject(original.toString())
         val primitive=row(edited,edit.mesh,edit.primitive)
+        val originalMaterial=if(primitive.has("material"))primitive.getInt("material")else null
         val oldMaterial=material(edited,primitive)
         val cloned=JSONObject(oldMaterial.toString())
         val f=factors(cloned).put("baseColorFactor",JSONArray(edit.rgba))
@@ -77,6 +78,31 @@ internal object NexusGeometryMaterialEdit {
         val materials=edited.optJSONArray("materials")?:JSONArray().also{edited.put("materials",it)}
         val newMaterial=materials.length();materials.put(cloned)
         primitive.put("material",newMaterial)
+        // KHR_animation_pointer addresses a material by its JSON index.
+        // Cloning a material without retaining these channels would freeze
+        // the edited primitive in every clip while its siblings still move.
+        // Keep the original channels/samplers and append exact retargeted
+        // channels for the clone; no animation samples or BIN bytes change.
+        if(originalMaterial!=null){
+            val prefix="/materials/$originalMaterial/"
+            val replacement="/materials/$newMaterial/"
+            val animations=edited.optJSONArray("animations")?:JSONArray()
+            for(a in 0 until animations.length()){
+                val channels=animations.getJSONObject(a).getJSONArray("channels")
+                val originalCount=channels.length()
+                for(i in 0 until originalCount){
+                    val channel=channels.getJSONObject(i)
+                    val target=channel.optJSONObject("target")?:continue
+                    if(target.optString("path")!="pointer")continue
+                    val pointer=target.optJSONObject("extensions")?.optJSONObject("KHR_animation_pointer")?.optString("pointer")?:continue
+                    if(!pointer.startsWith(prefix))continue
+                    val copy=JSONObject(channel.toString())
+                    copy.getJSONObject("target").getJSONObject("extensions").getJSONObject("KHR_animation_pointer")
+                        .put("pointer",replacement+pointer.removePrefix(prefix))
+                    channels.put(copy)
+                }
+            }
+        }
         return edited
     }
     /** An interrupted edit may have fully written its exact candidate but

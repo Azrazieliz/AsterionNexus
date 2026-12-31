@@ -43,7 +43,7 @@ internal data class E04Artwork(
             if(project!=null)require(saved.project==project){"A staged source must belong to this project"}
             require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
             val receipt=File(file.parentFile,"receipt.json")
-            require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+            require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length(),copies=12))
             val row=JSONObject(receipt.readText())
             require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==saved.id&&row.getString("profile")==saved.profile)
             val pin=E04Artwork(saved.profile,saved.id,saved.file,saved.bytes,saved.sha,row.getString("namespace"),

@@ -44,7 +44,7 @@ internal data class E04Sound(
             require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
             if(project!=null)require(saved.project==project){"Use a cue from this project"}
             val receipt=File(file.parentFile,"receipt.json")
-            require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+            require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length(),copies=12))
             val row=JSONObject(receipt.readText())
             val data=row.getJSONObject("nativeResult")
             require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==saved.id&&row.getString("profile")==saved.profile)

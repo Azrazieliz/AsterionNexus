@@ -87,7 +87,7 @@ internal data class E04Rig(
             require(item==actual&&actual.project.orEmpty()==project)
             files.verify(file,actual,signal)
             val path=File(file.parentFile,"receipt.json")
-            require(path.canonicalFile==path&&path.length() in 1..8L*1024*1024)
+            require(path.canonicalFile==path&&path.isFile&&NexusJournalWire.admitLocal(path.length(),copies=12))
             val record=JSONObject(path.readText()).getJSONObject("nativeResult")
             val surface=E04Surface.select(item,distance)
             if(record.has("geometryExchange")){

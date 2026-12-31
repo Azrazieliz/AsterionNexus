@@ -198,6 +198,27 @@ internal object NexusE08VisualTraining {
         return selected
     }
     data class Status(val message:String,val running:Boolean)
+    /** Completion is persisted before downstream work is started. Key the
+     * handoff by the actual signed encoder checkpoint so a killed worker can
+     * retry it and a subsequently learned parent receives another handoff. */
+    fun finishRawHandoff(c:Context,key:String,signal:CancellationSignal){
+        if(!complete(c,key)||!automaticReady(c,key)||preferences(c).getBoolean("$key:paused",false))return
+        val checkpoint=head(c)?.optString("checkpointSha256")?.takeIf{p.sha.matches(it)}?:return
+        val prefs=preferences(c)
+        if(prefs.getString("$key:handoffCheckpoint",null)==checkpoint)return
+        fun current(){
+            signal.throwIfCanceled()
+            if(!complete(c,key)||!automaticReady(c,key)||prefs.getBoolean("$key:paused",false)||
+                head(c)?.optString("checkpointSha256")!=checkpoint)throw android.os.OperationCanceledException()
+        }
+        current();NexusE08RawApertures.afterRaw(c,signal)
+        current()
+        try{NexusRawOrdinaryE08Motifs.runSlice(c,signal)}
+        catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled()} // The durable autonomy lane also owns motif slices.
+        current();NexusE08SemanticBootstrap.enqueue(c,waitForAdmission=true)
+        current();check(prefs.edit().putString("$key:handoffCheckpoint",checkpoint).commit())
+    }
     fun status(c:Context,key:String):Status{
         val prefs=preferences(c)
         return Status(prefs.getString("$key:message","Ready to learn visual features.").orEmpty(),prefs.getBoolean("$key:running",false))
@@ -448,39 +469,20 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val key=inputData.getString("scope")?:return Result.failure()
         if(!NexusE08VisualTraining.automaticReady(applicationContext,key))return Result.success()
-        val previousComplete=NexusE08VisualTraining.complete(applicationContext,key)
         val learning=NexusBackgroundLearningDemand.observe(applicationContext,signal)
         val power=if(NexusE08VisualTraining.isAutomatic(applicationContext,key))NexusInitiativePower.watch(applicationContext,signal)else null
         return try{
             signal.throwIfCanceled()
             learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(applicationContext,key,"E08"))}
             signal.throwIfCanceled()
-            val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:run{
-                if(NexusE08VisualTraining.complete(applicationContext,key)&&!previousComplete){
-                    NexusE08RawApertures.afterRaw(applicationContext,signal)
-                    // The initial ordinary vocabulary can start from the
-                    // already signed global views with no semantic lessons.
-                    // Further exact sample slices are the autonomy lane's
-                    // independent durable responsibility.
-                    try{NexusRawOrdinaryE08Motifs.runSlice(applicationContext,signal)}
-                    catch(cancel:android.os.OperationCanceledException){throw cancel}
-                    catch(_:Exception){signal.throwIfCanceled()}
-                    NexusE08SemanticBootstrap.enqueue(applicationContext)
-                }
-                return Result.success()
-            }
+            // Resume the handoff even if the previous worker committed its
+            // terminal curriculum cursor but was killed before publication.
+            NexusE08VisualTraining.finishRawHandoff(applicationContext,key,signal)
+            val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:return Result.success()
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()
             if(NexusE08VisualTraining.status(applicationContext,key).running)NexusE08VisualTraining.schedule(applicationContext,key,true,next.nextRetryAt)
-            else if(next.complete&&!previousComplete){
-                // This separate feature bank can learn partial owner
-                // semantics before complete decoder/geometry supervision.
-                NexusE08RawApertures.afterRaw(applicationContext,signal)
-                try{NexusRawOrdinaryE08Motifs.runSlice(applicationContext,signal)}
-                catch(cancel:android.os.OperationCanceledException){throw cancel}
-                catch(_:Exception){signal.throwIfCanceled()}
-                NexusE08SemanticBootstrap.enqueue(applicationContext)
-            }
+            else if(next.complete)NexusE08VisualTraining.finishRawHandoff(applicationContext,key,signal)
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
         catch(e:Exception){if(isStopped)Result.success()else{NexusE08VisualTraining.retry(applicationContext,key);Result.retry()}}

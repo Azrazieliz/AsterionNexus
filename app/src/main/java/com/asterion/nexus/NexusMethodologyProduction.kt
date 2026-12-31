@@ -61,6 +61,35 @@ internal object NexusMethodologyProduction {
         private val bindings=JSONArray()
         private val rows=JSONArray()
         private var plan=p.copy(initial)
+        /** Control state for an owner-signed private checkpoint. No caller
+         * supplied completion is admitted directly to a receiver: restore is
+         * only used after the local journal signature has been checked.
+         * The exact source, initial task facts, and initial plan must match. */
+        fun checkpoint():JSONObject=JSONObject().put("schema","nexus.methodology-checkpoint/1")
+            .put("sourceDigest",p.digest(source)).put("initialPlanDigest",p.digest(initial))
+            .put("facts",p.copy(facts)).put("completed",JSONArray(completed.toString()))
+            .put("factRoles",p.copy(factRoles)).put("bindings",JSONArray(bindings.toString()))
+            .put("stages",JSONArray(rows.toString())).put("plan",p.copy(plan))
+        fun restore(checkpoint:JSONObject){
+            require(checkpoint.getString("schema")=="nexus.methodology-checkpoint/1"&&
+                checkpoint.getString("sourceDigest")==p.digest(source)&&
+                checkpoint.getString("initialPlanDigest")==p.digest(initial)&&
+                completed.length()==0&&bindings.length()==0&&rows.length()==0)
+            val restoredFacts=p.copy(checkpoint.getJSONObject("facts"))
+            val restoredCompleted=JSONArray(checkpoint.getJSONArray("completed").toString())
+            val restoredRoles=p.copy(checkpoint.getJSONObject("factRoles"))
+            val restoredPlan=p.copy(checkpoint.getJSONObject("plan"))
+            require(restoredPlan.getString("schema")=="nexus.production-methodology-procedure/1"&&
+                restoredPlan.getString("sourceSha256")==p.digest(source.getString("source"))&&
+                p.same(restoredPlan.getJSONObject("authority"),source.getJSONObject("authority"))&&
+                p.same(restoredPlan.getJSONObject("observedTaskFacts"),restoredFacts)&&
+                !restoredPlan.getBoolean("executionEstablished")&&!restoredPlan.getBoolean("canonicalTruth"))
+            val restoredBindings=checkpoint.getJSONArray("bindings")
+            val restoredStages=checkpoint.getJSONArray("stages")
+            facts=restoredFacts;completed=restoredCompleted;factRoles=restoredRoles;plan=restoredPlan
+            for(i in 0 until restoredBindings.length())bindings.put(restoredBindings.getJSONObject(i))
+            for(i in 0 until restoredStages.length())rows.put(restoredStages.getJSONObject(i))
+        }
         fun advance(stage:String,raster:String,width:Int,height:Int,native:(JSONObject)->JSONObject):JSONObject{
             require(p.sha.matches(raster)&&width>0&&height>0)
             return advanceObserved(stage,JSONObject().put("winnerRasterSha256",raster),
@@ -77,9 +106,12 @@ internal object NexusMethodologyProduction {
         /** Actual receiver dispatches, not a mapping guessed from labels.
          * Use the exact source and current task state; signed receiver
          * contracts and explicit completion predicates are verified natively. */
-        fun runBindings(native:(JSONObject)->JSONObject):JSONObject{
+        fun hasBoundOperations():Boolean{
             val procedures=source.getJSONObject("intent").optJSONArray("procedures")?:JSONArray()
-            if((0 until procedures.length()).none{(procedures.getJSONObject(it).optJSONArray("operationBindings")?.length()?:0)>0})return guidance()
+            return (0 until procedures.length()).any{(procedures.getJSONObject(it).optJSONArray("operationBindings")?.length()?:0)>0}
+        }
+        fun runBindings(native:(JSONObject)->JSONObject):JSONObject{
+            if(!hasBoundOperations())return guidance()
             val wire=p.copy(source).apply{
                 remove("authority");remove("input");put("mode","execute-bound-step")
                 put("facts",p.copy(facts));put("completed",JSONArray(completed.toString()));put("factRoles",p.copy(factRoles))
@@ -88,12 +120,15 @@ internal object NexusMethodologyProduction {
             require(result.getString("schema")=="asterion.methodology-bound-execution/1"&&
                 result.getString("sourceSha256")==p.digest(source.getString("source"))&&
                 !result.getBoolean("canonicalTruth")&&!result.getBoolean("independentlyAccepted"))
-            facts=p.copy(result.getJSONObject("facts"));completed=JSONArray(result.getJSONArray("completed").toString())
-            factRoles=p.copy(result.getJSONObject("factRoles"))
+            val nextFacts=p.copy(result.getJSONObject("facts"))
+            val nextCompleted=JSONArray(result.getJSONArray("completed").toString())
+            val nextRoles=p.copy(result.getJSONObject("factRoles"))
             val steps=result.getJSONArray("steps")
+            for(i in 0 until steps.length())steps.getJSONObject(i)
+            val input=JSONObject().put("facts",nextFacts).put("completed",nextCompleted)
+            val nextPlan=context(result.getJSONObject("plan"),source.getJSONObject("authority"),input,p.digest(source.getString("source")))
+            facts=nextFacts;completed=nextCompleted;factRoles=nextRoles;plan=nextPlan
             for(i in 0 until steps.length())bindings.put(steps.getJSONObject(i))
-            val input=JSONObject().put("facts",facts).put("completed",completed)
-            plan=context(result.getJSONObject("plan"),source.getJSONObject("authority"),input,p.digest(source.getString("source")))
             return guidance()
         }
 

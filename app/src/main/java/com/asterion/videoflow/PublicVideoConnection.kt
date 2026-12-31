@@ -24,9 +24,14 @@ internal class PublicVideoConnection(private val client:OkHttpClient,url:URL,
     private var call:Call?=null
     private var response:Response?=null
     private var closed=false
-    private var lastRouteCheck=Long.MIN_VALUE
+    @Volatile private var lastRouteCheck=Long.MIN_VALUE
+    private var routeWatch:java.util.concurrent.ScheduledFuture<*>?=null
+    @Volatile private var routeFailure:Exception?=null
 
     companion object{
+        private val watchdog=java.util.concurrent.ScheduledThreadPoolExecutor(2){task->
+            Thread(task,"nexus-public-route-guard").apply{isDaemon=true}
+        }.apply{removeOnCancelPolicy=true}
         private val headers=setOf("accept","accept-encoding","user-agent","range","if-range")
         internal fun maySetHeader(name:String)=name.lowercase(java.util.Locale.ROOT) in headers
         internal fun samePublicOrigin(original:String,selected:String):Boolean{
@@ -59,7 +64,8 @@ internal class PublicVideoConnection(private val client:OkHttpClient,url:URL,
 
     private fun checkRoute(force:Boolean=false){
         if(routeCheck==null)return
-        val now=android.os.SystemClock.elapsedRealtime()
+        routeFailure?.let{disconnect();throw it}
+        val now=TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
         if(!force&&lastRouteCheck!=Long.MIN_VALUE&&now-lastRouteCheck<1000L)return
         try{
             routeCheck.invoke()
@@ -76,10 +82,25 @@ internal class PublicVideoConnection(private val client:OkHttpClient,url:URL,
             if(closed)throw IOException("Public video request closed")
             response?.let{return it}
             check(call==null){"Public video request already executing"}
-            client.newCall(request.build()).also{call=it}
+            client.newCall(request.build()).also{pending->
+                call=pending
+                // A route may be revoked while execute() or a body read is
+                // blocked. Cancel that exact call independently of the reader;
+                // it is never allowed to retry on a different network.
+                if(routeCheck!=null)routeWatch=watchdog.scheduleWithFixedDelay({
+                    try{routeCheck.invoke()}catch(failure:Exception){
+                        routeFailure=failure
+                        pending.cancel()
+                        synchronized(this){routeWatch?.cancel(false);routeWatch=null}
+                    }
+                },1,1,TimeUnit.SECONDS)
+            }
         }
         checkRoute(true)
-        val opened=pending.execute()
+        val opened=try{pending.execute()}catch(failure:IOException){
+            disconnect()
+            throw routeFailure?:failure
+        }
         try{checkRoute(true)}catch(failure:Throwable){opened.close();throw failure}
         return synchronized(this){
             if(closed){opened.close();throw IOException("Public video request closed")}
@@ -99,22 +120,28 @@ internal class PublicVideoConnection(private val client:OkHttpClient,url:URL,
         return object:java.io.FilterInputStream(stream){
             override fun read():Int{
                 checkRoute()
-                return super.read().also{checkRoute()}
+                return try{super.read().also{checkRoute();if(it<0)stopWatch()}}
+                catch(failure:IOException){disconnect();throw routeFailure?:failure}
             }
             override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
                 checkRoute()
-                return super.read(bytes,offset,length).also{checkRoute()}
+                return try{super.read(bytes,offset,length).also{checkRoute();if(it<0)stopWatch()}}
+                catch(failure:IOException){disconnect();throw routeFailure?:failure}
             }
             override fun skip(count:Long):Long{
                 checkRoute()
-                return super.skip(count).also{checkRoute()}
+                return try{super.skip(count).also{checkRoute()}}
+                catch(failure:IOException){disconnect();throw routeFailure?:failure}
             }
+            override fun close(){try{super.close()}finally{stopWatch()}}
         }
     }
+    private fun stopWatch(){synchronized(this){routeWatch?.cancel(false);routeWatch=null}}
     override fun usingProxy()=false
     override fun disconnect(){
         synchronized(this){
             closed=true
+            stopWatch()
             call?.cancel()
             response?.close()
         }

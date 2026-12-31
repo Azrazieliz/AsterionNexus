@@ -18,7 +18,10 @@ import java.io.InterruptedIOException
 internal class NexusDownloadV11ChapterCensus private constructor(
     private val directory:File,private val title:String,private val binding:String,
     private val rootDigest:String,private val authority:NexusDownloadV11WorkPages.Authority,
-    private val stop:()->Boolean
+    private val stop:()->Boolean,
+    private val indexAddress:(String,String)->Boolean,
+    private val chapterAddress:(String,String)->Boolean,
+    private val samePage:(String,String)->Boolean
 ){
     data class Page(val window:NexusDownloadV11AdaptiveBook.Window,val continuation:AdaptiveProviderEngine.Continuation)
     private var invalid=false
@@ -27,12 +30,12 @@ internal class NexusDownloadV11ChapterCensus private constructor(
     private fun key(address:String)=NexusCorpusProtocol.digest(address)
     private fun file(address:String)=AtomicFile(File(directory,key(address)+".json"))
     private fun valid(address:String,p:Page):Boolean=
-        GalleryListing.retainable(address)&&AdaptiveProviderEngine.paginationSibling(title,address)&&
+        GalleryListing.retainable(address)&&indexAddress(title,address)&&
             p.window.chapters.isNotEmpty()&&p.window.chapters.all{ch->GalleryListing.retainable(ch.url)&&
-                AdaptiveProviderUrl.samePublisher(title,ch.url)&&!AdaptiveProviderUrl.sameSelection(title,ch.url)&&
+                chapterAddress(title,ch.url)&&!samePage(title,ch.url)&&
                 ch.number.isFinite()&&ch.number>=0}&&p.window.expected?.let{it>0}!=false&&
             !p.continuation.blocked&&p.continuation.address?.let{next->GalleryListing.retainable(next)&&
-                AdaptiveProviderEngine.paginationSibling(title,next)&&!AdaptiveProviderUrl.sameSelection(next,address)}!=false
+                indexAddress(title,next)&&!samePage(next,address)}!=false
     fun read(address:String):Page?{
         active();if(invalid)return null
         val record=runCatching{JSONObject(file(address).readFully().toString(Charsets.UTF_8))}.getOrNull()?:return null
@@ -83,13 +86,16 @@ internal class NexusDownloadV11ChapterCensus private constructor(
         }
         fun open(c:Context,binding:String,title:String,authority:NexusDownloadV11WorkPages.Authority,
                  window:NexusDownloadV11AdaptiveBook.Window,continuation:AdaptiveProviderEngine.Continuation,
-                 stop:()->Boolean):NexusDownloadV11ChapterCensus?{
+                 stop:()->Boolean,
+                 indexAddress:(String,String)->Boolean={root,next->AdaptiveProviderEngine.paginationSibling(root,next)},
+                 chapterAddress:(String,String)->Boolean=AdaptiveProviderUrl::samePublisher,
+                 samePage:(String,String)->Boolean=AdaptiveProviderUrl::sameSelection):NexusDownloadV11ChapterCensus?{
             if(!binding.matches(Regex("[0-9a-f]{64}"))||authority.identifier.isBlank()||authority.version.isBlank())return null
             val directory=File(c.noBackupFilesDir,"nexus-written-chapter-pages/"+binding)
             if(!directory.isDirectory&&!directory.mkdirs()&&!directory.isDirectory)return null
             val rootDigest=NexusCorpusProtocol.digest(JSONObject().put("title",title).put("identifier",authority.identifier)
                 .put("version",authority.version).put("root",wire(window,continuation)).toString())
-            val frontier=NexusDownloadV11ChapterCensus(directory,title,binding,rootDigest,authority,stop)
+            val frontier=NexusDownloadV11ChapterCensus(directory,title,binding,rootDigest,authority,stop,indexAddress,chapterAddress,samePage)
             frontier.active()
             val marker=AtomicFile(File(directory,"root.json"))
             val current=runCatching{JSONObject(marker.readFully().toString(Charsets.UTF_8)).getString("digest")}.getOrNull()

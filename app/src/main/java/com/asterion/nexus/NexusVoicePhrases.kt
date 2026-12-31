@@ -476,7 +476,7 @@ internal object NexusVoicePhrases {
             approvedTask?.verifyNative(native,signal)
             val procedure=methodology?.let{NexusAudioMethodology.prepare(c,it,checkNotNull(methodAuthority),pin,native,
                 JSONObject().put("phraseCount",lines.size).put("pauseMs",gapMs).put("scored",originalSinging!=null),signal)}
-            procedure?.boundSteps()
+            procedure?.boundSteps(c,key)
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 if(requiredVoice!=null)q.put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)

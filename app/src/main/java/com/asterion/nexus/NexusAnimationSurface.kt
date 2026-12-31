@@ -492,7 +492,7 @@ internal class NexusAnimationSurface private constructor(
                 saved.bytes==mesh.size&&saved.sha==mesh.sha&&saved.namespace==mesh.namespace&&saved.revision==mesh.revision&&
                 saved.producer==mesh.producer&&saved.project.orEmpty()==project){"Restore the exact project surface"}
             val receipt=File(file.parentFile,"receipt.json")
-            require(receipt.canonicalFile==receipt&&receipt.isFile&&receipt.length() in 1..8L*1024*1024)
+            require(receipt.canonicalFile==receipt&&receipt.isFile&&NexusJournalWire.admitLocal(receipt.length(),copies=12))
             val record=JSONObject(receipt.readText()).getJSONObject("nativeResult")
             val geometry:JSONObject
             val format:JSONObject
