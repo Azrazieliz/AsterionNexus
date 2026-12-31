@@ -1,11 +1,14 @@
 package com.asterion.nexus
 
 import com.asterion.videoflow.DirectRangeJournal
-import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.io.OutputStream
+import java.util.Locale
 import java.net.URL
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -18,6 +21,71 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusDownloadV11AgentHttpTest {
+    // Loopback-only HTTP/1.1 fixture uses the same Java/Android-visible
+    // socket APIs as the runtime. jdk.httpserver is absent from AGP's
+    // Android unit-test Kotlin compilation classpath.
+    private class FixtureServer(address:InetSocketAddress){
+        private val socket=ServerSocket().apply{bind(address)}
+        val address:InetSocketAddress get()=socket.localSocketAddress as InetSocketAddress
+        lateinit var executor:java.util.concurrent.ExecutorService
+        private val routes=linkedMapOf<String,(Exchange)->Unit>()
+        private var acceptor:Thread?=null
+        fun createContext(path:String,handle:(Exchange)->Unit){routes[path]=handle}
+        class Headers {
+            private val entries=linkedMapOf<String,String>()
+            fun add(key:String,value:String){entries[key.lowercase(Locale.ROOT)]=value}
+            fun getFirst(key:String):String?=entries[key.lowercase(Locale.ROOT)]
+            fun writeTo(out:OutputStream){
+                for((k,v) in entries)out.write("$k: $v\r\n".toByteArray(Charsets.US_ASCII))
+            }
+        }
+        class Exchange(private val client:Socket){
+            val requestHeaders=Headers()
+            val responseHeaders=Headers()
+            val responseBody:OutputStream=client.getOutputStream()
+            val path:String
+            init {
+                // GET only, no request body; read header lines without
+                // buffering beyond the end of the HTTP headers.
+                fun line():String {
+                    val bytes=java.io.ByteArrayOutputStream()
+                    while(true){
+                        val byte=client.getInputStream().read()
+                        if(byte<0||byte==10)break
+                        if(byte!=13)bytes.write(byte)
+                    }
+                    return bytes.toString("US-ASCII")
+                }
+                path=line().split(' ').getOrNull(1).orEmpty()
+                while(true){
+                    val header=line();if(header.isEmpty())break
+                    val colon=header.indexOf(':')
+                    if(colon>0)requestHeaders.add(header.substring(0,colon),header.substring(colon+1).trim())
+                }
+            }
+            fun sendResponseHeaders(status:Int,length:Long){
+                val reason=if(status==206)"Partial Content" else "OK"
+                responseBody.write("HTTP/1.1 $status $reason\r\nContent-Length: $length\r\nConnection: close\r\n".toByteArray(Charsets.US_ASCII))
+                responseHeaders.writeTo(responseBody)
+                responseBody.write("\r\n".toByteArray(Charsets.US_ASCII));responseBody.flush()
+            }
+            fun close(){client.close()}
+        }
+        fun start(){
+            acceptor=Thread({
+                while(!socket.isClosed){
+                    val client=try{socket.accept()}catch(_:java.io.IOException){break}
+                    executor.execute{client.use{c->
+                        c.soTimeout=10_000
+                        val exchange=Exchange(c)
+                        routes[exchange.path]?.invoke(exchange)
+                    }}
+                }
+            },"nexus-loopback-fixture").apply{isDaemon=true;start()}
+        }
+        fun stop(){socket.close();acceptor?.join(3000)}
+    }
+
     @Test fun liveDiscoveryAndSecondOriginalContinueWhileFirstBodyStallsAndRecovers(){
         val old=ByteArray(131072){i->(17*i+31).toByte()}
         val fresh=ByteArray(65536){i->(19*i+7).toByte()}
@@ -40,7 +108,7 @@ class NexusDownloadV11AgentHttpTest {
             try{action()}finally{activeOriginals.decrementAndGet();finishedRequests.countDown()}
         }
         val executor=Executors.newCachedThreadPool()
-        val server=HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(),0),0)
+        val server=FixtureServer(InetSocketAddress(InetAddress.getByName("127.0.0.1"),0))
         val dir=Files.createTempDirectory("nexus-live-originals").toFile()
         // A separate loopback fixture sink, NOT Nexus/TeraBox publication.
         val sink=Files.createTempDirectory("nexus-fixture-publication").toFile()
@@ -192,7 +260,7 @@ class NexusDownloadV11AgentHttpTest {
                 " concurrentOriginals=${peakOriginals.get()} retainedPrefix=$prefix resumed=${old.size-prefix}" +
                 " tornTailDiscarded=3 sampledPeakStageBytes=${stagingPeak.get()} finalStageBytes=0")
         }finally{
-            newDelivered.countDown();server.stop(0);executor.shutdownNow();dir.deleteRecursively();sink.deleteRecursively()
+            newDelivered.countDown();server.stop();executor.shutdownNow();dir.deleteRecursively();sink.deleteRecursively()
         }
     }
 

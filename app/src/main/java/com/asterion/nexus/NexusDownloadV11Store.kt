@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,23) {
+    context.applicationContext,"nexus-download-revision11.db",null,24) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -127,6 +127,32 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeRatingPolicyRestores(db)
         upgradeAcquisitionNaming(db)
         upgradeOwnerAcquisitionChoices(db)
+        upgradeMediaSearch(db)
+    }
+    /** Media discovery indexes semantic fields only. The legacy full-text
+     * index remains available to dependency invalidation, never as search
+     * admission evidence for opaque locators or transport metadata. */
+    private fun upgradeMediaSearch(db:SQLiteDatabase){
+        db.execSQL("""CREATE VIRTUAL TABLE works_media_search USING fts4(title,descriptors,tokenize=unicode61)""")
+        fun descriptors(row:String):String {
+            val safe="CASE WHEN json_valid($row.metadata) THEN $row.metadata ELSE '{}' END"
+            val fields=listOf("title","originalTitle","translatedTitle","alternativeTitle","alternativeNames","aliases",
+                "searchIdentityAliases","creator","creditedNames","artist","author","authors","performer","performers",
+                "character","characterName","series","seriesName","bookTitle","recordingTitle","username","tags","genre","genres")
+            return fields.joinToString(" || ' ' || "){field->
+                """COALESCE((SELECT group_concat(value,' ') FROM json_tree($safe,'$.$field')
+                    WHERE type='text' AND value NOT LIKE 'http://%' AND value NOT LIKE 'https://%' AND value NOT LIKE 'magnet:%'),'')"""
+            }
+        }
+        db.execSQL("INSERT INTO works_media_search(docid,title,descriptors) SELECT w.rowid,w.title,${descriptors("w")} FROM works w")
+        db.execSQL("""CREATE TRIGGER works_media_search_insert AFTER INSERT ON works BEGIN
+            INSERT INTO works_media_search(docid,title,descriptors) VALUES(new.rowid,new.title,${descriptors("new")}); END""")
+        db.execSQL("""CREATE TRIGGER works_media_search_update AFTER UPDATE OF title,metadata ON works
+            WHEN old.title<>new.title OR old.metadata<>new.metadata BEGIN
+            DELETE FROM works_media_search WHERE docid=old.rowid;
+            INSERT INTO works_media_search(docid,title,descriptors) VALUES(new.rowid,new.title,${descriptors("new")}); END""")
+        db.execSQL("""CREATE TRIGGER works_media_search_delete AFTER DELETE ON works BEGIN
+            DELETE FROM works_media_search WHERE docid=old.rowid; END""")
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -241,7 +267,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..22&&newVersion==23){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..23&&newVersion==24){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -263,7 +289,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=19)upgradeRatingPolicyCauses(db)
         if(oldVersion<=20)upgradeRatingPolicyRestores(db)
         if(oldVersion<=21)upgradeAcquisitionNaming(db)
-        upgradeOwnerAcquisitionChoices(db)
+        if(oldVersion<=22)upgradeOwnerAcquisitionChoices(db)
+        upgradeMediaSearch(db)
     }
     /** Only new deliberate UI selection transactions can create these
      * events. Never backfill from old explicit flags, imported favourites,
@@ -1051,11 +1078,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             // operators; prefix search on each actual Unicode token.
             val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(query.orEmpty()).map{it.value}.toList()
             if(tokens.isEmpty())return emptyList()
-            where.add("works_search MATCH ?")
+            where.add("works_media_search MATCH ?")
             args.add(tokens.joinToString(" "){ "\"${it}*\"" })
         }
         val db=readableDatabase
-        return this.query(db,"SELECT w.* FROM works w"+(if(hasQuery)" JOIN works_search ON works_search.docid=w.rowid" else "")+
+        return this.query(db,"SELECT w.* FROM works w"+(if(hasQuery)" JOIN works_media_search ON works_media_search.docid=w.rowid" else "")+
             (if(where.isEmpty())"" else " WHERE "+where.joinToString(" AND "))+
             " ORDER BY w.changed DESC,w.id LIMIT ? OFFSET ?",args+listOf(limit.toString(),offset.toString())){work(db,it)}
     }
@@ -1078,7 +1105,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(query).map{it.value}.toList()
             val choices=mutableListOf<String>()
             if(tokens.isNotEmpty()&&!(observedMatches&&NexusDownloadV11WatchPolicy.isResultKey(query))){
-                choices.add("w.rowid IN (SELECT docid FROM works_search WHERE works_search MATCH ?)")
+                choices.add("w.rowid IN (SELECT docid FROM works_media_search WHERE works_media_search MATCH ?)")
                 args.add(tokens.joinToString(" "){ "\"${it}*\"" })
             }
             if(observedMatches){
@@ -1101,7 +1128,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(term.isNullOrBlank()||!observed||NexusDownloadV11WatchPolicy.isResultKey(term))return "0" to emptyList()
         val q=NexusDownloadSearchRelevance.normalize(term.trim())
         return """CASE WHEN lower(w.title)=? THEN 120 WHEN instr(lower(w.title),?)>0 THEN 100
-            WHEN instr(lower(w.identity),?)>0 THEN 80 WHEN instr(lower(w.metadata),?)>0 THEN 60 ELSE 20 END""" to List(4){q}
+            WHEN EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id) THEN 80
+            WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END""" to listOf(q,q,term.trim(),q)
     }
     fun catalogueSlice(module:String?,sourceId:String?,query:String?,observedMatches:Boolean,
                        after:CatalogueCursor?,limit:Int=80):CatalogueSlice{
