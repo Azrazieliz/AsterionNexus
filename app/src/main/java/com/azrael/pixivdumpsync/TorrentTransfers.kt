@@ -39,6 +39,7 @@ object TorrentTransfers {
     private var connectivity:android.net.ConnectivityManager?=null
     private var priorNetwork:android.net.Network?=null
     private var sessionNetwork:android.net.Network?=null
+    private var sessionEpoch:String?=null
     private var shutdownUncertain=false
 
     /** Peer discovery and peer sockets share one Android network, including
@@ -55,11 +56,13 @@ object TorrentTransfers {
         val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
             ?:error("Android network service unavailable")
         val network=com.asterion.videoflow.NetworkRoute.androidNetwork(context)
+        val epoch=com.asterion.videoflow.NetworkRoute.ownerEpoch(context,network)
         val prior=cm.boundNetworkForProcess
         check(cm.bindProcessToNetwork(network)){"Unable to bind torrent engine to Android’s connection"}
         connectivity=cm
         priorNetwork=prior
         sessionNetwork=network
+        sessionEpoch=epoch
         try{
             checkRoute(context)
             val fresh=SessionManager()
@@ -74,8 +77,9 @@ object TorrentTransfers {
 
     @Synchronized internal fun checkRoute(context:Context) {
         val pinned=sessionNetwork?:error("Native torrent route has not been admitted")
-        check(com.asterion.videoflow.NetworkRoute.androidNetwork(context)==pinned &&
-            connectivity?.boundNetworkForProcess==pinned){
+        val epoch=checkNotNull(sessionEpoch){"Native torrent Control receipt has not been admitted"}
+        com.asterion.videoflow.NetworkRoute.requireBoundNetwork(context,pinned,epoch)
+        check(connectivity?.boundNetworkForProcess==pinned){
             "Android network changed; pause and resume retained torrent pieces"
         }
     }
@@ -100,6 +104,7 @@ object TorrentTransfers {
         connectivity=null
         priorNetwork=null
         sessionNetwork=null
+        sessionEpoch=null
     }
     private fun statusDir(context:Context)=
         File(context.filesDir,"torrent-jobs").apply{mkdirs()}

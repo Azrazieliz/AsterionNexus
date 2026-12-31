@@ -27,7 +27,6 @@ import java.util.concurrent.TimeUnit
 internal object NexusNativeAcquisitionJobs {
     private val P=NexusCorpusProtocol
     private val ids=Regex("[0-9a-f]{64}")
-    private const val MAX_RECORD=2*1024*1024
     private val signals=ConcurrentHashMap<String,CancellationSignal>()
     private val activeStates=setOf("queued","running","waiting")
     fun changes(c:Context):Uri=Uri.parse("content://"+c.packageName+".download-events/native-continuation")
@@ -40,20 +39,18 @@ internal object NexusNativeAcquisitionJobs {
     @Synchronized fun read(c:Context,id:String):JSONObject?{
         val source=file(c,id)
         return try{source.openRead().use{input->
-            val out=java.io.ByteArrayOutputStream();val block=ByteArray(8192)
-            while(true){
-                val n=input.read(block);if(n<0)break
-                require(n>0&&n<=MAX_RECORD-out.size()){"Native continuation record exceeds its admitted extent"}
-                out.write(block,0,n)
-            }
-            JSONObject(out.toString("UTF-8"))
+            val extent=input.channel.size();require(NexusJournalWire.admitLocal(extent,12)){"Invalid native continuation record extent"}
+            NexusJournalWire.decode(input.readBytes(),NexusJournalWire.residentLimit(8))
         }}catch(e:java.io.FileNotFoundException){if(source.baseFile.exists())throw e else null}
     }
     private fun write(c:Context,record:JSONObject){
-        val bytes=record.toString().toByteArray(Charsets.UTF_8)
-        require(bytes.size<=MAX_RECORD)
+        val text=record.toString();val extent=NexusJournalWire.utf8Extent(text)
         val target=file(c,record.getString("id"));val out=target.startWrite()
-        try{out.write(bytes);target.finishWrite(out)}catch(e:Throwable){target.failWrite(out);throw e}
+        try{
+            val stream=NexusJournalWire.Pending(out,extent,{NexusPhoneBudget.spendable(root(c))}){}
+            val writer=java.io.OutputStreamWriter(stream,Charsets.UTF_8)
+            writer.write(text);writer.flush();stream.finish();target.finishWrite(out)
+        }catch(e:Throwable){target.failWrite(out);throw e}
         runCatching{c.contentResolver.notifyChange(changes(c),null)}
     }
     private fun rows(c:Context,display:Boolean):Sequence<JSONObject> {
@@ -554,9 +551,10 @@ internal object NexusNativeAcquisitionJobs {
         }
         row.put("constructionQueuePin",pin);write(c,row);return true
     }
-    data class ProductionOpening(val source:Uri,val grant:NexusNativeTaskOptions.Admission,
+    data class ProductionOpening(val source:Uri,val grant:NexusNativeTaskOptions.Admission?,
         val namespace:String,val revision:String,val project:String?,val dependencies:List<Uri>,
-        val task:String,val spec:String,val profile:String)
+        val task:String,val spec:String,val profile:String,val lazyCatalog:Boolean=false,
+        val catalogSelection:Set<Pair<String,String>>?=null)
     internal fun productionFamily(namespace:String,revision:String,project:String?):String{
         val journal=NexusNativeTaskOptions.journalRelativePath(revision,project)
         return P.digest(P.canonical(JSONArray().put("production").put(namespace).put(journal)))
@@ -567,9 +565,35 @@ internal object NexusNativeAcquisitionJobs {
     }
     /** The caller has drained its PackageView and inspected this actual native
      * task. Retain the immutable task specification, not a second request. */
-    @Synchronized fun enqueueProduction(c:Context,source:Uri,trust:NexusNativeOpeningSettings.Saved,
-        namespace:String,revision:String,profile:String,project:String?,dependencies:List<Uri>,report:JSONObject):String{
-        require(trust.durable)
+    private val retainedProductionProfiles=setOf("K02","K03","K04","K05","K06")
+    /** Use exactly the immutable, independently retained Knowledge opening.
+     * This is not a new public grant or an inferred signing authority. */
+    private fun ownedProductionOpening(c:Context,source:Uri,namespace:String,revision:String,profile:String):JSONObject{
+        require(source.authority==c.packageName+".native-review"&&profile in retainedProductionProfiles)
+        val pin=NexusPrivateReviewSource.parse(c,source)
+        require(pin.kind=="knowledge"&&pin.namespace==namespace&&pin.revision==revision&&pin.profile==profile)
+        val row=NexusKnowledgeFiles.metadata(c,pin)
+        require(NexusKnowledgeWorkspace.available(row)){"The exact retained Knowledge has no admitted production workspace"}
+        return JSONObject().put("schema","nexus.retained-knowledge-production-opening/1")
+            .put("sha256",pin.sha).put("bytes",pin.bytes).put("manifest",row.getString("manifestChunk"))
+            .put("admissionDigest",P.digest(row.getJSONObject("opening")))
+    }
+    private fun catalogSelection(rows:JSONArray):Set<Pair<String,String>>{
+        val result=linkedSetOf<Pair<String,String>>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONArray(i);require(row.length()==2)
+            val namespace=row.getString(0);val revision=row.getString(1)
+            require(P.uuid.matches(namespace)&&P.sha.matches(revision)&&result.add(namespace to revision)){"Invalid retained catalogue source"}
+        }
+        return result
+    }
+    private fun catalogWire(selection:Set<Pair<String,String>>)=JSONArray(selection.sortedWith(compareBy({it.first},{it.second}))
+        .map{JSONArray().put(it.first).put(it.second)})
+    @Synchronized fun enqueueProduction(c:Context,source:Uri,trust:NexusNativeOpeningSettings.Saved?,
+        namespace:String,revision:String,profile:String,project:String?,dependencies:List<Uri>,report:JSONObject,
+        lazyCatalog:Boolean=false):String{
+        require(trust==null||trust.durable)
+        require(!lazyCatalog||trust==null)
         val state=NexusNativeProductionContinuation.state(report)
         require(state.status in setOf("queued","paused","running")){"Select an unfinished native production task"}
         val family=productionFamily(namespace,revision,project)
@@ -580,37 +604,70 @@ internal object NexusNativeAcquisitionJobs {
             .put("namespace",namespace).put("revision",revision).put("targetNamespace",namespace)
             .put("targetDerivative",profile).put("receiverUri",source.toString())
             .put("productionProject",project?:JSONObject.NULL).put("job",state.id).put("taskSpec",state.spec)
-            .put("grantUri",trust.uri.toString()).put("grantPin",trust.digest)
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
             .put("mode","advance").put("state","queued").put("receipt",report)
             .put("updated",System.currentTimeMillis())
-        references(j).forEach{retain(c,it)}
-        productionOpening(c,j,CancellationSignal())
-        // An existing job cannot silently acquire another trust document or
-        // change its original cooperating selection on requeue.
+        if(trust!=null){
+            j.put("grantUri",trust.uri.toString()).put("grantPin",trust.digest)
+        }else{
+            j.put("retainedOpening",ownedProductionOpening(c,source,namespace,revision,profile))
+                .put("lazyCatalog",lazyCatalog)
+            if(lazyCatalog)j.put("catalogSelection",catalogWire(NexusNativeOpeningSettings.catalogActive(c,source,revision,project)))
+        }
+        // A requeue must use the previous task's exact authority and source
+        // roster. In a saved automatic catalogue, new specialist editions
+        // may become available for *new* tasks; never let those retarget old.
         if(previous!=null){
-            for(key in listOf("receiverUri","grantUri","grantPin","dependencies","productionProject"))
+            for(key in listOf("receiverUri","grantUri","grantPin","retainedOpening","productionProject"))
                 require(P.canonical(previous.opt(key))==P.canonical(j.opt(key))){"Retained production opening changed"}
             require(previous.optString("mode")!="cancel"&&previous.optString("state")!="cancelled"){"Cancelled work cannot resume"}
+            if(trust==null&&previous.optBoolean("lazyCatalog")){
+                j.put("dependencies",previous.getJSONArray("dependencies"))
+                    .put("lazyCatalog",true).put("catalogSelection",previous.getJSONArray("catalogSelection"))
+            }else{
+                require(previous.optBoolean("lazyCatalog")==j.optBoolean("lazyCatalog")&&
+                    P.canonical(previous.opt("dependencies"))==P.canonical(j.opt("dependencies"))){"Retained production source selection changed"}
+            }
         }
+        references(j).forEach{retain(c,it)}
+        productionOpening(c,j,CancellationSignal())
         write(c,j);previous?.let{cancelActivation(c,it)};schedule(c,j);return id
     }
     fun productionOpening(c:Context,j:JSONObject,signal:CancellationSignal):ProductionOpening{
         require(j.optString("kind")=="production");requirePermissions(c,j)
         val namespace=j.getString("namespace");val revision=j.getString("revision")
+        val profile=j.getString("targetDerivative")
         val project=if(j.isNull("productionProject"))null else j.getString("productionProject")
         val family=productionFamily(namespace,revision,project)
         val task=j.getString("job");val spec=j.getString("taskSpec")
         NexusNativeProductionContinuation.requireIdentity(task,spec)
         require(j.getString("family")==family&&j.getString("id")==P.digest(family+":"+task+":"+spec)){"Retained production identity changed"}
-        val raw=NexusNativeMigration.readText(c,Uri.parse(j.getString("grantUri")),signal,256*1024)
-        require(NexusNativeOpeningSettings.digest(raw.toByteArray(Charsets.UTF_8))==j.getString("grantPin")){"Retained public trust changed"}
-        val rows=j.getJSONArray("dependencies")
-        val deps=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
         val source=Uri.parse(j.getString("receiverUri"))
-        require(source.scheme=="content"&&deps.size<=256&&deps.distinct().size==deps.size&&deps.all{it.scheme=="content"&&it!=source})
-        return ProductionOpening(source,NexusNativeTaskOptions.parse(raw),namespace,revision,project,deps,task,spec,j.getString("targetDerivative"))
+        val rows=j.getJSONArray("dependencies")
+        val lazy=j.optBoolean("lazyCatalog")
+        val retained=j.optJSONObject("retainedOpening")
+        val grant=if(retained!=null){
+            require(!j.has("grantUri")&&!j.has("grantPin")&&P.same(retained,ownedProductionOpening(c,source,namespace,revision,profile))){"Exact retained Knowledge admission changed"}
+            null
+        }else{
+            require(!lazy&&!j.has("catalogSelection"))
+            val raw=NexusNativeMigration.readText(c,Uri.parse(j.getString("grantUri")),signal,256*1024)
+            require(NexusNativeOpeningSettings.digest(raw.toByteArray(Charsets.UTF_8))==j.getString("grantPin")){"Retained public trust changed"}
+            NexusNativeTaskOptions.parse(raw)
+        }
+        if(lazy)require(NexusJournalWire.admitLocal(Math.multiplyExact(maxOf(1,rows.length()).toLong(),768L),2))
+        val deps=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
+        require(source.scheme=="content"&&(lazy||deps.size<=256)&&deps.distinct().size==deps.size&&deps.all{it.scheme=="content"&&it!=source})
+        val active=if(lazy)catalogSelection(j.getJSONArray("catalogSelection")).also{selection->
+            val pins=deps.map{uri->
+                signal.throwIfCanceled()
+                require(uri.authority==c.packageName+".native-review")
+                NexusPrivateReviewSource.parse(c,uri).let{it.namespace to it.revision}
+            }.toSet()
+            require(selection.all{it in pins}){"A retained active catalogue source is outside the task's original selection"}
+        }else null
+        return ProductionOpening(source,grant,namespace,revision,project,deps,task,spec,profile,lazy,active)
     }
     internal fun evidenceSummary(g:NexusNativeAcquisition.Grant):JSONObject{
         fun count(bindings:JSONObject):Long=bindings.keys().asSequence().fold(0L){n,name->
@@ -1047,7 +1104,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
     private fun runProduction(c:Context,job:JSONObject,id:String,generation:Long,deadline:Long,current:()->Boolean):NexusNativeContinuation.Outcome{
         val opening=NexusNativeAcquisitionJobs.productionOpening(c,job,signal)
         return NexusNativeDocumentSession.open(c,opening.source,opening.grant,opening.revision,signal,true,
-            opening.dependencies,productionProject=opening.project).use{session->
+            opening.dependencies,productionProject=opening.project,lazyCatalog=opening.lazyCatalog,catalogSelection=opening.catalogSelection).use{session->
             require(session.inspection.getString("namespace")==opening.namespace&&
                 session.inspection.getString("profile")==opening.profile){"Retained production receiver changed"}
             signal.setOnCancelListener(session.runtime::cancel)

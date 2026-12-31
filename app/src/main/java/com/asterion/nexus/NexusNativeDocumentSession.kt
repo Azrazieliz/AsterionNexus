@@ -57,7 +57,8 @@ internal class NexusNativeDocumentSession private constructor(
         private const val STAGING_LIMIT=64L*1024*1024
         fun open(context:Context,uri:Uri,grant:NexusNativeTaskOptions.Admission?,expectedRevision:String?,
                  signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList(),
-                 inspectionTrust:JSONObject?=null,productionProject:String?=null,ownedArtistVoice:Boolean=false,lazyCatalog:Boolean=false):NexusNativeDocumentSession{
+                 inspectionTrust:JSONObject?=null,productionProject:String?=null,ownedArtistVoice:Boolean=false,lazyCatalog:Boolean=false,
+                 catalogSelection:Set<Pair<String,String>>?=null):NexusNativeDocumentSession{
             val integrated=if(uri.authority==context.packageName+".native-review")
                 NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind in setOf("integrated","knowledge")} else null
             if(ownedArtistVoice){
@@ -73,6 +74,7 @@ internal class NexusNativeDocumentSession private constructor(
             val creativeWorkspace=methodologyLab||themeWorkspace||styleWorkspace||artistWorkspace||motionWorkspace
             val ordinaryRetention=integrated?.kind=="integrated"&&!durable
             require(!lazyCatalog||creativeWorkspace&&dependencies.all{it.authority==context.packageName+".native-review"})
+            require(catalogSelection==null||lazyCatalog&&creativeWorkspace)
             val owner=if(integrated!=null){
                 require(grant==null&&inspectionTrust==null&&(!durable||creativeWorkspace)&&expectedRevision==integrated.revision)
                 if(integrated.kind=="knowledge")NexusKnowledgeFiles.admission(context,integrated)
@@ -124,7 +126,7 @@ internal class NexusNativeDocumentSession private constructor(
                         options.toString(),client,signal)
                 }else if(creativeWorkspace){
                     options.put("edit",false).put(when{methodologyLab->"preservedMethodologyLaboratory";themeWorkspace->"preservedThemeWorkspace";styleWorkspace->"preservedStyleWorkspace";artistWorkspace->"preservedArtistWorkspace";else->"preservedMotionWorkspace"},true)
-                    DocumentPackage.openRetainedMethodology(NexusKnowledgeFiles.file(context,checkNotNull(integrated)),
+                    DocumentPackage.openRetainedMethodology(NexusKnowledgeFiles.file(context,checkNotNull(integrated),signal),
                         options.toString(),client,signal)
                 }else DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
                     client,STAGING_LIMIT,signal)
@@ -153,7 +155,7 @@ internal class NexusNativeDocumentSession private constructor(
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()
                     val cooperationNotice=if(lazyCatalog){
-                        val pending=NexusNativeOpeningSettings.catalogActive(context,uri,checkNotNull(expectedRevision),productionProject)
+                        val pending=catalogSelection?:NexusNativeOpeningSettings.catalogActive(context,uri,checkNotNull(expectedRevision),productionProject)
                         var deferred=0
                         for(key in pending){
                             signal.throwIfCanceled()
@@ -168,6 +170,7 @@ internal class NexusNativeDocumentSession private constructor(
                                     response.getString("revision")==pin.revision&&response.getJSONObject("recipient").getString("revision")==expectedRevision)
                             }catch(failure:Exception){signal.throwIfCanceled();deferred++}
                         }
+                        if(catalogSelection!=null&&deferred>0)throw IOException("The exact task's previously active cooperating source remains unavailable")
                         "Retained source catalogue. Select exact signed sources in Context as needed."+
                             (if(deferred>0)" $deferred previously active source(s) could not be verified and remain pending." else "")+
                             (if((catalog?.unavailable?:0)>0)" ${catalog?.unavailable} retained source(s) are unavailable." else "")

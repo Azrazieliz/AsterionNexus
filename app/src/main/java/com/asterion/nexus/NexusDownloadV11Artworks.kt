@@ -161,6 +161,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         val edition=digest(JSONArray(members.map{JSONObject().put("url",it.url).put("metadata",it.metadata)}).toString())
         val metadata=JSONObject().put("site","Pixiv").put("postId",id).put("artistId",d.userId)
             .put("artist",preview?.userId?:d.userId).put("scope",scope).put("account",account)
+            .apply{d.artistName?.let{put("artistName",it);put("creator",it)}}
             .put("url","$pixivOrigin/artworks/$id").put("workUrl","$pixivOrigin/artworks/$id").put("preview",d.thumbnailUrl).put("tags",JSONArray(d.tags))
             .put("followedArtist",followed).put("platformRecommendation",scope=="recommendation").put("originalPages",d.pageCount).put("illustrationType",d.illustType)
             .put("destinationCategory",if(manga)"comics" else "kuroha")

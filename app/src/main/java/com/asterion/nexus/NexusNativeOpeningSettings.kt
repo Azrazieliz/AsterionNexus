@@ -21,7 +21,7 @@ internal object NexusNativeOpeningSettings {
     private fun key(source:Uri,revision:String,dependencies:List<Uri>,project:String?)=
         openingKey(source.toString(),revision,dependencies.map{it.toString()},project)
     private fun dependencyPrefs(c:Context)=c.getSharedPreferences("nexus_native_dependency_selection",Context.MODE_PRIVATE)
-    data class Dependencies(val uris:List<Uri>,val available:Boolean,val catalog:Boolean=false)
+    data class Dependencies(val uris:List<Uri>,val available:Boolean,val catalog:Boolean=false,val automatic:Boolean=false)
     fun dependencies(c:Context,source:Uri,revision:String,project:String?):Dependencies?{
         val selected=key(source,revision,emptyList(),project)
         val store=dependencyPrefs(c)
@@ -31,9 +31,10 @@ internal object NexusNativeOpeningSettings {
         val rows=JSONArray(raw);require(catalog||rows.length()<=256)
         val uris=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
         require(uris.distinct().size==uris.size&&uris.all{it.scheme=="content"&&it!=source}){"Invalid retained cooperating file selection"}
-        return Dependencies(uris,uris.all{NexusRetainedRead.has(c,it)},catalog)
+        return Dependencies(uris,uris.all{NexusRetainedRead.has(c,it)},catalog,catalog&&store.getBoolean(selected+"-automatic",false))
     }
-    fun rememberDependencies(c:Context,source:Uri,revision:String,project:String?,uris:List<Uri>,catalog:Boolean=false){
+    fun rememberDependencies(c:Context,source:Uri,revision:String,project:String?,uris:List<Uri>,catalog:Boolean=false,automatic:Boolean=false){
+        require(!automatic||catalog)
         require((catalog||uris.size<=256)&&uris.distinct().size==uris.size&&uris.all{it.scheme=="content"&&it!=source})
         if(catalog){
             require(uris.all{it.authority==c.packageName+".native-review"})
@@ -42,7 +43,7 @@ internal object NexusNativeOpeningSettings {
         uris.forEach{NexusRetainedRead.retain(c,it)}
         val selected=key(source,revision,emptyList(),project)
         val store=dependencyPrefs(c)
-        val edit=store.edit().putString(selected,JSONArray(uris.map{it.toString()}).toString()).putBoolean(selected+"-catalog",catalog)
+        val edit=store.edit().putString(selected,JSONArray(uris.map{it.toString()}).toString()).putBoolean(selected+"-catalog",catalog).putBoolean(selected+"-automatic",automatic)
         if(catalog){
             val retained=uris.map{NexusPrivateReviewSource.parse(c,it)}.map{it.namespace+":"+it.revision}.toSet()
             edit.putStringSet(selected+"-active",store.getStringSet(selected+"-active",emptySet()).orEmpty().intersect(retained))
@@ -77,11 +78,13 @@ internal object NexusNativeOpeningSettings {
         require(saved.uri.scheme=="content"&&saved.digest.matches(Regex("[a-f0-9]{64}")))
         NexusRetainedRead.retain(c,saved.uri)
         val store=prefs(c);val edit=store.edit()
-        val records=store.all.entries.mapNotNull{(key,value)->runCatching{key to JSONObject(value as String).getLong("saved")}.getOrNull()}
-            .sortedByDescending{it.second}
-        records.drop(31).forEach{edit.remove(it.first)}
-        edit.putString(key(source,revision,dependencies,project),JSONObject().put("uri",saved.uri.toString())
-            .put("digest",saved.digest).put("durable",saved.durable).put("saved",System.currentTimeMillis()).toString()).apply()
+        // Exact public grant locators can be needed by retained native
+        // tasks long after opening a different document. Never evict them
+        // merely because another 32 openings occurred.
+        check(edit.putString(key(source,revision,dependencies,project),JSONObject().put("uri",saved.uri.toString())
+            .put("digest",saved.digest).put("durable",saved.durable).put("saved",System.currentTimeMillis()).toString()).commit()){
+            "Could not retain the exact public opening"
+        }
     }
     fun forget(c:Context,source:Uri,revision:String,dependencies:List<Uri>,project:String?=null){
         prefs(c).edit().remove(key(source,revision,dependencies,project)).apply()

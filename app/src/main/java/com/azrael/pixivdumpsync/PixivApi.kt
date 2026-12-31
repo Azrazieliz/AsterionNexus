@@ -13,6 +13,8 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         const val USER_AGENT = "Kuroha/0.5.2 (Android; personal-use client)"
         internal const val BASE = "https://www.pixiv.net"
         private val ORIGIN=URI(BASE)
+        internal fun artworkArtistName(body:JSONObject):String? =
+            (body.opt("userName") as? String)?.trim()?.takeIf{it.isNotBlank()&&it!="null"}
     }
 
     data class UserProfile(
@@ -49,7 +51,10 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         val isBookmarked: Boolean,
         val thumbnailUrl: String?,
         val originalUrl: String?,
-        val tags: List<String>
+        val tags: List<String>,
+        // Actual provider-selected post author display name. Numeric
+        // userId remains the identity; this is lexical discovery evidence.
+        val artistName: String? = null
     )
 
     private var csrfToken: String? = null
@@ -296,7 +301,8 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
                     val translated = translation?.optString("en", "")?.trim().orEmpty()
                     if (translated.isNotEmpty()) add(translated)
                 }
-            }
+            },
+            artistName=artworkArtistName(body)
         )
     }
 

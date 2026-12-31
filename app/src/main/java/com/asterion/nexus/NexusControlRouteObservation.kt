@@ -30,7 +30,7 @@ object NexusControlRouteObservation {
     /** Application installs this on every service/worker process. Do not
      * depend on an already-open Control provider or an Activity. */
     @JvmStatic fun install(){
-        FgDownloadNetwork.installControlAuthority{context,network->currentOwner(context,network)}
+        FgDownloadNetwork.installControlAuthority{context,network->currentEpoch(context,network)}
     }
 
     @JvmStatic @Synchronized fun record(c:Context,callerUid:Int,raw:String):JSONObject {
@@ -74,13 +74,18 @@ object NexusControlRouteObservation {
         }
         // Keep a loss tombstone through the receipt validity period, rather than
         // deleting the row and permitting a delayed active replay.
-        val row=JSONObject().put("version",1).put("state",state).put("network_handle",handle)
-            .put("boot_count",boot(c)).put("elapsed_realtime_ms",observed)
-            .put("owner_uid",callerUid).put("signer",peer.digest).put("kind",kind)
         val wasCurrent=previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
             previousOnBoot.optLong("network_handle")==handle&&
             previousOnBoot.optString("signer")==peer.digest&&
             proofFresh(previousOnBoot.optInt("boot_count"),boot(c),previousTime,now())
+        val epoch=when{
+            state!="active"->""
+            wasCurrent->epochOf(checkNotNull(previousOnBoot))
+            else->java.util.UUID.randomUUID().toString()
+        }
+        val row=JSONObject().put("version",1).put("state",state).put("network_handle",handle)
+            .put("boot_count",boot(c)).put("elapsed_realtime_ms",observed)
+            .put("owner_uid",callerUid).put("signer",peer.digest).put("kind",kind).put("authority_epoch",epoch)
         val out=atomic.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
         catch(t:Throwable){atomic.failWrite(out);throw t}
@@ -100,7 +105,26 @@ object NexusControlRouteObservation {
             AsterionPeerTrust.currentApproved(c,PACKAGE,it.optString("signer"))&&
             c.packageManager.getPackagesForUid(it.optInt("owner_uid",-1))?.toList()==listOf(PACKAGE)}
     }
-    @JvmStatic fun currentOwner(c:Context,network:Network):Boolean=currentRow(c,network)!=null
+    // Historical active records had no epoch. Derive a stable read-only
+    // activation identifier until the next successful Control heartbeat.
+    private fun epochOf(row:JSONObject):String=row.optString("authority_epoch").ifBlank{
+        listOf(row.getInt("boot_count"),row.getLong("network_handle"),
+            row.getLong("elapsed_realtime_ms"),row.getString("signer")).joinToString(":")
+    }
+    @JvmStatic fun currentEpoch(c:Context,network:Network):String?=currentRow(c,network)?.let(::epochOf)
+
+    /** Explicit local owner revocation invalidates shared worker-process
+     * receipts immediately, independent of cached peer preferences. */
+    @JvmStatic @Synchronized fun revoke(c:Context){
+        val atomic=file(c)
+        val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
+            ?:return
+        if(previous.optInt("boot_count",-1)!=boot(c))return
+        previous.put("state","lost").put("elapsed_realtime_ms",now()).put("authority_epoch","")
+        val out=atomic.startWrite()
+        try{out.write(previous.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
+        catch(t:Throwable){atomic.failWrite(out);throw t}
+    }
 
     /** Independent status: do not call the guarded acquisition path from the
      * receipt verifier, and do not claim that a generic VPN is Control. */

@@ -406,19 +406,20 @@ internal class NexusNativeSurface(
                     updateKnowledgeWorkspace(exact)
                     require(!durable||savedCreativeKnowledge){"This exact signed Knowledge does not expose the requested production workspace."}
                 }
-                if(savedMethodology&&durable&&dependencies.isEmpty()&&
-                    NexusNativeOpeningSettings.dependencies(applicationContext,source,checkNotNull(expected),productionProject)==null){
-                    // Ordinary signed K02 work may select its own executable
-                    // calls. Register only independently usable retained
-                    // executable pins as lazy candidates; no models are
-                    // activated here, no Knowledge inputs or guesses added.
-                    admittedDependencies=NexusMethodologyCooperators.executableChoices(applicationContext,cancellation).map{it.uri}
+                val priorWorkspace=if(savedCreativeKnowledge&&durable)
+                    NexusNativeOpeningSettings.dependencies(applicationContext,source,checkNotNull(expected),productionProject) else null
+                if(savedMethodology&&durable&&(dependencies.isEmpty()&&priorWorkspace==null||priorWorkspace?.automatic==true)){
+                    // Newly available held Executables are selectable without
+                    // overwriting the exact editions needed by earlier native
+                    // tasks. A deliberate owner selection remains untouched.
+                    val available=NexusMethodologyCooperators.executableChoices(applicationContext,cancellation).map{it.uri}
+                    admittedDependencies=(dependencies+priorWorkspace?.uris.orEmpty()+available).distinct()
                     admittedCatalog=admittedDependencies.isNotEmpty()
                     autoMethodologyCatalogue=admittedCatalog
                 }
-                if(savedCreativeKnowledge&&durable&&(!savedMethodology||admittedDependencies.isNotEmpty()||
-                    NexusNativeOpeningSettings.dependencies(applicationContext,source,checkNotNull(expected),productionProject)!=null))
-                    NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,admittedDependencies,admittedCatalog)
+                if(savedCreativeKnowledge&&durable&&(!savedMethodology||admittedDependencies.isNotEmpty()||priorWorkspace!=null))
+                    NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,
+                        admittedDependencies,admittedCatalog,automatic=autoMethodologyCatalogue)
                 if(integratedExecutable)
                     pendingImprovement=NexusIntegratedExecutables.retained(applicationContext,checkNotNull(privateReview)).candidate
                 approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
@@ -1243,7 +1244,8 @@ internal class NexusNativeSurface(
     /** No second production implementation: only select an existing native
      * task after PackageView has returned every worker/descriptor lease. */
     private fun chooseBackgroundProduction(after:Long?=null){
-        val trust=productionTrust?:run{status.text="Select durable public trust before scheduling native work.";return}
+        val trust=productionTrust
+        if(trust==null&&!savedCreativeKnowledge){status.text="Select durable public trust before scheduling native work.";return}
         if(busy||!compute||pickerPending()||recognitionReview!=null||disposed.get())return
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val drained=releaseView()
@@ -1290,21 +1292,23 @@ internal class NexusNativeSurface(
             }
         }
     }
-    private fun enqueueBackgroundProduction(selected:JSONObject,trust:NexusNativeOpeningSettings.Saved){
-        if(busy||!compute||productionTrust!=trust||pickerPending()||recognitionReview!=null||disposed.get())return
+    private fun enqueueBackgroundProduction(selected:JSONObject,trust:NexusNativeOpeningSettings.Saved?){
+        if(busy||!compute||productionTrust!=trust||trust==null&&!savedCreativeKnowledge||pickerPending()||recognitionReview!=null||disposed.get())return
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val drained=releaseView()
         val dependencies=dependencyUris.toList()
+        val lazyCatalog=dependencyCatalog
         io.execute{
             val result=runCatching{
                 drained.await()
                 val session=checkNotNull(active)
+                require(session.durableTasks)
                 val report=JSONObject(session.runtime.request(JSONObject().put("method","derivativeTask")
                     .put("operation","state").put("task",selected.getString("id")).toString()))
                 val actual=NexusNativeProductionContinuation.state(report)
                 require(actual.spec==selected.getString("spec")&&actual.id==selected.getString("id")){"Selected production task changed"}
                 NexusNativeAcquisitionJobs.enqueueProduction(applicationContext,source,trust,session.inspection.getString("namespace"),
-                    session.revision,session.inspection.getString("profile"),productionProject,dependencies,report)
+                    session.revision,session.inspection.getString("profile"),productionProject,dependencies,report,lazyCatalog=lazyCatalog)
             }
             runOnUiThread{
                 if(disposed.get())return@runOnUiThread

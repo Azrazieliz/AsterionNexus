@@ -27,17 +27,19 @@ public final class FgDownloadNetwork {
     /** The application installs the authenticated Control receipt authority in
      * every acquisition process. Absence of the authority is fail-closed. */
     public interface ControlAuthority {
-        boolean isCurrent(Context context,Network expected);
+        String currentEpoch(Context context,Network expected);
     }
     private static volatile ControlAuthority authority;
     public static void installControlAuthority(ControlAuthority verifier){
         authority=java.util.Objects.requireNonNull(verifier);
     }
-    private static boolean controlOwned(Context context,Network expected){
+    private static String controlEpoch(Context context,Network expected){
         ControlAuthority verifier=authority;
-        if(verifier==null)return false;
-        try{return verifier.isCurrent(context,expected);}
-        catch(RuntimeException failure){return false;}
+        if(verifier==null)return null;
+        try{
+            String epoch=verifier.currentEpoch(context,expected);
+            return epoch==null||epoch.isEmpty()?null:epoch;
+        }catch(RuntimeException failure){return null;}
     }
     private static final java.util.concurrent.ScheduledExecutorService WATCH=
         java.util.concurrent.Executors.newScheduledThreadPool(2,r->{
@@ -119,17 +121,29 @@ public final class FgDownloadNetwork {
     }
     public static Network requiredNetwork(Context context)throws IOException{
         Network network=observedFullTunnel(context);
-        if(!controlOwned(context,network))throw unavailable();
+        if(controlEpoch(context,network)==null)throw unavailable();
         return network;
     }
     public static void checkNetwork(Context context,Network expected)throws IOException{
-        if(!admitted(manager(context),expected)||!controlOwned(context,expected))throw unavailable();
+        requireControlEpoch(context,expected);
+    }
+    /** Capture an attested activation, rather than only the OS handle. A
+     * heartbeat retains this epoch; a loss or expired lease changes it. */
+    public static String requireControlEpoch(Context context,Network expected)throws IOException{
+        if(!admitted(manager(context),expected))throw unavailable();
+        String epoch=controlEpoch(context,expected);
+        if(epoch==null)throw unavailable();
+        return epoch;
+    }
+    public static void checkControlEpoch(Context context,Network expected,String epoch)throws IOException{
+        if(!epoch.equals(requireControlEpoch(context,expected)))throw unavailable();
     }
 
     private static final class Lease {
         final Context context;
         final ConnectivityManager cm;
         final Network network;
+        final String epoch;
         java.util.concurrent.ScheduledFuture<?> watcher;
         final WeakHashMap<HttpURLConnection,Boolean> connections=new WeakHashMap<>();
         volatile boolean invalid=false;
@@ -142,7 +156,7 @@ public final class FgDownloadNetwork {
         };
         Lease(Context context)throws IOException{
             this.context=context.getApplicationContext();
-            cm=manager(this.context);network=requiredNetwork(this.context);
+            cm=manager(this.context);network=requiredNetwork(this.context);epoch=requireControlEpoch(this.context,network);
             try{
                 cm.registerDefaultNetworkCallback(callback);
                 registered=true;
@@ -160,7 +174,7 @@ public final class FgDownloadNetwork {
             }
         }
         synchronized void check()throws InterruptedIOException {
-            if(invalid||!admitted(cm,network)||!controlOwned(context,network)){
+            if(invalid||!admitted(cm,network)||!epoch.equals(controlEpoch(context,network))){
                 invalidate();throw unavailable();
             }
         }
@@ -177,7 +191,7 @@ public final class FgDownloadNetwork {
             check();
             HttpURLConnection connection=(HttpURLConnection)network.openConnection(url);
             synchronized(this){
-                if(invalid||!admitted(cm,network)||!controlOwned(context,network)){
+                if(invalid||!admitted(cm,network)||!epoch.equals(controlEpoch(context,network))){
                     connection.disconnect();invalidate();throw unavailable();
                 }
                 connections.put(connection,Boolean.TRUE);

@@ -66,4 +66,14 @@ class NexusDownloadSearchRelevanceTest {
         assertTrue(NexusDownloadSearchRelevance.qualifiedWork("marmaladestar","Illustration",row,emptyList()))
     }
 
+
+    @Test fun pixivSelectedPostAuthorNameIsPositiveRelevanceNotInferredFromId() {
+        val raw=JSONObject().put("userId","1234").put("userName","星の作家")
+        val name=checkNotNull(com.azrael.pixivdumpsync.PixivApi.artworkArtistName(raw))
+        val row=JSONObject().put("artistId",raw.getString("userId")).put("artistName",name)
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("星の作家","A mountain",row,emptyList()))
+        assertFalse(NexusDownloadSearchRelevance.qualifiedWork("別の作家","A mountain",row,emptyList()))
+        assertNull(com.azrael.pixivdumpsync.PixivApi.artworkArtistName(JSONObject().put("userId","1234")))
+        assertNull(com.azrael.pixivdumpsync.PixivApi.artworkArtistName(JSONObject().put("userName",1234)))
+    }
 }

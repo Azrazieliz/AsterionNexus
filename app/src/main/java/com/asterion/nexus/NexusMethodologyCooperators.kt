@@ -38,7 +38,10 @@ internal object NexusMethodologyCooperators {
         val results=executableChoices(c,signal).toMutableList()
         for(row in NexusKnowledgeFiles.entries(c,signal)){
             val pin=NexusKnowledgeFiles.binding(row)
-            if(pin.namespace==receiver.namespace||pin.profile=="K07")continue
+            if(pin.namespace==receiver.namespace)continue
+            // K07 can expose a genuine read/cooperation contract. Let the
+            // selected file's native grant determine applicability; its
+            // catalogue presence never confers canonical write authority.
             results+=Choice(NexusPrivateReviewSource.uri(c,pin),NexusVisualKnowledge.label(row))
         }
         return results.distinctBy{it.uri}
@@ -77,6 +80,7 @@ internal object NexusMethodologyCooperators {
     fun trust(c:Context,owner:NexusNativeTaskOptions.Admission,uris:List<Uri>,catalog:Boolean=false,signal:CancellationSignal?=null):JSONObject{
         val combined=JSONObject(owner.trust.toString())
         val keys=combined.getJSONObject("trustedKeys")
+        val receiverRoots=keys.keys().asSequence().toSet()
         val revoked=linkedSetOf<String>()
         val revokedRows=combined.optJSONArray("revokedKeys")?:JSONArray()
         for(i in 0 until revokedRows.length())revoked+=revokedRows.getString(i).lowercase()
@@ -91,7 +95,15 @@ internal object NexusMethodologyCooperators {
                 else->continue
             }.trust
             val authorized=admitted.getJSONObject("trustedKeys").getJSONArray(pin.namespace)
-            if(!keys.has(pin.namespace))keys.put(pin.namespace,JSONArray(authorized.toString()))
+            if(pin.namespace !in receiverRoots){
+                // Preserve all independently retained revisions selected
+                // for this namespace, including a legitimate key rotation.
+                // Roots explicitly restricted by the receiver remain fixed.
+                val roots=linkedSetOf<String>()
+                keys.optJSONArray(pin.namespace)?.let{a->for(i in 0 until a.length())roots+=a.getString(i).lowercase()}
+                for(i in 0 until authorized.length())roots+=authorized.getString(i).lowercase()
+                keys.put(pin.namespace,JSONArray(roots.toList()))
+            }
             val denied=admitted.optJSONArray("revokedKeys")?:JSONArray()
             for(i in 0 until denied.length())revoked+=denied.getString(i).lowercase()
             val minimum=admitted.optJSONObject("minimumEpochs")

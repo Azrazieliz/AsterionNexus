@@ -74,8 +74,15 @@ object AsterionPeerTrust {
         AsterionDownloadWorker.schedule(c)
     }
     fun revoke(c:Context,pkg:String){
-        prefs(c).edit().remove("approved_"+pkg).putBoolean("denied_"+pkg,true).apply()
-        try{InterAppDownloadDb(c).use{it.freeze(pkg)}}finally{if(pkg=="com.asterion.control")NexusSignedDownloads.revokeNative(c)}
+        val editor=prefs(c).edit().remove("approved_"+pkg).putBoolean("denied_"+pkg,true)
+        if(pkg=="com.asterion.control")check(editor.commit()){"Peer revocation could not be saved"}
+        else editor.apply()
+        try{
+            if(pkg=="com.asterion.control")com.asterion.nexus.NexusControlRouteObservation.revoke(c)
+        }finally{
+            try{InterAppDownloadDb(c).use{it.freeze(pkg)}}
+            finally{if(pkg=="com.asterion.control")NexusSignedDownloads.revokeNative(c)}
+        }
     }
     fun render(a:Activity,parent:LinearLayout){
         val ui=NocturneDesign

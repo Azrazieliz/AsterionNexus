@@ -255,9 +255,14 @@ internal object NetworkRoute {
     internal fun androidNetwork(context:Context):Network=try{
         com.openlocal.office.core.FgDownloadNetwork.requiredNetwork(context)
     }catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,lost)}
-    internal fun requireBoundNetwork(context:Context,network:Network){
-        try{com.openlocal.office.core.FgDownloadNetwork.checkNetwork(context,network)}
-        catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)}
+    internal fun ownerEpoch(context:Context,network:Network):String=try{
+        com.openlocal.office.core.FgDownloadNetwork.requireControlEpoch(context,network)
+    }catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,lost)}
+    internal fun requireBoundNetwork(context:Context,network:Network,epoch:String?=null){
+        try{
+            if(epoch==null)com.openlocal.office.core.FgDownloadNetwork.checkNetwork(context,network)
+            else com.openlocal.office.core.FgDownloadNetwork.checkControlEpoch(context,network,epoch)
+        }catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)}
     }
 
     internal fun requireSystemTransport(route:Route){
@@ -283,13 +288,11 @@ internal object NetworkRoute {
             private val publisher:String,private val selected:String,
             private val route:Route,private val network:Network,
             private val exactConfiguration:(()->Boolean)?=null){
+        private val epoch=ownerEpoch(context,network)
         fun checkCurrent(){
             if(exactConfiguration?.invoke()==false||requestedAcquisitionRoute(context,publisher,selected)!=route)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
-            val now=try{androidNetwork(context)}catch(lost:NexusDownloadBlocked){
-                throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)
-            }
-            if(now!=network)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+            requireBoundNetwork(context,network,epoch)
         }
         fun requireSameRoute(address:String){
             checkCurrent()
@@ -391,9 +394,10 @@ internal object NetworkRoute {
      * Keep a single route, network and exact HTTPS origin for this attempt. */
     class MetadataBinding internal constructor(private val context:Context,private val origin:URI,
             private val configured:Route,private val generation:String?,private val network:Network){
+        private val epoch=ownerEpoch(context,network)
         fun checkCurrent(){
             val current=metadataConfiguration(context,origin)
-            requireBoundNetwork(context,network)
+            requireBoundNetwork(context,network,epoch)
             if(current.route!=configured||current.generation!=generation)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
         }
