@@ -50,6 +50,22 @@ internal object NexusExecutableKeys {
             initSign(store().getKey(OPERATOR, null) as PrivateKey); update(bytes); sign()
         }
     }
+    /** Sign a large host journal using the same existing operator key and
+     * exact byte envelope; no additional key or in-memory payload copy. */
+    fun sign(stream:java.io.InputStream):ByteArray {
+        operator()
+        return Signature.getInstance("SHA256withECDSA").run {
+            initSign(store().getKey(OPERATOR,null) as PrivateKey)
+            val buffer=ByteArray(64 shl 10)
+            while(true){
+                val count=stream.read(buffer)
+                if(count<0)break
+                check(count>0){"Empty signed journal read"}
+                update(buffer,0,count)
+            }
+            sign()
+        }
+    }
     private fun wrapping(create: Boolean, alias:String): SecretKey {
         if (!store().containsAlias(alias)) {
             check(create) { "Original device signing key is unavailable" }

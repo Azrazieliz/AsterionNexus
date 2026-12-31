@@ -27,12 +27,10 @@ internal object NexusSelfTraining {
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
     private fun accepted(c:Context,profile:String)=AtomicFile(File(root(c),"$profile-accepted.signed"))
-    internal fun geometryIncumbent(c:Context)=NexusPhoneReview.load(accepted(c,"E03"))
-    internal fun animationIncumbent(c:Context)=NexusPhoneReview.load(accepted(c,"E04"))
+    internal fun geometryIncumbent(c:Context)=NexusPhoneReview.loadLocal(accepted(c,"E03"))
+    internal fun animationIncumbent(c:Context)=NexusPhoneReview.loadLocal(accepted(c,"E04"))
     private fun directory(c:Context,id:String)=File(root(c),id).also{require(p.uuid.matches(id)&&it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
-    fun status(c:Context,profile:String)=NexusPhoneReview.load(file(c,profile),
-        maximumBytes=if(profile=="E09")maxOf(9L shl 20,4L*NexusJournalWire.request)else 9L shl 20,
-        checkCapacity=profile=="E09")
+    fun status(c:Context,profile:String)=NexusPhoneReview.loadLocal(file(c,profile))
     private fun studySummary(row:JSONObject):JSONObject?{
         val basis=row.optJSONObject("failureStudy")?:return null
         return JSONObject().put("profile",row.getString("profile")).put("root",basis.getString("root"))
@@ -60,7 +58,7 @@ internal object NexusSelfTraining {
     private fun save(c:Context,profile:String,row:JSONObject){
         require(row.getString("profile")==profile)
         row.put("courseRoot",courseRoot(row))
-        NexusPhoneReview.save(file(c,profile),row)
+        NexusPhoneReview.saveLocal(file(c,profile),row)
         // Store only a small terminal receipt per actual retained course;
         // every intermediate native checkpoint remains in its source journal.
         archiveCourse(c,row)
@@ -118,7 +116,7 @@ internal object NexusSelfTraining {
             // for new full campaigns or the larger detail topology.
             row.put("creatorCampaign",id).put("structureCompleted",true).put("creatorFutureEnabled",true)
         }
-        NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
+        NexusPhoneReview.loadLocal(accepted(c,profile))?.let{row.put("parent",it)}
         save(c,profile,row);schedule(c,row);return id
     }
     /** The exact owner-confirmed semantic objective opens an ordinary
@@ -145,8 +143,8 @@ internal object NexusSelfTraining {
         if(profile=="E06")row.put("voiceCampaign",root)
         if(profile=="E09")row.put("creatorCampaign",root).put("structureCompleted",true)
             .put("creatorFutureEnabled",prior?.optBoolean("creatorFutureEnabled")==true)
-        NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
-        prior?.let{archiveCourse(c,it);NexusPhoneReview.save(AtomicFile(File(directory(c,it.getString("id")),"round-result.signed")),it)}
+        NexusPhoneReview.loadLocal(accepted(c,profile))?.let{row.put("parent",it)}
+        prior?.let{archiveCourse(c,it);NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,it.getString("id")),"round-result.signed")),it)}
         if(!NexusPersistentIntent.learningEnrollmentAllowed(c,objective,generation,profile,root))return null
         save(c,profile,row);schedule(c,row);return root
     }
@@ -219,9 +217,9 @@ internal object NexusSelfTraining {
                 .put("ownerConfirmedNewStudy",false).put("teachingFromFailure",false))
         if(profile in setOf("E03","E04"))row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile,basis))
         if(profile=="E06")row.put("voiceCampaign",id)
-        NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
+        NexusPhoneReview.loadLocal(accepted(c,profile))?.let{row.put("parent",it)}
         archiveCourse(c,prior)
-        NexusPhoneReview.save(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
+        NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
         save(c,profile,row)
         // The signed new row is already committed. Recovery can reenroll
         // this exact root after a crash between save and WorkManager.
@@ -256,7 +254,7 @@ internal object NexusSelfTraining {
      * preference do not silently acquire it. */
     @Synchronized fun creatorFutureAllowed(c:Context):Boolean=status(c,"E09")?.optBoolean("creatorFutureEnabled")==true
     @Synchronized fun creatorAlreadyStudied(c:Context,sha:String):Boolean{
-        val roots=NexusPhoneReview.load(accepted(c,"E09"))?.optJSONArray("fullPairLearned")
+        val roots=NexusPhoneReview.loadLocal(accepted(c,"E09"))?.optJSONArray("fullPairLearned")
         // Actual library/Knowledge roots are deliberately stored in the
         // indexed accepted-coverage ledger, not the growing signed summary.
         return (roots!=null&&(0 until roots.length()).any{roots.optString(it)==sha})||
@@ -306,9 +304,9 @@ internal object NexusSelfTraining {
             .put("creatorAutoCourseFocus",JSONObject().put("schema","nexus.creator-exact-source-course/1")
                 .put("role","native-construction").put("sourceSha256",source).put("parentJob",parentJob).put("parentRequest",parentRequest))
         if(taxonomyFamily!=null)row.put("creatorAutoTaxonomyFamily",taxonomyFamily).put("creatorAutoTaxonomyTerm",taxonomyTerm)
-        NexusPhoneReview.load(accepted(c,"E09"))?.let{row.put("parent",it)}
+        NexusPhoneReview.loadLocal(accepted(c,"E09"))?.let{row.put("parent",it)}
         archiveCourse(c,prior)
-        NexusPhoneReview.save(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
+        NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
         save(c,"E09",row)
         try{schedule(c,row)}catch(error:Exception){
             if(status(c,"E09")?.optString("id")==id)save(c,"E09",prior)
@@ -348,7 +346,7 @@ internal object NexusSelfTraining {
         // parent publication boundary. A direct local pause/correction wins
         // the same monitor; a changed owner objective fails the live fence.
         current(c,row,s)
-        NexusPhoneReview.save(accepted(c,row.getString("profile")),value)
+        NexusPhoneReview.saveLocal(accepted(c,row.getString("profile")),value)
     }
     @Synchronized private fun record(c:Context,row:JSONObject,phase:String,message:String,s:CancellationSignal){
         val live=current(c,row,s)
@@ -489,8 +487,8 @@ internal object NexusSelfTraining {
             .put("message",message).put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile,
                 row.optJSONObject("failureStudy")?.optString("basis")))
         inheritLocalPolicy(row,successor)
-        (parentOverride?:NexusPhoneReview.load(accepted(c,profile)))?.let{successor.put("parent",it)}
-        NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
+        (parentOverride?:NexusPhoneReview.loadLocal(accepted(c,profile)))?.let{successor.put("parent",it)}
+        NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
         save(c,profile,successor)
         try{schedule(c,successor)}catch(error:Exception){
             if(status(c,profile)?.optString("id")==id)save(c,profile,row)
@@ -936,7 +934,7 @@ internal object NexusSelfTraining {
                 // tested candidate actually replaces the prior learned state.
                 val pair=frozen.optJSONObject("fullPair")
                 if(pair!=null&&constructorObserved){
-                    val state=NexusPhoneReview.load(accepted(c,profile))?:JSONObject().put("lab",id)
+                    val state=NexusPhoneReview.loadLocal(accepted(c,profile))?:JSONObject().put("lab",id)
                     // A single outlying weak exercise never redirects a
                     // successful curriculum. Two disjoint accepted comparisons
                     // with the same relative weakness may focus an existing
@@ -1061,9 +1059,9 @@ internal object NexusSelfTraining {
             .put("creatorFutureEnabled",status(c,"E09")?.optBoolean("creatorFutureEnabled")==true)
         inheritLocalPolicy(row,successor)
         for(field in listOf("creatorAutoEvidenceSha","creatorAutoEvidenceNamespace","creatorAutoEvidenceRevision","creatorAutoTaxonomyFamily","creatorAutoTaxonomyTerm"))row.opt(field)?.let{successor.put(field,it)}
-        NexusPhoneReview.load(accepted(c,"E09"))?.let{successor.put("parent",it)}
+        NexusPhoneReview.loadLocal(accepted(c,"E09"))?.let{successor.put("parent",it)}
         row.optJSONObject("nextCorrectiveFocus")?.let{successor.put("creatorDiagnostic",it)}
-        NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
+        NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
         save(c,"E09",successor)
         try{schedule(c,successor)}catch(error:Exception){
             if(status(c,"E09")?.optString("id")==successor.getString("id"))save(c,"E09",row)
@@ -1233,10 +1231,10 @@ internal object NexusSelfTraining {
             .put("requestedAt",row.getLong("requestedAt")).put("voiceCampaign",campaign).put("voiceRound",Math.addExact(row.optInt("voiceRound",0),1))
             .put("previousLab",row.getString("id")).put("phase","queued").put("message","Continuing with the next verified Voice outputs using the independently tested parent.")
         inheritLocalPolicy(row,successor)
-        NexusPhoneReview.load(accepted(c,"E06"))?.let{successor.put("parent",it)}
+        NexusPhoneReview.loadLocal(accepted(c,"E06"))?.let{successor.put("parent",it)}
         // Preserve the full actual test/comparison before replacing the
         // small live status. The native journal and signed bank also remain.
-        NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
+        NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
         save(c,"E06",successor)
         try{schedule(c,successor)}catch(error:Exception){
             if(status(c,"E06")?.optString("id")==successor.getString("id"))save(c,"E06",row)
@@ -1247,7 +1245,7 @@ internal object NexusSelfTraining {
     /** Full Voice acquisition can inherit only a genuinely tested component,
      * not a raw generated recording or an arbitrary model checkpoint. */
     fun acousticFoundation(c:Context,s:CancellationSignal,studio:Boolean=false):NexusVoiceIntake.Parent?{
-        val row=NexusPhoneReview.load(accepted(c,"E06"))?:return null
+        val row=NexusPhoneReview.loadLocal(accepted(c,"E06"))?:return null
         if((row.optString("capacityEdition")=="nexus.voice.studio48k.v3")!=studio)return null
         val parent=NexusVoiceIntake.Parent.read(row.getJSONObject("parent"))
         NexusCreatorDrafts(c,parent.job).exclusive{

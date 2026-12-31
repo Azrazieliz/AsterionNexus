@@ -328,6 +328,71 @@ internal object NexusPhoneReview {
         }){"Campaign authorization changed"}
         return JSONObject(String(bytes,split+1,bytes.size-split-1,Charsets.UTF_8))
     }
+    /** Local laboratory progress is not a Files/JNI frame. Preserve its
+     * existing exact signed JSON format, but stream to private staging and
+     * admit reopening by current resident memory rather than 8/9 MiB.
+     * A failed attempt leaves the previous atomic signed row readable. */
+    internal fun saveLocal(file:AtomicFile,body:JSONObject){
+        val parent=checkNotNull(file.baseFile.parentFile)
+        require(parent.isDirectory)
+        val stage=File.createTempFile(".local-study-",".pending",parent)
+        try{
+            java.io.RandomAccessFile(stage,"rw").use{payload->
+                // Android's Linux filesystem retains the opened descriptor
+                // after unlink. Process death cannot strand a second large
+                // working copy (the AtomicFile remains the only named row).
+                check(stage.delete()){"Cannot unlink private study staging"}
+                val writer=object:java.io.OutputStream(){
+                    override fun write(value:Int)=payload.write(value)
+                    override fun write(data:ByteArray,offset:Int,length:Int)=payload.write(data,offset,length)
+                }
+                NexusSymbolicRequest.stream(body,writer)
+                payload.fd.sync()
+                val extent=payload.length()
+                require(extent>0L)
+                if(parent.usableSpace<Math.addExact(extent,257L))
+                    throw java.io.IOException("Not enough private staging space to commit the study state")
+                val reader=object:java.io.InputStream(){
+                    override fun read():Int=payload.read()
+                    override fun read(data:ByteArray,offset:Int,length:Int)=payload.read(data,offset,length)
+                }
+                payload.seek(0L)
+                val signature=keys.sign(reader)
+                payload.seek(0L)
+                val out=file.startWrite()
+                try{
+                    out.write(Base64.encode(signature,Base64.NO_WRAP));out.write(10)
+                    check(reader.copyTo(out,64 shl 10)==extent){"Local study journal changed before commit"}
+                    file.finishWrite(out)
+                }catch(failure:Throwable){file.failWrite(out);throw failure}
+                val dir=android.system.Os.open(parent.path,android.system.OsConstants.O_RDONLY,0)
+                try{android.system.Os.fsync(dir)}finally{android.system.Os.close(dir)}
+            }
+        }finally{stage.delete()}
+    }
+
+    internal fun loadLocal(file:AtomicFile):JSONObject?{
+        if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
+        return file.openRead().use{input->
+            val extent=input.channel.size()
+            require(extent>0L&&extent<=Int.MAX_VALUE)
+            // JSON decoding currently materializes one control row. This is
+            // a live-memory check, not a permanent source-size threshold.
+            if(!NexusJournalWire.admitLocal(extent,8))throw NexusResidentBudget.MemoryPressure()
+            val bytes=input.readBytes()
+            require(bytes.size.toLong()==extent)
+            val split=bytes.indexOf(10.toByte())
+            require(split in 1..256)
+            val proof=Base64.decode(bytes.copyOfRange(0,split),Base64.NO_WRAP)
+            require(Signature.getInstance("SHA256withECDSA").run{
+                initVerify(keys.retainedOperator());update(bytes,split+1,bytes.size-split-1);verify(proof)
+            }){"Campaign authorization changed"}
+            val decoder=Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            JSONObject(decoder.decode(java.nio.ByteBuffer.wrap(bytes,split+1,bytes.size-split-1)).toString())
+        }
+    }
     private fun loadGrant(file:AtomicFile,signal:CancellationSignal?=null):JSONObject?=
         load(file)?.let{state->
             // An authenticated, unused withdrawal needs no reconstruction.
