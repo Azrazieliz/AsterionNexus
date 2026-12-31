@@ -76,6 +76,10 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
             try{discard(directory);if(!directory.exists())leaseFile.delete();}finally{try{lock.release();}finally{lease.close();}}
         }
     }
+    /** Reclaim only unlocked interrupted scratch leases, not live readers. */
+    static void recoverScratch(Context context,String family){
+        sweep(new File(context.getCacheDir(),family));
+    }
     private static void sweep(File base){
         File[] entries=base.listFiles();if(entries==null)return;
         for(File d:entries){if(!d.getName().matches("sheet-[0-9a-f-]{36}")||!Files.isDirectory(d.toPath(),LinkOption.NOFOLLOW_LINKS))continue;

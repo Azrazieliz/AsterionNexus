@@ -68,6 +68,21 @@ internal object NexusCloudArchiveExtraction {
         if(member!=null)fields.put(JSONArray(listOf(member.format,member.path,member.bytes,member.crc)))
         return NexusOriginalStore.sourceKey(fields.toString())
     }
+    /** Selection order is irrelevant, but every distinct pinned member and
+     * source/destination identity participates in resumable job ownership. */
+    private fun canonicalMembers(members:List<NexusArchiveFolderExtraction.MemberPin>):List<NexusArchiveFolderExtraction.MemberPin>{
+        require(members.isNotEmpty()&&members.map{it.path}.distinct().size==members.size)
+        return members.sortedBy{it.path}
+    }
+    private fun memberJson(members:List<NexusArchiveFolderExtraction.MemberPin>)=
+        JSONArray(canonicalMembers(members).map{it.json()})
+    internal fun selectedBindingId(sha:String,source:String,d:Destination,parent:Folder,name:String,
+                                  members:List<NexusArchiveFolderExtraction.MemberPin>):String{
+        val exact=canonicalMembers(members)
+        if(exact.size==1)return bindingId(sha,source,d,parent,name,exact.single())
+        return bindingId(sha,NexusCorpusProtocol.canonical(JSONObject().put("source",source)
+            .put("scope","nexus.archive.selected-members/1").put("members",memberJson(exact))),d,parent,name)
+    }
     private fun fold(name:String)=Normalizer.normalize(name,Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private fun exact(c:Context,d:Destination,cloud:FgTeraboxClient,folder:Folder,stop:AtomicBoolean){
         checkpoint(c,d,cloud,stop)
@@ -144,6 +159,12 @@ internal object NexusCloudArchiveExtraction {
     internal fun scopedPlan(plan:NexusArchiveSession.Plan,member:NexusArchiveFolderExtraction.MemberPin?):ScopedPlan =
         if(member==null)ScopedPlan(if(plan.paged)plan.directories else NexusArchiveFolderExtraction.orderedDirectories(plan.directories),plan.files)
         else ScopedPlan(member.ancestors(plan),listOf(member.select(plan)))
+
+    internal fun scopedSelection(plan:NexusArchiveSession.Plan,members:List<NexusArchiveFolderExtraction.MemberPin>):ScopedPlan{
+        val exact=canonicalMembers(members)
+        return ScopedPlan(NexusArchiveFolderExtraction.orderedDirectories(exact.flatMap{it.ancestors(plan)}),
+            exact.map{it.select(plan)})
+    }
 
     private fun validatePlan(plan:ScopedPlan,root:String){
         fun validatePath(path:String){
@@ -326,9 +347,9 @@ internal object NexusCloudArchiveExtraction {
     }
     private fun extract(c:Context,selection:NexusArchiveSource.Selection,d:Destination,parent:Folder,name:String,
                         stop:AtomicBoolean,progress:(Int,Int)->Unit,
-                        member:NexusArchiveFolderExtraction.MemberPin?=null):Summary{
+                        members:List<NexusArchiveFolderExtraction.MemberPin>?=null):Summary{
         val cloud=FgTeraboxClient.forScope(c,d.browser);exact(c,d,cloud,parent,stop)
-        val id=bindingId(selection.sha,selection.binding,d,parent,name,member)
+        val id=if(members==null)bindingId(selection.sha,selection.binding,d,parent,name) else selectedBindingId(selection.sha,selection.binding,d,parent,name,members)
         val root=File(c.filesDir,"nexus-extractions/cloud-folders").canonicalFile
         check(root.isDirectory||root.mkdirs()||root.isDirectory)
         val dir=File(root,id);check(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -339,7 +360,7 @@ internal object NexusCloudArchiveExtraction {
                     .put("sha",selection.sha).put("source",selection.binding).put("bytes",selection.bytes)
                     .put("browser",d.browser).put("upload",d.upload).put("parent",parent.path)
                     .put("parentId",parent.id).put("name",name)
-                member?.let{binding.put("member",it.json())}
+                members?.let{if(it.size==1)binding.put("member",it.single().json()) else binding.put("members",memberJson(it))}
                 if(prior!=null)check(NexusCorpusProtocol.digest(prior.getJSONObject("binding"))==NexusCorpusProtocol.digest(binding)){
                     "Retained extraction destination differs"
                 }
@@ -352,10 +373,10 @@ internal object NexusCloudArchiveExtraction {
                     NexusArchiveSource.open(c,selection.uri,selection.title,selection.mime,stop).use{source->
                         check(NexusArchiveSource.same(selection,source.selection)){"Archive changed since selection"}
                         NexusArchiveSession.openPaged(c,source.file,stop::get).use{session->
-                            val plan=scopedPlan(session.plan,member);validatePlan(plan,childPath(parent.path,name))
+                            val plan=if(members==null)scopedPlan(session.plan,null) else scopedSelection(session.plan,members);validatePlan(plan,childPath(parent.path,name))
                             source.verifyCurrent(stop);exact(c,d,cloud,parent,stop);write(manifest,j)
                             val output=directory(c,d,cloud,parent,name,"",record(dir,"directory",""),prior!=null,stop)
-                            if(session.plan.paged&&member==null){
+                            if(session.plan.paged&&members==null){
                                 fun folderAt(path:String):Folder{
                                     if(path.isEmpty())return output
                                     val row=read(record(dir,"directory",path))?:error("Missing retained cloud archive parent")
@@ -438,10 +459,14 @@ internal object NexusCloudArchiveExtraction {
     }
     fun choose(a:Activity,selection:NexusArchiveSource.Selection,d:Destination,
                member:NexusArchiveFolderExtraction.MemberPin?=null){
-        browse(a,selection,d,listOf("/"),1,member)
+        browse(a,selection,d,listOf("/"),1,member?.let{listOf(it)})
+    }
+    fun chooseMembers(a:Activity,selection:NexusArchiveSource.Selection,d:Destination,
+                      members:List<NexusArchiveFolderExtraction.MemberPin>){
+        browse(a,selection,d,listOf("/"),1,canonicalMembers(members))
     }
     private fun browse(a:Activity,selection:NexusArchiveSource.Selection,d:Destination,path:List<String>,page:Int,
-                       member:NexusArchiveFolderExtraction.MemberPin?){
+                       members:List<NexusArchiveFolderExtraction.MemberPin>?){
         NexusArchiveFolderExtraction.task(a,"Choose a folder",{stop,_->
             val cloud=FgTeraboxClient.forScope(a,d.browser);checkpoint(a,d,cloud,stop)
             val current=path.last();val id=cloud.directoryIdentity(d.browser,current)
@@ -452,22 +477,22 @@ internal object NexusCloudArchiveExtraction {
             Page(Folder(current,id),values,rows.getBoolean("hasMore"))
         }){result->
             val actions=mutableListOf<Pair<String,()->Unit>>()
-            actions.add("Extract here" to {confirm(a,selection,d,result.folder,member)})
-            if(path.size>1)actions.add("Parent folder" to {browse(a,selection,d,path.dropLast(1),1,member)})
-            for(child in result.children)actions.add(child.substringAfterLast('/') to {browse(a,selection,d,path+child,1,member)})
-            if(page>1)actions.add("Previous page" to {browse(a,selection,d,path,page-1,member)})
-            if(result.more&&page<100000)actions.add("Next page" to {browse(a,selection,d,path,page+1,member)})
+            actions.add("Extract here" to {confirm(a,selection,d,result.folder,members)})
+            if(path.size>1)actions.add("Parent folder" to {browse(a,selection,d,path.dropLast(1),1,members)})
+            for(child in result.children)actions.add(child.substringAfterLast('/') to {browse(a,selection,d,path+child,1,members)})
+            if(page>1)actions.add("Previous page" to {browse(a,selection,d,path,page-1,members)})
+            if(result.more&&page<100000)actions.add("Next page" to {browse(a,selection,d,path,page+1,members)})
             AlertDialog.Builder(a).setTitle(d.label+" · "+result.folder.path)
                 .setItems(actions.map{it.first}.toTypedArray()){_,which->actions[which].second()}
                 .setNegativeButton("Cancel",null).show()
         }
     }
     private fun confirm(a:Activity,selection:NexusArchiveSource.Selection,d:Destination,parent:Folder,
-                        member:NexusArchiveFolderExtraction.MemberPin?){
-        val scope=if(member==null)"Retain all archive directories and queue every supported member to its exact folder."
-            else "Queue only "+NexusArchiveInspection.literal(member.path)+" and preserve its parent folders."
-        val suffix=if(member==null)" extracted" else
-            " selected "+NexusOriginalStore.sourceKey(member.json().toString()).take(8)
+                        members:List<NexusArchiveFolderExtraction.MemberPin>?){
+        val scope=if(members==null)"Retain all archive directories and queue every supported member to its exact folder."
+            else "Queue only "+members.size+" selected file"+(if(members.size==1)" ("+NexusArchiveInspection.literal(members.single().path)+")" else "s")+" and preserve their parent folders."
+        val suffix=if(members==null)" extracted" else
+            " selected "+NexusOriginalStore.sourceKey(if(members.size==1)members.single().json().toString() else memberJson(members).toString()).take(8)
         val input=EditText(a).apply{setSingleLine();setText(selection.title.substringBeforeLast('.').take(160)+suffix)}
         val dialog=AlertDialog.Builder(a).setTitle("TeraBox output folder").setView(input)
             .setMessage("Create or resume a folder in "+d.label+" · "+parent.path+". Existing unrelated files are not replaced.")
@@ -482,7 +507,7 @@ internal object NexusCloudArchiveExtraction {
                         " Cancel stops preparing new members; committed transfers remain in Activity, where they can be paused or cancelled. The original archive is retained.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Extract / resume"){_,_->
                         NexusArchiveFolderExtraction.task(a,"Preparing TeraBox extraction",{stop,progress->
-                            extract(a.applicationContext,selection,d,parent,name,stop,progress,member)
+                            extract(a.applicationContext,selection,d,parent,name,stop,progress,members)
                         }){summary->
                             val pending=summary.files-summary.verified
                             AlertDialog.Builder(a).setTitle(if(pending==0)"Readback receipts recorded" else "TeraBox publication queued")

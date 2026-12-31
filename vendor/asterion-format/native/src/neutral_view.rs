@@ -1956,7 +1956,23 @@ mod gallery_atlas_tests {
         assert_eq!(tabs.len(),5);
         assert!(tabs.iter().all(|h|h.rect[1]>630.));
         let identity_tab=tabs.iter().find(|h|h.action["atlasTab"]=="identity").ok_or("identity tab")?;
+        // Visual evidence is a real native renderer output from this signed
+        // anonymous fixture; it is not an Android/physical-device capture
+        // or a substitute for an authored character representation.
+        let capture=|session:&NativeSession,label:&str,w:u32,h:u32|->Result<()>{
+            if let Some(output)=std::env::var_os("NEXUS_GALLERY_NATIVE_VISUALS"){
+                let output=std::path::PathBuf::from(output);
+                std::fs::create_dir_all(&output)?;
+                let rendered=render(session,w,h,&cancel)?;
+                image::save_buffer(output.join(format!("{label}.png")),rendered.pixels.data(),
+                    w,h,image::ColorType::Rgba8)?;
+            }
+            Ok(())
+        };
+        capture(&session,"atlas-model-portrait",396,858)?;
         session.request(&identity_tab.action,cancel.clone())?;
+        capture(&session,"atlas-identity-portrait",396,858)?;
+        capture(&session,"atlas-identity-landscape",858,396)?;
         let result=session.request(&json!({"method":"viewSelect","object":authored.to_string()}),cancel.clone())?;
         assert_eq!(result["selection"]["object"],authored.to_string());
         session.request(&json!({"method":"viewScroll","offset":12}),cancel.clone())?;

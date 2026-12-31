@@ -18,6 +18,9 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -560,6 +563,128 @@ internal fun NexusFolderSearch(
             }
         }
     }
+    val selectionKey="filename:"+org.json.JSONArray(listOf(scopes,category,query.term)).toString()
+    var selectedVersions by rememberSaveable(selectionKey){mutableStateOf(arrayListOf<String>())}
+    var selectedBulk by remember(selectionKey){mutableStateOf<NexusGalleryBulkSelection.Ref?>(null)}
+    var selectionBusy by remember(selectionKey){mutableStateOf(false)}
+    var selectionRestoring by remember(selectionKey){mutableStateOf(true)}
+    var selectionNote by remember(selectionKey){mutableStateOf<String?>(null)}
+    val operations=key(selectionKey){rememberCoroutineScope()}
+    val selectionActive=selectedVersions.isNotEmpty()||selectedBulk!=null||selectionBusy
+    val selectionChrome=LocalNexusContextualChrome.current
+    DisposableEffect(selectionActive,selectionChrome){selectionChrome(selectionActive);onDispose{selectionChrome(false)}}
+    LaunchedEffect(selectionKey){
+        try{
+            selectedBulk=runInterruptible(Dispatchers.IO){
+                val owner=scopes.singleOrNull()?:return@runInterruptible null
+                NexusGalleryBulkSelection.activeId(context,selectionKey)?.let{
+                    NexusGalleryBulkSelection.resume(context,it,owner,"/",selectionKey)?.let{ref->
+                        if(ref.state=="COMPLETE"){NexusGalleryBulkSelection.clear(context,ref);null}else ref
+                    }
+                }
+            }
+        }finally{selectionRestoring=false}
+    }
+    fun clearSelection(){
+        if(selectionBusy||selectionRestoring)return
+        val issued=selectedBulk
+        if(issued?.state in setOf("AUTHORIZED","RUNNING","PAUSED"))return
+        selectedVersions=arrayListOf();selectedBulk=null;selectionNote=null
+        if(issued!=null)operations.launch{runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(context,issued)}}
+    }
+    androidx.activity.compose.BackHandler(enabled=selectionActive){clearSelection()}
+    var bulkVisible by remember(selectionKey){mutableStateOf(emptySet<String>())}
+    LaunchedEffect(selectedBulk,results){
+        val issued=selectedBulk
+        bulkVisible=if(issued==null)emptySet() else runInterruptible(Dispatchers.IO){
+            NexusGalleryBulkSelection.selectedVisible(context,issued,results.map{it.version})
+        }
+    }
+    fun toggle(match:FolderMatch){
+        if(selectionBusy||selectionRestoring||opening||match.directory||!isCurrent()||match.selectionRow !in latestRows)return
+        val issued=selectedBulk
+        if(issued==null){
+            val owner=results.firstOrNull{it.version in selectedVersions}?.account?.scope
+            if(owner!=null&&owner!=match.account.scope){selectionNote="Select files within one storage account";return}
+            selectedVersions=ArrayList(if(match.version in selectedVersions)selectedVersions-match.version else selectedVersions+match.version)
+            selectionNote=null
+        }else if(issued.state=="SELECTED"&&match.account.scope==issued.scope){
+            // A new or changed result can appear after issuing the frozen
+            // selection. Never silently add it or another same-path revision.
+            selectionBusy=true
+            operations.launch{
+                try{selectedBulk=runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.toggle(context,issued,match.version)}}
+                catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){selectionNote="File was not in the issued exact selection"}
+                finally{selectionBusy=false}
+            }
+        }
+    }
+    fun selectAll(){
+        val owner=scopes.singleOrNull()?:return
+        if(selectionBusy||selectionRestoring||selectedBulk!=null||!isCurrent()||merged.conflicts.isNotEmpty())return
+        if(category!="All")return // Ordinary Gallery's global filename route is "All".
+        selectionBusy=true;selectionNote=null
+        val visible=results.map{it.version}
+        val excluded=departed.map{row->"${row.scope}:${row.path}:${row.objectId}:${row.bytes}:${row.modified}"+(row.checksum?.let{":$it"}?:"")}
+        operations.launch{
+            try{
+                val issued=runInterruptible(Dispatchers.IO){
+                    FgTeraboxSearchIndex(context,FgTeraboxClient.forScope(context,owner),owner,null).use{index->
+                        val frontier=index.previewFrontier()
+                        check(frontier.generation>0&&frontier.revision>=0){"No indexed inventory"}
+                        // The immutable metadata selection streams the complete
+                        // retained filename result using a stable keyset and
+                        // revision fence, never the currently loaded UI pages.
+                        val witness=org.json.JSONArray(listOf("filename",query.term,frontier.generation,frontier.revision)).toString()
+                        val exact=NexusGalleryBulkSelection.create(context,owner,"/",selectionKey,witness,query.term,readPage={cursor->
+                            val after=if(cursor==witness)"" else cursor
+                            val part=index.retainedGalleryRows("/",after,256,frontier.generation,frontier.revision,true,query.term)
+                            part.rows to part.nextAfter
+                        })
+                        try{
+                            // Current-folder hints must not quietly disappear
+                            // from Select all. Refuse an inconsistent view
+                            // until the retained catalogue catches up.
+                            check(NexusGalleryBulkSelection.selectedVisible(context,exact,visible).size==visible.size){"Visible match revision is not indexed"}
+                            check(NexusGalleryBulkSelection.selectedVisible(context,exact,excluded).isEmpty()){"A departed result is still indexed"}
+                            NexusGalleryBulkSelection.activate(context,exact)
+                            exact
+                        }catch(error:Throwable){NexusGalleryBulkSelection.clear(context,exact);throw error}
+                    }
+                }
+                selectedBulk=issued;selectedVersions=arrayListOf()
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){selectionNote="Results changed or are not indexed yet. Refresh and retry."}
+            finally{selectionBusy=false}
+        }
+    }
+    val picked=results.filter{it.version in selectedVersions}
+    val canOperate=!selectionBusy&&!selectionRestoring&&((selectedBulk?.count?:0)>0||picked.isNotEmpty()&&picked.size==selectedVersions.size)
+    LaunchedEffect(selectedVersions,results.size,current.map{it.canPage}){
+        if(selectedVersions.isNotEmpty()&&picked.size<selectedVersions.size)page()
+    }
+    fun finishSelection(changedRows:List<FolderMatch>){
+        if(!isCurrent())return
+        departed=departed+changedRows.map{it.selectionRow}
+        clearSelection()
+        searches.filter{it.serves(query)&&it.recheckAccess()}.forEach{it.search(query.term)}
+    }
+    fun act(mode:String){
+        val activity=context as? android.app.Activity?:return
+        if(!canOperate||!isCurrent())return
+        val issued=selectedBulk
+        if(issued!=null){
+            NexusCloudTreeActions.showBulk(activity,issued,requestedMode=mode,updated={selectedBulk=it},changed={
+                finishSelection(if(mode=="Copy")emptyList()else results.filter{it.version in bulkVisible})
+            });return
+        }
+        val exact=picked.mapNotNull{row->row.objectId.toLongOrNull()?.takeIf{it>0&&row.modified>0&&row.size>=0}?.let{
+            NexusCloudTreeOrganization.Pick(row.account.scope,row.path,it,false,row.size,row.modified,row.checksum)
+        }}
+        if(exact.size!=picked.size||exact.map{it.scope}.distinct().size!=1){selectionNote="Exact selected originals unavailable. Refresh and retry.";return}
+        NexusCloudTreeActions.performSelected(activity,exact,picked.map{it.uri},mode){finishSelection(if(mode=="Copy")emptyList()else picked)}
+    }
     var options by remember { mutableStateOf(false) }
     var showCoverage by remember(scopes,query.term){mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
@@ -626,6 +751,8 @@ internal fun NexusFolderSearch(
                 preview={entry->entries[entry.key]?.let{searchPreview(it)}})
         }
         fun open(match:FolderMatch,action:NexusSearchSelection.Action=NexusSearchSelection.Action.OPEN){
+            if(selectionRestoring)return
+            if(selectionActive||action==NexusSearchSelection.Action.FILE_ACTIONS){toggle(match);return}
             val source=searches.firstOrNull{it.account.scope==match.account.scope}?:return
             val row=match.selectionRow
             if(!isCurrent()||opening||!action.accepts(row,latestRows)||
@@ -685,7 +812,7 @@ internal fun NexusFolderSearch(
         if(category=="Videos"&&results.none{it.directory}){
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->
                 NexusCloudVideoTile(match.name,match.uri,match.version,match.size,match.modified,
-                    match.parent,match.page,match.objectId,false,{open(match)},{
+                    match.parent,match.page,match.objectId,match.version in selectedVersions||match.version in bulkVisible,{open(match)},{
                         open(match,NexusSearchSelection.Action.FILE_ACTIONS)
                     })
             }
@@ -695,14 +822,15 @@ internal fun NexusFolderSearch(
                 onVisible=onVisible,footer=more,
                 animationCandidate={match->NexusAnimatedTile.isGif(match.mime,match.name)&&
                     match.size>0&&match.modified>0&&(match.objectId.toLongOrNull()?:0L)>0L},
-                allowAnimation=!opening&&!options&&!showCoverage){match,cell,ratio->
+                allowAnimation=!opening&&!options&&!showCoverage&&!selectionActive){match,cell,ratio->
                 val animate=LocalNexusAnimatedTile.current
                 val preview=if(animate)null else searchPreview(match)
                 preview?.let{bitmap->SideEffect{ratio(bitmap.width.toFloat()/bitmap.height)}}
-                Box(cell.background(NexusVisual.imageBackdrop).clickable{open(match)},contentAlignment=Alignment.Center){
+                Box(cell.background(NexusVisual.imageBackdrop).combinedClickable(onClick={open(match)},onLongClick={toggle(match)}),contentAlignment=Alignment.Center){
                     if(animate)NexusAnimatedTile.Render(match.uri,match.name,Modifier.fillMaxSize(),ratio)
                     else if(preview!=null)Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                     else Text(match.name,color=NexusVisual.muted,maxLines=2,modifier=Modifier.padding(6.dp))
+                    if(match.version in selectedVersions||match.version in bulkVisible)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.text)
                 }
             }
         }else{
@@ -715,7 +843,7 @@ internal fun NexusFolderSearch(
                 listItems(results,key={it.version}){match->
                     val preview=searchPreview(match)
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick={open(match)},
-                        onLongClick={open(match,NexusSearchSelection.Action.FILE_ACTIONS)}).padding(vertical=4.dp),
+                        onLongClick={toggle(match)}).padding(vertical=4.dp),
                         verticalAlignment=Alignment.CenterVertically){
                         Box(Modifier.width(72.dp).height(84.dp).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
                             if(preview!=null)Image(preview.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -725,13 +853,27 @@ internal fun NexusFolderSearch(
                             Text(match.name,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Text(match.parent.trim('/').replace("/"," / "),color=NexusVisual.muted,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
+                        if(match.version in selectedVersions||match.version in bulkVisible)Text("✓",Modifier.padding(8.dp),color=NexusVisual.text)
                     }
                 }
                 item{more()}
             }
         }
     }
-
+    if(selectionActive){
+        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.88f),Color.Transparent)))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal)).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
+            TextButton(onClick=::clearSelection,enabled=!selectionBusy){Text("×")}
+            Text(selectionNote?:if(selectionBusy)"Preparing selection…" else if(selectedBulk!=null)"${selectedBulk?.count} indexed matches selected" else "${selectedVersions.size} selected",Modifier.weight(1f),color=NexusVisual.text)
+            if(selectedBulk==null&&scopes.size==1&&category=="All")TextButton(onClick=::selectAll,enabled=!selectionBusy&&merged.conflicts.isEmpty()){Text("Select all")}
+        }
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.85f))))
+            .navigationBarsPadding().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){
+            val issued=selectedBulk
+            if(issued?.state in setOf("AUTHORIZED","RUNNING","PAUSED"))TextButton(onClick={act(issued?.mode?:"Copy")},enabled=canOperate){Text("Resume ${issued?.mode}")}
+            else listOf("Copy","Move","Delete").forEach{mode->TextButton(onClick={act(mode)},enabled=canOperate){Text(mode,color=if(mode=="Delete")Color(0xffCF9FA3) else NexusVisual.text)}}
+        }
+    }
     }
 }
 

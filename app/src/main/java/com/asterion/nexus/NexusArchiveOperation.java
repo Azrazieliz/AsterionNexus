@@ -80,12 +80,12 @@ public final class NexusArchiveOperation {
             }
         });
     }
-    /** Select one exact member for cloud extraction. Never offers local
+    /** Select exact members for cloud extraction. Never offers local
      * save, flattened registration or mutation of the archive itself. */
     public static void selectCloudMember(Activity activity,Uri uri,String name,String mime){
         Context app=activity.getApplicationContext();
         AtomicBoolean cancelled=new AtomicBoolean();
-        AlertDialog loading=new AlertDialog.Builder(activity).setTitle("Select archive member")
+        AlertDialog loading=new AlertDialog.Builder(activity).setTitle("Select archive files")
             .setMessage("Reading the selected original")
             .setNegativeButton("Cancel",(dialog,which)->cancelled.set(true)).create();
         loading.setOnCancelListener(dialog->cancelled.set(true));loading.show();
@@ -102,8 +102,8 @@ public final class NexusArchiveOperation {
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed()||cancelled.get()){close(lease);return;}
                     loading.dismiss();
-                    NexusArchiveInspection.show(activity,plan,WORK,null,null,
-                        member->NexusArchiveFolderExtraction.chooseCloudMember(activity,selection,member),()->close(lease));
+                    NexusArchiveInspection.selectMultiple(activity,plan,WORK,
+                        members->NexusArchiveFolderExtraction.chooseCloudMembers(activity,selection,members),()->close(lease));
                 });
             }catch(Exception failure){
                 close(retained);

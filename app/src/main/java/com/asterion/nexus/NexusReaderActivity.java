@@ -100,7 +100,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }return result;
     }
     private void saveSheetViewport(){
-        if(mode!=7||current<0||current!=requestedPage||htmlGeneration!=renderGeneration||renderFailed||sourceKey==null)return;
+        if(mode!=7||current<0||current!=requestedPage||htmlGeneration!=renderGeneration||renderFailed||sourceKey==null||web==null||readerRevision()==null)return;
         int start=sheetStart(current);if(start<0)return;
         getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":sheet-page:"+start,current)
             .putInt(sourceKey+":sheet-x:"+current,web.getScrollX()).putInt(sourceKey+":sheet-y:"+current,web.getScrollY()).apply();
@@ -513,12 +513,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         try{verifyPageScope();}catch(IOException unavailable){
                             renderError(index,generation,"Source disconnected");return;
                         }
-                        if(restoreChapter==index&&restoreGeneration==generation&&restoreFraction>=0){
-                            web.restore(proseHorizontal(),restoreFraction);
-                            restoreFraction=-1;restoreChapter=-1;restoreGeneration=-1;
-                        }else if(mode==7){
+                        if(mode==7){
                             var saved=getPreferences(Context.MODE_PRIVATE);
                             w.scrollTo(saved.getInt(sourceKey+":sheet-x:"+index,0),saved.getInt(sourceKey+":sheet-y:"+index,0));
+                            restoreFraction=-1;restoreChapter=-1;restoreGeneration=-1;
+                        }else if(restoreChapter==index&&restoreGeneration==generation&&restoreFraction>=0){
+                            web.restore(proseHorizontal(),restoreFraction);
+                            restoreFraction=-1;restoreChapter=-1;restoreGeneration=-1;
                         }else w.scrollTo(0,0);
                         markDisplayed(index);
                         if(matchFocusPending&&indexedChapter==index){
@@ -848,6 +849,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(target>=0&&target<count){observeReading("advance");setReaderChrome(false);display(target);}
     }
     @Override public void onSaveInstanceState(Bundle state){
+        saveSheetViewport();
         super.onSaveInstanceState(state);
         state.putString("archive-folder",archiveFolder);state.putString("archive-after",archiveAfter);
         state.putBoolean("archive-flat",archiveFlat);state.putStringArrayList("archive-history",new java.util.ArrayList<>(archiveHistory));
@@ -1097,7 +1099,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(seekDragging||current<0||count<=0)return;
         readingSeek.setMax(count-1);
         readingSeek.setProgress(current);
-        readingSeek.setContentDescription((mode==0?"Chapter ":"Page ")+(current+1)+" of "+count);
+        readingSeek.setContentDescription((mode==0?"Position ":"Page ")+(current+1)+" of "+count);
         seekPage.setText("Go to");
         seekPage.setContentDescription(mode==0?"Enter position":"Enter page number");
     }
@@ -1112,7 +1114,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         field.setText(Integer.toString(Math.max(0,current)+1));
         android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
-            .setTitle((mode==0?"Chapter":"Page")+" 1 – "+count).setView(field)
+            .setTitle((mode==0?"Position":"Page")+" 1 – "+count).setView(field)
             .setNegativeButton("Close",null).setPositiveButton("Go",null).create();
         dialog.setOnShowListener(v->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
             try{
@@ -1137,7 +1139,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 menu.getMenu().add(NexusDocumentTextIndex.profile(getIntent().getType(),getIntent().getStringExtra("title"))!=null?
                     "Find in this document":"Find in this book").setOnMenuItemClickListener(item->{findInBook();return true;});
             if(mode==5&&!archiveMemberRequested&&zipBrowser.get()!=null)
-                menu.getMenu().add("Extract selected member").setOnMenuItemClickListener(item->{
+                menu.getMenu().add("Extract selected files").setOnMenuItemClickListener(item->{
                     NexusArchiveOperation.selectCloudMember(this,source,heading.getText().toString(),getIntent().getType());return true;
                 });
             if(mode==5&&zipBrowser.get()!=null)menu.getMenu().add("Find in archive").setOnMenuItemClickListener(item->{
@@ -2041,7 +2043,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         scheduleReadingPosition();
     }
     private void scheduleReadingPosition(){
-        if(progressPaused||readerClosed||current<0||current!=requestedPage||mode==5||mode==7)return;
+        if(progressPaused||readerClosed||current<0||current!=requestedPage||mode==5)return;
         if(pendingProgress!=null)progressHandler.removeCallbacks(pendingProgress);
         pendingProgress=()->{
             pendingProgress=null;

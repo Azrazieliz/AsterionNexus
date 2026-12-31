@@ -731,6 +731,49 @@ internal fun NexusCloudMediaPane(
     val bookShelf=rows.filter{!it.folder&&NexusMediaPreviews.bookCover(it.path)}
     val compact=viewFilter in setOf("Audio","Documents","Other")||
         viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
+    // A verified selected game owns its complete admitted member set. A
+    // package folder is hidden from the Game bands only when the complete
+    // retained inventory proves it has no unrelated or unbound originals.
+    data class GameProjection(val entries:List<NexusGalleryGames.Entry>,val coveredFolders:Set<String>,
+                              val receipts:Map<String,NexusDownloadV11Contract.Receipt>)
+    val gameOwner=activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()}
+    val gameProjection by key(physicalKey){produceState<GameProjection?>(null,physicalKey,retainedChange){
+        if(gameOwner.isBlank()||path=="/")return@produceState
+        val result=try{runInterruptible(listingDispatcher){
+            val entries=NexusGalleryGames.load(context,gameOwner,path,folderId)?:return@runInterruptible null
+            if(entries.isEmpty())return@runInterruptible null
+            val exact=entries.flatMap{it.releases}.flatMap{it.files}.groupBy{it.path}.mapNotNull{(location,receipts)->
+                receipts.distinct().singleOrNull()?.let{location to it}
+            }.toMap()
+            val owned=hashSetOf<String>();val unbound=hashSetOf<String>()
+            val prefix=path.trimEnd('/')+"/"
+            // No provider traversal or original fetch, and no inferred folder
+            // identity. A failed/incomplete inventory preserves all folders.
+            val complete=runCatching{
+                com.openlocal.office.core.FgTeraboxSearchIndex(context,FgTeraboxClient.forScope(context,gameOwner),gameOwner,null).use{index->
+                    val frontier=index.previewFrontier()
+                    if(!frontier.complete||frontier.generation<=0)return@use false
+                    var edge=""
+                    do{
+                        val page=index.retainedGalleryRows(path,edge,256,frontier.generation,frontier.revision,true)
+                        for(row in page.rows){
+                            if(row.kind=="folder")continue
+                            val direct=prefix+row.path.removePrefix(prefix).substringBefore('/')
+                            if(direct==row.path)continue
+                            val receipt=exact[row.path]
+                            if(receipt!=null&&receipt.account==row.scope&&receipt.remoteId.toString()==row.objectId&&
+                                receipt.bytes==row.size&&receipt.checksum==row.checksum)owned+=direct else unbound+=direct
+                        }
+                        edge=page.nextAfter.orEmpty()
+                    }while(edge.isNotEmpty())
+                    true
+                }
+            }.getOrDefault(false)
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Game projection cancelled")
+            GameProjection(entries,if(complete)owned-unbound else emptySet(),exact)
+        }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+        value=result
+    }}
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
     val failed = directory.errors.isNotEmpty() || directory.refreshErrors.isNotEmpty()
@@ -903,6 +946,7 @@ internal fun NexusCloudMediaPane(
         selectionFreezeJob?.cancel();selectionFreezeJob=null
     }
     fun beginFullSelection(){
+        if(gameProjection!=null)return // Game bands are not leaf-file selections.
         if(busy||selectAllWhenReady||!browse.available||selectedIds.size!=1)return
         val owner=selectedIds.single()
         selectAllWhenReady=true
@@ -1158,7 +1202,73 @@ internal fun NexusCloudMediaPane(
                         modifier=Modifier.fillMaxWidth(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                 }
             }
-            if(folders.isNotEmpty()){
+            val verifiedGames=gameProjection.takeUnless{bulkRef!=null||bulkRestoring||selectAllWhenReady}
+            if(verifiedGames!=null){
+                val unboundFolders=folders.filterNot{it.path in verifiedGames.coveredFolders}
+                val unboundFiles=rows.filter{item->
+                    val receipt=verifiedGames.receipts[item.path]
+                    receipt==null||receipt.account!=item.scope||receipt.remoteId.toString()!=item.objectId||
+                        receipt.bytes!=item.size||receipt.checksum!=item.checksum
+                }
+                val entries=verifiedGames.entries
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
+                    val bandHeight=maxHeight/6
+                    val list=rememberLazyListState()
+                    val keys=entries.map{"game:"+it.key}+unboundFolders.map{it.version}+unboundFiles.map{it.version}
+                    NexusRestoreListAnchor(list,keys,anchorContext+":game-bands",allPagesLoaded,hasMore&&!busy,::more)
+                    val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+                    LaunchedEffect(last,keys.size,hasMore,busy){prefetch(last,keys.size,6)}
+                    LazyColumn(state=list,modifier=Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(1.dp)){
+                        rowItems(entries,key={"game:"+it.key}){entry->
+                            // Use only an actual distinct descendant directory's
+                            // prepared derivative, not artwork from Games root.
+                            val source=folders.firstOrNull{entry.previewFolder.isNotBlank()&&it.path==entry.previewFolder&&it.path in verifiedGames.coveredFolders}
+                            val banner=if(source==null){
+                                val local by produceState<FolderBanner?>(null,entry){
+                                    val receipts=entry.releases.flatMap{it.files}.distinct().filter{
+                                        val mime=FgTeraboxClient.mime(it.path)
+                                        mime.startsWith("image/")||mime.startsWith("video/")||NexusMediaPreviews.optionalVisual(it.path)
+                                    }
+                                    if(receipts.isEmpty())return@produceState
+                                    NexusPreviewPreparation.watch(gameOwner,(entry.previewFolder.ifBlank{path}).trimEnd('/')+"/").use{watch->
+                                        while(true){
+                                            val epoch=watch.version()
+                                            value=try{runInterruptible(previewDispatcher){
+                                                for(receipt in receipts){
+                                                    val row=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,receipt.account,receipt.path,receipt.bytes)?:continue
+                                                    if(row.objectId!=receipt.remoteId.toString()||row.checksum!=receipt.checksum)continue
+                                                    val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(receipt.account,receipt.path,receipt.bytes,row.objectId,row.modified,row.checksum)
+                                                    val bitmap=NexusMediaPreviews.cachedCloudDisk(context,uri,NexusMediaPreviews.bookCover(receipt.path),receipt.bytes,row.modified,row.objectId,queueMissing=false)?:continue
+                                                    return@runInterruptible FolderBanner(bitmap,folderBannerAlignment(bitmap),ContentScale.Crop)
+                                                }
+                                                null
+                                            }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+                                            if(value!=null)break
+                                            watch.awaitChange(epoch)
+                                        }
+                                    }
+                                }
+                                local
+                            }else folderPreview(source,clients,listingDispatcher,previewDispatcher,samples,bannerDay)
+                            Box(Modifier.fillMaxWidth().height(bandHeight).background(NexusVisual.imageBackdrop)
+                                .clickable(enabled=!selectionActive){NexusGalleryGames.open(activity,entry)}){
+                                if(banner!=null)Image(banner.bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=banner.scale,alignment=banner.alignment)
+                                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.64f),Color.Transparent))))
+                                Text(entry.title,Modifier.align(Alignment.CenterStart).padding(horizontal=20.dp),style=MaterialTheme.typography.titleMedium,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
+                        rowItems(unboundFolders,key={it.version}){item->
+                            FolderTile(item,null,Modifier.fillMaxWidth().height(bandHeight),
+                                folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,bannerDay)){open(item)}
+                        }
+                        rowItems(unboundFiles,key={it.version}){item->
+                            NexusCompactFileRow(item.name,item.mime,item.size,item.modified,folder=false,account=null,
+                                selected=item.version in selectedLookup,onOpen={open(item)},onSelect={toggle(item)},onDetails=null)
+                        }
+                        if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
+                    }
+                }
+            }else if(folders.isNotEmpty()){
                 // One continuous viewport: full-width named physical bands
                 // precede the actual files. Neither delayed pixels nor folder
                 // long-presses can change the selection or fixed band height.
@@ -1435,7 +1545,7 @@ internal fun NexusCloudMediaPane(
                     else->"${selectedKeys.size} selected"
                 },Modifier.weight(1f),color=NexusVisual.text)
                 if(!exact&&ref==null&&!selectAllWhenReady&&failed)TextButton(onClick={requestMore(refresh=true)},enabled=!busy){Text("Retry")}
-                if(ref==null)TextButton(onClick={if(selectAllWhenReady)cancelFullSelection()else beginFullSelection()},enabled=!busy){
+                if(ref==null&&(gameProjection==null||bulkRestoring||selectAllWhenReady))TextButton(onClick={if(selectAllWhenReady)cancelFullSelection()else beginFullSelection()},enabled=!busy){
                     Text(if(selectAllWhenReady)"Cancel" else "Select all",color=NexusVisual.text)
                 }
             }
@@ -1453,7 +1563,8 @@ internal fun NexusCloudMediaPane(
         if(folderTools&&path!="/"){
             Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(
                 Brush.verticalGradient(listOf(Color.Black.copy(alpha=.68f),Color.Transparent)))
-                .padding(start=4.dp,end=0.dp,top=4.dp),verticalAlignment=Alignment.CenterVertically){
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
+                .padding(start=4.dp,end=0.dp,top=10.dp),verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick=::up){Text("‹",color=NexusVisual.text,fontSize=24.sp)}
                 Text(path.substringAfterLast('/'),Modifier.weight(1f),color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(bookEligible)NexusFloatingAction(if(bookLayout)"Gallery" else "Folder","Toggle book covers and grid"){coverView=!bookLayout}

@@ -109,6 +109,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export NEXUS_GALLERY_NATIVE_VISUALS="$RUNNER_TEMP/gallery-native-visuals"
+          mkdir -p "$NEXUS_GALLERY_NATIVE_VISUALS"
           cargo +1.101.0 test --locked --lib -j1 --no-run
           status=0
           for test in \
@@ -143,6 +145,13 @@ jobs:
             rm -f "$log"
           done
           exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gallery-native-rendered-fixtures-${{ github.sha }}
+          path: ${{ runner.temp }}/gallery-native-visuals/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Keep source and device qualification distinct
         if: always()
         run: echo 'Host native typechecking and focused host regressions do not qualify an Android AAR, QAIRT acceleration, signed knowledge, or physical-device behavior.' >> "$GITHUB_STEP_SUMMARY"

@@ -66,7 +66,11 @@ public final class NexusArchiveMemberProvider extends ContentProvider {
             throw new FileNotFoundException("Member lease expired. Reopen the archive.");
         return s;
     }
-    @Override public boolean onCreate(){return true;}
+    @Override public boolean onCreate(){
+        Context app=getContext().getApplicationContext();
+        new Thread(()->NexusSpreadsheetStream.recoverScratch(app,"archive-native-viewer"),"nexus-archive-scratch-recovery").start();
+        return true;
+    }
     @Override public String getType(Uri uri){try{return selected(uri).mime;}catch(FileNotFoundException e){return null;}}
     @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String sort){
         String[] columns=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"last_modified","mime_type"}:projection;

@@ -244,15 +244,14 @@ import kotlinx.coroutines.launch
     LaunchedEffect(selectedVersions,page.photos.size,page.loading,page.error,page.morePhotos,page.moreGroups){
         if(selectedVersions.isNotEmpty()&&!page.loading&&!page.error&&pickedPhotos.size<selectedVersions.size)more()
     }
-    val grid=key(seriesId,characterId,filter){rememberLazyGridState()}
-    val anchorKeys=page.groups.map{"group:"+it.id}+page.photos.map{galleryWitness(it.uri().toString())}
     val anchorScope="gallery-persistent:"+org.json.JSONArray(listOf("series",account,path,filterDraft,filenameQuery,seriesId,characterId,filter)).toString()
-    NexusRestoreGridAnchor(grid,anchorKeys,anchorScope,!page.loading&&!page.moreGroups&&!page.morePhotos&&!page.error&&snapshot!=null,
-        !page.loading&&!page.error&&(page.moreGroups||page.morePhotos),::more)
-    val lastVisible by remember(grid){derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-    LaunchedEffect(lastVisible,page.groups.size,page.photos.size,page.loading,page.error){
-        if(lastVisible>=page.groups.size+page.photos.size-12)more()
+    data class GalleryEntry(val group:NexusGalleryProjection.SeriesGroup?=null,val photo:FgTeraboxSearchIndex.HomeMedia?=null){
+        val key get()=group?.let{"group:"+it.id}?:galleryWitness(checkNotNull(photo).uri().toString())
     }
+    val entries=remember(page.groups,page.photos){page.groups.map{GalleryEntry(group=it)}+page.photos.map{GalleryEntry(photo=it)}}
+    var density by rememberSaveable{mutableIntStateOf(NexusGalleryPreferences.density(activity))}
+    val settingRevision=NexusGalleryPreferences.changeRevision()
+    LaunchedEffect(settingRevision){density=NexusGalleryPreferences.density(activity)}
     // After process death, rejoin the exact saved original by fetching pages
     // until its version witness is present, never substituting another file.
     LaunchedEffect(selectedPhoto,page.photos.size,page.loading,page.error,page.morePhotos){
@@ -271,10 +270,16 @@ import kotlinx.coroutines.launch
     }
     BoxWithConstraints(modifier.fillMaxSize()){
         val bandHeight=maxHeight/6
-        LazyVerticalGrid(GridCells.Fixed(2),Modifier.fillMaxSize(),state=grid,
-            contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(1.dp),
-            verticalArrangement=Arrangement.spacedBy(1.dp)){
-            items(page.groups,key={"group:"+it.id},span={GridItemSpan(maxLineSpan)}){g->
+        NexusAdaptiveGallery(entries,density,{next->
+            density=next;activity.getSharedPreferences(NexusGalleryPreferences.FILE,android.content.Context.MODE_PRIVATE)
+                .edit().putInt(NexusGalleryPreferences.DENSITY,next).apply()
+        },Modifier.fillMaxSize(),keyOf={it.key},initialRatio={if(it.group!=null)8f else 1f},
+            onVisible={position->if(position>=entries.size-12)more()},anchorScope=anchorScope,
+            entriesComplete=!page.loading&&!page.moreGroups&&!page.morePhotos&&!page.error&&snapshot!=null,
+            restoreCanPage=!page.loading&&!page.error&&(page.moreGroups||page.morePhotos),onMissingAnchor=::more,
+            allowAnimation=false,fullRow={it.group!=null},fixedHeight={if(it.group!=null)bandHeight else null}){entry,cell,ratio->
+            val g=entry.group
+            if(g!=null){
                 val snapshotForGroup=snapshot
                 val bitmap by produceState<android.graphics.Bitmap?>(null,snapshotForGroup?.id,g.id){
                     val retained=snapshotForGroup?:return@produceState
@@ -299,7 +304,7 @@ import kotlinx.coroutines.launch
                         }
                     }
                 }
-                Box(Modifier.fillMaxWidth().height(bandHeight).background(NexusVisual.imageBackdrop).clickable{
+                Box(cell.background(NexusVisual.imageBackdrop).clickable{
                     if(selectionActive)return@clickable
                     if(series==null){seriesId=g.id;seriesName=g.name}
                     else {characterId=g.id;characterName=g.name}
@@ -308,11 +313,12 @@ import kotlinx.coroutines.launch
                     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.65f),Color.Transparent))))
                     Text(g.name,Modifier.align(Alignment.CenterStart).padding(horizontal=20.dp),color=NexusVisual.text,style=MaterialTheme.typography.titleMedium)
                 }
-            }
-            items(page.photos,key={galleryWitness(it.uri().toString())}){original->
+            }else{
+                val original=checkNotNull(entry.photo)
                 val uri=remember(original){original.uri()}
                 val bitmap=seriesPreview(activity,uri)
-                Box(Modifier.fillMaxWidth().combinedClickable(
+                bitmap?.let{image->SideEffect{ratio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
+                Box(cell.background(NexusVisual.imageBackdrop).combinedClickable(
                     onClickLabel="Open original",onLongClick={toggle(original)},onClick={
                         if(selectionActive){toggle(original);return@combinedClickable}
                         cardHandoff.cancel()
@@ -324,7 +330,7 @@ import kotlinx.coroutines.launch
                             NexusCardOpen.openIfCard(activity,uri,original.name,Runnable{if(current())selectedPhoto=selected},::current)
                         }else selectedPhoto=selected
                     }),contentAlignment=Alignment.Center){
-                    Box(Modifier.fillMaxWidth().aspectRatio(.85f),contentAlignment=Alignment.Center){
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                         if(bitmap!=null)Image(bitmap.asImageBitmap(),original.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                         else Text(original.name,style=MaterialTheme.typography.labelSmall)
                         if(version(original) in selectedVersions||version(original) in bulkVisible)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.text)
@@ -345,12 +351,14 @@ import kotlinx.coroutines.launch
             }
         }else if(LocalNexusChromeVisible.current){
             Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(
-                Brush.verticalGradient(listOf(Color.Black.copy(alpha=.65f),Color.Transparent))).padding(4.dp),
+                Brush.verticalGradient(listOf(Color.Black.copy(alpha=.65f),Color.Transparent)))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
+                .padding(start=4.dp,top=10.dp,end=0.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick={if(series!=null)up() else onClose()}){Text("‹",color=NexusVisual.text)}
                 Text(if(series==null)path.substringAfterLast('/') else if(character==null)seriesName else characterName,
                     Modifier.weight(1f),color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Spacer(Modifier.width(80.dp))
+                Spacer(Modifier.width(96.dp))
             }
         }
         if(page.loading||snapshotBuilding)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp))
@@ -363,9 +371,11 @@ import kotlinx.coroutines.launch
 @Composable private fun seriesPreview(activity:Activity,uri:Uri):android.graphics.Bitmap?{
     val initial=remember(uri){NexusMediaPreviews.cachedSelection(activity,uri)}
     val preview by produceState(initial,uri){
+        // The exact local revision readiness watch drives redisplay; no
+        // network original is requested merely to lay out a virtual tile.
         while(value==null){
             value=runInterruptible(Dispatchers.IO){NexusMediaPreviews.cachedCloudDisk(activity,uri)}
-            if(value==null)kotlinx.coroutines.delay(5000L)
+            if(value==null)NexusPreviewPreparation.awaitPreviewChange()
         }
     }
     return preview

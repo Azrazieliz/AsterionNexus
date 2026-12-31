@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,27) {
+    context.applicationContext,"nexus-download-revision11.db",null,28) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -130,6 +130,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeMediaSearch(db)
         upgradeQualifiedSearchMembership(db)
         reopenUnqualifiedSearches(db)
+        upgradeGalleryGamePathIndex(db)
+    }
+    private fun upgradeGalleryGamePathIndex(db:SQLiteDatabase){
+        // Metadata-only additive index. Existing publications, histories and
+        // removal records are neither rewritten nor fetched.
+        db.execSQL("""CREATE INDEX IF NOT EXISTS objects_gallery_path
+            ON objects(account,path) WHERE valid=1 AND verified_at>0""")
     }
     /** Media discovery indexes semantic fields only. The legacy full-text
      * index remains available to dependency invalidation, never as search
@@ -270,7 +277,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..26&&newVersion==27){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..27&&newVersion==28){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -307,11 +314,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // The former bootstrap could grant an unbounded 3D catalogue from
         // temporary phone space alone. Only invalidate obsolete authority,
         // never inventory, receipts, selections, or existing assets.
-        db.execSQL("""UPDATE storage_decisions SET acceptable=0 WHERE module='3D Assets' AND acceptable=1 AND
+        if(oldVersion<=26)db.execSQL("""UPDATE storage_decisions SET acceptable=0 WHERE module='3D Assets' AND acceptable=1 AND
             (NOT json_valid(evidence) OR COALESCE(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.marginalBytes'),-1)<0 OR
             COALESCE(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.marginalBytes'),-1)>
             COALESCE(NULLIF(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.observedMedianPackageBytes'),0),
                 json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.ownerSelectedRetainedBytes'),0))""")
+        upgradeGalleryGamePathIndex(db)
     }
     /** Historic observations are preserved as discovery history, but only a
      * current adapter proof may admit them as results. */
@@ -4390,6 +4398,25 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     fun destination(module:String,scope:String):Destination?=query(readableDatabase,
         "SELECT * FROM destination_bindings WHERE module=? AND scope=?",listOf(module,scope)){Destination(it.s("account"),it.s("path"),it.n("remote_id"))}.singleOrNull()
+    /** Only actual retained publication bindings, not the discovery
+     * catalogue, contribute to the Games Gallery. Dependencies, patches
+     * and DLC remain parts of their package rather than standalone games. */
+    internal fun galleryGameWorkIds(account:String,folder:String):List<String>{
+        if(account!=currentBrowser()||folder.isBlank()||!folder.startsWith('/'))return emptyList()
+        val prefix=folder.trimEnd('/')+"/"
+        // Binary lexicographic range: slash is immediately below '0'.
+        // '/Games-other' and '/Games2' are outside this exact descendant range.
+        val upper=prefix.dropLast(1)+"0"
+        return query(readableDatabase,"""SELECT DISTINCT w.id FROM objects o INDEXED BY objects_gallery_path
+            JOIN bindings b ON b.object_id=o.id
+            JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+            JOIN works w ON w.id=m.work_id
+            WHERE o.account=? AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0
+                AND o.path>=? AND o.path<? AND w.inventory=1 AND w.module IN ('Games','Torrents') AND w.removed=0
+                AND m.active=1 AND m.removed=0 AND COALESCE(m.destination,w.module)='Games'
+            ORDER BY w.id""",listOf(account,prefix,upper)){it.s("id")}
+    }
+
     /** Resolve only verified configured destination roots for an exact
      * account and path from an existing remote-location receipt. A sibling
      * prefix cannot match; nested roots outrank parents, equally specific

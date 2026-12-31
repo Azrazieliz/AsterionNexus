@@ -322,6 +322,20 @@ internal object NexusPublicationFolders {
      * A user-selected folder may follow its own rename/move, never silently
      * become another folder that happens to occupy the old name. No remote
      * operation is performed under the short preference compare-and-set. */
+    /** Read the last independently verified destination identity without
+     * account probing, migration, folder creation or refreshing on Gallery
+     * composition. The caller must fence it to the retained folder id. */
+    internal fun retainedVerifiedV11Root(context:Context,scope:String,category:String):Pair<String,Long>?{
+        val mapping=key(scope,category)
+        val prefs=context.getSharedPreferences(PREF,0)
+        val manual=configured(context,scope,category)
+        val path=manual?:automatic(context,scope,category)?:return null
+        val mode=if(manual!=null)"manual" else "automatic"
+        val id=prefs.getLong("v11-bound-id:"+mapping,0)
+        return (path to id).takeIf{id>0&&prefs.getString("v11-bound-path:"+mapping,null)==path&&
+            prefs.getString("v11-bound-mode:"+mapping,null)==mode}
+    }
+
     internal fun verifiedV11Root(context:Context,account:NduSettings.UploadAccount,category:String):Pair<String,Long>{
         check(NduSettings.stillAuthorized(context,account))
         val scope=account.browserScope;val mapping=key(scope,category)
