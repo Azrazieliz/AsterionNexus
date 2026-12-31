@@ -67,7 +67,7 @@ import kotlinx.coroutines.*
     Text("Shot "+shot,style=MaterialTheme.typography.bodySmall)
     Text("Includes the entire project model, generated texture, material, weights and local joint rotations. STEP samples follow this shot. No world transform, ground correction, camera, lighting or audio. Check the importer before use.",
         style=MaterialTheme.typography.bodySmall)
-    if(morph)Text("Includes one editable blend shape with position and normal deltas. Keep the target, all joint influences and the STEP weight track when importing. Any linked cue response is included in the weights, not as an audio file.")
+    if(morph)Text("Includes editable blend shapes with position and normal deltas. Keep all targets, joint influences and the STEP weight track when importing. Any linked cue response is included in the weights, not as an audio file.")
     if(chosen==null)OutlinedButton(enabled=idle,onClick={
         run{signal,report->
             val clip=service.prepare(app,pin,plan,shot,signal,report)

@@ -24,22 +24,26 @@ internal data class E04PivotKey(val joint:Int,val frame:Int,val angles:List<Doub
 
 internal data class E04Rig(
     val joints:Int,val palette:String,val smooth:Boolean=true,val keys:List<E04PivotKey> = emptyList(),
-    val morph:E04Sculpt?=null
+    val morph:E04Sculpt?=null,
+    val additionalMorphs:List<E04Sculpt> = emptyList()
 ){
+    val shapes get()=listOfNotNull(morph)+additionalMorphs
     init{
         require(joints in 1..65536&&NexusCorpusProtocol.sha.matches(palette))
+        require(additionalMorphs.none{it.response!=null}&&shapes.distinctBy{it.vertex}.size==shapes.size){"Independent shapes need distinct rest vertices; sound-energy response belongs to the primary shape."}
         require(keys.all{it.joint<joints}&&keys.zipWithNext().all{(a,b)->
             a.joint<b.joint||a.joint==b.joint&&a.frame<b.frame
         }){"Use ordered, unique joint samples from this palette"}
     }
     fun matches(other:E04Rig)=joints==other.joints&&palette==other.palette
     fun json()=JSONObject().put("schema",when{
+        additionalMorphs.isNotEmpty()->"e04.pivot-poses/4"
         morph==null->"e04.pivot-poses/1"
         morph.response==null->"e04.pivot-poses/2"
         else->"e04.pivot-poses/3"
     }).put("joints",joints)
         .put("paletteSha256",palette).put("smooth",smooth).put("keys",JSONArray(keys.map{it.json()}))
-        .apply{morph?.let{put("morph",it.json())}}
+        .apply{morph?.let{put("morph",it.json())};if(additionalMorphs.isNotEmpty())put("additionalMorphs",JSONArray(additionalMorphs.map{it.json()}))}
     fun at(joint:Int,frame:Int):List<Double>{
         val rows=keys.filter{it.joint==joint}
         val before=rows.lastOrNull{it.frame<=frame}
@@ -54,14 +58,15 @@ internal data class E04Rig(
         val others=keys.filterNot{it.joint==joint&&it.frame==frame}
         return copy(keys=(others+E04PivotKey(joint,frame,angles)).sortedWith(compareBy({it.joint},{it.frame})))
     }
-    fun carry()=copy(keys=keys.asReversed().distinctBy{it.joint}.asReversed().map{it.copy(frame=0)},morph=morph?.carry())
+    fun carry()=copy(keys=keys.asReversed().distinctBy{it.joint}.asReversed().map{it.copy(frame=0)},morph=morph?.carry(),additionalMorphs=additionalMorphs.map{it.carry()})
     fun placement(proof:NexusCreativeRig,file:File):JSONObject{
         require(matches(select(proof)))
         val material=proof.detail.getJSONObject("surface").getJSONObject("material")
         return json().put("data",proof.palette).put("sha256",palette)
             .put("baseColor",material.getJSONObject("pbrMetallicRoughness").getJSONArray("baseColorFactor"))
             .put("blend",material.opt("alphaMode")=="BLEND")
-            .apply{morph?.let{put("morph",it.placement(file,proof.detail.getJSONObject("surface")))}}
+            .apply{morph?.let{put("morph",it.placement(file,proof.detail.getJSONObject("surface")))}
+                if(additionalMorphs.isNotEmpty())put("additionalMorphs",JSONArray(additionalMorphs.map{it.placement(file,proof.detail.getJSONObject("surface"))}))}
     }
     companion object{
         const val PROJECTION="perspective-pivot-skin/1"
@@ -69,7 +74,8 @@ internal data class E04Rig(
         fun read(row:JSONObject):E04Rig{
             val keys=row.getJSONArray("keys")
             val result=E04Rig(row.getInt("joints"),row.getString("paletteSha256"),row.getBoolean("smooth"),
-                List(keys.length()){E04PivotKey.read(keys.getJSONArray(it))},row.optJSONObject("morph")?.let{E04Sculpt.read(it)})
+                List(keys.length()){E04PivotKey.read(keys.getJSONArray(it))},row.optJSONObject("morph")?.let{E04Sculpt.read(it)},
+                row.optJSONArray("additionalMorphs")?.let{a->List(a.length()){E04Sculpt.read(a.getJSONObject(it))}}?:emptyList())
             require(p.same(result.json(),row))
             return result
         }
@@ -168,6 +174,18 @@ internal data class E04Rig(
                 receipt.put("speechShape",observed)
             }
             receipt.put("shape",it.json()).put("normalSha256",geometry.getString("normalSha256"))
+        }
+        require(facts.has("additionalSpeechShapes")==additionalMorphs.any{it.speech!=null})
+        if(additionalMorphs.isNotEmpty()){
+            val additional=additionalMorphs.filter{it.speech!=null}
+            val observed=facts.optJSONArray("additionalSpeechShapes")?:JSONArray()
+            require(observed.length()==additional.size&&additionalMorphs.all{it.vertex in 0 until geometry.getInt("vertices")})
+            additional.forEachIndexed{i,shape->
+                val body=p.copy(observed.getJSONObject(i))
+                require(body.remove("vertex")==shape.vertex&&body.remove("consumedFrames")==expectedFrames&&p.sha.matches(body.remove("weightDigest") as String)&&p.same(body,checkNotNull(shape.speech).json()))
+            }
+            if(observed.length()>0)receipt.put("additionalSpeechShapes",observed)
+            receipt.put("additionalShapes",JSONArray(additionalMorphs.map{it.json()})).put("normalSha256",geometry.getString("normalSha256"))
         }
         return receipt
     }

@@ -165,12 +165,19 @@ internal object NexusSpeechShape{
         return target.copy(keys=keys,response=null,speech=proof)
     }
     fun verify(c:Context,take:E04Take,shot:E04Shot,first:Int,total:Int,signal:CancellationSignal){
-        val mesh=shot.surface?:return;val target=mesh.skin?.morph?:return;val speech=target.speech?:return
-        require(speech.first==first&&speech.frames==shot.frames&&speech.fps==take.fps&&speech.rate==take.mixRate)
-        val cue=take.cues.single{it.id==speech.cue}
-        val study=study(c,take.project,cue,signal)
-        require(apply(study,mesh,target,speech.speaker,speech.mapping,first,shot.frames,total,take.fps,take.mixRate,signal)==target){
-            "The exact speech or mapped mouth shape changed. Reapply the articulation."
+        val mesh=shot.surface?:return
+        val shapes=mesh.skin?.shapes.orEmpty().filter{it.speech!=null}
+        if(shapes.isEmpty())return
+        val studies=mutableMapOf<String,Study>()
+        for(target in shapes){
+            signal.throwIfCanceled()
+            val speech=checkNotNull(target.speech)
+            require(speech.first==first&&speech.frames==shot.frames&&speech.fps==take.fps&&speech.rate==take.mixRate)
+            val cue=take.cues.single{it.id==speech.cue}
+            val study=studies.getOrPut(cue.id){study(c,take.project,cue,signal)}
+            require(apply(study,mesh,target,speech.speaker,speech.mapping,first,shot.frames,total,take.fps,take.mixRate,signal)==target){
+                "The exact speech or mapped mouth shape changed. Reapply this articulation."
+            }
         }
     }
 }

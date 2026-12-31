@@ -65,6 +65,12 @@ pub(super) fn depth(q:&Value,n:usize,b:&mut Budget<'_>)->Result<Option<Vec<u8>>>
             return Err("E_INTEGRITY: E04 shape samples require a tied pose".into())
         }
     }
+    if let Some(values)=stage.get("additionalWeightDigests"){
+        let values=values.as_array().ok_or("E_INTEGRITY: independent E04 shape clocks")?;
+        if stage.get("skinPose").is_none()||values.is_empty()||values.iter().any(|v|v.as_str().is_none_or(|hash|hash.len()!=64||!hash.bytes().all(|ch|ch.is_ascii_hexdigit()&&!ch.is_ascii_uppercase()))){
+            return Err("E_INTEGRITY: independent E04 shape clock requires tied skin pose".into());
+        }
+    }
     let data=unpack(stage,n,b)?;
     for pixel in data.chunks_exact(8){
         let depth=f32::from_le_bytes(pixel[..4].try_into()?);
@@ -326,6 +332,22 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
     let mut chain=if drive.is_some(){Some(pivots::shape_clock::Chain::new(&q["shapeWindow"])?)}else if let Some(window)=speech_window{
         Some(pivots::shape_clock::Chain::new(window)?)
     }else{None};
+    let additional=q["placement"]["skin"].get("additionalMorphs").map(|v|v.as_array().ok_or("E_TYPE: actual independent E04 shape roster")).transpose()?;
+    let mapped=additional.into_iter().flatten().enumerate().filter_map(|(i,shape)|shape.get("speech").map(|speech|(i,speech))).collect::<Vec<_>>();
+    let mut additional_chains=Vec::new();
+    if mapped.is_empty(){
+        if q.get("additionalSpeechWindows").is_some(){return Err("E_BINDING: unexpected independent E04 speech windows".into());}
+    }else{
+        let windows=q["additionalSpeechWindows"].as_array().ok_or("E_BINDING: exact independent E04 speech windows")?;
+        if windows.len()!=mapped.len(){return Err("E_BINDING: independent E04 speech roster changed".into());}
+        for ((index,binding),window) in mapped.into_iter().zip(windows){
+            if binding["schema"]!="e04.speech-shape/1"||window["schema"]!="e04.speech-shape-window/1"||window["shape"]!=index||
+                window["cue"]!=binding["cue"]||window["source"]!=binding["source"]||window["offset"]!=offset||window["count"]!=count{
+                return Err("E_BINDING: independent mapped E04 pronunciation clock".into());
+            }
+            additional_chains.push((index,pivots::shape_clock::Chain::new(window)?));
+        }
+    }
     let mut anchor_weights=Vec::new();
     let anchor=q["placement"].get("anchor").map(|row|->Result<([f64;3],[f64;3])>{
         if row.as_object().is_none_or(|v|v.len()!=2+usize::from(rig.is_some()))||row["vertex"].as_u64().is_none(){
@@ -401,6 +423,7 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
         if let Some(rig)=&rig{
             let pose=rig.at(offset+frame,drive.as_ref(),b)?;
             if let Some(chain)=&mut chain{chain.append(offset+frame,&pose,b)?;}
+            for (index,chain) in &mut additional_chains{chain.append_weight(offset+frame,pose.additional_weight(*index)?,b)?;}
             pose.witness(offset+frame,&mut evidence,b)?;
             shot.pose=Some(pose);
         }
@@ -435,6 +458,11 @@ pub(super) fn page(q:&Value,w:usize,h:usize,total:usize,offset:usize,count:usize
             return Err("E_INTEGRITY: cue-driven weights changed between triangle pages".into())
         }
         result["surface"]["weightDigest"]=json!(end);
+    }
+    if !additional_chains.is_empty(){
+        let digests=json!(additional_chains.into_iter().map(|(_,chain)|chain.finish()).collect::<Vec<_>>());
+        if first!=0&&q["previousSurface"]["additionalWeightDigests"]!=digests{return Err("E_INTEGRITY: independent actor weight clocks changed between triangle pages".into());}
+        result["surface"]["additionalWeightDigests"]=digests;
     }
     if let Some((_local,world))=anchor{
         result["surface"]["anchorObserved"]=json!(observed);

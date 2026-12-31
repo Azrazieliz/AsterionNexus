@@ -26,7 +26,13 @@ pub(super) fn layout(placement:&Value)->Result<(usize,usize)>{
     let m=match row.get("morph"){
         Some(v)=>v["keys"].as_array().ok_or("E_TYPE: E04 blend keys")?.len(),None=>0,
     };
-    let room=k.checked_add(m).and_then(|v|v.checked_mul(1024)).and_then(|v|v.checked_add(n*2048))
+    let mut extra=0usize;
+    if let Some(value)=row.get("additionalMorphs"){
+        for shape in value.as_array().ok_or("E_TYPE: independent E04 shape roster")?{
+            extra=extra.checked_add(shape["keys"].as_array().ok_or("E_TYPE: independent E04 shape keys")?.len()).ok_or("E_LIMIT: independent E04 shapes")?;
+        }
+    }
+    let room=k.checked_add(m).and_then(|v|v.checked_add(extra)).and_then(|v|v.checked_mul(1024)).and_then(|v|v.checked_add(n*2048))
         .ok_or("E_LIMIT: E04 pose page")?;
     Ok((3*(20+n*4),room))
 }
@@ -69,8 +75,8 @@ impl Matrix{
         Self{axes,origin:self.point(local)}
     }
 }
-pub(super) struct Rig{bones:Vec<Joint>,smooth:bool,tint:[f64;4],alpha:bool,channels:[[u8;256];3],morph:Option<shape::Shape>}
-pub(super) struct Pose{matrix:Vec<Matrix>,tint:[f64;4],alpha:bool,channels:[[u8;256];3],morph:Option<shape::Blend>}
+pub(super) struct Rig{bones:Vec<Joint>,smooth:bool,tint:[f64;4],alpha:bool,channels:[[u8;256];3],morph:Option<shape::Shape>,additional:Vec<shape::Shape>}
+pub(super) struct Pose{matrix:Vec<Matrix>,tint:[f64;4],alpha:bool,channels:[[u8;256];3],morph:Option<shape::Blend>,additional:Vec<shape::Blend>}
 
 impl Rig{
     pub(super) fn read(row:&Value,total:usize,b:&mut Budget<'_>)->Result<Self>{
@@ -80,7 +86,24 @@ impl Rig{
         let alpha=row["blend"].as_bool().ok_or("E_TYPE: direct material coverage")?;
         let tint=vecn::<4>(&row["baseColor"])?;
         let morph=row.get("morph").map(|v|shape::Shape::read(v,total,b)).transpose()?;
-        let schema=if row["morph"].get("response").is_some(){"e04.pivot-poses/3"}
+        let additional=row.get("additionalMorphs").map(|value|->Result<Vec<shape::Shape>>{
+            let rows=value.as_array().ok_or("E_TYPE: independent E04 shapes")?;
+            if rows.is_empty(){return Err("E_TYPE: empty independent E04 shape roster".into());}
+            let mut result=Vec::<shape::Shape>::new();
+            for entry in rows{
+                if entry.get("response").is_some(){return Err("E_SCOPE: additional shape cue-energy response is not admitted".into());}
+                let candidate=shape::Shape::read(entry,total,b)?;
+                // Independent speech actors must have measured disjoint
+                // rest influence, not just distinct author labels.
+                if morph.as_ref().is_some_and(|p|!p.brush.disjoint(&candidate.brush))||
+                    result.iter().any(|p|!p.brush.disjoint(&candidate.brush)){
+                    return Err("E_BINDING: independent shape supports overlap; select distinct non-overlapping actor regions".into());
+                }
+                result.push(candidate);
+            }
+            Ok(result)
+        }).transpose()?.unwrap_or_default();
+        let schema=if !additional.is_empty(){"e04.pivot-poses/4"}else if row["morph"].get("response").is_some(){"e04.pivot-poses/3"}
             else if morph.is_some(){"e04.pivot-poses/2"}else{"e04.pivot-poses/1"};
         need(row["schema"]==schema&&row["paletteSha256"]==row["sha256"]&&
             tint.iter().all(|v|(0.0..=1.0).contains(v))&&(alpha||tint[3]==1.))?;
@@ -120,7 +143,7 @@ impl Rig{
             let out=if q<=0.0031308{12.92*q}else{1.055*libm::pow(q,1./2.4)-0.055};
             (out*255.).round()as u8
         }));
-        Ok(Self{bones,smooth,tint,alpha,channels,morph})
+        Ok(Self{bones,smooth,tint,alpha,channels,morph,additional})
     }
     pub(super) fn at(&self,frame:usize,clock:Option<&shape_clock::Window>,b:&mut Budget<'_>)->Result<Pose>{
         let root=Matrix{axes:ID,origin:ZERO};
@@ -139,15 +162,20 @@ impl Rig{
         if let (Some(value),Some(clock))=(&mut morph,clock){
             value.weight=clock.apply(frame,value.weight)?;
         }
-        Ok(Pose{matrix,tint:self.tint,alpha:self.alpha,channels:self.channels,morph})
+        let additional=self.additional.iter().map(|shape|shape::Blend{brush:shape.brush,weight:shape.sample(frame,self.smooth)}).collect();
+        Ok(Pose{matrix,tint:self.tint,alpha:self.alpha,channels:self.channels,morph,additional})
     }
 }
 
 impl Pose{
+    pub(super) fn additional_weight(&self,index:usize)->Result<f32>{
+        Ok(self.additional.get(index).ok_or("E_BINDING: additional mapped E04 shape")?.weight)
+    }
     pub(super) fn stride(&self)->usize{20+self.matrix.len()*4}
     pub(super) fn witness(&self,frame:usize,h:&mut Sha256,b:&mut Budget<'_>)->Result<()>{
         h.update((frame as u64).to_le_bytes());
         if let Some(morph)=self.morph{b.charge(1024,0)?;morph.witness(h);}
+        for morph in &self.additional{b.charge(1024,0)?;morph.witness(h);}
         for (i,m) in self.matrix.iter().enumerate(){
             if i%64==0{b.check()?;}
             b.charge(512,0)?;
@@ -157,7 +185,12 @@ impl Pose{
     }
     pub(super) fn deform(&self,vertex:Vec3,weights:&[u8],b:&mut Budget<'_>)->Result<Vec3>{
         need(weights.len()==4*self.matrix.len())?;
-        let vertex=if let Some(shape)=self.morph{b.charge(512,0)?;shape.apply(vertex)?}else{vertex};
+        let original=vertex;
+        let mut vertex=if let Some(shape)=self.morph{b.charge(512,0)?;shape.apply(original)?}else{original};
+        for shape in &self.additional{
+            b.charge(512,0)?;let posed=shape.apply(original)?;
+            if posed!=original{need(vertex==original)?;vertex=posed;}
+        }
         let mut position=ZERO;
         let mut total=0.;
         for (i,(matrix,raw)) in self.matrix.iter().zip(weights.chunks_exact(4)).enumerate(){
@@ -196,7 +229,7 @@ mod tests{
             Joint{parent:None,offset:ZERO,inverse:ZERO,keys:vec![]},
             Joint{parent:Some(0),offset:ZERO,inverse:ZERO,keys:vec![Key{frame,angles:[0.,0.,90.]}]},
             Joint{parent:Some(0),offset:[2.,0.,0.],inverse:[-2.,0.,0.],keys:vec![Key{frame:3,angles:[10.,0.,0.]}]}
-        ],smooth:false,tint:[1.;4],alpha:false,channels:[[0;256];3],morph:None};
+        ],smooth:false,tint:[1.;4],alpha:false,channels:[[0;256];3],morph:None,additional:Vec::new()};
         let early=rig(2);let late=rig(6);
         let weights=[0f32,1.,0.].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
         let a=early.at(2,None,&mut budget)?;let z=late.at(2,None,&mut budget)?;
@@ -218,13 +251,31 @@ mod tests{
         let fixed=[4.,0.,0.];
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
-        let pose=Pose{matrix:vec![id,skin],tint:[1.;4],alpha:false,channels:[[0;256];3],morph:None};
+        let pose=Pose{matrix:vec![id,skin],tint:[1.;4],alpha:false,channels:[[0;256];3],morph:None,additional:Vec::new()};
         let weights=[0.25_f32,0.75].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
         let blended=pose.deform(fixed,&weights,&mut b).unwrap();
         assert!((moving[0]-2.).abs()<1e-10&&(moving[1]-2.).abs()<1e-10);
         assert!((blended[0]-2.5).abs()<1e-10&&(blended[1]-1.5).abs()<1e-10);
         assert!(pose.deform(fixed,&weights[..4],&mut b).is_err());
         assert!(pose.deform(fixed,&[0;8],&mut b).is_err());
+    }
+    #[test]fn two_independent_actor_shapes_share_one_actual_pose_and_do_not_deform_the_other_mouth()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let a=shape::Shape::read(&json!({"schema":"e04.rest-sculpt/1","vertex":0,"vertices":4,"rest":[0.,0.,0.],"span":4.,"radius":0.1,
+            "offset":[0.,0.2,0.],"keys":[[0,1.],[1,0.]]}),2,&mut b)?;
+        let z=shape::Shape::read(&json!({"schema":"e04.rest-sculpt/1","vertex":1,"vertices":4,"rest":[3.,0.,0.],"span":4.,"radius":0.1,
+            "offset":[0.,0.2,0.],"keys":[[0,0.],[1,1.]]}),2,&mut b)?;
+        assert!(a.brush.disjoint(&z.brush));
+        let rig=Rig{bones:vec![Joint{parent:None,offset:ZERO,inverse:ZERO,keys:vec![]}],smooth:false,
+            tint:[1.;4],alpha:false,channels:[[0;256];3],morph:Some(a),additional:vec![z]};
+        let weights=1f32.to_le_bytes();let p=rig.at(0,None,&mut b)?;let q=rig.at(1,None,&mut b)?;
+        assert!(p.deform(ZERO,&weights,&mut b)?[1]>0.);
+        assert_eq!(p.deform([3.,0.,0.],&weights,&mut b)?,[3.,0.,0.]);
+        assert_eq!(q.deform(ZERO,&weights,&mut b)?,ZERO);
+        assert!(q.deform([3.,0.,0.],&weights,&mut b)?[1]>0.);
+        assert_eq!(p.additional_weight(0)?,0.);assert_eq!(q.additional_weight(0)?,1.);
+        Ok(())
     }
     #[test]fn implicit_rest_and_held_tail_are_independent_of_window_boundaries(){
         let bone=Joint{parent:None,offset:ZERO,inverse:ZERO,keys:vec![

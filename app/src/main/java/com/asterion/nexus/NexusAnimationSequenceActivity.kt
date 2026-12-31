@@ -335,7 +335,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                             AnimationLoopEditor(pin,checkNotNull(original),shot,selected,take.fps,idle)
                         }
                         shot.surface?.skin?.let{rig->
-                            if(shot.frames>1)AnimationRigExport(pin,checkNotNull(original),shot.id,idle,rig.morph!=null)
+                            if(shot.frames>1)AnimationRigExport(pin,checkNotNull(original),shot.id,idle,rig.shapes.isNotEmpty())
                         }
                     }
                     if(target==null&&permit==null){

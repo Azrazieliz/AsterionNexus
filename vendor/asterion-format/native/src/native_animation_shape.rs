@@ -36,6 +36,10 @@ impl Brush{
             dot(shift,shift)<0.25*radius*radius&&center.iter().zip(shift).any(|(x,d)|f64::from((*x+d)as f32) != *x))?;
         Ok(Self{vertices,index,center,radius,push})
     }
+    pub(super) fn disjoint(&self,other:&Self)->bool{
+        let d:Vec3=std::array::from_fn(|i|self.center[i]-other.center[i]);
+        dot(d,d).sqrt()>=self.radius+other.radius
+    }
     fn field(&self,point:Vec3)->(f64,Vec3){
         let unit:Vec3=std::array::from_fn(|i|(point[i]-self.center[i])/self.radius);
         let r2=dot(unit,unit);

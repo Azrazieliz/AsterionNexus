@@ -67,7 +67,7 @@ internal data class E04Surface(
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
         require(skin?.keys?.all{it.frame<frames}!=false){"Move or remove joint samples outside this shot"}
-        skin?.morph?.check(frames)
+        skin?.shapes?.forEach{it.check(frames)}
         require(phaseBindings.all{it.matches(skin,frames)}){"Rebind or detach the selected phase action after changing its key or shot duration."}
         for(key in listOf(from,to)+keys.map{it.pose}){
             require(key.size==7&&key.all{it.isFinite()})
@@ -167,6 +167,8 @@ internal class NexusAnimationSurface private constructor(
     private var untilFrame=0
     private val speech=mesh.skin?.morph?.speech
     private var weightDigest=stem?.start?:speech?.start
+    private val additionalSpeech=mesh.skin?.additionalMorphs.orEmpty().mapIndexedNotNull{i,shape->shape.speech?.let{Triple(i,shape,it)}}
+    private var additionalDigests=additionalSpeech.map{it.third.start}
     private var covered=0L
     private var visible=0L
     private var worldAnchor:List<Double>?=null
@@ -233,8 +235,17 @@ internal class NexusAnimationSurface private constructor(
             repeat(count){i->chain.add(untilFrame+i,shape.sample(untilFrame+i,rig.smooth).toFloat())}
             chain.finish(untilFrame+count)
         }
+        val additionalWindows=if(additionalSpeech.isEmpty())null else JSONArray(additionalSpeech.mapIndexed{i,(index,_,speech)->
+            JSONObject().put("schema","e04.speech-shape-window/1").put("shape",index).put("source",speech.source).put("cue",speech.cue)
+                .put("offset",untilFrame).put("count",count).put("prior",additionalDigests[i])
+        })
+        val expectedAdditional=additionalSpeech.mapIndexed{i,(_,shape,_)->
+            val chain=E04WeightChain(additionalDigests[i],untilFrame)
+            repeat(count){j->chain.add(untilFrame+j,shape.sample(untilFrame+j,checkNotNull(mesh.skin).smooth).toFloat())}
+            chain.finish(untilFrame+count)
+        }
         val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name).put("shapeWindow",drive).put("speechWindow",speechWindow)
-            .put("placement",placement).put("source",mesh.sha).put("texture",texture.getString("sha256")))
+            .put("additionalSpeechWindows",additionalWindows).put("placement",placement).put("source",mesh.sha).put("texture",texture.getString("sha256")))
         val directory=NexusAnimationTakes.directory(base,"surface-windows")
         val path=File(directory,scope)
         require(path.canonicalFile==path)
@@ -249,6 +260,8 @@ internal class NexusAnimationSurface private constructor(
             require(surface.has("weightDigest")== (stem!=null||speech!=null))
             if(stem!=null)require(p.sha.matches(surface.getString("weightDigest")))
             if(speech!=null)require(surface.getString("weightDigest")==expectedSpeech)
+            require(surface.has("additionalWeightDigests")==additionalSpeech.isNotEmpty())
+            if(additionalSpeech.isNotEmpty())require(p.canonical(surface.getJSONArray("additionalWeightDigests"))==p.canonical(JSONArray(expectedAdditional)))
             require(surface.has("tracking")== (watch!=null))
             if(watch!=null){
                 val track=surface.getJSONObject("tracking")
@@ -286,7 +299,7 @@ internal class NexusAnimationSurface private constructor(
                     val request=p.copy(camera).put("mode","surface").put("meshSha256",mesh.sha)
                         .put("texture",texture).put("placement",placement).put("triangles",frames.hex(data))
                         .put("pageSha256",sha).put("totalTriangles",triangles).put("firstTriangle",first)
-                        .put("previousSurface",previous).put("shapeWindow",drive).put("speechWindow",speechWindow)
+                        .put("previousSurface",previous).put("shapeWindow",drive).put("speechWindow",speechWindow).put("additionalSpeechWindows",additionalWindows)
                     report("3D · frame "+untilFrame+" · faces "+first+" / "+triangles)
                     val reply=try{invoke(request)}catch(e:Exception){
                         signal.throwIfCanceled()
@@ -337,6 +350,11 @@ internal class NexusAnimationSurface private constructor(
                 require(next==actual.get("weightDigest")&&next!=weightDigest&&p.sha.matches(next))
                 weightDigest=next
             }
+            if(additionalSpeech.isNotEmpty()){
+                val next=surface.getJSONArray("additionalWeightDigests")
+                require(next.length()==additionalDigests.size&&p.canonical(actual.getJSONArray("additionalWeightDigests"))==p.canonical(next))
+                additionalDigests=List(next.length()){i->next.getString(i).also{require(p.sha.matches(it)&&it!=additionalDigests[i])}}
+            }
         }
         if(mesh.planted){
             require(actual.getBoolean("anchorObserved"))
@@ -366,6 +384,8 @@ internal class NexusAnimationSurface private constructor(
             .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())}).put("motionMap",mesh.motionMap)
             .put("shapeSound",stem?.proof(total,checkNotNull(weightDigest)))
             .put("speechShape",speech?.json()?.put("consumedFrames",total)?.put("weightDigest",checkNotNull(weightDigest)))
+            .apply{if(additionalSpeech.isNotEmpty())put("additionalSpeechShapes",JSONArray(additionalSpeech.mapIndexed{i,(_,shape,speech)->
+                speech.json().put("vertex",shape.vertex).put("consumedFrames",total).put("weightDigest",additionalDigests[i])}))}
             .put("tracking",tracking?.let{JSONObject().put("vertex",mesh.followVertex).put("frames",total)
                 .put("worldSha256",p.hex(it.digest()))})
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))

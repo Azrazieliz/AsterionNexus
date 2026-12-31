@@ -19,7 +19,7 @@ internal object NexusAnimationSurfaceCache{
     private const val PAGE=65536
     private val p=NexusCorpusProtocol
     private val alphabet="0123456789abcdef"
-    private val metadataFields=setOf("camera","geometry","consumed","total","sha256","anchorObserved","anchorWorld","supportPlaneChecked","skinPose","weightDigest","tracking")
+    private val metadataFields=setOf("camera","geometry","consumed","total","sha256","anchorObserved","anchorWorld","supportPlaneChecked","skinPose","weightDigest","additionalWeightDigests","tracking")
     // At most one binary64 XYZ per displayed 8-byte/pixel depth frame,
     // encoded as hex. Cap even a corrupt source by the live memory grant.
     private fun maxHeader(extent:Int):Int{

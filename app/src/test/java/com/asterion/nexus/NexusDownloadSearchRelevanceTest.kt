@@ -76,4 +76,12 @@ class NexusDownloadSearchRelevanceTest {
         assertNull(com.azrael.pixivdumpsync.PixivApi.artworkArtistName(JSONObject().put("userId","1234")))
         assertNull(com.azrael.pixivdumpsync.PixivApi.artworkArtistName(JSONObject().put("userName",1234)))
     }
+
+    @Test fun artistHistoryDoesNotRepeatRejectedOrCyclicCursorForever(){
+        val recovery=NexusDownloadV11Artworks
+        assertEquals(NexusDownloadV11Artworks.ArtistCursorAction.RESTART_AUTHENTICATED,recovery.artistCursorRecovery(true,true,false))
+        assertEquals(NexusDownloadV11Artworks.ArtistCursorAction.INDEPENDENT_PUBLIC,recovery.artistCursorRecovery(true,true,true))
+        assertEquals(NexusDownloadV11Artworks.ArtistCursorAction.INDEPENDENT_PUBLIC,recovery.artistCursorRecovery(true,false,false))
+        assertEquals(NexusDownloadV11Artworks.ArtistCursorAction.DEFER,recovery.artistCursorRecovery(false,false,false))
+    }
 }

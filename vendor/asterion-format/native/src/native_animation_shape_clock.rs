@@ -17,7 +17,7 @@ impl Window{
             return Ok(None)
         };
         let window=&q["shapeWindow"];
-        need(skin["schema"]=="e04.pivot-poses/3"&&drive["schema"]=="e04.cue-energy/1"&&
+        need((skin["schema"]=="e04.pivot-poses/3"||skin["schema"]=="e04.pivot-poses/4")&&drive["schema"]=="e04.cue-energy/1"&&
             drive["channel"]=="shape"&&drive.as_object().is_some_and(|v|v.len()==5)&&
             window["schema"]=="e04.shape-window/1"&&window["cue"]==drive["cue"]&&window["offset"]==start&&
             n>0&&n<=duration&&start<=duration-n)?;
@@ -66,8 +66,10 @@ impl Chain{
         Ok(Self(raw.try_into().map_err(|_|"E_INTEGRITY: shape predecessor")?))
     }
     pub(in super::super) fn append(&mut self,frame:usize,pose:&Pose,b:&mut Budget<'_>)->Result<()>{
+        self.append_weight(frame,pose.morph.as_ref().ok_or("E_BINDING: E04 shape missing")?.weight,b)
+    }
+    pub(in super::super) fn append_weight(&mut self,frame:usize,weight:f32,b:&mut Budget<'_>)->Result<()>{
         b.charge(1024,0)?;
-        let weight=pose.morph.as_ref().ok_or("E_BINDING: E04 shape missing")?.weight;
         let mut h=Sha256::new();
         h.update(self.0);h.update(u32::try_from(frame)?.to_le_bytes());h.update(weight.to_le_bytes());
         self.0=h.finalize().into();

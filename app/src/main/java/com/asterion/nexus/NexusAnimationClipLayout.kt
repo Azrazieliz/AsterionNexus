@@ -11,17 +11,20 @@ import kotlin.math.abs
  * the original clock + quaternion layout. With a target: append weights,
  * then the two three-component vertex streams. Cursors never conflate
  * a sample index with a mesh ordinal. */
-internal data class E04ClipLayout(val samples:Int,val channels:Int,val vertices:Int=0){
+internal data class E04ClipLayout(val samples:Int,val channels:Int,val vertices:Int=0,val shapeCount:Int=if(vertices==0)0 else 1){
     init{
         require(samples>=3&&channels in 0..65536&&vertices>=0&&(vertices==0||vertices>=3))
         require(channels>0||vertices>0)
+        require(shapeCount>=0&&(vertices==0)==(shapeCount==0))
     }
-    val last=channels+if(vertices==0)0 else 3
+    val last=Math.addExact(channels,if(shapeCount==0)0 else Math.addExact(1,Math.multiplyExact(shapeCount,2)))
     val firstShape=samples*(4L+channels*16L)
-    val tail=if(vertices==0)firstShape else firstShape+samples*4L+vertices*24L
-    fun track(lane:Int)=when(lane-channels){1->"weight";2->"position";3->"normal";else->null}
+    val weights=Math.multiplyExact(samples*4L,shapeCount.toLong())
+    val tail=Math.addExact(Math.addExact(firstShape,weights),Math.multiplyExact(vertices*24L,shapeCount.toLong()))
+    fun track(lane:Int)=when{lane<=channels->null;lane==channels+1->"weight";(lane-channels)%2==0->"position";else->"normal"}
+    fun target(lane:Int)=if(lane<=channels+1)null else (lane-channels-2)/2
     fun rows(lane:Int)=if(lane<=channels+1)samples else vertices
-    fun stride(lane:Int)=when{lane==0||lane==channels+1->4;lane<=channels->16;else->12}
+    fun stride(lane:Int)=when{lane==0->4;lane==channels+1->Math.multiplyExact(4,shapeCount);lane<=channels->16;else->12}
     fun offset(lane:Int,index:Int):Long{
         require(lane in 0..last+1)
         if(lane==last+1){require(index==0);return tail}
@@ -30,8 +33,7 @@ internal data class E04ClipLayout(val samples:Int,val channels:Int,val vertices:
             lane==0->0L
             lane<=channels->samples*(4L+16L*(lane-1))
             lane==channels+1->firstShape
-            lane==channels+2->firstShape+samples*4L
-            else->firstShape+samples*4L+12L*vertices
+            else->firstShape+weights+(lane-channels-2)*12L*vertices
         }
         return start+stride(lane).toLong()*index
     }
@@ -48,51 +50,55 @@ internal data class E04ClipLayout(val samples:Int,val channels:Int,val vertices:
         }
         try{
             stream("positions",binary)
-            if(lane==channels+3)stream("normals",binary+12L*vertices)
+            if(track(lane)=="normal")stream("normals",binary+12L*vertices)
         }finally{file.seek(at)}
     }
-    fun bind(layout:JSONObject,binary:Long,clock:Long,shape:E04Sculpt,smooth:Boolean):E04ShapeClip{
-        val facts=layout.getJSONObject("morph")
+    fun bind(layout:JSONObject,binary:Long,clock:Long,shape:E04Sculpt,smooth:Boolean,target:Int=0):E04ShapeClip{
+        require(target in 0 until shapeCount)
+        val facts=layout.optJSONArray("morphs")?.getJSONObject(target)?:layout.getJSONObject("morph")
         require(vertices>0&&vertices==facts.getInt("vertices")&&facts.get("type")=="POSITION+NORMAL"&&
             facts.get("interpolation")=="STEP"&&shape.vertex in 0 until vertices&&binary>=0&&binary+24L*vertices<=clock)
         val shift=facts.getJSONArray("delta")
         val vector=List(3){shift.getDouble(it).toFloat()}
         require(shift.length()==3&&vector.all{it.isFinite()}&&vector.any{it!=0f})
-        return E04ShapeClip(this,shape,smooth,binary,clock,vector)
+        return E04ShapeClip(this,shape,smooth,binary,clock,vector,target=target)
     }
 }
 
 internal data class E04ShapeClip(val layout:E04ClipLayout,val curve:E04Sculpt,val smooth:Boolean,
-                                val binary:Long,val clock:Long,val push:List<Float>,val sound:JSONObject?=null){
-    fun json()=JSONObject().put("vertices",layout.vertices).put("target",0).put("type","POSITION+NORMAL")
+                                val binary:Long,val clock:Long,val push:List<Float>,val sound:JSONObject?=null,
+                                val target:Int=0,val speech:JSONObject?=null){
+    fun json()=JSONObject().put("vertices",layout.vertices).put("target",target).put("type","POSITION+NORMAL")
         .put("interpolation","STEP").put("delta",JSONArray(push.map{it.toDouble()}))
-        .put("weightStart",clock+layout.firstShape)
-        .put("positionStart",clock+layout.offset(layout.channels+2,0))
-        .put("normalStart",clock+layout.offset(layout.channels+3,0)).put("shapeSound",sound)
+        .put("weightStart",clock+layout.firstShape+target*4L)
+        .put("positionStart",clock+layout.offset(layout.channels+2+target*2,0))
+        .put("normalStart",clock+layout.offset(layout.channels+3+target*2,0)).put("shapeSound",sound)
+        .apply{if(layout.shapeCount>1)put("weightStride",layout.shapeCount*4);speech?.let{put("speechShape",it)}}
     /** Inspect final bytes, not the transport declaration. Verify measured
      * extrema, sampled pose parity, the terminal hold and normal endpoints.
      * Never materialize a second copy of the rig. */
     fun observe(file:RandomAccessFile,check:()->Unit):Boolean{
-        require(file.filePointer==clock+layout.firstShape)
-        val block=ByteBuffer.allocate(48*1024).order(ByteOrder.LITTLE_ENDIAN)
+        require(target in 0 until layout.shapeCount)
+        val stride=Math.multiplyExact(4,layout.shapeCount)
+        file.seek(clock+layout.firstShape)
+        val block=ByteBuffer.allocate(maxOf(48*1024,stride)).order(ByteOrder.LITTLE_ENDIAN)
         val original=ByteBuffer.allocate(block.capacity()).order(ByteOrder.LITTLE_ENDIAN)
         require((curve.response!=null)==(sound!=null))
         val actual=sound?.let{E04ShapeStem.disclose(curve,it)}
-        val chain=actual?.let{E04WeightChain(it.getString("start"))}
+        val chain=actual?.let{E04WeightChain(it.getString("start"))}?:speech?.let{E04WeightChain(checkNotNull(curve.speech).start)}
         var first=0f;var last=0f;var moves=false
         var start=0
         while(start<layout.samples){
             check()
-            val count=minOf(layout.samples-start,block.capacity()/4)
-            file.readFully(block.array(),0,count*4)
-            block.position(0)
+            val count=minOf(layout.samples-start,block.capacity()/stride)
+            file.readFully(block.array(),0,count*stride)
             repeat(count){i->
                 val frame=start+i
-                val value=block.float
+                val value=block.getFloat(i*stride+target*4)
                 val keyed=curve.sample(minOf(frame,layout.samples-2),smooth)
                 require(value in 0f..1f&&value<=keyed+1e-6)
-                if(chain==null)require(abs(keyed-value)<1e-6)
-                else if(frame<layout.samples-1)chain.add(frame,value)
+                if(actual==null)require(abs(keyed-value)<1e-6)
+                if(chain!=null&&frame<layout.samples-1)chain.add(frame,value)
                 if(frame==0)first=value
                 if(frame==layout.samples-1)require(value==last)
                 last=value
@@ -101,11 +107,12 @@ internal data class E04ShapeClip(val layout:E04ClipLayout,val curve:E04Sculpt,va
             start+=count
         }
         if(chain!=null){
-            val evidence=checkNotNull(actual)
-            require(evidence.getInt("frames")==layout.samples-1&&chain.finish(layout.samples-1)==evidence.get("weightDigest")){
+            val evidence=actual?:checkNotNull(speech)
+            require(evidence.getInt(if(actual!=null)"frames" else "consumedFrames")==layout.samples-1&&chain.finish(layout.samples-1)==evidence.get("weightDigest")){
                 "The exported weight samples do not match the completed shot."
             }
         }
+        file.seek(clock+layout.offset(layout.channels+2+target*2,0))
         val low=FloatArray(3){Float.POSITIVE_INFINITY}
         val high=FloatArray(3){Float.NEGATIVE_INFINITY}
         var zero=false

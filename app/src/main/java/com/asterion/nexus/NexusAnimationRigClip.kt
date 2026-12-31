@@ -46,10 +46,10 @@ internal object NexusAnimationRigClip{
         val cut=result.take.shots[index]
         val model=checkNotNull(cut.surface)
         val rig=checkNotNull(model.skin)
-        require(cut.frames in 2 until Int.MAX_VALUE&&(rig.keys.isNotEmpty()||rig.morph!=null)){
+        require(cut.frames in 2 until Int.MAX_VALUE&&(rig.keys.isNotEmpty()||rig.shapes.isNotEmpty())){
             "Key a changing joint or blend shape before exporting."
         }
-        rig.morph?.check(cut.frames)
+        rig.shapes.forEach{it.check(cut.frames)}
         val observed=result.record.getJSONArray("shotEvidence").getJSONObject(index)
         require(observed.get("id")==shot&&observed.getInt("frames")==cut.frames)
         require(!observed.has("repair")){"A region repair combines takes. Render a whole cut before exporting its motion."}
@@ -85,6 +85,20 @@ internal object NexusAnimationRigClip{
             }
             require(weights.finish(cut.frames)==actual.getString("weightDigest"))
             binding.put("speechShape",actual)
+        }
+        if(rig.additionalMorphs.any{it.speech!=null}){
+            val first=result.take.shots.take(index).fold(0){n,row->Math.addExact(n,row.frames)}
+            NexusSpeechShape.verify(c,result.take,cut,first,result.codec.count,signal)
+            val actual=confirmed.getJSONArray("additionalSpeechShapes")
+            val shapes=rig.additionalMorphs.filter{it.speech!=null}
+            require(actual.length()==shapes.size)
+            shapes.forEachIndexed{i,shape->
+                val observed=actual.getJSONObject(i);require(observed.getInt("vertex")==shape.vertex)
+                val weights=E04WeightChain(checkNotNull(shape.speech).start)
+                for(frame in 0 until cut.frames){signal.throwIfCanceled();weights.add(frame,shape.sample(frame,rig.smooth).toFloat())}
+                require(weights.finish(cut.frames)==observed.getString("weightDigest"))
+            }
+            binding.put("additionalSpeechShapes",actual)
         }
         val stem=if(rig.morph?.response==null)null else{
             val first=result.take.shots.take(index).fold(0){n,row->Math.addExact(n,row.frames)}
@@ -137,7 +151,7 @@ internal object NexusAnimationRigClip{
         val size=record.getLong("bytes")
         require(p.same(record.getJSONObject("binding"),cut.binding)&&record.get("mime")==MIME&&
             record.get("interpolation")=="STEP"&&record.get("qualityAccepted")==false&&record.get("trainingAuthorized")==false)
-        require(record.has("morph")== (cut.rig.morph!=null))
+        require(record.has("morph")== (cut.rig.additionalMorphs.isEmpty()&&cut.rig.morph!=null)&&record.has("morphs")==cut.rig.additionalMorphs.isNotEmpty())
         require(size in 1..cut.grant&&cut.file.length()==size&&p.sha.matches(sha)&&p.hex(hash(cut.file,size,signal).digest())==sha)
         return Artifact(cut.file,sha,size,record)
     }
@@ -171,6 +185,7 @@ internal object NexusAnimationRigClip{
             local.get("interpolation")=="STEP"&&local.get("qualityAccepted")==false&&local.get("trainingAuthorized")==false)
         for(name in listOf("scope","targets","binaryStart","clockStart","samples","clipSpace","clock","headerSha256"))
             require(p.canonical(local.get(name))==p.canonical(dependencies.get(name)))
+        require(!local.has("morphs")){"Use the ordinary Gallery export for an independent multi-shape model; this historical disclosure uses a single-target contract."}
         require(local.has("morph")== (tech.get("morph")==true)&&dependencies.has("morph")==local.has("morph"))
         if(local.has("morph")){
             val morph=local.getJSONObject("morph")
@@ -192,10 +207,13 @@ internal object NexusAnimationRigClip{
         require((words.int.toLong() and 0xffff_ffffL)==binary&&words.int==0x004e4942)
     }
     internal fun observeLanes(file:RandomAccessFile,start:Long,frames:Int,fps:Int,channels:Int,
-                              morph:E04ShapeClip?=null,check:()->Unit){
+                              morph:E04ShapeClip?=null,check:()->Unit)=observeMultiLanes(file,start,frames,fps,channels,listOfNotNull(morph),check)
+    internal fun observeMultiLanes(file:RandomAccessFile,start:Long,frames:Int,fps:Int,channels:Int,
+                                  shapes:List<E04ShapeClip>,check:()->Unit){
         require(start>=0&&frames in 2 until Int.MAX_VALUE&&fps in 1..65535)
         val samples=frames+1
-        val tracks=morph?.layout?:E04ClipLayout(samples,channels)
+        val tracks=shapes.firstOrNull()?.layout?:E04ClipLayout(samples,channels)
+        require(shapes.size==tracks.shapeCount&&shapes.all{it.layout==tracks}&&shapes.map{it.target}==shapes.indices.toList())
         require(tracks.channels==channels&&tracks.samples==samples&&file.length()==Math.addExact(start,tracks.tail))
         file.seek(start)
         val bytes=ByteArray(PAGE)
@@ -238,7 +256,7 @@ internal object NexusAnimationRigClip{
                 }
             }
         }
-        if(morph!=null)moves=morph.observe(file,check)||moves
+        for(shape in shapes)moves=shape.observe(file,check)||moves
         require(file.filePointer==file.length()&&moves){"The sampled clip contains no changing joint or shape track."}
     }
 
@@ -250,8 +268,8 @@ internal object NexusAnimationRigClip{
         val original=cut.proof
         val samples=Math.addExact(cut.shot.frames,1)
         val targets=cut.rig.keys.map{it.joint}.distinct()
-        val vertices=if(cut.rig.morph!=null)original.detail.getJSONObject("surface").getInt("vertices") else 0
-        val tracks=E04ClipLayout(samples,targets.size,vertices)
+        val vertices=if(cut.rig.shapes.isNotEmpty())original.detail.getJSONObject("surface").getInt("vertices") else 0
+        val tracks=E04ClipLayout(samples,targets.size,vertices,cut.rig.shapes.size)
         val tail=tracks.tail
         require(cut.binary in 1..cut.grant&&tail<cut.grant-cut.binary){"The signed export allowance does not cover this rig and shot."}
         val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
@@ -276,7 +294,7 @@ internal object NexusAnimationRigClip{
                     decoded.get("revision")==pin.revision&&decoded.get("namespace")==pin.namespace&&
                     decoded.get("sourceSha256")==original.sha&&decoded.getLong("tailBytes")==tail&&
                     decoded.getInt("samples")==samples&&decoded.get("qualityAccepted")==false&&
-                    decoded.has("morph")== (cut.rig.morph!=null))
+                    decoded.has("morph")== (cut.rig.additionalMorphs.isEmpty()&&cut.rig.morph!=null)&&decoded.has("morphs")==cut.rig.additionalMorphs.isNotEmpty())
                 return decoded
             }
             fun readback(row:JSONObject,n:Int)=wire.unpack(row.getString("data"),n).also{require(wire.sha(it)==row.getString("sha256"))}
@@ -298,12 +316,18 @@ internal object NexusAnimationRigClip{
                 .put("samples",samples).put("clipSpace","right-handed glTF joint rotations; placement and camera excluded")
                 .put("clock","binary32 seconds, step at or just before source frame; final pose held to clip duration")
                 .put("qualityAccepted",false).put("trainingAuthorized",false)
-            val shape=cut.rig.morph?.let{
-                tracks.bind(layout,head.toLong(),origin,it,cut.rig.smooth)
-                    .copy(sound=cut.binding.optJSONObject("shapeSound"))
+            val multi=cut.rig.additionalMorphs.isNotEmpty()
+            val speechRows=cut.binding.optJSONArray("additionalSpeechShapes")
+            val shapes=cut.rig.shapes.mapIndexed{ordinal,shape->
+                val isPrimary=cut.rig.morph==shape
+                val speech=if(!multi)null else if(isPrimary)cut.binding.optJSONObject("speechShape") else speechRows?.let{a->
+                    (0 until a.length()).map(a::getJSONObject).singleOrNull{it.getInt("vertex")==shape.vertex}
+                }
+                tracks.bind(layout,head.toLong(),origin,shape,cut.rig.smooth,ordinal)
+                    .copy(sound=if(isPrimary)cut.binding.optJSONObject("shapeSound")else null,speech=speech)
             }
-            if(shape!=null){
-                metadata.put("morph",shape.json())
+            if(shapes.isNotEmpty()){
+                if(multi)metadata.put("morphs",JSONArray(shapes.map{it.json()}))else metadata.put("morph",shapes.single().json())
                 metadata.put("clipSpace","right-handed glTF rest morph before skinning; placement and camera excluded")
             }
             val marker=p.digest(metadata)
@@ -370,7 +394,7 @@ internal object NexusAnimationRigClip{
                 }
                 request.put("mode","pivot-page").put("scope",scope)
                 var previous=-1
-                var maximum=if(shape==null)PAGE/16 else minOf(PAGE/16L,(meta-requestBytes-1024L)/48L).toInt()
+                var maximum=if(shapes.isEmpty())PAGE/16 else minOf(PAGE/maxOf(16,tracks.stride(targets.size+1)).toLong(),(meta-requestBytes-1024L)/48L).toInt()
                 require(maximum>0){"Not enough room for one shape page."}
                 while(lane<=tracks.last){
                     signal.throwIfCanceled()
@@ -405,7 +429,12 @@ internal object NexusAnimationRigClip{
                     }
                     require(page.get("scope")==scope&&page.getInt("lane")==lane&&page.getInt("start")==position&&
                         page.getInt("count")==n&&page.opt("track")==kind)
-                    if(shape!=null)require(p.same(page.getJSONObject("morph"),layout.getJSONObject("morph")))
+                    if(shapes.isNotEmpty()){
+                        if(multi){
+                            require(p.canonical(page.getJSONArray("morphs"))==p.canonical(layout.getJSONArray("morphs")))
+                            tracks.target(lane)?.let{require(page.getInt("shape")==it)}
+                        }else require(p.same(page.getJSONObject("morph"),layout.getJSONObject("morph")))
+                    }
                     if(lane in 1..targets.size)require(page.getInt("pivot")==targets[lane-1])
                     else require(!page.has("pivot"))
                     emit(readback(page,n*tracks.stride(lane)))
@@ -416,7 +445,7 @@ internal object NexusAnimationRigClip{
                 require(out.filePointer==total&&out.length()==total)
                 out.fd.sync()
                 report("Checking every time sample, joint rotation and shape target…")
-                observeLanes(out,origin,cut.shot.frames,cut.fps,targets.size,shape){NexusPhoneBudget.ready(c,signal)}
+                observeMultiLanes(out,origin,cut.shot.frames,cut.fps,targets.size,shapes){NexusPhoneBudget.ready(c,signal)}
             }
             val sha=p.hex(outputHash.digest())
             require(sha==p.hex(hash(path,total,signal).digest()))

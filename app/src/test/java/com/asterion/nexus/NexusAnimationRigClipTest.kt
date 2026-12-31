@@ -64,6 +64,34 @@ class NexusAnimationRigClipTest{
         }
     }
 
+    @Test fun independentActorShapesReuseTheSameEditableClipClockWithoutLosingASecondTarget(){
+        val layout=E04ClipLayout(3,0,3,2)
+        val a=E04Sculpt(0,0.2,listOf(0.0,0.1,0.0),listOf(E04ShapeKey(0,1.0),E04ShapeKey(1,0.0)))
+        val z=E04Sculpt(1,0.2,listOf(0.0,0.1,0.0),listOf(E04ShapeKey(0,0.0),E04ShapeKey(1,1.0)))
+        val rig=E04Rig(1,NexusCorpusProtocol.digest("palette"),morph=a,additionalMorphs=listOf(z))
+        assertTrue(E04Rig.read(rig.json())==rig&&rig.json().getString("schema")=="e04.pivot-poses/4")
+        assertTrue(E04Rig.read(rig.copy(additionalMorphs=emptyList()).json()).additionalMorphs.isEmpty())
+        assertTrue(layout.offset(1,1)==20L&&layout.offset(2,0)==36L&&layout.offset(4,0)==108L)
+        val shapes=rig.shapes.mapIndexed{i,shape->E04ShapeClip(layout,shape,false,0L,72L,listOf(0f,0.1f,0f),target=i)}
+        RandomAccessFile(folder.newFile(),"rw").use{file->
+            fun value(x:Float)=file.writeInt(Integer.reverseBytes(x.toRawBits()))
+            fun row(a:Float,b:Float,c:Float){value(a);value(b);value(c)}
+            row(0f,0f,0f);row(2f,0f,0f);row(0f,0f,2f)
+            repeat(3){row(0f,1f,0f)}
+            row(0f,0.5f,1f)
+            value(1f);value(0f);value(0f);value(1f);value(0f);value(1f)
+            for(shape in shapes){
+                repeat(3){i->row(0f,if(i==shape.curve.vertex)0.1f else 0f,0f)}
+                repeat(3){row(0f,0f,0f)}
+            }
+            fun observe()=NexusAnimationRigClip.observeMultiLanes(file,72L,2,2,0,shapes){}
+            observe()
+            // Change only actor B's final held sample.
+            file.seek(72L+layout.offset(1,2)+4L);value(0f)
+            assertTrue(runCatching{observe()}.isFailure)
+        }
+    }
+
     @Test fun checksStepPlacementQuatUnitsMovingPoseAndHeldTerminal(){
         val file=folder.newFile()
         RandomAccessFile(file,"rw").use{stream->

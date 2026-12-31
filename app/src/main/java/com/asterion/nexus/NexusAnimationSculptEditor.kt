@@ -95,7 +95,21 @@ import kotlin.math.roundToInt
         catch(e:CancellationException){throw e}
         catch(_:Exception){status="Restore the original scene and its project receipt to place a new shape."}
     }
+    if(rig.additionalMorphs.isNotEmpty()){
+        for(shape in rig.additionalMorphs){
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                Text(shape.speech?.speaker?.let{"Mouth · "+it+" · "+shape.vertex}?:"Shape · "+shape.vertex,Modifier.weight(1f))
+                TextButton(enabled=enabled&&(target?.response==null),onClick={
+                    change(rig.copy(morph=shape,additionalMorphs=rig.additionalMorphs.filterNot{it.vertex==shape.vertex}+listOfNotNull(target)))
+                }){Text("Edit")}
+                TextButton(enabled=enabled,onClick={change(rig.copy(additionalMorphs=rig.additionalMorphs.filterNot{it.vertex==shape.vertex}))}){Text("Remove")}
+            }
+        }
+    }
     if(target!=null){
+        if(target.response==null)TextButton(enabled=enabled,onClick={
+            change(rig.copy(morph=null,additionalMorphs=rig.additionalMorphs+target))
+        }){Text("Retain shape and edit another")}
         E04ShapeResponseEditor(take,selected,enabled,target){change(rig.copy(morph=it))}
         E04SpeechShapeEditor(mesh,take,selected,enabled,target){change(rig.copy(morph=it))}
         TextButton(enabled=enabled,onClick={change(rig.copy(morph=null))}){Text("Remove shape and its keys")}
@@ -173,7 +187,7 @@ import kotlin.math.roundToInt
         })
     }
     if(target==null||target.vertex!=chosen.index){
-        OutlinedButton(enabled=enabled,onClick={
+        OutlinedButton(enabled=enabled&&rig.additionalMorphs.none{it.vertex==chosen.index},onClick={
             change(rig.copy(morph=target?.copy(speech=null,vertex=chosen.index)?:E04Sculpt(chosen.index,0.25,
                 listOf(0.0,0.15,0.0),listOf(E04ShapeKey(frame,1.0)))))
         }){Text(if(target==null)"Key a shape here" else "Recenter all shape keys here")}

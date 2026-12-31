@@ -8,13 +8,20 @@ pub(crate) fn header(
     source:&[u8],body:usize,joints:usize,targets:&[usize],count:usize,end:f32,tail:usize,
     shape:Option<(usize,[f32;3])>,b:&mut Budget,c:&AtomicBool
 )->Result<Vec<u8>>{
+    let shapes=shape.into_iter().collect::<Vec<_>>();
+    header_multiple(source,body,joints,targets,count,end,tail,&shapes,b,c)
+}
+pub(crate) fn header_multiple(
+    source:&[u8],body:usize,joints:usize,targets:&[usize],count:usize,end:f32,tail:usize,
+    shapes:&[(usize,[f32;3])],b:&mut Budget,c:&AtomicBool
+)->Result<Vec<u8>>{
     let remaining=b.max_bytes.saturating_sub(b.live_bytes);
     let mut limits=crate::operative::Limits::default();
     limits.memory_bytes=remaining;limits.work=b.max_work.saturating_sub(b.work);
     let mut syntax=crate::operative::Budget::new(limits,c);
     let measured=crate::operative::transactions::json_extent(source,&mut syntax);
     b.charge(syntax.work,c)?;
-    let memory=measured?.checked_mul(10).and_then(|v|v.checked_add(targets.len()as u64*32768+131072))
+    let memory=measured?.checked_mul(10).and_then(|v|v.checked_add((targets.len()as u64+shapes.len()as u64).checked_mul(32768)?.checked_add(131072)?))
         .ok_or("E_LIMIT: E04 GLB document")?;
     b.reserve(memory)?;b.charge(memory/8,c)?;
     let mut doc:Value=serde_json::from_slice(source)?;
@@ -22,10 +29,10 @@ pub(crate) fn header(
         doc.get("animations").is_some()||doc["nodes"][0]["skin"]!=0||
         doc["skins"][0]["joints"].as_array().is_none_or(|a|a.len()!=joints)||
         doc["asset"]!=json!({"version":"2.0","generator":"Asterion native owned output"})||
-        count<3||end<=0.||!end.is_finite()||(targets.is_empty()&&shape.is_none())||targets.len()>joints{
+        count<3||end<=0.||!end.is_finite()||(targets.is_empty()&&shapes.is_empty())||targets.len()>joints{
         return Err("E_BINDING: E04 needs a completed direct-pivot GLB and a moving clip".into())
     }
-    if let Some((vertices,delta))=shape{
+    for &(vertices,delta) in shapes{
         let prim=&doc["meshes"][0]["primitives"][0];
         if vertices<3||prim.get("targets").is_some()||doc["meshes"][0].get("weights").is_some()||
             prim["attributes"]["POSITION"]!=0||prim["attributes"]["NORMAL"]!=1||
@@ -58,17 +65,23 @@ pub(crate) fn header(
         samplers.push(json!({"input":clock,"output":lane,"interpolation":"STEP"}));
         channels.push(json!({"sampler":i,"target":{"node":target+1,"path":"rotation"}}));
     }
-    if let Some((vertices,push))=shape{
-        b.charge(8192,c)?;
-        let weight=append(1,count,false)?;
-        let positions=append(3,vertices,false)?;
-        let normals=append(3,vertices,false)?;
-        // Exact extrema. One vertex is the center and at least one lies
-        // outside support by construction. The host rereads both endpoints.
-        doc["accessors"][positions]["min"]=json!(push.map(|x|x.min(0.0)));
-        doc["accessors"][positions]["max"]=json!(push.map(|x|x.max(0.0)));
-        doc["meshes"][0]["primitives"][0]["targets"]=json!([{"POSITION":positions,"NORMAL":normals}]);
-        doc["meshes"][0]["weights"]=json!([0.0]);
+    if !shapes.is_empty(){
+        let weight=append(1,count.checked_mul(shapes.len()).ok_or("E_LIMIT: E04 multi-target weight clock")?,false)?;
+        let mut morph_targets=Vec::new();let mut extrema=Vec::new();
+        for &(vertices,push) in shapes{
+            b.charge(8192,c)?;
+            let positions=append(3,vertices,false)?;
+            let normals=append(3,vertices,false)?;
+            extrema.push((positions,push));
+            morph_targets.push(json!({"POSITION":positions,"NORMAL":normals}));
+        }
+        // Exact extrema for each separately measured deformation.
+        for (positions,push) in extrema{
+            doc["accessors"][positions]["min"]=json!(push.map(|x|x.min(0.0)));
+            doc["accessors"][positions]["max"]=json!(push.map(|x|x.max(0.0)));
+        }
+        doc["meshes"][0]["primitives"][0]["targets"]=json!(morph_targets);
+        doc["meshes"][0]["weights"]=json!(vec![0.0;shapes.len()]);
         samplers.push(json!({"input":clock,"output":weight,"interpolation":"STEP"}));
         channels.push(json!({"sampler":targets.len(),"target":{"node":0,"path":"weights"}}));
     }
@@ -94,7 +107,7 @@ pub(crate) fn header(
     let check:Value=serde_json::from_slice(raw)?;
     if check!=doc{return Err("E_EXPORT: E04 GLB numeric or document roundtrip".into())}
     let clip=parsed.animations().next().ok_or("E_EXPORT: E04 clip")?;
-    let tracks=targets.len()+usize::from(shape.is_some());
+    let tracks=targets.len()+usize::from(!shapes.is_empty());
     if clip.channels().count()!=tracks||clip.samplers().count()!=tracks{
         return Err("E_EXPORT: E04 sampled clip channels".into())
     }
@@ -112,27 +125,30 @@ pub(crate) fn header(
             return Err("E_EXPORT: E04 rotation channel no longer matches its signed sample clock".into())
         }
     }
-    if let Some((vertices,_))=shape{
+    if !shapes.is_empty(){
         let mesh=parsed.meshes().next().ok_or("E_EXPORT: E04 rest surface")?;
         let primitive=mesh.primitives().next().ok_or("E_EXPORT: E04 rest primitive")?;
-        let target=primitive.morph_targets().next().ok_or("E_EXPORT: E04 shape")?;
+        let targets_iter=primitive.morph_targets();
         let channel=clip.channels().nth(targets.len()).ok_or("E_EXPORT: E04 blend track")?;
         let lane=channel.sampler();
-        if mesh.weights()!=Some(&[0.0][..])||primitive.morph_targets().len()!=1||
-            target.tangents().is_some()||channel.target().node().index()!=0||
+        if mesh.weights().is_none_or(|v|v.len()!=shapes.len()||v.iter().any(|x|*x!=0.0))||targets_iter.len()!=shapes.len()||
+            channel.target().node().index()!=0||
             channel.target().property()!=gltf::animation::Property::MorphTargetWeights||
             lane.interpolation()!=gltf::animation::Interpolation::Step||
-            lane.input().index()!=clock||lane.input().count()!=count||lane.output().count()!=count||
+            lane.input().index()!=clock||lane.input().count()!=count||lane.output().count()!=count.checked_mul(shapes.len()).ok_or("E_LIMIT: E04 combined morph weights")?||
             lane.input().data_type()!=gltf::accessor::DataType::F32||lane.output().data_type()!=gltf::accessor::DataType::F32||
             lane.input().dimensions()!=gltf::accessor::Dimensions::Scalar||
             lane.output().dimensions()!=gltf::accessor::Dimensions::Scalar{
             return Err("E_EXPORT: E04 blend weight clock or rest effect changed".into())
         }
-        for field in [target.positions(),target.normals()]{
-            let v=field.ok_or("E_EXPORT: E04 target requires position and normal deltas")?;
-            if v.count()!=vertices||v.dimensions()!=gltf::accessor::Dimensions::Vec3||
-                v.data_type()!=gltf::accessor::DataType::F32{
-                return Err("E_EXPORT: E04 target layout changed".into())
+        for (target,&(vertices,_)) in targets_iter.zip(shapes){
+            if target.tangents().is_some(){return Err("E_EXPORT: unexpected E04 target tangent".into());}
+            for field in [target.positions(),target.normals()]{
+                let v=field.ok_or("E_EXPORT: E04 target requires position and normal deltas")?;
+                if v.count()!=vertices||v.dimensions()!=gltf::accessor::Dimensions::Vec3||
+                    v.data_type()!=gltf::accessor::DataType::F32{
+                    return Err("E_EXPORT: E04 target layout changed".into())
+                }
             }
         }
     }

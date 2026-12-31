@@ -224,6 +224,10 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         catch(changed:IllegalArgumentException){store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject().put("account",account))}
         return page(emptyList(),JSONObject().put("account",account).put("roster",revision).put("releaseFollowRun",run))
     }
+    internal enum class ArtistCursorAction{RESTART_AUTHENTICATED,INDEPENDENT_PUBLIC,DEFER}
+    internal fun artistCursorRecovery(authenticated:Boolean,rejected:Boolean,alreadyReset:Boolean):ArtistCursorAction=
+        if(!authenticated)ArtistCursorAction.DEFER else if(rejected&&!alreadyReset)ArtistCursorAction.RESTART_AUTHENTICATED
+        else ArtistCursorAction.INDEPENDENT_PUBLIC
     private fun cursor(raw:String?)=raw?.let{JSONObject(it)}?:JSONObject()
     private fun page(works:List<NexusDownloadV11Contract.Work>,next:JSONObject?)=
         NexusDownloadV11Contract.Page(works,next?.toString(),next==null)
@@ -262,7 +266,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                     var artistPosition=cur.optInt("artist",0);var postPosition=cur.optInt("post",0)
                     while(true){
                         active(stop)
-                        val artist=store.artist(source.id,account,revision,artistPosition)?:return page(emptyList(),null)
+                        val artist=store.artist(source.id,account,revision,artistPosition)?:return NexusDownloadV11Contract.Page(emptyList(),null,!cur.optBoolean("historyIncomplete"))
                         if(!store.hasArtist(source.id,account,artist.id)){
                             cur.put("releaseSnapshot",JSONObject().put("run",run).put("artist",artist.id))
                             return page(emptyList(),cur.put("artist",artistPosition+1).put("post",0))
@@ -270,7 +274,17 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                         if(postPosition==0)verifyPixivIdentity(c,source,account,revision,artist,store,api,stop)
                         val count=store.postCount(source.id,account,run,artist.id)?:kotlin.run{
                             val known=store.seen(source.id,account,artist.id)
-                            val ids=api.userArtworkIds(artist.id).filterNot{it in known}.sortedBy{it.toLong()}
+                            val ids=try{api.userArtworkIds(artist.id).filterNot{it in known}.sortedBy{it.toLong()}}
+                            catch(problem:Exception){
+                                active(stop)
+                                val policy=com.azrael.pixivdumpsync.PixivAccountPolicy
+                                if(policy.cancelled(problem)||policy.issue(problem)!=com.azrael.pixivdumpsync.PixivAccountIssue.RESPONSE)throw problem
+                                // An incomplete individual artist response must
+                                // not pin this entire history frontier. Do not
+                                // acknowledge its inventory. The next incomplete
+                                // pass retries it; unrelated artists continue.
+                                return page(emptyList(),cur.put("historyIncomplete",true).put("artist",artistPosition+1).put("post",0))
+                            }
                             store.savePosts(source.id,account,run,artist.id,ids);ids.size
                         }
                         if(postPosition>=count){
@@ -411,7 +425,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             conn.instanceFollowRedirects=false;conn.connectTimeout=15000;conn.readTimeout=30000
             conn.setRequestProperty("Accept","application/json");conn.setRequestProperty("User-Agent","Asterion Nexus")
             val status=conn.responseCode
-            if(status !in 200..299)throw IOException("X public metadata HTTP $status")
+            if(status !in 200..299)throw com.azrael.pixivdumpsync.HttpStatusException(status,"X public metadata HTTP $status")
             val root=JSONObject(conn.inputStream.bufferedReader().use{it.readText()})
             active(stop);route.checkCurrent();return root
         }finally{conn.disconnect()}
@@ -613,7 +627,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                     cur.remove("pendingAck")
                 }
                 var index=cur.optInt("artist",0)
-                val artist=store.artist(source.id,account,revision,index)?:return page(emptyList(),null)
+                val artist=store.artist(source.id,account,revision,index)?:return NexusDownloadV11Contract.Page(emptyList(),null,!cur.optBoolean("historyIncomplete"))
                 if(currentAccount!=account)return page(emptyList(),JSONObject().put("account",currentAccount).put("roster",currentRoster))
                 if(!store.hasArtist(source.id,account,artist.id)){
                     return page(emptyList(),JSONObject().put("account",account).put("roster",revision).put("artist",index+1))
@@ -648,13 +662,22 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 val continuation=cur.optString("continuation").ifBlank{null}
                 val address="https://api.fxtwitter.com/2/profile/id:"+artist.id+"/statuses?count=100"+
                     (continuation?.let{"&cursor="+URLEncoder.encode(it,"UTF-8")}.orEmpty())
+                fun advanceArtist(incomplete:Boolean){
+                    if(incomplete)cur.put("historyIncomplete",true)
+                    index++;cur.put("artist",index)
+                    for(field in listOf("continuation","head","historyRoute","historySeen","pendingChecked","pendingAfter","historyCursorReset"))cur.remove(field)
+                }
                 val route=cur.optString("historyRoute").ifBlank{"authenticated"}
                 var authenticated=route=="authenticated"
-                val packet=if(authenticated){
+                val packet=try{if(authenticated){
                     try{NexusDownloadV11XSession(c,stop).use{it.artistTimeline(artist.handle,artist.id,continuation,"x:$account")}}
                     catch(changed:NexusDownloadV11XSession.AccountChanged){return page(emptyList(),JSONObject())}
                     catch(rejected:NexusDownloadV11XSession.ContinuationRejected){
-                        cur.remove("continuation");cur.remove("historySeen");return page(emptyList(),cur)
+                        cur.remove("continuation");cur.remove("historySeen")
+                        if(artistCursorRecovery(true,true,cur.optBoolean("historyCursorReset"))==ArtistCursorAction.INDEPENDENT_PUBLIC)
+                            cur.put("historyRoute","public")
+                        else cur.put("historyCursorReset",true)
+                        return page(emptyList(),cur)
                     }catch(error:IOException){
                         active(stop)
                         // Public numeric metadata is a distinct, retained route.
@@ -663,7 +686,15 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                         authenticated=false;cur.put("historyRoute","public")
                         xMeta(c,address,stop)
                     }
-                }else xMeta(c,address,stop)
+                }else xMeta(c,address,stop)}
+                catch(problem:com.azrael.pixivdumpsync.HttpStatusException){
+                    active(stop)
+                    if(problem.code !in setOf(404,410))throw problem
+                    // A specific disappeared/unavailable public artist
+                    // is not evidence that the owner's other artists are
+                    // inaccessible. No coverage acknowledgement is made.
+                    advanceArtist(true);return page(emptyList(),cur)
+                }
                 cur.put("historyRoute",if(authenticated)"authenticated" else "public")
                 val rows=packet.getJSONArray(if(authenticated)"posts" else "results")
                 val next=if(authenticated){
@@ -674,7 +705,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 }
                 val seen=cur.optJSONArray("historySeen")?:JSONArray()
                 if(continuation!=null)seen.put(continuation)
-                require(next==null||(0 until seen.length()).none{seen.optString(it)==next}){"X history cursor repeated"}
+                val repeated=next!=null&&(0 until seen.length()).any{seen.optString(it)==next}
                 cur.put("historySeen",seen)
                 val works=buildList{
                     for(i in 0 until rows.length()){
@@ -698,9 +729,19 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 // verified numeric frontier; pins or reordered metadata
                 // never establish the stopping boundary.
                 val boundary=authenticated&&previous!=null&&identities.isNotEmpty()&&identities.zipWithNext().all{(a,z)->a>=z}&&identities.last()<=previous
-                if(next==null||boundary){
+                if(repeated&&!boundary){
+                    // Try the independent public route once instead of
+                    // repeatedly requesting a known cyclic authenticated
+                    // cursor. If that also cycles, retain the actual works,
+                    // mark only the pass unresolved and advance the artist.
+                    if(artistCursorRecovery(authenticated,false,false)==ArtistCursorAction.INDEPENDENT_PUBLIC){
+                        cur.put("historyRoute","public");cur.remove("continuation");cur.remove("historySeen")
+                    }else advanceArtist(true)
+                }else if(next==null||boundary){
                     if(authenticated)cur.put("coverageAck",JSONObject().put("artist",artist.id).put("head",head))
-                    index++;cur.put("artist",index);cur.remove("continuation");cur.remove("head");cur.remove("historyRoute");cur.remove("historySeen");cur.remove("pendingChecked");cur.remove("pendingAfter")
+                    // Public fallback has useful originals but cannot
+                    // establish the authenticated full-history boundary.
+                    advanceArtist(!authenticated)
                 }else cur.put("continuation",next)
                 return page(works,cur)
             }
@@ -747,7 +788,13 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             var authenticated=route=="authenticated"
             val result=if(authenticated){
                 try{NexusDownloadV11XSession(c,stop).use{it.artistTimeline(handle,identity,continuation,cur.optString("artistAccount").ifBlank{known?.first?.let{"x:$it"}})}}
-                catch(rejected:NexusDownloadV11XSession.ContinuationRejected){return page(emptyList(),cur.apply{remove("continuation");remove("artistSeen")})}
+                catch(rejected:NexusDownloadV11XSession.ContinuationRejected){
+                    return page(emptyList(),cur.apply{
+                        remove("continuation");remove("artistSeen")
+                        if(artistCursorRecovery(true,true,optBoolean("artistCursorReset"))==ArtistCursorAction.INDEPENDENT_PUBLIC)
+                            put("artistRoute","public")else put("artistCursorReset",true)
+                    })
+                }
                 catch(changed:NexusDownloadV11XSession.AccountChanged){return page(emptyList(),JSONObject())}
                 catch(problem:IOException){
                     active(stop)
@@ -768,17 +815,22 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             }
             val seen=cur.optJSONArray("artistSeen")?:JSONArray()
             if(continuation!=null)seen.put(continuation)
-            require(next==null||(0 until seen.length()).none{seen.optString(it)==next}){"X artist cursor repeated"}
+            val repeated=next!=null&&(0 until seen.length()).any{seen.optString(it)==next}
             val works=buildList{
                 for(i in 0 until rows.length()){
                     val post=rows.getJSONObject(i)
                     if(authenticated||post.optJSONObject("author")?.optString("id")==identity)
                         xWork(source,post,"search",false,cur.optString("artistAccount").ifBlank{null})?.let(::add)
-                    if(!authenticated)for(key in listOf("quote","quoted_tweet","retweeted_tweet"))post.optJSONObject(key)?.let{other->
+                    if(!authenticated)for(other in publicPostTree(post).drop(1)){
                         xWork(source,other,"search",false)?.let(::add)
                     }
                 }
             }.distinctBy{it.id}
+            if(repeated){
+                if(artistCursorRecovery(authenticated,false,false)==ArtistCursorAction.INDEPENDENT_PUBLIC)
+                    return page(works,cur.put("artistRoute","public").apply{remove("continuation");remove("artistSeen")})
+                return NexusDownloadV11Contract.Page(works,null,false)
+            }
             return page(works,next?.let{cur.put("continuation",it).put("artistSeen",seen)})
         }
         val releases=scope==NexusDownloadV11Contract.Scope.RELEASES

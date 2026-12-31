@@ -156,6 +156,7 @@ pub(super) fn window(q:&Value,w:usize,h:usize,frames:usize,mut result:Value,b:&m
             result["projection"]=json!("perspective-pivot-skin/1");
             result["surfaceEvidence"]["skinPose"]=pose.clone();
             if let Some(digest)=q["surface"].get("weightDigest"){result["surfaceEvidence"]["weightDigest"]=digest.clone();}
+            if let Some(digests)=q["surface"].get("additionalWeightDigests"){result["surfaceEvidence"]["additionalWeightDigests"]=digests.clone();}
             if track.is_some(){
                 result["surfaceEvidence"]["watch"]=q["watch"].clone();
                 result["surfaceEvidence"]["trackSha256"]=q["surface"]["tracking"]["sha256"].clone();

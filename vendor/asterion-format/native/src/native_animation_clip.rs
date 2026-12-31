@@ -52,27 +52,31 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
     let (_,extra)=layout(q)?;
     let scratch=memory.checked_sub(extra as u64+65536).ok_or("E_RESOURCE_EXHAUSTED: E04 local rig workspace")?;
     let rig=Rig::read(&q["skin"],frames,b)?;
-    let morph=rig.morph.as_ref();
-    let geometry=morph.map(|s|(s.brush.vertices,s.brush.push));
+    let shapes=rig.morph.iter().chain(&rig.additional).collect::<Vec<_>>();
+    let multi=!rig.additional.is_empty();
+    let geometry=shapes.iter().map(|s|(s.brush.vertices,s.brush.push)).collect::<Vec<_>>();
     let targets=rig.bones.iter().enumerate().filter_map(|(i,j)|(!j.keys.is_empty()).then_some(i)).collect::<Vec<_>>();
     let driven=q["skin"]["morph"].get("response").is_some();
-    if !driven&&!morph.is_some_and(|s|s.changes(rig.smooth))&&!rig.bones.iter().any(|joint|{
+    if !driven&&!shapes.iter().any(|s|s.changes(rig.smooth))&&!rig.bones.iter().any(|joint|{
         let base=joint.sample(0,rig.smooth);
         joint.keys.iter().any(|key|key.angles!=base)
     }){return Err("E_UNAVAILABLE: add a changing pivot pose or shape before exporting a rig clip".into())}
-    let mut tail=product(&[samples,4+targets.len()*16+4*usize::from(morph.is_some())])?;
-    if let Some((vertices,push))=geometry{
+    let mut tail=product(&[samples,4+targets.len()*16+4*shapes.len()])?;
+    let mut descriptors=Vec::new();
+    for &(vertices,push) in &geometry{
         let pair=product(&[vertices,24])?;
         need(pair<=original)?;
         tail=tail.checked_add(pair).ok_or("E_LIMIT: E04 shape streams")?;
-        result["morph"]=json!({"vertices":vertices,"delta":push,"type":"POSITION+NORMAL","interpolation":"STEP"});
+        descriptors.push(json!({"vertices":vertices,"delta":push,"type":"POSITION+NORMAL","interpolation":"STEP"}));
     }
+    if multi{result["morphs"]=json!(descriptors);}
+    else if let Some(descriptor)=descriptors.first(){result["morph"]=descriptor.clone();}
     let bin=original.checked_add(tail).filter(|v|*v<=u32::MAX as usize).ok_or("E_LIMIT: GLB clip length")?;
     for field in ["sourceSha256","plan","cutEvidence"]{
         let id=operative::field(q,field)?;
         need(id.len()==64&&id.bytes().all(|ch|ch.is_ascii_hexdigit()))?;
     }
-    let schema=if morph.is_none(){"e04.pivot-clip/1"}else{"e04.pivot-clip/2"};
+    let schema=if multi{"e04.pivot-clip/3"}else if shapes.is_empty(){"e04.pivot-clip/1"}else{"e04.pivot-clip/2"};
     let scope=digest(&serde_json::to_vec(&json!([schema,q["expected"],q["plan"],q["sourceSha256"],
         q["cutEvidence"],q["skin"],frames,fps,original]))?);
     result["scope"]=json!(scope);
@@ -85,8 +89,8 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
         if n%4!=0||n as u64>scratch/4{return Err("E_RESOURCE_EXHAUSTED: direct GLB JSON".into())}
         let source=unpack(&q["json"],n,b)?;
         let mut wk=crate::owned_inference::Budget::new(scratch/2,b.limits.work.saturating_sub(b.work));
-        let prefix=crate::owned_codec::pivot_glb::header(&source,original,rig.bones.len(),&targets,samples,
-            clock(frames,fps)?,tail,geometry,&mut wk,cancel);
+        let prefix=crate::owned_codec::pivot_glb::header_multiple(&source,original,rig.bones.len(),&targets,samples,
+            clock(frames,fps)?,tail,&geometry,&mut wk,cancel);
         b.record_observed(wk.work,0,false)?;
         let prefix=prefix?;
         if prefix.len()as u64>scratch/12{return Err("E_RESOURCE_EXHAUSTED: signed GLB header".into())}
@@ -103,10 +107,12 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
         let start=usize::try_from(q["start"].as_u64().ok_or("E_TYPE: pivot sample")?)?;
         let count=positive(&q["count"])?;
         let extra=lane.saturating_sub(targets.len());
-        need(extra==0||(morph.is_some()&&extra<=3))?;
-        let rows=if extra<=1{samples}else{morph.ok_or("E_BINDING: missing target")?.brush.vertices};
+        need(extra==0||(!shapes.is_empty()&&extra<=1+2*shapes.len()))?;
+        let index=extra.saturating_sub(2)/2;
+        let normal=extra>=2&&extra%2==1;
+        let rows=if extra<=1{samples}else{shapes.get(index).ok_or("E_BINDING: missing target")?.brush.vertices};
         need(start<rows&&count<=rows-start)?;
-        let width=if extra>=2{12}else if lane==0||extra==1{4}else{16};
+        let width=if extra>=2{12}else if extra==1{4*shapes.len()}else if lane==0{4}else{16};
         let extent=product(&[count,width])?;
         let reserved=if extra>=2{32}else{12};
         if extent as u64>scratch/reserved{return Err("E_RESOURCE_EXHAUSTED: rig clip page".into())}
@@ -115,25 +121,26 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
             shape_clock::Window::read(q,&q["skin"],begin,(start+count).min(frames)-begin,frames,b)?
         }else{need(q.get("shapeWindow").is_none())?;None};
         let positions=if extra>=2{unpack(&q["positions"],extent,b)?}else{Vec::new()};
-        let normals=if extra==3{unpack(&q["normals"],extent,b)?}else{Vec::new()};
+        let normals=if normal{unpack(&q["normals"],extent,b)?}else{Vec::new()};
         let mut block=Vec::new();block.try_reserve_exact(extent)?;
         for i in start..start+count{
             if i%128==0{b.check()?;}
             b.charge(if lane==0{512}else{3072},0)?;
             if lane==0{block.extend_from_slice(&clock(i,fps)?.to_le_bytes())}
             else if extra!=0{
-                let shape=morph.ok_or("E_BINDING: missing E04 pose target")?;
                 if extra==1{
                     let frame=i.min(frames-1);
-                    let mut weight=shape.sample(frame,rig.smooth);
-                    if let Some(window)=&drive{weight=window.apply(frame,weight)?;}
-                    need((0.0..=1.0).contains(&weight))?;
-                    block.extend_from_slice(&weight.to_le_bytes());
+                    for (ordinal,shape) in shapes.iter().enumerate(){
+                        let mut weight=shape.sample(frame,rig.smooth);
+                        if ordinal==0{if let Some(window)=&drive{weight=window.apply(frame,weight)?;}}
+                        need((0.0..=1.0).contains(&weight))?;
+                        block.extend_from_slice(&weight.to_le_bytes());
+                    }
                 }else{
                     let point=vector(&positions,i-start)?;
-                    let brush=&shape.brush;
+                    let brush=&shapes.get(index).ok_or("E_BINDING: missing E04 pose target")?.brush;
                     if i==brush.index{need(point==brush.center)?;}
-                    let v=if extra==2{
+                    let v=if !normal{
                         let delta=brush.delta(point);
                         need(point.iter().zip(delta).all(|(x,d)|((*x+f64::from(d))as f32).is_finite()))?;
                         delta
@@ -148,7 +155,8 @@ pub(crate) fn emit(q:&Value,mut result:Value,memory:u64,b:&mut Budget<'_>,cancel
         }
         result["lane"]=json!(lane);
         if lane!=0&&extra==0{result["pivot"]=json!(targets[lane-1]);}
-        if extra!=0{result["track"]=json!(["weight","position","normal"][extra-1]);}
+        if extra!=0{result["track"]=json!(if extra==1{"weight"}else if normal{"normal"}else{"position"});
+            if multi&&extra>=2{result["shape"]=json!(index);}}
         result["start"]=json!(start);result["count"]=json!(count);
         result["sha256"]=json!(digest(&block));result["data"]=json!(encode(&block));
     }
