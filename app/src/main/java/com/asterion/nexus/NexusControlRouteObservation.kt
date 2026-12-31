@@ -36,7 +36,8 @@ object NexusControlRouteObservation {
     @JvmStatic @Synchronized fun record(c:Context,callerUid:Int,raw:String):JSONObject {
         val peer=AsterionPeerTrust.verifiedCaller(c,callerUid)
             ?:throw SecurityException("No authenticated Control peer")
-        require(peer.pkg==PACKAGE&&peer.approved&&AsterionPeerTrust.currentApproved(c,peer.pkg,peer.digest)){
+        require(peer.pkg==PACKAGE&&peer.approved&&c.packageManager.getPackagesForUid(callerUid)?.toList()==listOf(PACKAGE)&&
+            AsterionPeerTrust.currentApproved(c,peer.pkg,peer.digest)){
             "Control route evidence requires current owner peer approval"
         }
         val value=JSONObject(raw)
@@ -97,7 +98,7 @@ object NexusControlRouteObservation {
             it.optLong("network_handle")==network.networkHandle&&
             it.optString("kind") in setOf("wireguard","tor")&&
             AsterionPeerTrust.currentApproved(c,PACKAGE,it.optString("signer"))&&
-            c.packageManager.getPackagesForUid(it.optInt("owner_uid",-1)).orEmpty().contains(PACKAGE)}
+            c.packageManager.getPackagesForUid(it.optInt("owner_uid",-1))?.toList()==listOf(PACKAGE)}
     }
     @JvmStatic fun currentOwner(c:Context,network:Network):Boolean=currentRow(c,network)!=null
 

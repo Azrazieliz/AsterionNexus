@@ -310,9 +310,143 @@ internal object NexusDownloadV11BookCoverage{
         if(plan.coverage.optBoolean("originalSourceOnly"))data.put("bookPublisherOriginAudit","verified-reverse-original-source-only")
         return base.copy(members=plan.members,metadata=data.toString(),completeInventory=true)
     }
+    /** A complete original roster is authoritative across every donor.
+     * Each candidate has already been compared independently to that same
+     * roster. Prefer a complete English chapter from one publisher; only
+     * combine partial illustrated pages when each page has an explicit
+     * original-slot binding. This is not a positional cross-site splice. */
+    internal fun complementaryComplete(plans:List<Plan>):Boolean{
+        val count=plans.firstOrNull()?.originalUnits?:return false
+        if(count<=0||plans.any{it.originalUnits!=count||it.coverage.optJSONArray("orderedSlots")?.length()!=count})return false
+        for(i in 0 until count){
+            val rows=plans.map{it.coverage.getJSONArray("orderedSlots").getJSONObject(i)}
+            if(rows.any{it.optString("selection")=="existing-english"})continue
+            val pages=linkedSetOf<String>()
+            for(row in rows){
+                val selections=row.optJSONArray("pageSelections")?:continue
+                for(j in 0 until selections.length()){
+                    val selection=selections.getJSONObject(j)
+                    if(selection.optString("authority")=="explicit-publisher-original-page-relation")pages.add(selection.getString("originalMemberId"))
+                }
+            }
+            if(pages.size!=rows[0].getInt("originalPageCount"))return false
+        }
+        return true
+    }
+    internal fun complementary(origin:Work,plans:List<Plan>):Plan?{
+        val format=json(origin.metadata).optString("bookFormat")
+        val slots=units(origin,format)?:return null
+        if(plans.size<2||plans.any{it.originalUnits!=slots.size||it.coverage.optBoolean("archiveComparisonRequired")||
+                it.coverage.optBoolean("originalSourceOnly")||it.coverage.optString("format")!=format})return null
+        val maps=plans.map{p->p.members.associateBy(Member::id)}
+        val rows=plans.map{it.coverage.getJSONArray("orderedSlots")}
+        require(rows.all{it.length()==slots.size})
+        val result=mutableListOf<Member>();val proof=JSONArray();val ids=linkedSetOf<String>();var covered=0
+        for((i,slot) in slots.withIndex()){
+            val candidates=rows.map{it.getJSONObject(i)}
+            require(candidates.all{it.getString("slot")==slot.key})
+            fun selected(index:Int):List<Member>{
+                val a=candidates[index].getJSONArray("selectedMembers")
+                return List(a.length()){maps[index].getValue(a.getString(it))}
+            }
+            val whole=candidates.indexOfFirst{it.optString("selection")=="existing-english"}
+            val chosen=if(whole>=0)selected(whole)else slot.members.mapIndexed{page,originalPage->
+                var replacement:Member?=null
+                if(format=="illustrated")for(j in candidates.indices){
+                    val candidate=candidates[j]
+                    if(candidate.optString("selection")!="mixed-explicit-pages")continue
+                    val selection=candidate.optJSONArray("pageSelections")?.optJSONObject(page)?:continue
+                    if(selection.optString("originalMemberId")!=originalPage.id||
+                        selection.optString("authority")!="explicit-publisher-original-page-relation")continue
+                    val donor=maps[j][selection.optString("selectedMemberId")]?:continue
+                    if(donor.id !in plans[j].donorIds)continue
+                    replacement=donor;break
+                }
+                replacement?:originalPage
+            }
+            val originalIds=slot.members.map(Member::id).toSet()
+            val translated=chosen.filter{it.id !in originalIds}
+            ids.addAll(translated.map(Member::id));result.addAll(chosen)
+            val full=translated.size==slot.members.size
+            if(full)covered++
+            val row=JSONObject().put("slot",slot.key).put("chapterOrdinal",slot.chapterOrdinal).put("volumeOrdinal",slot.volumeOrdinal)
+                .put("originalMembers",JSONArray(slot.members.map(Member::id))).put("originalPageCount",slot.pageCount)
+                .put("selectedMembers",JSONArray(chosen.map(Member::id))).put("selection",
+                    if(full)"existing-english"else if(translated.isNotEmpty())"mixed-explicit-pages"else "original-translation")
+                .put("englishObservedMembers",JSONArray(candidates.flatMap{c->
+                    val a=c.getJSONArray("englishObservedMembers");List(a.length()){a.getString(it)}
+                }.distinct())).put("englishPageCount",if(full)slot.pageCount else JSONObject.NULL)
+            if(whole<0&&format=="illustrated"&&translated.isNotEmpty())row.put("pageSelections",JSONArray(slot.members.mapIndexed{p,m->
+                JSONObject().put("originalMemberId",m.id).put("originalPageOrdinal",json(m.metadata).getLong("pageOrdinal"))
+                    .put("selectedMemberId",chosen[p].id).put("authority",if(chosen[p].id==m.id)
+                        "actual-original-page"else "explicit-publisher-original-page-relation")
+            }))
+            proof.put(row)
+        }
+        if(result.map{it.id}.distinct().size!=result.size)return null
+        val coverage=JSONObject().put("schema",schema).put("originalPublisherInventoryComplete",true)
+            .put("englishPublisherInventoryComplete",true).put("englishChapterInventoryComparable",true)
+            .put("alignmentAuthority","multiple-independently-verified-editions-exact-original-roster")
+            .put("independentSemanticEquivalence",false).put("originalUnits",slots.size).put("englishUnits",covered)
+            .put("originalTranslationUnits",slots.size-covered).put("format",format).put("orderedSlots",proof)
+        return Plan(result,coverage,covered,slots.size,ids)
+    }
+
+    data class Donor(val work:Work,val source:Source,val claim:JSONObject)
+    /** Rebuild all donor claims and selection during reopen rather than
+     * trusting persisted routing metadata. A source must add actual new
+     * corresponding pages/chapters to beat the best single edition. */
+    private fun verifiedDonors(origin:Work,donors:List<Donor>,selectedDonor:Donor?):List<Pair<Donor,Plan>>{
+        val originMeta=json(origin.metadata)
+        require(donors.map{it.source.id}.distinct().size==donors.size)
+        return donors.map{d->
+            val actual=json(d.work.metadata);val url=actual.getString("workUrl")
+            require(d.work.sourceId==d.source.id&&d.source.module=="Books"&&GalleryListing.retainable(url)&&
+                (d==selectedDonor||AdaptiveProviderUrl.sameSelection(d.source.url,url)&&
+                    d.source.id==NexusCorpusProtocol.digest("book-english-origin\u0000"+url))&&
+                NexusDownloadV11Specialist.matchingEnglishVariant(originMeta,d.claim,actual))
+            if(d.claim.optString("relation")!="independently-matched-translation"){
+                val declarations=originMeta.optJSONArray("related")?:JSONArray()
+                require((0 until declarations.length()).any{i->declarations.optJSONObject(i)?.let{NexusCorpusProtocol.same(it,d.claim)}==true})
+            }
+            d to checkNotNull(plan(origin,d.work))
+        }
+    }
+    fun composeComplementary(base:Work,baseSource:Source,origin:Work,originalSource:Source,donors:List<Donor>):Work?{
+        if(donors.size<2)return null
+        require(base.sourceId==baseSource.id&&origin.sourceId==originalSource.id)
+        val selectedDonor:Donor?=if(base.id==origin.id&&baseSource.id==originalSource.id)null else {
+            donors.singleOrNull{it.work.id==base.id&&it.source==baseSource&&it.work.sourceId==base.sourceId&&
+                json(it.work.metadata).getString("workUrl")==json(base.metadata).getString("workUrl")}?:return null
+        }
+        if(selectedDonor!=null){
+            val url=json(origin.metadata).getString("workUrl")
+            require(originalSource.id==NexusCorpusProtocol.digest("book-original-origin\u0000"+url)&&
+                AdaptiveProviderUrl.sameSelection(originalSource.url,url))
+        }
+        val ordered=donors.sortedWith(compareBy<Donor>{if(it==selectedDonor)0 else 1}.thenBy{it.source.url})
+        val qualified=verifiedDonors(origin,ordered,selectedDonor)
+        val merged=complementary(origin,qualified.map{it.second})?:return null
+        val baseline=if(selectedDonor!=null)qualified.first().second.donorIds.size else qualified.maxOf{it.second.donorIds.size}
+        if(merged.donorIds.size<=baseline)return null
+        val allIds=origin.members.map(Member::id)+ordered.flatMap{it.work.members.map(Member::id)}
+        if(allIds.distinct().size!=allIds.size)return null
+        val route=JSONObject().put("schema",schema).put("selectedSource",sourceWire(baseSource))
+            .put("selectedWorkUrl",json(base.metadata).getString("workUrl"))
+            .put("originalSource",sourceWire(originalSource)).put("originalWork",workWire(origin))
+            .put("englishSources",JSONArray(ordered.map{d->JSONObject().put("source",sourceWire(d.source))
+                .put("work",workWire(d.work)).put("declared",JSONObject(d.claim.toString()))}))
+            .put("coverage",merged.coverage)
+        val data=json(base.metadata).put("englishSourceVariant",route)
+            .put("originalChapterCoverage",merged.coverage).put("sourceLanguage",json(origin.metadata).optString("language"))
+            .put("language",if(merged.originalUnits==merged.englishUnits)"en"else "mul")
+            .put("inventorySource","original-anchored-english-chapter-composition")
+        data.remove("sourceEditionLanguageEvidence")
+        return base.copy(members=merged.members,metadata=data.toString(),completeInventory=true)
+    }
     data class Routed(val source:Source,val work:Work,val member:Member)
-    private data class Opened(val origin:Work,val originalSource:Source,val donor:Work,val donorSource:Source,val selectedSource:Source,val donorIds:Set<String>,
-                              val originalById:Map<String,Member>,val donorById:Map<String,Member>)
+    private data class Opened(val origin:Work,val originalSource:Source,val selectedSource:Source,val donorIds:Set<String>,
+                              val originalById:Map<String,Member>,val donorRoutes:Map<String,Routed>)
     // A module's exact work claim can contain thousands of chapter/page
     // members. Decode and validate the shared source roster once per lane,
     // not once for each original. The cache ends with the worker thread.
@@ -322,9 +456,31 @@ internal object NexusDownloadV11BookCoverage{
             "English source requires a current complete original chapter inventory comparison"
         }
         val originalSource=sourceRead(route.getJSONObject("originalSource"))
-        val donorSource=sourceRead(route.getJSONObject("englishSource"))
         val selectedSource=sourceRead(route.getJSONObject("selectedSource"))
         val original=workRead(work,route.getJSONObject("originalWork"))
+        val extra=route.optJSONArray("englishSources")
+        if(extra!=null){
+            require(extra.length()>=2&&selectedSource.id==work.sourceId&&
+                route.getString("selectedWorkUrl")==current.optString("workUrl")&&original.sourceId==originalSource.id&&
+                originalSource.module=="Books")
+            val donors=List(extra.length()){i->
+                val d=extra.getJSONObject(i)
+                Donor(workRead(work,d.getJSONObject("work")),sourceRead(d.getJSONObject("source")),d.getJSONObject("declared"))
+            }
+            val base=if(original.id==work.id&&selectedSource==originalSource)original else
+                donors.singleOrNull{it.work.id==work.id&&it.source==selectedSource}?.work?:error("Missing selected English source")
+            require(json(base.metadata).getString("workUrl")==current.optString("workUrl"))
+            val rebuilt=checkNotNull(composeComplementary(base,selectedSource,original,originalSource,donors))
+            val rebuiltMeta=json(rebuilt.metadata)
+            require(rebuilt.members==work.members&&NexusCorpusProtocol.same(rebuiltMeta.getJSONObject("englishSourceVariant"),route)&&
+                NexusCorpusProtocol.same(rebuiltMeta.getJSONObject("originalChapterCoverage"),current.getJSONObject("originalChapterCoverage")))
+            val originalById=original.members.associateBy(Member::id)
+            val actualDonors=donors.flatMap{d->d.work.members.map{m->m.id to Routed(d.source,d.work,m)}}.toMap()
+            val donorIds=work.members.map(Member::id).filterNot{it in originalById}.toSet()
+            require(donorIds.all{it in actualDonors})
+            return Opened(original,originalSource,selectedSource,donorIds,originalById,actualDonors)
+        }
+        val donorSource=sourceRead(route.getJSONObject("englishSource"))
         val donor=workRead(work,route.getJSONObject("englishWork"))
         val originMeta=json(original.metadata);val donorMeta=json(donor.metadata)
         val originUrl=originMeta.getString("workUrl");val donorUrl=donorMeta.getString("workUrl")
@@ -346,8 +502,8 @@ internal object NexusDownloadV11BookCoverage{
         val proof=identityBound((if(sourceOnly)originalOnlyPlan(original,donor)else plan(original,donor))?:error("Original chapter alignment is no longer exact"),route.getJSONObject("declared"))
         require(proof.members==work.members&&NexusCorpusProtocol.same(proof.coverage,route.getJSONObject("coverage"))&&
             NexusCorpusProtocol.same(proof.coverage,current.getJSONObject("originalChapterCoverage")))
-        return Opened(original,originalSource,donor,donorSource,selectedSource,proof.donorIds,
-            original.members.associateBy(Member::id),donor.members.associateBy(Member::id))
+        return Opened(original,originalSource,selectedSource,proof.donorIds,
+            original.members.associateBy(Member::id),donor.members.associate{it.id to Routed(donorSource,donor,it)})
     }
     private fun open(source:Source,work:Work):Opened?{
         val current=json(work.metadata)
@@ -390,9 +546,10 @@ internal object NexusDownloadV11BookCoverage{
         }
         if(opened==null)return null
         require(member in work.members&&source.id==opened.selectedSource.id&&source.url==opened.selectedSource.url)
-        val donorSource=if(source.id==opened.donorSource.id)source else opened.donorSource
         val originalSource=if(source.id==opened.originalSource.id)source else opened.originalSource
-        return if(member.id in opened.donorIds)Routed(donorSource,opened.donor,opened.donorById.getValue(member.id))
-        else Routed(originalSource,opened.origin,opened.originalById.getValue(member.id))
+        return if(member.id in opened.donorIds){
+            val donor=opened.donorRoutes.getValue(member.id)
+            if(source.id==donor.source.id)donor.copy(source=source)else donor
+        }else Routed(originalSource,opened.origin,opened.originalById.getValue(member.id))
     }
 }

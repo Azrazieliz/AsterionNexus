@@ -46,7 +46,7 @@ internal object NexusGeometryTrialObservation {
         val assembly=if(assemblyReadback||shapeReadback)NexusGeometryAssemblyReadback(doc,binary,matrixBytes,check)else null
         val shape=if(shapeReadback)NexusGeometryShapeReadback.Accumulator()else null
         var assemblyMeasured=0L;var assemblyPrimitives=0L;var deformedPrimitives=0L;var measuredWeightPrimitives=0L;var textureBindings=0L;var textureMissing=0L
-        var worldArea=0.0
+        var worldArea=0.0;var activeMorphPrimitives=0L;var measuredMorphPrimitives=0L
         var area=0.0;val lo=DoubleArray(3){Double.POSITIVE_INFINITY};val hi=DoubleArray(3){Double.NEGATIVE_INFINITY}
         val defects=JSONArray();val coverage=JSONArray()
         fun defect(node:Int,mesh:Int,primitive:Int,kind:String,family:String,count:Long,opportunities:Long){
@@ -117,6 +117,7 @@ internal object NexusGeometryTrialObservation {
                 if(observedAssembly==amount.toLong()/3){
                     assemblyPrimitives++
                     if(actualAssembly?.skinned==true)deformedPrimitives++
+                    if(actualAssembly?.activeMorph==true)measuredMorphPrimitives++
                 }
                 if(comparableFaces>0)
                     defect(n,meshIndex,primitive,if(actualAssembly?.skinned==true)"default-skin-collapsed-face" else "world-transform-collapsed-face",
@@ -178,10 +179,11 @@ internal object NexusGeometryTrialObservation {
             .put("zeroAreaTriangles",degenerates).put("localSurfaceArea",area).put("localBounds",if(lo.all{it.isFinite()}&&hi.all{it.isFinite()})JSONArray().put(JSONArray(lo.toList())).put(JSONArray(hi.toList()))else JSONObject.NULL)
             .put("uvPrimitives",uv).put("riggedPrimitives",rigged).put("materialPrimitives",material).put("materials",array(doc,"materials").length()).put("embeddedImages",array(doc,"images").length())
             .apply{if(assemblyReadback)put("assemblyReadback",JSONObject().put("schema","nexus.geometry-assembly-readback/1")
-                .put("measurementFrame","default scene instance; normalized linear skinning; active morphs unsupported")
+                .put("measurementFrame","default scene instance; exact active POSITION morph deltas before normalized linear skinning")
                 .put("observedTriangles",assemblyMeasured).put("unmeasuredTriangles",triangles-assemblyMeasured)
                 .put("completePrimitives",assemblyPrimitives).put("completeSkinPrimitives",deformedPrimitives)
                 .put("completeWeightPrimitives",measuredWeightPrimitives).put("worldSurfaceArea",worldArea)
+                .put("activeMorphPrimitives",activeMorphPrimitives).put("completeMorphPrimitives",measuredMorphPrimitives)
                 .put("boundTextureCoordinates",textureBindings).put("missingTextureCoordinates",textureMissing))}
             .put("unmeasuredPrimitives",unknown).put("localDefects",defects).put("localMeasuredOpportunities",coverage).put("independentStructuralReadback",true).put("artisticAcceptance",false).put("measurementFrame","primitive-local; counts include active instances")
             .apply{shape?.finish(triangles,unknown==0)?.let{put("worldShapeEvidence",it)}}

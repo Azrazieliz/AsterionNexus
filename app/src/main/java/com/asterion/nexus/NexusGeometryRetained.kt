@@ -78,7 +78,8 @@ internal object NexusGeometryRetained {
         require(assembly.getLong("unmeasuredTriangles")==0L&&assembly.getDouble("worldSurfaceArea").let{it.isFinite()&&it>0.0}&&
             assembly.getLong("missingTextureCoordinates")==0L&&
             assembly.getLong("completeSkinPrimitives")==row.getLong("riggedPrimitives")&&
-            assembly.getLong("completeWeightPrimitives")==row.getLong("riggedPrimitives")){
+            assembly.getLong("completeWeightPrimitives")==row.getLong("riggedPrimitives")&&
+            (!assembly.has("activeMorphPrimitives")||assembly.getLong("completeMorphPrimitives")==assembly.getLong("activeMorphPrimitives"))){
             "The reopened model does not establish usable assembled skin or material bindings."
         }
         val defects=row.getJSONArray("localDefects")

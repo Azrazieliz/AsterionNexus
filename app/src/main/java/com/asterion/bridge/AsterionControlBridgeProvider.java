@@ -433,7 +433,9 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             actions.put(new JSONObjectBuilder().put("name",com.asterion.nexus.NexusControlRouteObservation.ACTION)
                 .put("intent","download.route.observe").put("module","downloader")
                 .put("payload_fields",new JSONArray().put("version").put("state").put("network_handle")
-                    .put("owner_uid").put("boot_count").put("elapsed_realtime_ms").put("kind")).build());
+                    .put("owner_uid").put("boot_count").put("elapsed_realtime_ms").put("kind"))
+                .put("maximum_observation_age_ms",30000).put("recommended_renewal_ms",10000)
+                .put("loss_notification_required",true).build());
             actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download")
                 .put("module","downloader").put("payload_fields",new JSONArray().put("url").put("module"))
                 .put("receiving_module_required_when_ambiguous",true).build());
@@ -451,13 +453,14 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         int callerUid = Binder.getCallingUid();
         if ("asterion.v1.invoke".equals(method) &&
                 com.asterion.nexus.NexusControlRouteObservation.ACTION.equals(extras.getString("action", ""))) {
+            final long identity=Binder.clearCallingIdentity();
             try {
                 return reply(com.asterion.nexus.NexusControlRouteObservation.record(context(),callerUid,
                     extras.getString("payload_json", "")));
             } catch (Exception error) {
                 return reply(new JSONObjectBuilder().put("ok",false).put("status","rejected")
                     .put("reason","Control route observation is absent, stale, unauthorized or does not match the current full tunnel").build());
-            }
+            } finally { Binder.restoreCallingIdentity(identity); }
         }
         if ("asterion.v1.invoke".equals(method) &&
                 NexusSignedDownloads.ACTION.equals(extras.getString("action", ""))) {

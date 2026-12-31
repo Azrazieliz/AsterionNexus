@@ -150,7 +150,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                     row.optString("name").ifBlank{"Clip "+(i+1)}}
             }
             require(clips.isNotEmpty()){"The supplied GLB contains no authored motion"}
-            donor=actual;donorClips=clips;donorClip=clips.singleOrNull()?.first;selected=emptyMap()
+            donor=actual;donorClips=clips;donorClip=clips.singleOrNull()?.first
             status="Choose an authored clip"
         }
     }
@@ -248,8 +248,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         }
         for(row in motions){
             val id=row.getString("namespace")
-            FilterChip(id in selected,{selected=if(id in selected)selected-id else selected+(id to row)
-                donor=null;donorClips=emptyList();donorClip=null},enabled=idle,label={Text(row.optString("title").ifBlank{"Motion"})})
+            FilterChip(id in selected,{selected=if(id in selected)selected-id else selected+(id to row)},enabled=idle,label={Text(row.optString("title").ifBlank{"Motion"})})
         }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -257,7 +256,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))
         }
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
-        Button(enabled=idle&&pending==null&&source!=null&&(if(authoredMode)rigInspection!=null&&authoredKeys.isNotEmpty() else selected.isNotEmpty()||donor!=null&&donorClip!=null),onClick={
+        Button(enabled=idle&&pending==null&&source!=null&&(if(authoredMode)rigInspection!=null&&authoredKeys.isNotEmpty() else (selected.isNotEmpty()||donor!=null)&& (donor==null||donorClip!=null)),onClick={
             val n=seconds.toIntOrNull();val rate=fps.toIntOrNull()
             if(n==null||rate==null||n<=0||rate<=0){status="Choose positive seconds and FPS";return@Button}
             val target=checkNotNull(source)

@@ -323,22 +323,41 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
      * source originals. An uncertain/incomplete candidate never replaces a
      * known complete source; ordinary verified conversion can still proceed.
      * Each target uses its own publisher authority and retrieval method. */
-    private fun preferEnglish(c:Context,source:Source,origin:Work,stop:()->Boolean):Work{
+    private fun preferEnglish(c:Context,source:Source,origin:Work,stop:()->Boolean,
+                              seed:Pair<NexusDownloadV11BookCoverage.Donor,NexusDownloadV11BookCoverage.Plan>?=null):Work{
         val data=metadata(origin.metadata)
-        if(NexusDownloadV11BookOrigin.originalEnglish(data))return origin.copy(metadata=data
-            .put("bookPublisherOriginAudit","publisher-original-english").toString())
-        if(NexusDownloadV11BookOrigin.declaredEnglish(data)||NexusDownloadV11BookOrigin.previousEnglishObservation(c,data))
-            return compareSelectedEnglish(c,source,origin,stop)
+        val base=seed?.first?.work?:origin
+        val baseSource=seed?.first?.source?:source
+        if(seed==null){
+            if(NexusDownloadV11BookOrigin.originalEnglish(data))return origin.copy(metadata=data
+                .put("bookPublisherOriginAudit","publisher-original-english").toString())
+            if(NexusDownloadV11BookOrigin.declaredEnglish(data)||NexusDownloadV11BookOrigin.previousEnglishObservation(c,data))
+                return compareSelectedEnglish(c,source,origin,stop)
+        }
         // A locally complete translated catalogue may omit source chapters.
         // Do not let it replace an unverified or incomplete original roster.
         if(!origin.completeInventory)return origin
         var best:Pair<Pair<Work,Source>,Pair<JSONObject,NexusDownloadV11BookCoverage.Plan>>?=null
+        val donors=linkedMapOf<String,Pair<NexusDownloadV11BookCoverage.Donor,NexusDownloadV11BookCoverage.Plan>>()
+        seed?.let{(donor,plan)->donors[donor.source.id]=donor to plan
+            best=(donor.work to donor.source) to (donor.claim to plan)}
+        fun remember(work:Work,source:Source,claim:JSONObject,plan:NexusDownloadV11BookCoverage.Plan){
+            if(plan.originalUnits>0&&plan.donorIds.isNotEmpty())
+                donors.putIfAbsent(source.id,NexusDownloadV11BookCoverage.Donor(work,source,claim) to plan)
+            if(best==null||plan.donorIds.size>checkNotNull(best).second.second.donorIds.size)
+                best=(work to source) to (claim to plan)
+        }
+        fun completeEnglish():Boolean{
+            if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits}==true)return true
+            return NexusDownloadV11BookCoverage.complementaryComplete(donors.values.map{it.second})
+        }
         for(declared in translationRows(data).filter{row->
             row.optString("language").isBlank()||english(row.optString("language"))
         }){
             active(stop)
             val url=declared.optString("url")
-            if(!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),url))continue
+            if(!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),url)||
+                seed?.first?.work?.let{AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)}==true)continue
             val variantSource=Source(key("book-english-origin\u0000"+url),url,declared.optString("title").ifBlank{origin.title},"Books",
                 metadata=JSONObject().put("transient",true).put("oneOff",true).put("workUrl",url).toString())
             val selected=try{
@@ -358,17 +377,18 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }
             if(targetFormat !in setOf("written","illustrated")||originFormat.isNotBlank()&&originFormat!=targetFormat)continue
             val plan=NexusDownloadV11BookCoverage.plan(origin,selected)?.takeIf{it.donorIds.isNotEmpty()||it.coverage.optBoolean("archiveComparisonRequired")}?:continue
-            if(best==null||plan.donorIds.size>checkNotNull(best).second.second.donorIds.size)
-                best=(selected to variantSource) to (declared to plan)
-            if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
+            remember(selected,variantSource,declared,plan)
+            if(completeEnglish())break
         }
         // A publisher need not declare an existing independent English
         // edition. Query the public index and inspect actual candidate
         // editions, then reuse only source-anchored chapter/page slots.
-        if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits}!=true){
+        if(!completeEnglish()){
             val observed=HashSet<String>()
             fun inspectEnglish(url:String,title:String):JSONObject?{
-                if(!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),url)||!observed.add(url))return null
+                if(!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),url)||
+                    seed?.first?.work?.let{AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)}==true||
+                    !observed.add(url))return null
                 active(stop)
                 val variantSource=Source(key("book-english-origin\u0000"+url),url,title.ifBlank{origin.title},"Books",
                     metadata=JSONObject().put("transient",true).put("oneOff",true).put("workUrl",url).toString())
@@ -381,8 +401,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                     val claim=NexusDownloadV11BookOrigin.independentClaim(data,actual)?:return null
                     if(!candidate.completeInventory||candidate.members.isEmpty())return null
                     val plan=NexusDownloadV11BookCoverage.plan(origin,candidate)?.takeIf{it.donorIds.isNotEmpty()||it.coverage.optBoolean("archiveComparisonRequired")}?:return null
-                    if(best==null||plan.donorIds.size>checkNotNull(best).second.second.donorIds.size)
-                        best=(candidate to variantSource) to (claim to plan)
+                    remember(candidate,variantSource,claim,plan)
                     JSONObject().put("publisherUrl",url).put("independentEditionIdentity",claim)
                         .put("observedEnglishMemberCount",candidate.members.size)
                 }catch(e:InterruptedIOException){throw e}
@@ -392,7 +411,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val search=NexusDownloadV11BookOrigin.search(c,origin,stop,englishTarget=true,inspect=::inspectEnglish)
             search.optJSONArray("observedOriginalCandidates")?.let{rows->
                 for(i in 0 until rows.length()){
-                    if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits}==true)break
+                    if(completeEnglish())break
                     inspectEnglish(rows.getJSONObject(i).optString("publisherUrl"),origin.title)
                 }
             }
@@ -401,17 +420,19 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             // advancing source-discovery pages. If the public index fails
             // or cannot advance, proceed with the exact source rather than
             // claim an unavailable search proved no English edition.
-            if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits||
+            if(!completeEnglish()&&best?.second?.second?.let{
                     it.coverage.optBoolean("archiveComparisonRequired")&&it.donorIds.isNotEmpty()}!=true&&
                 search.optBoolean("advancingEnglishDiscovery"))
-                return origin.copy(completeInventory=false,metadata=JSONObject(data.toString())
+                return base.copy(completeInventory=false,metadata=metadata(base.metadata)
                     .put("englishSourceSearch",search).put("inventoryPending","Independent English edition discovery is still advancing").toString())
         }
-        val chosen=best?:return origin.copy(metadata=data.put("bookPublisherOriginAudit",
+        NexusDownloadV11BookCoverage.composeComplementary(base,baseSource,origin,source,donors.values.map{it.first})
+            ?.let{return completeBookRoster(it)}
+        val chosen=seed?.let{(donor,plan)->(donor.work to donor.source) to (donor.claim to plan)}?:best?:return origin.copy(metadata=data.put("bookPublisherOriginAudit",
             if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null)"source-language-unresolved"else "foreign-source-observed").toString())
         val (selected,variantSource)=chosen.first
         val (declared,plan)=chosen.second
-        return completeBookRoster(NexusDownloadV11BookCoverage.compose(origin,source,origin,source,selected,variantSource,declared,plan))
+        return completeBookRoster(NexusDownloadV11BookCoverage.compose(base,baseSource,origin,source,selected,variantSource,declared,plan))
     }
     /** An English source may be the registered and selected edition. If it
      * explicitly declares a foreign original, compare that actual original
@@ -500,8 +521,19 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }
         if(qualifiedOriginals.size>1)return pending("Multiple distinct original publisher editions require exact reconciliation",search)
         val selected=best?:return pending("Original publisher chapter inventory and exact source edition remain unresolved",search)
+        val (claim,coverage)=selected.third
+        // The directly selected English title remains the durable Gallery/
+        // Download identity. Once its original is independently verified,
+        // search other matching English editions for the missing chapters
+        // instead of immediately translating every hole in the selected donor.
+        if(coverage.originalUnits>0&&coverage.englishUnits<coverage.originalUnits&&
+            !coverage.coverage.optBoolean("originalSourceOnly")&&!coverage.coverage.optBoolean("archiveComparisonRequired")&&
+            NexusDownloadV11Specialist.matchingEnglishVariant(metadata(selected.first.metadata),claim,data)){
+            return preferEnglish(c,selected.second,selected.first,stop,
+                NexusDownloadV11BookCoverage.Donor(selectedEnglish,source,claim) to coverage)
+        }
         return completeBookRoster(NexusDownloadV11BookCoverage.compose(selectedEnglish,source,selected.first,selected.second,
-            selectedEnglish,source,selected.third.first,selected.third.second))
+            selectedEnglish,source,claim,coverage))
     }
     private fun bookInventory(c:Context,source:Source,work:Work,stop:()->Boolean,allowEnglish:Boolean=true):Work{
         val inventory=bookInventoryOriginal(c,source,work,stop)

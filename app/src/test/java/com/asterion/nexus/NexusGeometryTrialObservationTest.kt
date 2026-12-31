@@ -55,4 +55,53 @@ class NexusGeometryTrialObservationTest {
             assertTrue(runCatching{NexusGeometryRetained.observeEditable(file,file.length(),brokenSha,{})}.isFailure)
         }finally{dir.deleteRecursively()}
     }
+
+    /** Actual dense and sparse POSITION targets in a valid embedded GLB. The
+     * per-node weights override the mesh weights, before the rigid or skin
+     * transform. A malformed sparse index cannot certify an editable model. */
+    private fun modelWithMorphs(skinned:Boolean=false,badSparse:Boolean=false):ByteBuffer{
+        val doc=org.json.JSONObject("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":100}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12},{"buffer":0,"byteOffset":48,"byteLength":36},{"buffer":0,"byteOffset":84,"byteLength":1},{"buffer":0,"byteOffset":88,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"},{"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"},{"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":1,"indices":{"bufferView":3,"componentType":5121},"values":{"bufferView":4}}}],"meshes":[{"weights":[0.25,0.25],"primitives":[{"attributes":{"POSITION":0},"indices":1,"targets":[{"POSITION":2},{"POSITION":3}]}]}],"nodes":[{"mesh":0,"weights":[1.0,0.5],"scale":[2.0,3.0,1.0]}],"scenes":[{"nodes":[0]}],"scene":0}""")
+        val binaryBytes=if(skinned)160 else 100
+        if(skinned){
+            doc.getJSONArray("buffers").getJSONObject(0).put("byteLength",binaryBytes)
+            doc.getJSONArray("bufferViews").put(org.json.JSONObject("""{"buffer":0,"byteOffset":100,"byteLength":12}"""))
+                .put(org.json.JSONObject("""{"buffer":0,"byteOffset":112,"byteLength":48}"""))
+            doc.getJSONArray("accessors").put(org.json.JSONObject("""{"bufferView":5,"componentType":5121,"count":3,"type":"VEC4"}"""))
+                .put(org.json.JSONObject("""{"bufferView":6,"componentType":5126,"count":3,"type":"VEC4"}"""))
+            doc.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives").getJSONObject(0).getJSONObject("attributes")
+                .put("JOINTS_0",4).put("WEIGHTS_0",5)
+            doc.getJSONArray("nodes").getJSONObject(0).apply{remove("scale");put("skin",0)}
+            doc.getJSONArray("nodes").put(org.json.JSONObject("""{"scale":[2.0,3.0,1.0]}"""))
+            doc.getJSONArray("scenes").getJSONObject(0).getJSONArray("nodes").put(1)
+            doc.put("skins",org.json.JSONArray().put(org.json.JSONObject("""{"joints":[1]}""")))
+        }
+        val json=doc.toString().toByteArray();val n=(json.size+3) and -4
+        val b=ByteBuffer.allocate(12+8+n+8+binaryBytes).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(0x46546c67).putInt(2).putInt(b.capacity()).putInt(n).putInt(0x4e4f534a).put(json)
+        repeat(n-json.size){b.put(32.toByte())};b.putInt(binaryBytes).putInt(0x004e4942)
+        for(v in floatArrayOf(0f,0f,0f,1f,0f,0f,0f,1f,0f))b.putFloat(v)
+        b.putInt(0).putInt(1).putInt(2)
+        for(v in floatArrayOf(0f,0f,0f,1f,0f,0f,0f,0f,0f))b.putFloat(v)
+        b.put((if(badSparse)3 else 2).toByte());repeat(3){b.put(0.toByte())}
+        b.putFloat(0f).putFloat(2f).putFloat(0f)
+        if(skinned){repeat(12){b.put(0.toByte())};repeat(3){b.putFloat(1f).putFloat(0f).putFloat(0f).putFloat(0f)}}
+        b.flip();return b
+    }
+    @Test fun activeMorphTargetPositionsAreAppliedBeforeRigidPlacementAndSkinning(){
+        for(skinned in listOf(false,true)){
+            val observed=NexusGeometryTrialObservation.inspect(modelWithMorphs(skinned),{},metadataBytes=1L shl 20,assemblyReadback=true)
+            val actual=observed.getJSONObject("assemblyReadback")
+            // Base local area is 1/2. Node weights produce vertices (2,0)
+            // and (0,2); world or joint scale gives area (4*6)/2 = 12.
+            assertEquals(0.5,observed.getDouble("localSurfaceArea"),1e-8)
+            assertEquals(12.0,actual.getDouble("worldSurfaceArea"),1e-8)
+            assertEquals(1L,actual.getLong("activeMorphPrimitives"))
+            assertEquals(1L,actual.getLong("completeMorphPrimitives"))
+            assertEquals(0L,actual.getLong("unmeasuredTriangles"))
+            NexusGeometryRetained.checkEditableObservation(observed)
+        }
+    }
+    @Test fun aSparseMorphOutsideItsVertexCountCannotBeAccepted(){
+        assertTrue(runCatching{NexusGeometryTrialObservation.inspect(modelWithMorphs(badSparse=true),{},metadataBytes=1L shl 20,assemblyReadback=true)}.isFailure)
+    }
 }

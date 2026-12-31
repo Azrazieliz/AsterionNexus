@@ -111,6 +111,19 @@ class NexusDownloadV11BookCoverageTest{
         val conflict=available.copy(members=listOf(bind(available.members[0],original.members[1]),
             bind(available.members[1],original.members[1])))
         assertEquals(original.members,checkNotNull(NexusDownloadV11BookCoverage.plan(original,conflict)).members)
+        // Independently bound disjoint pages from a second publisher can
+        // supplement page holes. Neither compressed donor ordinal nor
+        // its filename can substitute a missing source original.
+        val another=actual(illustrated(false,listOf(3))).copy(id="second")
+        val alternate=another.copy(members=another.members.map{m->m.copy(id="second-"+m.id)})
+        val remainder=alternate.copy(members=alternate.members.mapIndexed{i,m->
+            bind(m,original.members[listOf(0,2,4)[i]])})
+        val second=checkNotNull(NexusDownloadV11BookCoverage.plan(original,remainder))
+        assertTrue(NexusDownloadV11BookCoverage.complementaryComplete(listOf(result,second)))
+        val combined=checkNotNull(NexusDownloadV11BookCoverage.complementary(original,listOf(result,second)))
+        assertEquals(listOf("second-e-1-1","e-1-1","second-e-1-2","e-1-2","second-e-1-3"),combined.members.map{it.id})
+        assertEquals(1,combined.englishUnits)
+        assertEquals((1..5).toList(),combined.members.map{JSONObject(it.metadata).getInt("pageOrdinal")})
     }
 
     @Test fun exactReverseOriginalWithoutEnglishBacklinkAcquiresEntireActualOriginalAndNeverDonor(){
@@ -212,5 +225,56 @@ class NexusDownloadV11BookCoverageTest{
         assertFalse(done.getBoolean("advancingEnglishDiscovery"))
         assertFalse(NexusDownloadV11BookOrigin.searchCoverage(queries,emptySet(),queries[0],false,1,1)
             .getBoolean("advancingEnglishDiscovery"))
+    }
+
+    @Test fun complementaryEnglishPublishersCoverDisjointChaptersAndReopenOwnRoutes(){
+        val originalSource=Source("original",originalUrl,"Original","Books")
+        val alternateUrl="https://english-two.example/title"
+        val firstSource=Source(NexusCorpusProtocol.digest("book-english-origin\u0000"+englishUrl),englishUrl,"English one","Books")
+        val secondSource=Source(NexusCorpusProtocol.digest("book-english-origin\u0000"+alternateUrl),alternateUrl,"English two","Books")
+        val secondClaim=claim(true).put("url",alternateUrl)
+        val original=written(true,listOf(1,2,3,4),originalSource.id).let{w->w.copy(metadata=JSONObject(w.metadata)
+            .put("related",JSONArray().put(claim(true)).put(secondClaim)).toString())}
+        val first=written(false,listOf(1,4),firstSource.id)
+        val second=written(false,listOf(2,3),secondSource.id).let{w->w.copy(id="other-english",
+            metadata=JSONObject(w.metadata).put("workUrl",alternateUrl)
+                .put("related",JSONArray().put(claim(false).put("sourceWorkUrl",alternateUrl))).toString(),
+            members=w.members.map{m->m.copy(id="other-"+m.id,url=m.url.replace(englishUrl,alternateUrl),
+                metadata=JSONObject(m.metadata).put("seriesUrl",alternateUrl).toString())})}
+        val donors=listOf(NexusDownloadV11BookCoverage.Donor(first,firstSource,claim(true)),
+            NexusDownloadV11BookCoverage.Donor(second,secondSource,secondClaim))
+        val composite=checkNotNull(NexusDownloadV11BookCoverage.composeComplementary(original,originalSource,
+            original,originalSource,donors))
+        assertEquals(listOf("e1","other-e2","other-e3","e4"),composite.members.map{it.id})
+        assertEquals("en",JSONObject(composite.metadata).getString("language"))
+        assertEquals(0,JSONObject(composite.metadata).getJSONObject("originalChapterCoverage").getInt("originalTranslationUnits"))
+        val reopened=composite.copy(metadata=JSONObject(composite.metadata).toString())
+        NexusDownloadV11BookCoverage.requireCompleteComparison(reopened)
+        assertEquals(listOf(firstSource.id,secondSource.id,secondSource.id,firstSource.id),reopened.members.map{
+            checkNotNull(NexusDownloadV11BookCoverage.route(originalSource,reopened,it)).source.id})
+        val registered=Source("registered-english","https://english.example/","Registered site","Books")
+        val registeredWork=first.copy(sourceId=registered.id)
+        val inspectedOriginal=Source(NexusCorpusProtocol.digest("book-original-origin\u0000"+originalUrl),originalUrl,"Original","Books")
+        val actualOriginal=original.copy(sourceId=inspectedOriginal.id)
+        val selected=checkNotNull(NexusDownloadV11BookCoverage.composeComplementary(registeredWork,registered,
+            actualOriginal,inspectedOriginal,listOf(donors[0].copy(work=registeredWork,source=registered),donors[1])))
+        assertEquals(registeredWork.id,selected.id)
+        assertEquals(registered.id,selected.sourceId)
+        assertEquals(listOf("e1","other-e2","other-e3","e4"),selected.members.map{it.id})
+        val selectedReopen=selected.copy(metadata=JSONObject(selected.metadata).toString())
+        NexusDownloadV11BookCoverage.requireCompleteComparison(selectedReopen)
+        assertEquals(registered.id,NexusDownloadV11BookCoverage.route(registered,selectedReopen,selectedReopen.members[0])?.source?.id)
+        assertEquals(secondSource.id,NexusDownloadV11BookCoverage.route(registered,selectedReopen,selectedReopen.members[1])?.source?.id)
+
+        val altered=JSONObject(reopened.metadata)
+        altered.getJSONObject("englishSourceVariant").getJSONArray("englishSources").getJSONObject(0)
+            .getJSONObject("declared").put("url","https://unrelated.example/title")
+        assertTrue(runCatching{NexusDownloadV11BookCoverage.requireCompleteComparison(reopened.copy(metadata=altered.toString()))}.isFailure)
+        // The first donor already covers a complete chapter roster when
+        // all chapters are present; do not make a redundant second source
+        // part of the transfer claim simply because it was discovered.
+        val complete=written(false,listOf(1,2,3,4),firstSource.id)
+        assertNull(NexusDownloadV11BookCoverage.composeComplementary(original,originalSource,original,originalSource,
+            listOf(donors[0].copy(work=complete),donors[1])))
     }
 }
