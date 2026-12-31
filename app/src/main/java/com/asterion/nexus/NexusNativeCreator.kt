@@ -69,9 +69,9 @@ internal object NexusNativeCreator {
         P.text(target,"ownerLabel",512)
         val obligations=target.getJSONArray("obligations")
         val names=(0 until obligations.length()).map{obligations.getString(it)}
-        require(names.size in 1..4096&&names.distinct().size==names.size&&names.all{it.isNotBlank()}&&"profile_valid" in names)
+        require(names.isNotEmpty()&&names.distinct().size==names.size&&names.all{it.isNotBlank()}&&"profile_valid" in names)
         val preserve=target.getJSONArray("preserve")
-        require(preserve.length()<=4096&&(expected!=null||preserve.length()==0))
+        require(expected!=null||preserve.length()==0)
         for(i in 0 until preserve.length()){
             val row=preserve.getJSONObject(i)
             require(row.keys().asSequence().toSet()==setOf("id","pointer"))
@@ -91,7 +91,8 @@ internal object NexusNativeCreator {
         val limits=j.getJSONObject("limits")
         require(limits.keys().asSequence().toSet()==limitFields)
         for(field in limitFields)P.integer(limits,field,1,Long.MAX_VALUE)
-        require(limits.getLong("maximumTasks")<=4096&&limits.getLong("maximumStateBytes")<=64L*1024*1024&&
+        // Local state retains its native framing bound; an owner-signed task allowance is not a fixed work population.
+        require(limits.getLong("maximumStateBytes")<=64L*1024*1024&&
             limits.getLong("maximumJournalBytes")>=limits.getLong("maximumStateBytes")&&limits.getLong("maximumCandidateBytes")>=1024)
         val session=budget(j.getJSONObject("sessionBudget"));val call=budget(j.getJSONObject("perCallBudget"))
         for(field in budgetFields){

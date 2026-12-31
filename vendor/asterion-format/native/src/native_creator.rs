@@ -295,7 +295,8 @@ impl NativeSession{
         for field in ["maximumCandidateBytes","materializationMemoryBytes","maximumEvidenceBytes","maximumInspectionBytes","maximumTasks"]{
             if configuration[field].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: native Creator needs explicit bounded construction and independent inspection grants".into());}
         }
-        if configuration["maximumTasks"].as_u64().is_some_and(|value|value>4096){return Err("E_RESOURCE: independent task frontier exceeds the native bounded plan".into());}
+        // The signed task allowance is a maximum, not a population allocation.
+        // Actual plan admission checks the task roster and current native budget.
         Ok(configuration.clone())
     }
     fn creator_profile(&self,b:&mut Budget<'_>)->Result<Value>{

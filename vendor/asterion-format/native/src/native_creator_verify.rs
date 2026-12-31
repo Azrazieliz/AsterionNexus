@@ -513,8 +513,15 @@ fn validate_tasks(tasks:&[Value],request:&Value,configuration:&Value,b:&mut Budg
         return Err("E_RESOURCE: actual bounded independent task frontier".into());
     }
         let mut ids=BTreeSet::new();
+        let mut identity_bytes=0u64;
         for task in tasks{
             b.charge(1,0)?;let id=operative::field(task,"id")?;
+            // The unique-ID index consumes working memory proportional to
+            // actual admitted tasks, not the declared maximum. Reject only
+            // a real budget excess; a larger signed roster is not invalid.
+            identity_bytes=identity_bytes.checked_add(u64::try_from(id.len())?.saturating_add(128))
+                .filter(|bytes|*bytes<=b.limits.memory_bytes/8)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact independent task identity index")?;
             if !ids.insert(id)||task["derivative"]!=request["derivative"]||task["operation"].as_str().is_none_or(str::is_empty)||!task["inputs"].is_object()||task.get("seed").is_none(){
                 return Err("E_EVALUATION: each frozen construction task needs its own actual operation, derivative, seed and input".into());
             }
@@ -729,9 +736,14 @@ impl NativeSession{
         }
         validate_tasks(tasks,request,configuration,b)?;
         super::downstream::validate_plan(&plan,request)?;
-        let mut ids=BTreeSet::new();
+        let mut ids=BTreeSet::new();let mut inspection_identity_bytes=0u64;
         for inspection in plan["inspections"].as_array().ok_or("E_EVALUATION: actual candidate inspection plan")?{
-            if !ids.insert(operative::field(inspection,"id")?)||inspection["maximumPages"].as_u64().is_none_or(|value|value==0||value>4096)||!inspection["query"].is_object(){
+            let id=operative::field(inspection,"id")?;
+            b.charge(u64::try_from(id.len())?.div_ceil(16)+1,0)?;
+            inspection_identity_bytes=inspection_identity_bytes.checked_add(u64::try_from(id.len())?.saturating_add(128))
+                .filter(|bytes|*bytes<=b.limits.memory_bytes/8)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact independent inspection identity index")?;
+            if !ids.insert(id)||inspection["maximumPages"].as_u64().is_none_or(|value|value==0)||!inspection["query"].is_object(){
                 return Err("E_RESOURCE: unique bounded actual candidate inspections required".into());
             }
         }
@@ -770,19 +782,39 @@ impl NativeSession{
         }
         query["namespace"]=candidate["namespace"].clone();query["revision"]=candidate["revision"].clone();
         if query["operation"]=="manifestMetadata"{query["id"]=candidate["object"].clone();}
-        let mut pages=state["inspectionPages"].as_array().cloned().unwrap_or_default();
+        let inspection_id=inspection["id"].clone();
+        let maximum_pages=inspection["maximumPages"].as_u64().unwrap_or(0);
+        let retained_pages=match &state["inspectionPages"]{
+            Value::Null=>0,
+            Value::Array(pages)=>pages.len(),
+            _=>return Err("E_INTEGRITY: actual inspection page checkpoint".into()),
+        };
         if let Some(cursor)=state.get("inspectionCursor").filter(|value|!value.is_null()){query["cursor"]=cursor.clone();}
-        if pages.len()as u64>=inspection["maximumPages"].as_u64().unwrap_or(0){return Err("E_INCOMPLETE: actual independent query did not finish inside its frozen page bound".into());}
+        if retained_pages as u64>=maximum_pages{return Err("E_INCOMPLETE: actual independent query did not finish inside its frozen page bound".into());}
         let result=child.query_metered(&query,b,cancel.clone())?;
         let next=result.get("next").cloned().unwrap_or(Value::Null);let complete=result.get("complete").is_none_or(|complete|complete==true);
         if !complete&&next.is_null(){return Err("E_INCOMPLETE: actual independent candidate inspection has no resumable continuation".into());}
+        // Move the existing admitted prefix into the next observation rather
+        // than copying every previous page at every step. Restore that prefix
+        // exactly if the new page exceeds the genuine inspection budget.
+        let prior=std::mem::take(&mut state["inspectionPages"]);
+        let prior_null=prior.is_null();
+        let mut pages=match prior{Value::Array(pages)=>pages,_=>Vec::new()};
         pages.push(result);
-        let observation=json!({"id":inspection["id"],"query":query,"pages":pages,"complete":complete});
-        if crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?>configuration["maximumInspectionBytes"].as_u64().unwrap_or(0){
-            return Err("E_RESOURCE_EXHAUSTED: actual retained inspection observation extent".into());
+        let mut record=serde_json::Map::new();
+        record.insert("id".into(),inspection_id);record.insert("query".into(),query);
+        record.insert("pages".into(),Value::Array(pages));record.insert("complete".into(),Value::Bool(complete));
+        let mut observation=Value::Object(record);
+        let extent=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0);
+        if !matches!(&extent,Ok(bytes) if *bytes<=configuration["maximumInspectionBytes"].as_u64().unwrap_or(0)){
+            let retained=observation.as_object_mut().expect("inspection object").remove("pages").expect("inspection pages");
+            let mut retained=match retained{Value::Array(pages)=>pages,_=>unreachable!()};
+            retained.pop();
+            state["inspectionPages"]=if prior_null{Value::Null}else{Value::Array(retained)};
+            return match extent{Err(error)=>Err(error),Ok(_)=>Err("E_RESOURCE_EXHAUSTED: actual retained inspection observation extent".into())};
         }
         if complete{state["inspection"].as_array_mut().ok_or("E_INTEGRITY: inspection checkpoint")?.push(observation);state["inspectionPages"]=Value::Null;state["inspectionCursor"]=Value::Null;}
-        else{state["inspectionPages"]=observation["pages"].clone();state["inspectionCursor"]=next;}
+        else{state["inspectionPages"]=observation.as_object_mut().expect("inspection object").remove("pages").expect("inspection pages");state["inspectionCursor"]=next;}
         Ok(())
     }
 

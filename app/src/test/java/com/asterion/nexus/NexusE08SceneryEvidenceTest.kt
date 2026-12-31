@@ -26,9 +26,9 @@ class NexusE08SceneryEvidenceTest {
         assertFalse(NexusE08SceneryEvidence.confirmed(JSONArray().put(JSONObject()),JSONArray(),scene(),calibrations()))
     }
     @Test fun missingSceneOrIndependentPartitionIsNotAZeroSubjectProof(){
-        val scene=scene()
-        scene.getJSONArray("rows").getJSONObject(0).getJSONObject("observation").put("status","missing-evidence")
-        assertFalse(NexusE08SceneryEvidence.confirmed(JSONArray(),JSONArray(),scene,calibrations()))
+        val incomplete=scene()
+        incomplete.getJSONArray("rows").getJSONObject(0).getJSONObject("observation").put("status","missing-evidence")
+        assertFalse(NexusE08SceneryEvidence.confirmed(JSONArray(),JSONArray(),incomplete,calibrations()))
         assertFalse(NexusE08SceneryEvidence.confirmed(JSONArray(),JSONArray(),scene(),JSONObject().put("mask_calibration",independent())))
     }
 }
