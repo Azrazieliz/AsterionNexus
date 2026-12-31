@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,26) {
+    context.applicationContext,"nexus-download-revision11.db",null,27) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -270,7 +270,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..25&&newVersion==26){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..26&&newVersion==27){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -293,7 +293,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=20)upgradeRatingPolicyRestores(db)
         if(oldVersion<=21)upgradeAcquisitionNaming(db)
         if(oldVersion<=22)upgradeOwnerAcquisitionChoices(db)
-        if(oldVersion>=24){
+        if(oldVersion in 24..25){
             // Only the private search accelerator is rebuilt; never the
             // Gallery, source inventory, ownership or publication ledger.
             db.execSQL("DROP TRIGGER IF EXISTS works_media_search_insert")
@@ -301,9 +301,17 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             db.execSQL("DROP TRIGGER IF EXISTS works_media_search_delete")
             db.execSQL("DROP TABLE IF EXISTS works_media_search")
         }
-        upgradeMediaSearch(db)
+        if(oldVersion<=25)upgradeMediaSearch(db)
         if(oldVersion<=24)upgradeQualifiedSearchMembership(db)
-        reopenUnqualifiedSearches(db)
+        if(oldVersion<=25)reopenUnqualifiedSearches(db)
+        // The former bootstrap could grant an unbounded 3D catalogue from
+        // temporary phone space alone. Only invalidate obsolete authority,
+        // never inventory, receipts, selections, or existing assets.
+        db.execSQL("""UPDATE storage_decisions SET acceptable=0 WHERE module='3D Assets' AND acceptable=1 AND
+            (NOT json_valid(evidence) OR COALESCE(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.marginalBytes'),-1)<0 OR
+            COALESCE(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.marginalBytes'),-1)>
+            COALESCE(NULLIF(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.observedMedianPackageBytes'),0),
+                json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.ownerSelectedRetainedBytes'),0))""")
     }
     /** Historic observations are preserved as discovery history, but only a
      * current adapter proof may admit them as results. */
@@ -1071,7 +1079,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val metadata=if(old?.let{json(it.metadata).optBoolean("preferenceExploration")}==true)
             json(effectiveMetadata).put("preferenceExploration",true).toString() else effectiveMetadata
         val effective=w.copy(explicit=false,score=w.score?:old?.score,followed=followed,required=required,metadata=metadata)
-        val automatic=autoAllowed||previousAutomatic
+        val automatic=autoAllowed||previousAutomatic||
+            effective.module=="Games"&&allowGameUpdateSource(db,effective.copy(members=next,completeInventory=inventoryComplete))
         val row=values("auto_allowed" to automatic,"id" to w.id,"source_id" to w.sourceId,"module" to w.module,"title" to w.title,
             "identity" to w.identity,"edition" to w.edition,"inventory" to inventoryComplete,
             "metadata" to metadata,"kind" to w.kind,"score" to (w.score?:old?.score),"explicit" to (w.explicit||old?.explicit==true),
@@ -1916,8 +1925,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // Base selection and source ownership are both necessary. Bind to
         // actual verified originals under the current account, not same title
         // or a declared hash with no equivalent retained Library receipt.
-        val bases=query(db,"SELECT * FROM works WHERE source_id=? AND module='Games' AND edition=? AND explicit=1 AND removed=0 AND inventory=1 AND id<>?",
-            listOf(w.sourceId,edition,w.id)){work(db,it)}
+        val bases=query(db,"SELECT * FROM works WHERE module='Games' AND edition=? AND explicit=1 AND removed=0 AND inventory=1 AND id<>?",
+            listOf(edition,w.id)){work(db,it)}
         return bases.any{base->
             val actual=states(db,base.id)
             if(base.members.any{actual[it.id]?.let{state->!state.removed&&state.verified}!=true})false
@@ -1930,12 +1939,30 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             }
         }
     }
+    /** A verified base selection grants only exact compatible updates,
+     * including independently discovered transient publishers. It never
+     * registers a site, revives a disabled registered source or selects a sequel. */
+    private fun allowGameUpdateSource(db:SQLiteDatabase,work:Work):Boolean{
+        if(!NexusDownloadV11Specialist.gameUpdate(work)||!work.completeInventory||
+            NexusDownloadPublisherAccess.blocks(work)||!verifiedGameBase(db,work))return false
+        val src=source(db,work.sourceId,"Games")?:return false
+        val facts=json(src.metadata)
+        if(facts.optBoolean("transient")){
+            if(!src.enabled||!facts.optBoolean("autonomous")){
+                putSource(db,src.copy(enabled=true,metadata=facts.put("autonomous",true).put("gameMaintenanceOnly",true).toString()))
+            }
+            return true
+        }
+        return src.enabled
+    }
     private fun refreshGameMaintenance(db:SQLiteDatabase,base:Work){
         if(base.module!="Games"||NexusDownloadV11Specialist.gameUpdate(base))return
-        for(candidate in query(db,"SELECT * FROM works WHERE source_id=? AND module='Games' AND auto_allowed=1 AND removed=0 AND id<>?",
-            listOf(base.sourceId,base.id)){work(db,it)}){
+        for(candidate in query(db,"""SELECT * FROM works WHERE module='Games' AND removed=0 AND id<>?
+            AND json_valid(metadata) AND json_extract(metadata,'$.baseEdition')=?""",
+            listOf(base.id,base.edition)){work(db,it)}){
             if(!NexusDownloadV11Specialist.gameUpdate(candidate))continue
-            val allowed=verifiedGameBase(db,candidate)
+            val allowed=allowGameUpdateSource(db,candidate)
+            if(allowed)db.update("works",values("auto_allowed" to true),"id=?",arrayOf(candidate.id))
             db.update("members",values("eligible_auto" to allowed),"work_id=? AND active=1",arrayOf(candidate.id))
         }
     }

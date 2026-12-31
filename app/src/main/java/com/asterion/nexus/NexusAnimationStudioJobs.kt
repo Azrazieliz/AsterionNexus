@@ -51,9 +51,9 @@ internal object NexusAnimationStudioJobs {
         authoredDialogueClock?.let{clock->
             NexusOriginalAnimationDialogue.validate(clock)
             require(originalInitiative!=null&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&format==NexusAnimationStudioPlan.Format.VIDEO&&
-                authoredReferenceSource==null&&authoredRigSource==null&&authoredScreenSource==null&&references.isEmpty()&&!loop&&
+                authoredReferenceSource==null&&authoredRigSource==null&&authoredScreenSource==null&&!loop&&
                 project==clock.getString("project")&&plan==NexusOriginalAnimationDialogue.direction(clock)&&
-                seconds==NexusOriginalAnimationDialogue.seconds(clock,fps)&&sounds==listOf(E04Sound.read(clock.getJSONObject("sound"))))
+                seconds==NexusOriginalAnimationDialogue.seconds(clock,fps)&&sounds.count{it==E04Sound.read(clock.getJSONObject("sound"))}==1)
         }
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&references.size==1)
         if(authoredRigSource!=null)require(p.sha.matches(authoredRigSource)&&originalInitiative!=null&&
@@ -87,6 +87,10 @@ internal object NexusAnimationStudioJobs {
                     q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.optString("authoredRigSource")==authoredRigSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 require(q.optJSONObject("authoredScreenSource")?.let(p::digest)==authoredScreenSource?.let(p::digest)&&
                     q.optJSONObject("authoredDialogueClock")?.let(p::digest)==authoredDialogueClock?.let(p::digest))
+                if(authoredDialogueClock!=null){
+                    require((q.optJSONArray("dialogueReferences")?.let{p.canonical(it)}?: "[]") == p.canonical(JSONArray(references.map{it.json()})))
+                    require((q.optJSONArray("dialogueSounds")?.let(p::canonical)?:p.canonical(JSONArray(listOf(NexusOriginalAnimationDialogue.cue(authoredDialogueClock).sound.json())))) == p.canonical(JSONArray(sounds.map{it.json()})))
+                }
                 require(q.optJSONObject("authoredRigDonor")?.let(p::digest)==authoredRigDonor?.let(p::digest))
                 val previousFinite=q.optJSONObject("authoredFiniteRigMotion")
                 if(authoredFiniteRigMotion!=null&&previousFinite==null){
@@ -104,14 +108,12 @@ internal object NexusAnimationStudioJobs {
             }
         }
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
-        require(mode!=NexusAnimationStudioPlan.Mode.PLANNED||knowledge.none(NexusResponsiveMotion::accepts)){"Choose an illustration or rig for authored screen Motion."}
         require(mode==NexusAnimationStudioPlan.Mode.RIG||knowledge.none(NexusSignedRigMotion::accepts)){"Choose a 3D model for signed local joint Motion."}
-        val authoredMotion=mode==NexusAnimationStudioPlan.Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
-        if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&steps==null){"Direct authored screen Motion uses one illustration and Motion Knowledge; no learned scene or integration-step control."}
+        val authoredMotion=NexusAnimationStudioPlan.directScreen(mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,steps)
         require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null||originalModel!=null){"Choose Knowledge, a plan or an original illustration"}
         require((motionSource==null)==(motionClip==null))
-        if(motionSource!=null)require(mode==NexusAnimationStudioPlan.Mode.RIG&&motionClip!!>=0&&references.isEmpty()&&
-            knowledge.none{it.optString("profile")=="K06"}&&(plan.isBlank()||authoredRigDonor!=null)&&steps==null){"An original motion clip is the action source; remove the separate action plan, illustrations and Motion Knowledge."}
+        if(motionSource!=null)require(mode==NexusAnimationStudioPlan.Mode.RIG&&motionClip!!>=0&&
+            knowledge.none{it.optString("profile")=="K06"}){"The original clip and a second joint-motion authority cannot yet be combined; use a single joint-motion source."}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
         if(originalProducer!=null)require(originalProducer==producer){"The frozen original Animation edition changed before admission"}
         val layout=if(authoredMotion)JSONObject().put("width",references.single().width).put("height",references.single().height).put("contextCapacity",2) else NexusVisualKnowledge.read(c,producer,signal){native->
@@ -131,7 +133,7 @@ internal object NexusAnimationStudioJobs {
         authoredReferenceSource?.let{q.put("authoredReferenceSource",it)}
         authoredRigSource?.let{q.put("authoredRigSource",it)}
         authoredScreenSource?.let{q.put("authoredScreenSource",it)}
-        authoredDialogueClock?.let{q.put("authoredDialogueClock",it)}
+        authoredDialogueClock?.let{q.put("authoredDialogueClock",it).put("dialogueReferences",JSONArray(references.map{ref->ref.json()})).put("dialogueSounds",JSONArray(sounds.map{sound->sound.json()}))}
         authoredRigDonor?.let{q.put("authoredRigDonor",it)}
         authoredFiniteRigMotion?.let{proof->
             require(chosen.length()==1&&chosen.getJSONObject(0).getString("uri")==proof.getString("uri")&&
@@ -291,7 +293,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 var guide:NexusAnimationRigGuide.Guide?=null
                 val donorClip=request.optInt("motionClip",-1)
                 val directSurface=if(donor!=null){
-                    require(donorClip>=0&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"}&&plan.isBlank()&&steps==null)
+                    require(donorClip>=0&&selected.none{it.optString("profile")=="K06"})
                     progress("Transferring the selected original motion across the actual skeletons")
                     NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,null,total,fps,loop,signal,donor=donor,donorClip=donorClip).also{surface->
                         q.optJSONObject("authoredRigDonor")?.let{proof->
@@ -318,7 +320,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     if(legacy&&selected.none(NexusSignedRigMotion::accepts))NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 }
-                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null)plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null)
+                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null||plan.isNotBlank())plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
                 }finally{model.close()}

@@ -37,6 +37,7 @@ internal object NexusAstraProfiles {
     data class Mode(val id:String,val title:String,val profile:String)
     fun modes(specialist:String)=when(specialist){
         "Executables"->NexusInitialBaselines.profiles.filterKeys{it.startsWith("E")}.map{(code,name)->Mode(code,name,code)}
+        "Knowledge"->NexusInitialBaselines.profiles.filterKeys{it.startsWith("K")}.map{(code,name)->Mode(code,if(code=="K02")"Originals and methodologies" else name,code)}
         "Sound"->listOf(Mode("music","Music and sound effects","E05"),Mode("voice","Voice","E06"))
         "Writer"->listOf(Mode("writing","Writing","E07"))
         "Foundry"->listOf(Mode("geometry","3D construction","E03"),Mode("animation","Animation","E04"))
@@ -54,10 +55,11 @@ internal object NexusAstraProfiles {
     val scope=rememberCoroutineScope()
     val modes=remember(specialist){NexusAstraProfiles.modes(specialist)}
     val executables=specialist=="Executables"
+    val directRoster=executables||specialist=="Knowledge"
     var restoring by remember(specialist){mutableStateOf(prefs.getString("restoreSpecialist",null)==specialist)}
     var modeId by rememberSaveable(specialist){mutableStateOf(
-        if(executables&&!restoring)"" else prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
-    val choosingExecutable=executables&&!restoring&&modes.none{it.id==modeId}
+        if(directRoster&&!restoring)"" else prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
+    val choosingExecutable=directRoster&&!restoring&&modes.none{it.id==modeId}
     val mode=modes.firstOrNull{it.id==modeId}?:modes.first()
     val integrated=mode.profile in NexusIntegratedExecutables.profiles
     var projectId by rememberSaveable{mutableStateOf(prefs.getString("project","").orEmpty())}
@@ -66,7 +68,10 @@ internal object NexusAstraProfiles {
     // also lose authority to redirect the screen when the chooser opens.
     val activeWorkspace by rememberUpdatedState(workspace.takeUnless{choosingExecutable||restoring})
     if(choosingExecutable){
-        NexusExecutableChooser(modes,modifier){chosen->modeId=chosen.id}
+        if(executables)NexusExecutableChooser(modes,modifier){chosen->modeId=chosen.id}
+        else LazyColumn(modifier,contentPadding=PaddingValues(16.dp)){
+            items(modes,key={it.id}){chosen->TextButton(onClick={modeId=chosen.id}){Text(chosen.title)}}
+        }
         return
     }
     // Preferences own workspace selection; saved composition state cannot
@@ -432,7 +437,10 @@ internal object NexusAstraProfiles {
                                 colors=ButtonDefaults.buttonColors(containerColor=NexusVisual.silver,contentColor=NexusVisual.canvas)){
                                 Text("Open .asterion file")
                             }
-                            TextButton(onClick={onSpecialist("Executables")},enabled=idle){Text("Executables")}
+                            if(specialist=="Knowledge"){
+                                TextButton(onClick={modeId=""},enabled=idle){Text("Knowledge")}
+                                if(mode.profile!="K07")Button(onClick={activity.startActivity(if(mode.profile=="K02")NexusKnowledgeCreationActivity.ordinary(activity,projectId) else NexusKnowledgeCreationActivity.references(activity,mode.profile,projectId))},enabled=idle){Text(if(mode.profile=="K02")"Create or import Methodology" else "Create "+mode.title)}
+                            }else TextButton(onClick={onSpecialist("Executables")},enabled=idle){Text("Executables")}
                             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                                 Text("All project files and revisions")
                             }
@@ -450,9 +458,9 @@ internal object NexusAstraProfiles {
                         }
                     }
                 }
-                if(mode.profile=="K02")item(key="saved-methodologies"){
-                    NexusRetainedWorkShelf(NexusResultIndex.Filter(project=projectId,profile="K02",knowledgeOnly=true),
-                        "Saved Methodology Knowledge",epoch=integratedEpoch)
+                if(mode.profile.startsWith("K"))item(key="saved-knowledge"){
+                    NexusRetainedWorkShelf(NexusResultIndex.Filter(project=projectId,profile=mode.profile,knowledgeOnly=true),
+                        "Saved "+mode.title,epoch=integratedEpoch)
                 }
                 if(inspected.isNotEmpty())item(key="reopen"){
                     Text("Resume a revision",style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)

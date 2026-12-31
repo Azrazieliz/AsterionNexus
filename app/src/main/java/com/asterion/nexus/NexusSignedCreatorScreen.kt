@@ -62,6 +62,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     // a staged input, or a request to create.
     var saved by rememberSaveable(pin?.sha,project){mutableStateOf<String?>(null)}
     var importSource by remember{mutableStateOf<Uri?>(null)}
+    var importTrust by remember{mutableStateOf<Uri?>(null)}
     var imported by rememberSaveable{mutableStateOf<String?>(null)}
     var resumed by remember(owner){mutableStateOf(owner.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     fun foreground()=!activity.isFinishing&&!activity.isDestroyed&&owner.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -131,6 +132,9 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     val externalPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){importSource=uri;imported=null;status=""}
     }
+    val publisherTrustPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){importTrust=uri;status=""}
+    }
     fun importMethodology(){
         val source=importSource?:return
         if(active!=null||picking||!foreground())return
@@ -138,8 +142,16 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
         scope.launch{
             try{
                 val row=withContext(Dispatchers.IO){
-                    val producer=NexusApprovedCreateEdition.open(app,"E09",pin,signal)
-                    val admission=NexusIntegratedExecutables.retained(app,producer).admission
+                    // Import verifies the signed authored file, not a Creator inference.
+                    // A retained publisher authority or explicit trust document suffices.
+                    val admission=importTrust?.let{chosen->
+                        NexusNativeTaskOptions.parse(NexusNativeMigration.readText(app,chosen,signal))
+                    }?:run{
+                        val retained=pin?.takeIf{it.kind=="integrated"}?.let{NexusIntegratedExecutables.retained(app,it)}
+                            ?:NexusIntegratedExecutables.current(app,"E09",signal)
+                        require(retained!=null&&!retained.candidate){"Select the trusted publisher admission for this Methodology"}
+                        retained.admission
+                    }
                     NexusKnowledgeFiles.importMethodology(app,source,admission,signal)
                 }
                 imported=JSONObject().put("namespace",row.getString("namespace")).put("sha256",row.getString("sha256")).toString()
@@ -158,7 +170,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             TextButton(onClick={activity.finish()}){Text("‹  Back")}
             Text("Create Knowledge",style=MaterialTheme.typography.headlineSmall)
             OutlinedButton(enabled=idle,onClick={character=true}){Text("Create a Character")}
-            Text("Start with a Character name and series, without an existing Knowledge file.")
+            Text("Create an independently authored character from a concept, or look up an existing character by name and series.")
             OutlinedButton(enabled=idle,onClick={written=true}){Text("Create a Methodology")}
             Text("Select a complete written Methodology, or use reference comparisons.")
             TextButton(enabled=idle,onClick={activity.startActivity(NexusKnowledgeCreationActivity.references(activity,"K02",project))}){
@@ -191,6 +203,9 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             }
             importSource?.let{
                 Text("Signed K02 selected. Its own native operations will be preserved.")
+                TextButton(enabled=idle,onClick={publisherTrustPicker.launch(arrayOf("application/json","text/plain","application/octet-stream"))}){
+                    Text(if(importTrust==null)"Select trust document if needed" else "Change selected trust document")
+                }
                 Button(enabled=idle,onClick={importMethodology()}){Text("Verify and save Methodology")}
             }
             imported?.let{token->

@@ -63,7 +63,7 @@ internal object NexusArtworkJobs {
                 q.optString("originalInitiative")==initiative&&q.optString("originalRepairOf")==repairOf.orEmpty()}}.singleOrNull()
     }
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
-                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null,val subordinateStylePin:JSONObject?=null)
+                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null,val subordinateStylePin:JSONObject?=null,val direction:String?=null)
     /** Recover the exact authored run rather than guess which selections or
      * noise produced its PNG. A variation may retain the historical signed
      * edition even when a new edition is active; current authority is checked. */
@@ -86,13 +86,14 @@ internal object NexusArtworkJobs {
         }
         val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"),request.optBoolean("packedTexture"))
         return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"),
-            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches),request.optJSONObject("subordinateStylePin"))
+            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches),request.optJSONObject("subordinateStylePin"),request.optString("authoredDirection").takeIf{it.isNotBlank()})
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,
-                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null,requiredArtworkHead:String?=null):String{
+                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null,requiredArtworkHead:String?=null,authoredDirection:String?=null):String{
         require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
         require((originalInitiative==null)==(originalBrief==null))
+        require(originalInitiative==null||authoredDirection==null)
         if(originalInitiative!=null)require(p.uuid.matches(originalInitiative)&&!originalBrief.isNullOrBlank()&&privateReview==null&&variation==null)
         if(requiredArtworkHead!=null)require(originalInitiative!=null&&requiredArtworkHead.isNotBlank())
         originalRepairOf?.let{parentId->
@@ -128,6 +129,7 @@ internal object NexusArtworkJobs {
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
             .also{if(grid.packedTexture)it.put("packedTexture",true)}
+        authoredDirection?.takeIf{it.isNotBlank()}?.let{request.put("authoredDirection",it)}
         originalInitiative?.let{request.put("originalInitiative",it).put("originalBrief",checkNotNull(originalBrief))
             .put("originalSelection",NexusArtworkOriginalSelection.PROTOCOL)}
         originalRepairOf?.let{request.put("originalRepairOf",it)}
@@ -253,7 +255,7 @@ internal object NexusArtworkJobs {
     fun plan(raw:JSONObject):NexusArtworkPlan{
         require(raw.getString("schema")=="nexus.artwork-five-phases/1")
         val score=raw.optJSONObject("themeScores")?:JSONObject()
-        return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
+        return NexusArtworkPlan(1,if(raw.isNull("steps"))null else raw.getInt("steps"),
             raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"),raw.optString("subjectReconciliation")=="localized-native/1",raw.optString("preferenceObservation")=="native-encoder/1",raw.optString("globalContextFusion")=="same-state-local-global/1",raw.optString("overlapEvidence")=="actual-window/1",raw.optString("textureCodecAlternative")=="same-original-acquired/1",raw.optString("sharedFoundationLattice")=="shared-heun/1",raw.optString("analyticFoundation")=="acquired-analytic/1",raw.optJSONArray("activeSpecialists")?.let{list->
                 (0 until list.length()).map{list.getString(it)}.also{require(it.distinct().size==it.size)}.toSet()},raw.optString("localReferenceAssessment")=="independent-local-appearance/1",raw.optString("jointFineEvidence")==NexusArtworkPhysicalReference.PARTITION,raw.optString("physicalFoundation")==NexusArtworkPhysicalReference.FOUNDATION,raw.optString("physicalSurfaceVisibility")==NexusArtworkPhysicalReference.VISIBILITY,raw.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION,raw.optString("originalReferenceProjection")==NexusArtworkIdentityReference.ORIGINAL_PROJECTION,raw.optString("coarseMatchedStyleDetail")=="asterion.k04-coarse-matched-detail/1",raw.optString("localReferenceGeometry")=="asterion.artwork-k01-local-affine-recovery/1",raw.optString("themeRelativeLight")==NexusArtworkGlobalField.LIGHT_FIELD,raw.optString("lateGlobalRefinement")=="asterion.artwork-late-global-field/1",raw.optString("transparentPointLight")==NexusArtworkPhysicalReference.POINT_VISIBILITY,raw.optString("transparentAreaLight")==NexusArtworkPhysicalReference.AREA_VISIBILITY,raw.optString("localPerspectiveGeometry")=="asterion.artwork-k01-local-perspective-recovery/1",raw.optString("localOverlapSupport")==NexusArtworkIdentityReference.OVERLAP,raw.optString("sceneAxisLayout")==NexusArtworkGlobalField.AXIS_LAYOUT,raw.optString("physicalPackedResidual")==NexusArtworkPhysicalReference.PACKED_RESIDUAL,raw.optString("physicalPlanarRefraction")==NexusArtworkPhysicalReference.PLANAR_REFRACTION,raw.optString("physicalCharacterInstances")==NexusArtworkPhysicalReference.CHARACTER_INSTANCES,raw.optString("physicalParentContext")==NexusArtworkPhysicalReference.PARENT_CONTEXT,raw.optString("trainedTextureInput")==NexusArtworkPhysicalReference.TRAINED_TEXTURE,raw.optString("physicalSubjectGeometry")==NexusArtworkPhysicalReference.SUBJECT_GEOMETRY,raw.optString("globalBandVelocity")==NexusArtworkGlobalField.BAND,raw.optString("relationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT,raw.optString("scopedAppearanceContext")==NexusArtworkGlobalField.SCOPED_CONTEXT,raw.optString("anisotropicSurface")==NexusArtworkPhysicalReference.ANISOTROPIC_SURFACE,raw.optString("thinFilm")==NexusArtworkPhysicalReference.THIN_FILM,raw.optString("foundationSubjectContext")==NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT,raw.optString("foundationGlobalBand")==NexusArtworkLattice.GLOBAL_BAND,raw.optString("latentDetailDecode")==LATENT_DETAIL,raw.optString("independentDetailFlow")==INDEPENDENT_DETAIL_FLOW,raw.optString("sharedIndependentDetail")==SHARED_INDEPENDENT_DETAIL,raw.optString("parentSharedDetail")==NexusArtworkParentDetail.SCHEMA,raw.optString("hybridSubjectContext")==NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT,raw.optString("localizerAreaProjection")==NexusArtworkGlobalField.LOCALIZER_AREA_PROJECTION,raw.optString("sharedStructuralRefinement")==NexusArtworkStructuralLattice.SCHEMA,raw.optString("completeDirection")==NexusArtworkDirection.SCHEMA,raw.optString("regionalFineEvidence")==NexusArtworkRegionalTexture.SCHEMA)
     }
@@ -333,7 +335,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val production=if(q.has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)
                 else if(privateReview==null)NexusBackgroundLearningDemand.production(c)else null
             production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
-                NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
+                NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: q.optString("authoredDirection").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(NexusCorpusProtocol.sha::matches),subordinateStylePin=q.optJSONObject("subordinateStylePin"),
                     originalInitiative=initiative,originalSelection=q.optString("originalSelection").takeIf{it.isNotBlank()},onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},

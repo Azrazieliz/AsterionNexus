@@ -32,8 +32,9 @@ internal object NexusArtworkFinalRegionalStyle {
         if(selected.none{binds(style,it)}||selected.none{binds(theme,it)})return null
         val laws=linkedMapOf<Pair<String,String>,Law>()
         for(phase in rows(record.optJSONArray("artworkPhases"))){
-            if(phase.optString("selection")!="candidate")continue
-            val winner=rows(phase.optJSONArray("candidates")).singleOrNull{it.optString("seed")==phase.optString("winnerSeed")&&it.optString("rasterSha256")==phase.optString("winnerRasterSha256")}?:continue
+            val winner=if(phase.optString("state")=="constructed")phase.optJSONObject("construction")?.takeIf{it.optString("rasterSha256")==phase.optString("rasterSha256")}
+            else if(phase.optString("selection")=="candidate")rows(phase.optJSONArray("candidates")).singleOrNull{it.optString("seed")==phase.optString("winnerSeed")&&it.optString("rasterSha256")==phase.optString("winnerRasterSha256")}else null
+            if(winner==null)continue
             val field=winner.optJSONObject("globalParentField")?:continue
             if(field.optLong("nativeObservedWindowsThisRun")<=0)continue
             val registration=field.optJSONObject("actualStyleRegistration")?:continue

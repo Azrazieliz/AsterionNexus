@@ -296,7 +296,7 @@ internal object NexusAnimationSequence {
         // A plain cut has no dependency on the optional Knowledge shelf.
         // An explicitly selected revision is still mandatory, never skipped.
         val selected=approvedTask?.knowledge(c)?:kotlin.run{
-            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true},typedConstruction=take.studioBrief!=null)
+            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=take.studioBrief!=null||authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true},typedConstruction=take.studioBrief!=null)
             take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
                 ?:error("A selected Knowledge revision is no longer available")}
         }
@@ -328,6 +328,8 @@ internal object NexusAnimationSequence {
         }
 
         if(authoredMotion)require(selected.isNotEmpty()&&selected.all(NexusResponsiveMotion::accepts))
+        val composedScreen=if(!authoredMotion&&take.studioBrief!=null&&take.shots.all{it.surface==null})selected.filter(NexusResponsiveMotion::accepts)else emptyList()
+        val sceneKnowledge=selected.filterNot{it in composedScreen}
         val phaseSources=if(route==null&&!authoredMotion)selected.filter(NexusMotionPhaseCooperation::accepts).map{NexusMotionPhaseCooperation.source(c,it,signal)}else emptyList()
         val closure=JSONArray()
         for(i in 0 until knowledge.length()){
@@ -341,7 +343,7 @@ internal object NexusAnimationSequence {
         // Keep its exact source revision in delivery/readback without
         // misrepresenting it as a learned plate conditioning tensor.
         for(row in selected.filter{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)}){
-            require((authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true})&&!take.shotMotion)
+            require(row in composedScreen||(authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true})&&!take.shotMotion)
             NexusKnowledgeFiles.requireStudySelection(c,row)
             closure.put(NexusResponsiveMotion.pin(row))
         }
@@ -437,6 +439,11 @@ internal object NexusAnimationSequence {
             }else invoke(JSONObject().put("mode","inspect").apply{if(take.studioBrief!=null)put("studioControls",true)})
             val width=layout.getInt("width");val height=layout.getInt("height")
             val window=layout.getInt("frames");require(authoredMotion||window>=4)
+            val screenFields=if(composedScreen.isEmpty())emptyList()else{
+                val memory=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+                require(Math.multiplyExact(total.toLong(),Math.multiplyExact(composedScreen.size.toLong(),2048L))<memory){"The selected screen Motion timeline exceeds current available memory."}
+                composedScreen.map{NexusResponsiveMotion.openScreen(c,it,width,height,total,take.fps,take.studioLoop,signal)}
+            }
             if(route!=null)require(take.shots.all{it.frames>window}){"Each reviewed camera shot must exceed $window frames."}
             val pictureCount=draft?.frames?:total
             val binding=NexusAnimationDraft.scope(pin.sha,key,layout,closure)
@@ -534,8 +541,8 @@ internal object NexusAnimationSequence {
             // Knowledge construction across the authored film, rather than
             // resampling its thematic/material identity on every cut. A cut
             // changes direction and camera, not the underlying selected file.
-            val stablePrepared=if(!authoredMotion&&layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&selected.isNotEmpty()){
-                NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
+            val stablePrepared=if(!authoredMotion&&layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&sceneKnowledge.isNotEmpty()){
+                NexusArtworkKnowledge.prepare(c,sceneKnowledge,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
             }else null
             var methodology:NexusMethodologyProduction.VisualExecution?=null
             fun methodPlan(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
@@ -630,8 +637,8 @@ internal object NexusAnimationSequence {
                     // as a full run, never its own invented first frame.
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
-                    val semantic=if(take.studioBrief!=null&&selected.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
-                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
+                    val semantic=if(take.studioBrief!=null&&sceneKnowledge.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
+                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,sceneKnowledge,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
                         val construction=JSONObject(prepared.construction.toString())
                         if(methodology==null&&route==null&&approvedTask==null&&draft==null&&prior==null){
                             prepared.methodologySource?.let{source->
@@ -659,6 +666,7 @@ internal object NexusAnimationSequence {
                     if(before!=null)require(before.getString("id")==shot.id&&before.getInt("frames")==shot.frames)
                     val content=MessageDigest.getInstance("SHA-256")
                     val plates=MessageDigest.getInstance("SHA-256")
+                    val screenEvidence=MessageDigest.getInstance("SHA-256");var screenGaps=0L;var screenFrames=0
                     val detailDigest=MessageDigest.getInstance("SHA-256");var detailWindows=0
                     var gaps=0L
                     var directionalWindows=0;var heldoutDirectionalBefore=0.0;var heldoutDirectionalAfter=0.0
@@ -780,7 +788,26 @@ internal object NexusAnimationSequence {
                         stage?.prepareWindow(offset,count)
                         val camera=shot.camera(offset,count,stage?.target)
                         val surface=mesh?.project(base,camera,signal,::invoke,report)
-                        val projection=invoke(camera.put("plates",hex(used)).put("layers",stage?.input)
+                        val projectedPlates=if(screenFields.isEmpty())used else used.copyOf().also{composed->
+                            repeat(count){j->
+                                val clock=Math.addExact(first,Math.addExact(offset,j))
+                                val rest=used.copyOfRange(j*stride,(j+1)*stride);val restSha=sha(rest)
+                                val displacements=JSONArray()
+                                for(k in 0 until 16){val values=screenFields.mapNotNull{it.positions[clock][k]}
+                                    displacements.put(if(values.isEmpty())JSONObject.NULL else JSONArray(listOf(values.sumOf{it[0]},values.sumOf{it[1]})))}
+                                val response=invoke(JSONObject().put("mode","authored-screen-motion").put("outputWidth",width).put("outputHeight",height)
+                                    .put("restRgba",hex(rest)).put("restSha256",restSha).put("displacements",displacements).put("fieldFrame",clock))
+                                require(response.getString("projection")==E04Take.AUTHORED_SCREEN&&response.getInt("fieldFrame")==clock&&
+                                    response.getString("restSha256")==restSha&&!response.getBoolean("inventedSourcePixels")&&p.canonical(response.getJSONArray("displacements"))==p.canonical(displacements))
+                                val warped=unpack(response.getString("orderedRgba"),stride);require(sha(warped)==response.getString("sha256"))
+                                val missing=response.getJSONArray("unobservedPixels").getLong(0);require(missing in 0..stride.toLong()/4)
+                                // Retain learned scene pixels where the explicit screen transform has no observed coverage.
+                                // This is compositing, not a proof of disoccluded geometry or semantic correspondence.
+                                for(at in 0 until stride step 4)if(warped[at+3].toInt()!=0)System.arraycopy(warped,at,composed,j*stride+at,4)
+                                screenGaps=Math.addExact(screenGaps,missing);screenFrames++;screenEvidence.update(p.utf8(restSha+response.getString("sha256")+p.canonical(displacements)))
+                            }
+                        }
+                        val projection=invoke(camera.put("plates",hex(projectedPlates)).put("layers",stage?.input)
                             .put("surface",surface))
                         val backdrop=unpack(projection.getString("orderedRgba"),used.size)
                         require(sha(backdrop)==projection.getString("sha256"))
@@ -843,7 +870,7 @@ internal object NexusAnimationSequence {
                                 .put("verifiedAdaptiveRegistrationCellUses",adaptiveVerifiedCells)
                                 .put("sourceWindowAlignmentOnly",true).put("semanticIdentityEstablished",false))}
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
-                        .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
+                        .apply{if(screenFrames>0)put("composedScreenMotion",JSONObject().put("schema","nexus.e04.learned-screen-composition/1").put("lawSources",JSONArray(composedScreen.map(NexusResponsiveMotion::pin))).put("frames",screenFrames).put("unobservedTransformPixels",screenGaps).put("digest",p.hex(screenEvidence.digest())).put("semanticCorrespondenceEstablished",false));semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
                     methodology?.let{state->
                         val evidence=shotEvidence.getJSONObject(shotEvidence.length()-1)
                         state.advanceObserved("render-shot-"+(i+1),JSONObject().put("shot",shot.id).put("rgbaSha256",evidence.getString("rgbaSha256")),

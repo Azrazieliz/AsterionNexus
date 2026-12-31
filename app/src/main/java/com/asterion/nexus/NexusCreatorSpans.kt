@@ -114,14 +114,11 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             val retained = File(base, "nexus-creator-components/$job/spans")
             require(retained.canonicalFile == retained)
             var occupied = 0L
-            var files = 0L
-            val entryLimit=maxOf(100_000L,maximum shr 16)
             if (retained.exists()) {
                 require(Files.isDirectory(retained.toPath(), LinkOption.NOFOLLOW_LINKS))
                 Files.newDirectoryStream(retained.toPath()).use { entries ->
                     for (entry in entries) {
                         signal?.throwIfCanceled()
-                        require(++files <= entryLimit) { "The retained learning directory exceeds the native file index limit" }
                         require(Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))
                         occupied = Math.addExact(occupied, Files.size(entry))
                     }

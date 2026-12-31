@@ -43,7 +43,7 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     // be silently migrated, clamped or reinterpreted.
     if let Some(policy)=q.get("scorePolicy"){
         if policy!="theme-signed-expression/1"{return Err("E_TYPE: Theme score policy".into());}
-        check_signed_scores(&scores,b)?;
+        check_signed_scores(&scores,method,b)?;
     }
     let keywords=q.get("keywords").cloned().unwrap_or_else(||json!([]));
     if keywords.as_array().is_none_or(|v|v.iter().any(|k|k.as_str().is_none_or(str::is_empty))){
@@ -160,11 +160,29 @@ fn check_scores(scores:&Value,b:&mut Budget<'_>)->Result<()>{
     }Ok(())
 }
 
-fn check_signed_scores(scores:&Value,b:&mut Budget<'_>)->Result<()>{
+fn check_signed_scores(scores:&Value,method:&Value,b:&mut Budget<'_>)->Result<()>{
+    let declared=method["themeInterpretation"].get("scoreControls");
+    let controls=declared.map(|v|v.as_object().ok_or("E_TYPE: authored score controls")).transpose()?;
+    if let Some(fields)=controls{
+        for(id,field)in fields{
+            b.charge(1,0)?;
+            if id.is_empty()||field["label"].as_str().is_none_or(str::is_empty){return Err("E_TYPE: authored score control identity".into());}
+            let minimum=field.get("minimum").map(|v|v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: authored score minimum")).transpose()?;
+            let maximum=field.get("maximum").map(|v|v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: authored score maximum")).transpose()?;
+            if minimum.zip(maximum).is_some_and(|(lo,hi)|lo>hi){return Err("E_TYPE: authored score range".into());}
+        }
+    }
     for(id,value)in scores.as_object().ok_or("E_TYPE: Theme score metadata")?{
         b.charge(1,0)?;
-        if !matches!(id.as_str(),"B"|"E"|"D")||value.as_f64().is_none_or(|n|!n.is_finite()||!(-100.0..=100.0).contains(&n)){
-            return Err("E_INPUT: current Theme expression score must be B, E or D and within -100..+100; omit autonomous X".into());
+        let n=value.as_f64().filter(|n|n.is_finite()).ok_or("E_INPUT: finite authored score")?;
+        if let Some(fields)=controls{
+            let field=fields.get(id).ok_or("E_INPUT: score not declared by selected Methodology")?;
+            if field["minimum"].as_f64().is_some_and(|lo|n<lo)||field["maximum"].as_f64().is_some_and(|hi|n>hi){
+                return Err("E_INPUT: score outside selected Methodology range".into());
+            }
+        }else if !matches!(id.as_str(),"B"|"E"|"D")||!(-100.0..=100.0).contains(&n){
+            // Preserve legacy plans authored before the file retained explicit controls.
+            return Err("E_INPUT: legacy Theme expression score must be B, E or D and within -100..+100; omit autonomous X".into());
         }
     }
     Ok(())
@@ -401,6 +419,16 @@ mod tests{
             }
         }
         assert_eq!(out["scores"],q["scores"]);
+    }
+    #[test]fn independently_authored_score_dimensions_are_not_frozen_to_legacy_letters(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let method=json!({"themeInterpretation":{"scoreControls":{
+            "repose":{"label":"Repose","minimum":-8.0,"maximum":12.0},
+            "scale":{"label":"Scale"}}}});
+        assert!(check_signed_scores(&json!({"repose":0.0,"scale":250.0}),&method,&mut b).is_ok());
+        assert!(check_signed_scores(&json!({}),&method,&mut b).is_ok());
+        assert!(check_signed_scores(&json!({"repose":12.5}),&method,&mut b).is_err());
+        assert!(check_signed_scores(&json!({"B":0}),&method,&mut b).is_err());
     }
     #[test]fn current_expression_scores_freeze_signed_values_and_distinguish_auto_from_zero(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

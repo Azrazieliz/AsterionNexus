@@ -196,7 +196,7 @@ internal object NexusDownloadV11Runtime {
             val objectives=db.objectives(module).filter{it.enabled}
             val probe=transient("https://www.bing.com/",module,"Objective discovery")
             for(o in objectives)consider(p.getLong(pollKey(probe,Scope.OBJECTIVE,o.id),0L))
-            for(source in db.sources(module).filter{it.enabled&&json(it.metadata).optString("legacyExactObjective").isBlank()}){
+            for(source in db.sources(module).filter{it.enabled&&json(it.metadata).optString("legacyExactObjective").isBlank()&&!json(it.metadata).optBoolean("gameMaintenanceOnly")}){
                 for(scope in listOf(Scope.HISTORY,Scope.RELEASES))consider(p.getLong(pollKey(source,scope,null),0L))
                 if(NexusDownloadV11Artworks.supports(source))consider(p.getLong(pollKey(source,Scope.OBJECTIVE,NexusDownloadV11Artworks.FOLLOWING_ROSTER_QUERY),0L))
                 for(o in objectives)if((o.action in setOf("maintain","recommend",NexusDownloadV11SubjectPolicy.MONITOR))&&!NexusDownloadV11SubjectPolicy.legacySelectedBook(o)&&json(o.metadata).optString("relatedOrigin").isBlank())
@@ -838,9 +838,8 @@ internal object NexusDownloadV11Runtime {
     /** Storage decisions describe measured marginal collection cost, not
      * an imposed percentage of unrelated Library contents. A collection
      * within measured owner-selected retained asset cost may be admitted
-     * comprehensively. With no history, real available temporary workspace
-     * may bootstrap complete inventories; otherwise taste
-     * and explicit selections decide. This is not a permanent quota. */
+     * comprehensively. With no verified history, preference and explicit
+     * selection decide; temporary workspace is never a catalogue grant. */
     private fun updateStorageDecision(c:Context,s:Source,db:NexusDownloadV11Store){
         val storageAware=s.module=="3D Assets"||db.customModules().any{it.name==s.module&&it.policy=="storage-aware"}
         if(!storageAware)return
@@ -1236,7 +1235,7 @@ internal object NexusDownloadV11Runtime {
         val refreshed=AtomicBoolean(false)
         NexusDownloadV11Discovery.run(stop=stop,tasks={
             val storeState=NexusDownloadV11Store(c).use{db->
-                Triple(db.sources(module).filter{it.enabled&&json(it.metadata).optString("legacyExactObjective").isBlank()},
+                Triple(db.sources(module).filter{it.enabled&&json(it.metadata).optString("legacyExactObjective").isBlank()&&!json(it.metadata).optBoolean("gameMaintenanceOnly")},
                     db.objectives(module).filter{it.enabled},
                     if(module=="Torrents")db.pendingDescriptors(24)else emptyList())
             }

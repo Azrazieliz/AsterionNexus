@@ -51,7 +51,7 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,originalInitiative:String?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,originalInitiative:String?=null,additionalArtists:List<JSONObject> = emptyList(),progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         originalInitiative?.let{require(p.uuid.matches(it)&&!project.isNullOrBlank()&&autoGoal&&permit==null&&approvedTask==null&&!search)}
@@ -98,6 +98,18 @@ internal object NexusArrangement {
             NexusArtistReferenceDynamics.source(c,artist,signal) else null
         val descriptionSource=if(route==null&&approvedTask==null&&artist!=null&&artist.optBoolean("artistAcquiredDescriptions"))
             NexusArtistReferenceDynamics.descriptionSource(c,artist,signal) else null
+        require(additionalArtists.isEmpty()||route==null&&approvedTask==null){"Multiple Artist influences are for ordinary creation, not fixed review contracts."}
+        val extraSources=additionalArtists.map{row->
+            val sourcePin=NexusKnowledgeFiles.requireStudySelection(c,row)
+            require(row.optString("profile")=="K05"&&sourcePin.sha!=artist?.optString("sha256"))
+            val dynamics=if(NexusArtistReferenceDynamics.accepts(row))NexusArtistReferenceDynamics.source(c,row,signal)else null
+            val descriptions=if(row.optBoolean("artistAcquiredDescriptions"))NexusArtistReferenceDynamics.descriptionSource(c,row,signal)else null
+            require(dynamics!=null||descriptions!=null){"An additional Artist needs usable acquired acoustic observations."}
+            JSONObject().put("sha",sourcePin.sha).put("revision",sourcePin.revision).apply{
+                dynamics?.let{put("dynamics",it)};descriptions?.let{put("descriptions",it)}
+            }
+        }
+        require(extraSources.map{it.getString("sha")}.distinct().size==extraSources.size)
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
         approvedTask?.soundCondition(knowledge)
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
@@ -109,6 +121,7 @@ internal object NexusArrangement {
         methodAuthority?.let{record.put("audioMethodology",it)}
         dynamicsSource?.let{record.put("artistReferenceDynamics",it)}
         descriptionSource?.let{record.put("artistAcquiredDescriptions",it)}
+        if(extraSources.isNotEmpty())record.put("additionalArtistInfluences",JSONArray(extraSources))
         route?.mark(record)
         approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
@@ -244,6 +257,18 @@ internal object NexusArrangement {
                 val before=conditionedBrief
                 conditionedBrief=NexusArtistReferenceDynamics.conditionDescriptions(before,descriptionSource,layout.getInt("contextCapacity"))
                 record.put("artistAcquiredDescriptionsConditioned",conditionedBrief!=before)
+            }
+            if(extraSources.isNotEmpty()){
+                // Preserve the single executable K05 operator contract. Additional
+                // independently verified broad acoustic observations enter the
+                // actual native instruction, not a pasted score or performer copy.
+                for(source in extraSources){
+                    val before=conditionedBrief
+                    conditionedBrief=NexusArtistReferenceDynamics.condition(conditionedBrief,source.optJSONObject("dynamics"),layout.getInt("contextCapacity"))
+                    conditionedBrief=NexusArtistReferenceDynamics.conditionDescriptions(conditionedBrief,source.optJSONObject("descriptions"),layout.getInt("contextCapacity"))
+                    require(before!=conditionedBrief){"Selected Artist observations exceed this edition's instruction workspace; shorten the brief or reduce influences."}
+                }
+                record.put("additionalArtistInfluencesConsumed",true)
             }
             if(route==null&&approvedTask==null&&learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,layout.optJSONObject("specialistRoute"))
             layout.remove("specialistRoute")

@@ -28,6 +28,48 @@ internal object NexusThemeCreation {
             if(value.isNotBlank()&&!value.trim().equals("X",true))put(id,value.trim().toDouble())
         }
     }
+
+    data class ScoreControl(val id:String,val label:String,val minimum:Double?,val maximum:Double?){
+        fun valid(value:String):Boolean {
+            val text=value.trim()
+            if(text.isEmpty()||text.equals("X",true))return true
+            val n=text.toDoubleOrNull()?:return false
+            return n.isFinite()&&(minimum==null||n>=minimum)&&(maximum==null||n<=maximum)
+        }
+    }
+    /** The signed Methodology chooses score dimensions and ranges. Old Theme
+     * files without this declaration retain their existing legacy controls. */
+    fun scoreControls(c:Context,selected:JSONObject,signal:CancellationSignal):List<ScoreControl>{
+        val pin=NexusKnowledgeFiles.binding(selected)
+        require(pin.profile=="K02")
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",selected.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K02")
+            val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
+                .put("pointer","/payload/data/methodology/themeInterpretation/scoreControls").put("limit",1).toString()))
+            val records=result.getJSONArray("records")
+            require(result.getBoolean("complete")&&records.length()==1&&records.getJSONObject(0).getString("id")==id)
+            val record=records.getJSONObject(0)
+            if(!record.getBoolean("present")||record.isNull("value"))return@read listOf(
+                ScoreControl("B","Badassness",-100.0,100.0),ScoreControl("E","Eroticism",-100.0,100.0),ScoreControl("D","Dynamism",-100.0,100.0))
+            val fields=record.getJSONObject("value")
+            fields.keys().asSequence().map{key->
+                val field=fields.getJSONObject(key);val label=field.getString("label")
+                fun bound(name:String)=if(field.has(name))field.getDouble(name).also{require(it.isFinite())} else null
+                val lo=bound("minimum");val hi=bound("maximum")
+                require(key.isNotBlank()&&label.isNotBlank()&&(lo==null||hi==null||lo<=hi))
+                ScoreControl(key,label,lo,hi)
+            }.toList()
+        }
+    }
+    fun scoreValues(fields:Map<String,String>,controls:List<ScoreControl>):JSONObject=JSONObject().apply{
+        val declared=controls.associateBy{it.id}
+        require(fields.all{(id,value)->declared[id]?.valid(value)==true})
+        fields.forEach{(id,value)->if(value.isNotBlank()&&!value.trim().equals("X",true))put(id,value.trim().toDouble())}
+    }
     private fun directory(c:Context,project:String)=File(c.noBackupFilesDir.canonicalFile,
         "nexus-theme-creation/"+p.digest(project)).also{require(it.canonicalFile==it.absoluteFile&&(it.isDirectory||it.mkdirs()))}
     private fun stateFile(c:Context,project:String,id:String):AtomicFile{

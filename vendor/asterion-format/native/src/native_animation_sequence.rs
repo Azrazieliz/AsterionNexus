@@ -757,6 +757,30 @@ impl NativeSession{
             return Err("E_TYPE: E04 patch transport requires two key drawings".into())
         }
         let m=&self.source.reader.manifest().manifest;
+        // E03 owns editable model inspection, exact authored joint retargeting,
+        // K06-driven rig builds and scene rendering independently of E04's
+        // learned raster/flow heads. An E03 receiver cannot execute an E04
+        // learned motion plan merely by relabelling it.
+        if m.profile==Some(Profile::Executable(3))&&matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render")){
+            if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+                q["expected"]!=self.source.revision()||!m.dependencies.is_empty(){
+                return Err("E_PERMISSION: current signed self-contained E03 geometry receiver required".into());
+            }
+            if q.get("directLearnedMotion").is_some(){
+                return Err("E_BINDING: an E04 learned motion plan requires its exact independent producer".into());
+            }
+            let key=general_rig::cache_key(q);
+            let cached=key.as_ref().and_then(|key|self.scene_cache.borrow().find(key));
+            if key.is_some()&&cached.is_none(){*self.scene_cache.borrow_mut()=Default::default();}
+            let memory=self.available_memory()?.min(b.limits.memory_bytes);
+            let reservation=self.reserve_external(memory)?;
+            let mut retained=None;
+            let mut out=general_rig::request(q,b,memory,cached,&mut retained,&cancel)?;
+            drop(reservation);
+            if let (Some(key),Some(asset))=(key,retained){self.scene_cache.borrow_mut().retain(key,asset);}
+            out["revision"]=json!(self.source.revision());out["namespace"]=json!(self.source.namespace());
+            b.output(&out)?;return Ok(out);
+        }
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(4)){
             return Err("E_PERMISSION: current signed self-contained E04 required".into())

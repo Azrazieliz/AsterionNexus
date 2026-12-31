@@ -235,7 +235,7 @@ internal object NexusGeometryProduction {
                     try{observedConstruction("/payload/acquiredReferenceRefinement")}
                     catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
                 }else null
-                response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/1")
+                response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/2")
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared?.evidence?:JSONArray())
                     .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",prepared?.construction?.let{p.digest(it)}?:p.digest("null"))
@@ -248,8 +248,21 @@ internal object NexusGeometryProduction {
                         val observedExtra=supplementalWitness?.getJSONObject("observed")
                         val suppliedExtra=if(supplementalDeferred||observedExtra==null||!observedExtra.optBoolean("actualRefinementAttempted")||
                             observedExtra.optString("actualRefinementState")=="incomplete-acquired-supplemental-view-pages")0 else observedExtra.getInt("sourceCount")
+                        val exactReferenceSet=originals.map{it.sha}.toSet()
+                        fun ownedReferences(a:JSONArray?):Set<String>{
+                            if(a==null)return emptySet()
+                            return (0 until a.length()).map(a::getJSONObject).filter{it.optString("sourceRole")==referenceRole}
+                                .map{it.getString("sourceResourceSha256")}.toSet()
+                        }
+                        val primary=ownedReferences(references?.selected)
+                        val extra=if(suppliedExtra>0)ownedReferences(references?.supplementalSelected)else emptySet()
+                        val observed=primary+extra
+                        require(exactReferenceSet.all{it in observed}){
+                            "The current acquired Geometry route could not observe every selected original. The exact references remain retained for continuation; no partial model was published."
+                        }
                         val use=JSONObject().put("selected",originals.size).put("supplied",supplied).put("signedViewSlots",checkNotNull(role.referenceShape).views)
-                            .put("supplementalObserved",suppliedExtra).put("supplementalRefinementSelected",supplementalWitness?.getJSONObject("observed")?.optBoolean("actualRefinementSelected")==true)
+                            .put("supplementalObserved",suppliedExtra).put("allSelectedOriginalsObserved",true)
+                            .put("supplementalRefinementSelected",supplementalWitness?.getJSONObject("observed")?.optBoolean("actualRefinementSelected")==true)
                         if(authoredReferenceSource==null){
                             put("ownerOriginalReferences",JSONArray(originals.map{it.json()}));put("ownerReferenceUse",use)
                         }else{
@@ -264,11 +277,17 @@ internal object NexusGeometryProduction {
                     .put("typedOnlyCharacterReferencesDueToViewCapacity",references?.typedOnly?:JSONArray()).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
                 NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery,
-                    observedGeometry=procedure?.let{state->{output:JSONObject,_:java.io.File,exact:JSONObject->
-                        state.advanceObserved("verify-glb",JSONObject().put("artifactSha256",exact.getString("sha256")),
-                            JSONObject().put("glbFramingVerified",true).put("artifactBytes",exact.getLong("bytes")),::methodPlan)
-                        output.getJSONObject("geometryStudio").put("methodologyExecution",state.receipt())
-                    }})
+                    observedGeometry={output:JSONObject,file:java.io.File,exact:JSONObject->
+                        val readback=NexusGeometryRetained.observeEditable(file.canonicalFile,exact.getLong("bytes"),
+                            exact.getString("sha256"),signal::throwIfCanceled)
+                        output.getJSONObject("geometryStudio").put("editableGlbReadback",readback)
+                        procedure?.let{state->
+                            state.advanceObserved("verify-glb",JSONObject().put("artifactSha256",exact.getString("sha256")),
+                                JSONObject().put("glbFramingVerified",true).put("artifactBytes",exact.getLong("bytes"))
+                                    .put("editableGlbReadback",readback.getJSONObject("observation")),::methodPlan)
+                            output.getJSONObject("geometryStudio").put("methodologyExecution",state.receipt())
+                        }
+                    })
                 val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
                     .appendPath("E03").appendPath(delivery.outputId).appendPath(NexusGeometryRetained.FILE).build()
                 val (item,file)=NexusIntegratedResults.resolve(c,uri)
@@ -277,6 +296,9 @@ internal object NexusGeometryProduction {
                     item.bytes==artifact.getLong("size"))
                 NexusIntegratedResults.verify(file,item,signal)
                 NexusGeometryRetained.checkGlb(file,item.bytes,signal::throwIfCanceled)
+                val reopened=JSONObject(checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id)).toString(Charsets.UTF_8))
+                    .getJSONObject("nativeResult").getJSONObject("geometryStudio")
+                NexusGeometryRetained.checkEditableReceipt(reopened,item)
                 item
             }
             // Publication is a separate durable frontier. The worker can
@@ -419,6 +441,9 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E03",project))}){
             Text("Saved models")
         }
+        var showMotion by remember(project){mutableStateOf(false)}
+        TextButton(enabled=idle,onClick={showMotion=!showMotion}){Text(if(showMotion)"Hide editable model motion" else "Editable model motion")}
+        if(showMotion)NexusGeometryMotionPanel(activity,project,idle)
         TextButton(enabled=idle,onClick={training=true}){Text("Train")}
     }
     if(training)NexusSelfTrainingAction(activity,"E03",""){training=false}

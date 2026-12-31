@@ -172,6 +172,7 @@ internal object NexusGeometryJobs {
         val receipt=JSONObject(File(file.parentFile,"receipt.json").readText()).getJSONObject("nativeResult").getJSONObject("geometryStudio")
         require(receipt.getString("job")==id&&receipt.getString("requestDigest")==row.getString("requestDigest"))
         NexusIntegratedResults.verify(file,result,signal);NexusIntegratedResults.geometryState(c,result,signal)
+        NexusGeometryRetained.checkEditableReceipt(receipt,result)
         return result
     }
 }

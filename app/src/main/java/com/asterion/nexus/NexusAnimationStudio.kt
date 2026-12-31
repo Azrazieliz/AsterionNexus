@@ -86,25 +86,25 @@ import org.json.JSONObject
     fun create(){if(!idle)return;val n=seconds.toIntOrNull();val rate=fps.toIntOrNull();if(n==null||rate==null||n<=0||rate<=0){status="Enter a positive duration and frame rate";return}
         val donor=motionSource.takeIf{mode==NexusAnimationStudioPlan.Mode.RIG}
         val donorClip=motionClip.takeIf{donor!=null}
-        if(donor!=null&&(donorClip==null||references.isNotEmpty()||selected.values.any{it.optString("profile")=="K06"}||plan.isNotBlank())){status="Choose a clip and remove the separate action plan, illustrations and Motion Knowledge";return}
-        val direct=donor!=null||mode==NexusAnimationStudioPlan.Mode.REFERENCE&&selected.values.any(NexusResponsiveMotion::accepts);val chosenSteps=steps.takeIf{!direct&&it.isNotBlank()}?.toIntOrNull();if(!direct&&steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
+        if(donor!=null&&(donorClip==null||selected.values.any{it.optString("profile")=="K06"})){status="Choose a clip and one joint-motion authority; scene direction and illustration references remain available";return}
+        val chosenSteps=steps.takeIf{it.isNotBlank()}?.toIntOrNull();if(steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
         val chosenResolution=if(resolution.isBlank())null else {
             val parts=resolution.trim().split(Regex("[xX×]"));val w=parts.getOrNull(0)?.trim()?.toIntOrNull();val h=parts.getOrNull(1)?.trim()?.toIntOrNull()
             if(parts.size!=2||w==null||h==null||w<=0||h<=0){status="Enter a resolution such as 1280 × 720, or leave Automatic";return};w to h
         }
-        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(!direct)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel;val exactOriginal=originalModel
+        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=plan;val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel;val exactOriginal=originalModel
         scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps,chosenResolution,exactOriginal,donor,donorClip)}
             job=id;state="queued";status="Animation queued";refresh++
         }catch(e:Exception){status=e.message?:"Animation unavailable"}catch(e:LinkageError){status="The matching native Animation runtime is unavailable"}finally{if(busy===signal)busy=null}}
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option!=NexusAnimationStudioPlan.Mode.RIG)selected=selected.filterValues{!NexusSignedRigMotion.accepts(it)&&(option!=NexusAnimationStudioPlan.Mode.PLANNED||!NexusResponsiveMotion.accepts(it))}},enabled=idle,label={Text(option.label)})}
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option!=NexusAnimationStudioPlan.Mode.RIG)selected=selected.filterValues{!NexusSignedRigMotion.accepts(it)}},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
         else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE){
             val authored=selected.values.any(NexusResponsiveMotion::accepts)
-            Text(if(authored)"Direct authored Motion animates one original illustration at its actual resolution by default. Select only Motion Knowledge for this source-preserving route." else "Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
-            if(!authored)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action to animate (optional)")},minLines=2,modifier=Modifier.fillMaxWidth())
+            Text(if(authored)"A single illustration with only Motion Knowledge and no additional direction uses the exact source-preserving route. Additional direction or Knowledge uses composed learned scene production." else "Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
+            OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action to animate (optional)")},minLines=2,modifier=Modifier.fillMaxWidth())
         }
         else{
             Text("Choose a 3D model. Use Motion Knowledge or a plan for rigged models, or select authored GLB motion to transfer its supported rig and skin to corresponding original surfaces, including proportion-changed or remodeled models.")
@@ -130,7 +130,7 @@ import org.json.JSONObject
                 Column(Modifier.fillMaxWidth()){Text(title,style=MaterialTheme.typography.labelLarge);Text(chosen.joinToString(", ",transform=::label).ifBlank{"Choose"})}}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f));OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))}
-        OutlinedTextField(steps,{steps=it},enabled=idle&&!(mode==NexusAnimationStudioPlan.Mode.RIG&&motionSource!=null)&&!(mode==NexusAnimationStudioPlan.Mode.REFERENCE&&selected.values.any(NexusResponsiveMotion::accepts)),singleLine=true,label={Text("Integration steps (Automatic if empty)")},modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(steps,{steps=it},enabled=idle,singleLine=true,label={Text("Integration steps (Automatic if empty)")},modifier=Modifier.fillMaxWidth())
         OutlinedTextField(resolution,{resolution=it},enabled=idle,label={Text("Resolution (Automatic if empty)")},singleLine=true,modifier=Modifier.fillMaxWidth())
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){for(option in NexusAnimationStudioPlan.Format.entries)FilterChip(format==option,{format=option},enabled=idle&&(option!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()),label={Text(option.label)})}
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
@@ -154,7 +154,6 @@ import org.json.JSONObject
     if(training)NexusExecutableTrainingChoice(activity,"E04",project=project.orEmpty()){training=false}
     picker?.let{role->AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         OutlinedTextField(filter,{filter=it},label={Text("Find Knowledge")},singleLine=true);val rows=all.orEmpty().filter{it.optString("profile")==role&&label(it).contains(filter,true)&&
-            (mode!=NexusAnimationStudioPlan.Mode.PLANNED||!NexusResponsiveMotion.accepts(it))&&
             (mode==NexusAnimationStudioPlan.Mode.RIG||!NexusSignedRigMotion.accepts(it))}
         if(rows.isEmpty())Text(if(all==null)"Loading Knowledge…" else "No matching saved Knowledge")
         LazyColumn(Modifier.heightIn(max=360.dp)){items(rows,key={it.getString("namespace")}){row->val id=row.getString("namespace");TextButton(onClick={selected=if(id in selected)selected-id else if(role in setOf("K01","K06"))selected+(id to row) else selected.filterValues{it.optString("profile")!=role}+(id to row);if(role !in setOf("K01","K06"))picker=null}){Text((if(id in selected)"✓ " else "")+label(row))}}}

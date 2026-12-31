@@ -702,7 +702,7 @@ internal object NexusDownloadV11Web : Adapter {
             opt(first,"datePublished")?.let{put("publishedAt",it)}
             opt(first,"dateModified")?.let{put("modifiedAt",it)}
             opt(first,"identifier")?.let{put("publisherIdentity",it)}
-            for(key in listOf("position","volumeNumber","bookEdition","bookKind","translationEdition","gamePlatform","releaseRole"))opt(first,key)?.let{put(key,it)}
+            for(key in listOf("position","volumeNumber","bookEdition","bookKind","translationEdition","gamePlatform","releaseRole","gameVersion","releaseVersion","version"))opt(first,key)?.let{put(key,it)}
             tagged(first,"translator")?.let{put("translator",it)}
             first.optJSONObject("compatibleBase")?.let{put("compatibleBase",it)}
             first.optJSONArray("dependencies")?.let{put("dependencies",it)}

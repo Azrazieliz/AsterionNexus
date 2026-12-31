@@ -75,7 +75,7 @@ internal object NexusTextSpecialistGrowth {
 
     /** One exact native deepResidual component. Serving mirrors share its
      * canonical parameters, never multiply the reported capacity count. */
-    fun propose(parent:JSONObject,profile:String,specialist:String,identity:String,grant:NexusCapacityGrowthPlanner.Grant,economical:Boolean=false):Proposal?{
+    fun propose(parent:JSONObject,profile:String,specialist:String,identity:String,grant:NexusCapacityGrowthPlanner.Grant,economical:Boolean=true):Proposal?{
         require(identity.matches(Regex("[A-Za-z0-9._-]{1,100}")))
         val architecture=parent.getJSONObject("proposal").getJSONObject("architecture")
         require(architecture.getString("profile")==profile)
@@ -86,6 +86,10 @@ internal object NexusTextSpecialistGrowth {
         // A serving mirror may have a longer token extent than the teacher.
         // Size against the largest actual graph, not the short training row.
         val positions=actual.maxOf{it.positions}
+        // Normal specialist growth tests a targeted compact correction. A
+        // previously requested explicit larger engineering experiment may
+        // still set economical=false; parameter milestones never govern
+        // ordinary improvement or eligibility.
         val capacity=(if(economical)NexusCapacityGrowthPlanner.experiment(current,primary.channels,positions,primary.rank==3,grant)
             else{
                 val target=NexusCapacityGrowthPlanner.nextTarget(current)

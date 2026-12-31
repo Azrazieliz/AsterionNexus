@@ -43,7 +43,7 @@ internal object NexusCanvasCapacity {
         init {
             var w=width;var h=height
             require(artwork==null||!edit)
-            var count=if(edit)0L else artwork?.candidates?.toLong()?:3L
+            var count=if(edit)0L else if(artwork!=null)1L else 3L
             while(true){
                 count=Math.addExact(count,Math.multiplyExact(intervals(w,grid.w)+1L,intervals(h,grid.h)+1L))
                 if(edit||(w<=grid.w*2&&h<=grid.h*2))break
@@ -51,15 +51,15 @@ internal object NexusCanvasCapacity {
             }
             if(artwork!=null){
                 val full=Math.multiplyExact(intervals(width,grid.w)+1L,intervals(height,grid.h)+1L)
-                count=Math.addExact(count,Math.multiplyExact(full,4L*artwork.candidates+1L+if(artwork.textureCodecAlternative)if(grid.packedTexture)2L else 1L else 0L))
+                count=Math.addExact(count,Math.multiplyExact(full,4L+if(artwork.textureCodecAlternative)1L else 0L))
             }
-            if(artwork?.sharedFoundationLattice==true&&artwork.candidates>1)count=Math.addExact(count,4L)
+            if(artwork?.sharedFoundationLattice==true)count=Math.addExact(count,4L)
             windows=count
             val journal=Math.multiplyExact(count,grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             // Two alternating rasters, possible repair, base, temporary PNG
             // and retained copy, plus metadata and the initial layout tiles.
             val rasters=Math.multiplyExact(if(artwork==null)16L else if(artwork.textureCodecAlternative)32L else 24L,area)
-            val encodedCopies=Math.multiplyExact(if(artwork==null)2L else 3L,output)
+            val encodedCopies=Math.multiplyExact(2L,output)
             peak=Math.addExact(journal,Math.addExact(Math.addExact(rasters,encodedCopies),12L shl 20))
         }
         fun peakFor(singleCopy:Boolean):Long=if(singleCopy)peak-output else peak

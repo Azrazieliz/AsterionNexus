@@ -104,9 +104,10 @@ internal object NexusArtworkPrivateReview {
         require(seal.getString("schema")=="nexus.canvas-publication/1"&&seal.getString("work")==work&&record.getString("canvasWork")==work&&
             record.getString("privateArtworkReviewJob")==opening.job&&record.getString("privateArtworkReviewGrant")==opening.targetGrantPin&&
             record.getString("executable")==opening.pin.sha&&record.getString("revision")==opening.pin.revision&&record.getString("artisticAcceptance")=="unreviewed")
-        val output=File(dir,"output.png");val raw=File(dir,"artwork-raw-winner.png");val rawProof=record.getJSONObject("artworkRawWinner")
-        require(output.length()==seal.getLong("bytes")&&digest(output,signal)==record.getString("encodedSha256")&&
-            raw.length()==rawProof.getLong("bytes")&&digest(raw,signal)==rawProof.getString("sha256"))
+        val output=File(dir,"output.png");val rawProof=record.optJSONObject("artworkRawWinner")
+        val raw=if(rawProof==null)output else File(dir,"artwork-raw-winner.png")
+        require(output.length()==seal.getLong("bytes")&&digest(output,signal)==record.getString("encodedSha256"))
+        if(rawProof!=null)require(raw.length()==rawProof.getLong("bytes")&&digest(raw,signal)==rawProof.getString("sha256"))
         signal.throwIfCanceled();return Result(work,opening.pin,record,output,raw)
     }
     fun ownerRating(c:Context,result:Result):Int?{
@@ -137,7 +138,7 @@ internal object NexusArtworkPrivateReview {
     fun reopenUri(c:Context,uri:Uri,signal:CancellationSignal):Pair<Result,File>{
         require(uri.scheme=="content"&&uri.authority==c.packageName+".artwork-private-review"&&uri.pathSegments.size==3)
         val(j,w,name)=uri.pathSegments;val result=result(c,open(c,j,signal),w,signal)
-        return result to when(name){"raw.png"->result.raw;"artwork.png"->result.output;else->error("Unknown private review output")}
+        return result to when(name){"raw.png"->{require(result.receipt.has("artworkRawWinner")){"No historical intermediate exists"};result.raw};"artwork.png"->result.output;else->error("Unknown private review output")}
     }
 }
 

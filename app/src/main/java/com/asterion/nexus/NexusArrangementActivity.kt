@@ -52,6 +52,7 @@ class NexusArrangementActivity:ComponentActivity(){
         var seed by remember{mutableStateOf(if(permit==null)"1" else "0")}
         var status by remember{mutableStateOf("")}
         var chosen by remember{mutableStateOf<JSONObject?>(null)}
+        var additionalArtists by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var artists by remember{mutableStateOf(emptyList<JSONObject>())}
         var methods by remember{mutableStateOf(emptyList<JSONObject>())}
         var selectedMethod by remember{mutableStateOf<JSONObject?>(null)}
@@ -141,7 +142,8 @@ class NexusArrangementActivity:ComponentActivity(){
                                         tempo=d.tempo;beats=d.beats;bars=d.bars;seed=d.seed
                                         search=d.search;barMemory=d.barMemory&&!d.elapsed
                                         chosen=artists.singleOrNull{it.optString("sha256")==d.artistSha}
-                                        draftArtistMissing=d.artistSha!=null&&chosen==null
+                                        additionalArtists=d.additionalArtistShas.mapNotNull{sha->artists.singleOrNull{it.optString("sha256")==sha}}
+                                        draftArtistMissing=(d.artistSha!=null&&chosen==null)||additionalArtists.size!=d.additionalArtistShas.size
                                         selectedMethod=methods.singleOrNull{it.optString("sha256")==d.methodologySha}
                                         missingMethod=d.methodologySha!=null&&selectedMethod==null
                                         if(draftArtistMissing||missingMethod)details=true
@@ -160,7 +162,7 @@ class NexusArrangementActivity:ComponentActivity(){
                         text={OutlinedTextField(directionTitle,{directionTitle=it},label={Text("Name")},singleLine=true)},
                         confirmButton={Button(enabled=directionTitle.isNotBlank()&&!draftArtistMissing&&!missingMethod,onClick={
                             val draft=NexusSoundDirectionStore.Direction(directionTitle.trim(),brief,score,elapsed,seconds,
-                                tempo,beats,bars,seed,chosen?.getString("sha256"),search,barMemory,selectedMethod?.getString("sha256"))
+                                tempo,beats,bars,seed,chosen?.getString("sha256"),search,barMemory,selectedMethod?.getString("sha256"),additionalArtists.map{it.getString("sha256")})
                             saveDirection=false
                             scope.launch{
                                 try{
@@ -204,10 +206,19 @@ class NexusArrangementActivity:ComponentActivity(){
                     if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
                     if(draftArtistMissing){
                         Text("The saved Artist edition is no longer selected. Choose its current edition or continue without one.",color=MaterialTheme.colorScheme.error)
-                        TextButton(enabled=idle,onClick={draftArtistMissing=false;chosen=null}){Text("Continue without Artist")}
+                        TextButton(enabled=idle,onClick={draftArtistMissing=false;chosen=null;additionalArtists=emptyList()}){Text("Continue without Artist")}
                     }
                     for(a in artists)Row{
-                        Checkbox(chosen===a,{chosen=if(it)a else null;draftArtistMissing=false},enabled=idle)
+                        val selected=chosen===a||a in additionalArtists
+                        Checkbox(selected,{checked->
+                            if(checked){
+                                if(chosen==null)chosen=a
+                                else if(a!==chosen&&(NexusArtistReferenceDynamics.accepts(a)||a.optBoolean("artistAcquiredDescriptions")))additionalArtists=additionalArtists+a
+                            }else if(chosen===a){
+                                chosen=additionalArtists.firstOrNull();additionalArtists=additionalArtists.drop(1)
+                            }else additionalArtists=additionalArtists-a
+                            draftArtistMissing=false
+                        },enabled=idle&&(chosen==null||selected||permit==null&&(NexusArtistReferenceDynamics.accepts(a)||a.optBoolean("artistAcquiredDescriptions"))))
                         Text(NexusVisualKnowledge.label(a)+(if(NexusArtistReferenceDynamics.accepts(a)&&!a.optBoolean("visual"))" · reference dynamics" else ""))
                     }
                     if(permit==null||full)Row{
@@ -252,6 +263,7 @@ class NexusArrangementActivity:ComponentActivity(){
                     val options=if(time!=null)listOf(120,4,1) else listOf(tempo,beats,bars).map{it.trim().toInt()}
                     val fixedSeed=seed
                     val artist=chosen
+                    val influences=additionalArtists.toList()
                     val method=selectedMethod
                     val useSearch=search
                     val useBarMemory=barMemory&&!elapsed
@@ -265,7 +277,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val saved=withContext(Dispatchers.IO){
                                 NexusArrangement.run(applicationContext,pin,direction,lines,options[0],options[1],options[2],
                                     fixedSeed,artist,signal,useSearch,limit,project=intent.getStringExtra("project"),
-                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal,harmonicGoal=autoGoal&&snapshot?.layout?.harmonicGoal==true,wholeForm=autoGoal&&snapshot?.layout?.wholeForm==true,timbreGoal=autoGoal&&snapshot?.layout?.timbreGoal==true,methodology=method){step->
+                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal,harmonicGoal=autoGoal&&snapshot?.layout?.harmonicGoal==true,wholeForm=autoGoal&&snapshot?.layout?.wholeForm==true,timbreGoal=autoGoal&&snapshot?.layout?.timbreGoal==true,methodology=method,additionalArtists=influences){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }

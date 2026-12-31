@@ -77,7 +77,8 @@ internal object NexusOriginalCharacterDesign {
             else->null
         }
         require(descriptor.getString("canonicalForm")==localIdentity(proof)&&
-            descriptor.optString("name")==proof.getString("identity")&&series==row.getString("directReferenceSeries"))
+            (descriptor.optString("name")==proof.getString("identity")||
+                proof.optBoolean("unnamedOriginal")&&NexusK01IdentificationIntake.nameReady(row,descriptor))&&series==row.getString("directReferenceSeries"))
         return row
     }
     private fun remember(c:Context,project:String,key:String,workId:String,row:JSONObject){

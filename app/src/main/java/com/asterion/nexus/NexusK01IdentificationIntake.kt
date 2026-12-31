@@ -10,6 +10,15 @@ import org.json.JSONObject
  * the source. Its existing canonical identity, vocabulary and publication
  * checks are performed by its authorized writer when available. */
 internal object NexusK01IdentificationIntake {
+    /** A later independently signed edit may name the same private original.
+     * An initial locator is deliberately never admitted as a K07 name. */
+    fun nameReady(row:JSONObject,identity:JSONObject):Boolean{
+        val proof=row.optJSONObject("originalProjectIdentity")?:return true
+        if(!proof.optBoolean("unnamedOriginal"))return true
+        val name=identity.optString("name").trim()
+        return name.isNotEmpty()&&name!=proof.optString("identity")&&
+            identity.optString("canonicalForm")==NexusOriginalCharacterDesign.localIdentity(proof)
+    }
     fun pending(c:Context,signal:CancellationSignal):List<JSONObject>{
         val selected=NexusKnowledgeFiles.pendingIdentification(c,signal)
         val associated=try{NexusK07Transfer.associatedSources(c,selected,signal)}

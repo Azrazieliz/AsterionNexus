@@ -1076,7 +1076,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val base=m.optJSONObject("compatibleBase")
             val isUpdate=gameUpdate(work)
             val compatible=isUpdate&&base!=null&&base.optString("identity").isNotBlank()&&base.optString("edition").isNotBlank()&&
-                base.optString("platform").isNotBlank()&&base.optString("platform")==m.optString("platform")&&
+                base.optString("platform").isNotBlank()&&platformKey(base.optString("platform"))==platformKey(m.optString("platform"))&&
                 valid&&(0 until resolved.length()).any{resolved.getJSONObject(it).optString("scope")=="base"}
             m.put("compatibleUpdate",compatible)
             if(compatible){
@@ -1097,20 +1097,51 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
 
     /** A selected game is maintained only from its exact owned base edition
      * and platform, and independently verified original dependency hashes. */
+    private fun platformKey(raw:String)=raw.trim().lowercase(Locale.ROOT)
+    private fun releaseVersion(row:JSONObject)=row.optString("releaseVersion").ifBlank{
+        row.optString("gameVersion").ifBlank{row.optString("version")}}
+    private fun globalGameIdentity(raw:String):String?{
+        val uri=runCatching{java.net.URI(raw.trim()).normalize()}.getOrNull()?:return null
+        // A provider-local number or unscoped title is not a cross-provider ID.
+        if(uri.scheme?.lowercase(Locale.ROOT)!="https"||uri.host.isNullOrBlank()||
+            uri.userInfo!=null||uri.rawQuery!=null||uri.fragment!=null||uri.rawPath.isNullOrBlank()||uri.rawPath=="/")return null
+        return "https://"+uri.host.lowercase(Locale.ROOT)+
+            (if(uri.port in setOf(-1,443))"" else ":${uri.port}")+uri.rawPath.trimEnd('/')
+    }
     internal fun matchesOwnedBase(update:Work,base:Work,verified:Map<String,String>):Boolean{
         val u=metadata(update.metadata);val b=metadata(base.metadata)
         if(!u.optBoolean("compatibleUpdate")||base.module!="Games"||!base.completeInventory||gameUpdate(base)||
-            update.sourceId!=base.sourceId||base.edition!=u.optString("baseEdition")||
-            b.optString("platform")!=u.optString("platform")||base.members.isEmpty())return false
+            base.edition!=u.optString("baseEdition")||platformKey(b.optString("platform"))!=platformKey(u.optString("platform"))||
+            u.optString("platform").isBlank()||base.members.isEmpty())return false
         val identity=u.optString("baseIdentity")
-        if(identity.isBlank()||identity !in listOf(base.identity,b.optString("publisherIdentity"),b.optString("workUrl")))return false
-        if(base.members.any{it.id !in verified})return false
+        val identities=listOf(base.identity,b.optString("publisherIdentity"),b.optString("workUrl"))
+        val crossSource=update.sourceId!=base.sourceId
+        if(identity.isBlank())return false
+        if(crossSource){
+            val global=globalGameIdentity(identity)?:return false
+            if(identities.none{globalGameIdentity(it)==global})return false
+            val requiredVersion=u.optJSONObject("compatibleBase")?.let(::releaseVersion).orEmpty()
+            if(requiredVersion.isBlank()||releaseVersion(b)!=requiredVersion)return false
+        }else if(identity !in identities)return false
+        // Same-source declarations that specify a base version are checked too.
+        val expectedVersion=u.optJSONObject("compatibleBase")?.let(::releaseVersion).orEmpty()
+        if(expectedVersion.isNotBlank()&&releaseVersion(b)!=expectedVersion)return false
+        if(base.members.any{verified[it.id]?.matches(Regex("[0-9a-fA-F]{64}"))!=true})return false
         val deps=u.optJSONArray("resolvedDependencies")?:return false
         val baseDeps=(0 until deps.length()).map(deps::getJSONObject).filter{it.optString("scope")=="base"}
         return baseDeps.isNotEmpty()&&baseDeps.all{dep->
             val key=dep.optString("baseMemberId")
-            val member=base.members.singleOrNull{it.id==key||metadata(it.metadata).optString("memberKey")==key}
-            member!=null&&verified[member.id]?.equals(dep.optString("sha256"),true)==true&&
+            val sha=dep.optString("sha256")
+            val declaredPath=dep.optString("baseRelativePath")
+            val named=base.members.filter{it.id==key||metadata(it.metadata).optString("memberKey")==key||
+                declaredPath.isNotBlank()&&it.relativePath==declaredPath}
+            // Independently verified exact original bytes are a valid cross-site
+            // dependency correspondence when local member identifiers differ.
+            // Ambiguous identical bytes in several slots do not prove a path.
+            val matching=if(named.isNotEmpty())named else if(crossSource)base.members.filter{verified[it.id]?.equals(sha,true)==true} else emptyList()
+            val member=matching.singleOrNull()
+            member!=null&&verified[member.id]?.equals(sha,true)==true&&
+                (declaredPath.isBlank()||member.relativePath==declaredPath)&&
                 (!dep.has("version")||metadata(member.metadata).optString("version")==dep.optString("version"))
         }
     }

@@ -100,11 +100,11 @@ internal object NexusSubordinateStyleLaw {
         var observed=0L;var changed=0L
         for(i in 0 until phases.length()){
             val phase=phases.getJSONObject(i)
-            if(phase.optString("selection")!="candidate")continue
-            val candidates=phase.optJSONArray("candidates")?:continue
-            val selected=(0 until candidates.length()).map(candidates::getJSONObject).singleOrNull{
+            val selected=if(phase.optString("state")=="constructed")phase.optJSONObject("construction")?.takeIf{it.optString("rasterSha256")==phase.optString("rasterSha256")}
+            else if(phase.optString("selection")=="candidate")phase.optJSONArray("candidates")?.let{candidates->(0 until candidates.length()).map(candidates::getJSONObject).singleOrNull{
                 it.optString("seed")==phase.optString("winnerSeed")&&it.optString("rasterSha256")==phase.optString("winnerRasterSha256")
-            }?:continue
+            }}else null
+            if(selected==null)continue
             val detail=selected.optJSONObject("matchedStyleDetail")?:continue
             if(detail.optString("schema")!="asterion.k04-coarse-matched-detail/1")continue
             val count=detail.optLong("actualObservedSamplesThisRun",-1);val changedCount=detail.optLong("actualChangedSamplesThisRun",-1)

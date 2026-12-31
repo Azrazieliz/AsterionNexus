@@ -29,9 +29,8 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
     var circumstanceSelection by remember{mutableStateOf<Map<String,Int>>(emptyMap())}
     var circumstanceMenu by remember{mutableStateOf<String?>(null)}
     var circumstanceLoading by remember{mutableStateOf(false)}
-    var scoreB by rememberSaveable{mutableStateOf("")}
-    var scoreE by rememberSaveable{mutableStateOf("")}
-    var scoreD by rememberSaveable{mutableStateOf("")}
+    var scoreControls by remember{mutableStateOf<List<NexusThemeCreation.ScoreControl>>(emptyList())}
+    var scoreInputs by remember{mutableStateOf<Map<String,String>>(emptyMap())}
     var atomCount by rememberSaveable{mutableStateOf("3")}
     var population by rememberSaveable{mutableStateOf("5")}
     var interpretations by rememberSaveable{mutableStateOf("1")}
@@ -51,18 +50,19 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     NexusThemeCreation.stored(app,project)
             }.let{(rows,ids)->
                 methods=rows;history=ids
-                method=rows.singleOrNull{it.optString("title").trim().equals("Theme Creation",true)}
+                method=null // Selecting a signed Methodology is explicit; its title is not an execution contract.
             }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){status=e.message?:"Saved Methodologies unavailable."}
     }
     LaunchedEffect(method?.optString("sha256")){
-        circumstances=emptyList();circumstanceSelection=emptyMap();circumstanceMenu=null
+        circumstances=emptyList();circumstanceSelection=emptyMap();circumstanceMenu=null;scoreControls=emptyList();scoreInputs=emptyMap()
         val selected=method?:return@LaunchedEffect
         val signal=CancellationSignal()
         circumstanceLoading=true
         try{
-            circumstances=withContext(Dispatchers.IO){NexusThemeCreation.circumstances(app,selected,signal)}
+            val authored=withContext(Dispatchers.IO){NexusThemeCreation.circumstances(app,selected,signal) to NexusThemeCreation.scoreControls(app,selected,signal)}
+            circumstances=authored.first;scoreControls=authored.second
         }catch(e:CancellationException){signal.cancel();throw e}
         catch(e:Exception){status=e.message?:"Authored Theme circumstances unavailable."}
         finally{circumstanceLoading=false}
@@ -126,12 +126,11 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             if(actual==null){
                 Text("Choose the authored atom pool, then develop independent textual themes.")
                 OutlinedButton(enabled=running==null,onClick={choosing=true}){Text(method?.optString("title")?.ifBlank{"Methodology"}?:"Choose Methodology")}
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    OutlinedTextField(scoreB,{scoreB=it},label={Text("Badassness")},placeholder={Text("X")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
-                    OutlinedTextField(scoreE,{scoreE=it},label={Text("Eroticism")},placeholder={Text("X")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
-                    OutlinedTextField(scoreD,{scoreD=it},label={Text("Dynamism")},placeholder={Text("X")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
+                for(field in scoreControls){
+                    OutlinedTextField(scoreInputs[field.id].orEmpty(),{scoreInputs=scoreInputs+(field.id to it)},
+                        label={Text(field.label)},placeholder={Text("X")},modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=running==null)
                 }
-                Text("X = autonomous · −100 to +100 = signed expression · 0 = neutral",style=MaterialTheme.typography.bodySmall)
+                if(scoreControls.isNotEmpty())Text("X = autonomous. Scores use the selected Methodology's authored ranges.",style=MaterialTheme.typography.bodySmall)
                 OutlinedTextField(keywords,{keywords=it},label={Text("Binding keywords (optional)")},modifier=Modifier.fillMaxWidth(),enabled=running==null)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     OutlinedTextField(atomCount,{atomCount=it},label={Text("Atoms per Theme")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
@@ -156,11 +155,11 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                         }
                     }
                 }
-                val numeric=mapOf("B" to scoreB,"E" to scoreE,"D" to scoreD)
-                val valid=numeric.values.all(NexusThemeCreation::scoreValid)&&
+                val numeric=scoreControls.associate{it.id to scoreInputs[it.id].orEmpty()}
+                val valid=scoreControls.all{it.valid(numeric.getValue(it.id))}&&
                     atomCount.toIntOrNull()?.let{it>0}==true&&population.toIntOrNull()?.let{it>0}==true&&interpretations.toIntOrNull()?.let{it>0}==true
                 Button(enabled=method!=null&&valid&&running==null&&!circumstanceLoading,onClick={
-                    val selected=checkNotNull(method);val scores=NexusThemeCreation.scoreValues(numeric)
+                    val selected=checkNotNull(method);val scores=NexusThemeCreation.scoreValues(numeric,scoreControls)
                     val constraints=JSONObject()
                     circumstances.forEach{field->circumstanceSelection[field.id]?.let{index->constraints.put(field.id,field.options[index].value)}}
                     val seed=java.security.SecureRandom().nextLong().ushr(12)

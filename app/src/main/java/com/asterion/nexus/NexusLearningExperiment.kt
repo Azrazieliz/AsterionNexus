@@ -69,13 +69,13 @@ internal object NexusLearningExperiment {
                                      setWork: (Long?) -> Unit, setDevice: (String?) -> Unit, setTrial: (String?) -> Unit) {
         var units by remember(key) { mutableStateOf(((active ?: BASE) / 1_000_000_000L).toString()) }
         val increment = units.toLongOrNull()?.takeIf { it in 17L..(ceiling / 1_000_000_000L) }
-        Text("A new job normally allows 16 billion work units per slice, including reading and verifying state. Larger limits can take longer and use more battery. Each additional GiB of approved storage supports up to 68.7 billion extra work units.")
+        Text("New ordinary jobs derive their per-slice work allowance from the actual admitted storage envelope, including reading and verifying state. Explicit one-run overrides preserve their signed value on resume.")
         OutlinedTextField(units, { units = it.take(7); setWork(null) }, label = { Text("Billions of work units per slice") })
         if (active != null) {
             Text("Selected " + active / 1_000_000_000L + " billion per slice, including each checkpoint verification and source export. The same limit applies on resume.")
-            TextButton(onClick = { units = "16"; setWork(null) }) { Text("Use default limit") }
+            TextButton(onClick = { units = "16"; setWork(null) }) { Text("Use automatic resource allowance") }
         } else {
-            if (ceiling != NexusCreatorSpans.STORAGE_LIMIT) Text("Up to " + ceiling / 1_000_000_000L + " billion for this storage grant. The default applies until selected.")
+            if (ceiling != NexusCreatorSpans.STORAGE_LIMIT) Text("Up to " + ceiling / 1_000_000_000L + " billion for this storage grant. The automatic resource allowance applies until selected.")
             Button(enabled = increment != null, onClick = { setWork(requireNotNull(increment) * 1_000_000_000L) }) {
                 Text("Choose larger work limit once")
             }
@@ -153,15 +153,12 @@ internal object NexusLearningExperiment {
     internal fun ensureTextCapacityWork(request:JSONObject,frozen:Boolean){
         val auth=request.getJSONObject("authority")
         if(frozen||auth.has(WORK))return
-        val largeCreator=request.getString("profile")=="E09"&&request.getJSONObject("proposal").getJSONObject("architecture")
-            .getJSONObject("source").optJSONObject("creatorProfile")?.optString("id") in
-                NexusCreatorIntake.Graph.entries.filter{it.semanticCapacity}.map{it.id}
-        val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-        val direct=NexusInitialSeedPreparation.selected(request.optString("schema"),request.getString("profile"),source)
-        if(largeCreator||NexusTextSpecialistSchedule.needsStorageWork(request)||direct){
-            auth.put(WORK,workLimit(NexusCreatorSpans.approvedMaximum(request)))
-            validate(auth)
-        }
+        // Every newly enrolled acquisition receives the resource-derived
+        // work allowance. Frozen signed requests and deliberate owner
+        // limits above are untouched; native work and memory admission
+        // remain authoritative at each slice.
+        auth.put(WORK,workLimit(NexusCreatorSpans.approvedMaximum(request)))
+        validate(auth)
     }
 
     fun validate(auth:JSONObject){

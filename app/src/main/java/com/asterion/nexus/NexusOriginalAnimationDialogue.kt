@@ -162,9 +162,10 @@ internal object NexusOriginalAnimationDialogue {
     }
     /** One exact streaming quantizer readback; testable without Android or
      * synthesizing a voice. Includes silent tail caused by the frame clock. */
-    internal fun measure(clock:JSONObject,file:java.io.File,fps:Int,rate:Int,check:()->Unit):JSONObject{
+    internal fun measure(clock:JSONObject,file:java.io.File,fps:Int,rate:Int,check:()->Unit):JSONObject=measureGain(clock,file,fps,rate,1.0,check)
+    private fun measureGain(clock:JSONObject,file:java.io.File,fps:Int,rate:Int,gain:Double,check:()->Unit):JSONObject{
         validate(clock);val source=E04Sound.read(clock.getJSONObject("sound"));val total=E04Cue.tick(frames(clock,fps),fps,rate)
-        val placement=cue(clock).place(frames(clock,fps),fps,rate)
+        val placement=cue(clock).copy(gain=gain).place(frames(clock,fps),fps,rate)
         val phrases=clock.getJSONArray("phrases");var index=0;var frame=0L;var active=0L;val counts=JSONArray()
         val starts=LongArray(phrases.length()){E04Cue.tick(phrases.getJSONObject(it).getInt("first"),source.rate,rate)}
         val ends=LongArray(phrases.length()){E04Cue.tick(phrases.getJSONObject(it).getInt("end"),source.rate,rate)}
@@ -189,9 +190,10 @@ internal object NexusOriginalAnimationDialogue {
      * rational sample quantizer, and audible PCM for every original phrase.
      * A digest and nonempty placement alone cannot establish sound. */
     fun consume(c:Context,pin:NexusPrivateReviewSource.Binding,clock:JSONObject,admitted:E04Take,result:NexusAnimationResult,signal:CancellationSignal):JSONObject{
-        current(c,clock);val source=E04Sound.read(clock.getJSONObject("sound"));val take=result.take;val own=cue(clock)
+        current(c,clock);val source=E04Sound.read(clock.getJSONObject("sound"));val take=result.take;val exact=cue(clock)
+        val own=take.cues.single{it.id==exact.id};require(own.copy(gain=exact.gain)==exact)
         require(take.project==clock.getString("project")&&take.fps==admitted.fps&&take.check()==frames(clock,take.fps)&&
-            take.shots.map{it.frames}==admitted.shots.map{it.frames}&&take.cues==listOf(own)&&admitted.cues==take.cues&&
+            take.shots.map{it.frames}==admitted.shots.map{it.frames}&&admitted.cues==take.cues&&
             take.studioBrief==direction(clock)&&admitted.studioBrief==take.studioBrief)
         val phrases=clock.getJSONArray("phrases");val boundaries=(0 until phrases.length()).map{
             Math.toIntExact(E04Cue.tick(phrases.getJSONObject(it).getInt("first"),source.rate,take.fps))
@@ -202,12 +204,17 @@ internal object NexusOriginalAnimationDialogue {
         val movie=result.record.getJSONObject("movie");val rate=take.mixRate;val total=E04Cue.tick(take.check(),take.fps,rate)
         val placement=own.place(take.check(),take.fps,rate);require(placement.first==0L&&placement.until==E04Cue.tick(source.samples,source.rate,rate)&&placement.until<=total)
         val file=source.source(c,signal,take.project)
-        val measured=measure(clock,file,take.fps,rate,signal::throwIfCanceled)
-        val sha=measured.getString("pcmSha256");val counts=measured.getJSONArray("audibleFramesByPhrase")
+        val measured=measureGain(clock,file,take.fps,rate,own.gain,signal::throwIfCanceled)
+        val dialogueSha=measured.getString("pcmSha256");val counts=measured.getJSONArray("audibleFramesByPhrase")
+        val sha=if(take.cues.size==1)dialogueSha else {
+            val placements=take.cues.map{it.place(take.check(),take.fps,rate)}
+            val inputs=take.cues.map{it.sound}.distinct().associateWith{it.source(c,signal,take.project)}
+            NexusAnimationSound.render(placements,inputs,rate,total,signal::throwIfCanceled){_,_->}
+        }
         require(sha==movie.getString("pcmSha256")&&movie.getLong("audioFrames")==total)
         return JSONObject().put("schema","nexus.original-project-dialogue-use/1").put("clock",p.digest(clock))
             .put("source",source.sha).put("movie",movie.getString("sha256")).put("picture",result.saved.sha).put("audioFrames",total)
             .put("sourceEndMixFrame",placement.until).put("mixRate",rate).put("observedPhrases",counts.length())
-            .put("audibleFramesByPhrase",counts).put("pcmSha256",sha).put("lipSyncEstablished",false).put("independentQualityAccepted",false)
+            .put("audibleFramesByPhrase",counts).put("pcmSha256",sha).put("dialogueStemPcmSha256",dialogueSha).put("additionalCues",take.cues.size-1).put("lipSyncEstablished",false).put("independentQualityAccepted",false)
     }
 }

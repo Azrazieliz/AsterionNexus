@@ -126,11 +126,12 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,privateOriginalSinging:Boolean=false,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,privateOriginalSinging:Boolean=false,originalExpressionPhone:Int?=null,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
-        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&literalText&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
+        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&(literalText||originalExpressionPhone!=null)&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
+        require(originalExpressionPhone==null||originalInitiative!=null&&!literalText&&singingPlan==null&&!listening&&permit==null&&approvedTask==null)
         require(!privateOriginalSinging||originalInitiative!=null&&singingPlan!=null&&character?.optString("profile")=="K05"&&!backingHarmony&&!ownedArtist)
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
         require(singingPlan==null||literalText&&permit==null&&approvedTask==null){"Use an independently planned original vocal performance in the general Voice edition."}
@@ -149,6 +150,7 @@ internal object NexusVoicePhrases {
         require(!ownedArtist||route==null&&approvedTask==null&&permit==null&&character?.optString("profile")=="K05")
         if(approvedTask!=null)require(route==null&&permit==null&&literalText&&character!=null&&!listening&&!reopenOnly)
         fun current(){
+            originalInitiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
             route?.check(c)
             approvedTask?.current(c,pin,project,signal)
             methodology?.let{require(p.same(NexusAudioMethodology.identity(c,it,project.orEmpty()),checkNotNull(methodAuthority)))}
@@ -177,6 +179,7 @@ internal object NexusVoicePhrases {
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         originalInitiative?.let{identity.put("originalInitiative",it)}
+        originalExpressionPhone?.let{identity.put("originalExpressionPhone",it)}
         delivery?.let{identity.put("voiceDelivery",it.wire())}
         originalSinging?.let{identity.put("originalSingingPlanDigest",it.digest)}
         if(backingHarmony)identity.put("originalHarmonyPolicy",backingHarmonyPolicy)
@@ -618,6 +621,10 @@ internal object NexusVoicePhrases {
             var continuityState:JSONObject?=null
             var observedVoiceFrames=0L
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
+            originalExpressionPhone?.let{id->
+                val phone=requireNotNull(inventory.phones.singleOrNull{it.id==id&&it.event!=null}){"The acquired native expression is no longer available"}
+                require(script==NexusVoiceScore.line(inventory,checkNotNull(phone.event).label,listOf(NexusVoiceScore.Pick(phone,null,null)),false))
+            }
             val rate=inventory.rate
             val maximum=inventory.samples.toLong()
             val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true,exactPause)

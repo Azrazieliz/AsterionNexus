@@ -112,7 +112,9 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                 if(inputData.getString("writerGrant")!=row.getString("grantHash"))return Result.success()
                 val current=NexusKnowledgeFiles.current(c,ns)
                 if(current==null||current.optString("sha256")!=sha||current.optBoolean("provisionalUnresolvedCharacter")||NexusKnowledgeAutonomy.contradicted(c,current,signal))return Result.success()
-                val source=NexusK01IdentificationIntake.inspect(c,current,signal).getJSONObject("source")
+                val inspected=NexusK01IdentificationIntake.inspect(c,current,signal)
+                if(!NexusK01IdentificationIntake.nameReady(current,inspected.getJSONObject("identity")))return Result.success()
+                val source=inspected.getJSONObject("source")
                 if(NexusK07Transfer.associated(c,source,signal))emptyList()else listOf(source)
             }
             var registered = 0
@@ -125,6 +127,10 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                     fun checkCurrent(){
                         val current=NexusKnowledgeFiles.resolve(c,source.getString("namespace"),source.getString("sha256"))
                         require(!NexusKnowledgeAutonomy.contradicted(c,current,signal)){"Contradicted automatic Character original"}
+                        if(current.optJSONObject("originalProjectIdentity")?.optBoolean("unnamedOriginal")==true){
+                            val inspected=NexusK01IdentificationIntake.inspect(c,current,signal)
+                            require(NexusK01IdentificationIntake.nameReady(current,inspected.getJSONObject("identity"))){"Name the original Character before K07 registration"}
+                        }
                     }
                     checkCurrent()
                     NexusK07Transfer.completeIndependentIntake(c,file,g,key,source,null,signal,current={

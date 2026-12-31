@@ -18,7 +18,13 @@ internal object NexusAnimationGeneralRig {
     internal const val ACTION_CLOCK="asterion.e04-direct-learned-action-clock/1"
     data class Clip(val key:String,val file:File,val sha:String,val bytes:Long,val receipt:JSONObject)
     data class Opening(val rgba:ByteArray,val registration:JSONObject)
-    private fun folder(c:Context,pin:NexusPrivateReviewSource.Binding)=store.directory(store.base(c,pin),"general-rig-clips")
+    private fun folder(c:Context,pin:NexusPrivateReviewSource.Binding):File{
+        val base=if(pin.profile=="E03"){
+            require(pin.kind=="integrated"&&p.sha.matches(pin.sha))
+            store.directory(store.directory(c.noBackupFilesDir.canonicalFile,"nexus-geometry-motion"),pin.sha)
+        }else store.base(c,pin)
+        return store.directory(base,"general-rig-clips")
+    }
     private fun verifyBytes(file:File,size:Long,sha:String,signal:CancellationSignal){
         require(file.isFile&&file.canonicalFile==file&&file.length()==size&&p.sha.matches(sha))
         val md=MessageDigest.getInstance("SHA-256");file.inputStream().use{source->val block=ByteArray(65536);while(true){signal.throwIfCanceled();val n=source.read(block);if(n<0)break;if(n>0)md.update(block,0,n)}}
@@ -72,7 +78,7 @@ internal object NexusAnimationGeneralRig {
     /** Exact native rig eligibility, not a filename/triangle-count guess. */
     fun inspectRetained(c:Context,pin:NexusPrivateReviewSource.Binding,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):JSONObject{
         return E04ModelSource.Retained(saved).use{source->
-            withOwner(c,source,checkNotNull(saved.project),signal){file,_->
+            withOwner(c,source,saved.project.orEmpty(),signal){file,_->
                 invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
             }
         }
@@ -232,6 +238,24 @@ internal object NexusAnimationGeneralRig {
                     require(proof.getBoolean("exactConsumedBankVerified")&&bank.getString("bankSha256")==expected.getString("sha256")&&bank.getLong("bytes")==expected.getLong("bytes")&&bank.getInt("frames")==expected.getInt("frames"))
                 }
                 verifyBytes(stage,body.getLong("bytes"),body.getString("sha256"),signal)
+                if(pin.profile=="E03"){
+                    // Read the original and the newly serialized GLB through
+                    // the native importer. Keep every authored clip and add
+                    // exactly one editable new clip, not just a framed file.
+                    val before=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
+                    val after=invoke(c,pin,signal,stage,body.getString("sha256"),body.getLong("bytes"),JSONObject().put("mode","general-rig-inspect"))
+                    fun clips(row:JSONObject):Map<Int,JSONObject>{
+                        val list=row.getJSONArray("authoredClips")
+                        return (0 until list.length()).map(list::getJSONObject).associateBy{it.getInt("ordinal")}.also{require(it.size==list.length())}
+                    }
+                    val prior=clips(before);val next=clips(after)
+                    require(prior.all{(ordinal,clip)->next[ordinal]?.let{p.same(clip,it)}==true}&&(next.keys-prior.keys).size==1){
+                        "The reopened model changed a prior editable animation clip."
+                    }
+                    require(p.same(before.getJSONArray("joints"),after.getJSONArray("joints"))){"The output changed the original joint binding."}
+                    val editable=NexusGeometryRetained.observeEditable(stage,body.getLong("bytes"),body.getString("sha256"),signal::throwIfCanceled)
+                    body.put("e03EditableReadback",editable.put("previousClips",prior.size).put("newClipOrdinal",(next.keys-prior.keys).single()))
+                }
                 when(source){is E04ModelSource.Retained->NexusIntegratedResults.verify(file,source.item,signal);is E04ModelSource.Original->verifyBytes(file,source.bytes,source.sha,signal)}
                 donor?.let{verifyBytes(checkNotNull(donorFile),it.bytes,it.sha,signal)}
                 current()
@@ -268,6 +292,11 @@ internal object NexusAnimationGeneralRig {
                 motion.getInt("exactDeliveredFrames")==request.getInt("frames")&&motion.getInt("fps")==request.getInt("fps"))
         }
         val file=File(dir,"animated.glb");val bytes=native.getLong("bytes");val sha=native.getString("sha256");verifyBytes(file,bytes,sha,signal)
+        if(pin.profile=="E03"){
+            val readback=native.getJSONObject("e03EditableReadback")
+            require(readback.getString("artifactSha256")==sha&&readback.getLong("artifactBytes")==bytes)
+            NexusGeometryRetained.checkEditableObservation(readback.getJSONObject("observation"))
+        }
         return Clip(key,file,sha,bytes,native)
     }
     class Reader(private val clip:Clip,private val signal:CancellationSignal,private val shot:E04Shot,private val clipStart:Int=0,private val sharedTimeline:Boolean=false){

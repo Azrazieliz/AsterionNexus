@@ -1,0 +1,223 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+/** E03 owns direct editable model animation, not a rendered E04 movie.
+ * Exact original motion or compatible K06 can drive the existing native
+ * solver without loading the signed E04 executable or its learned heads. */
+@Composable
+internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle:Boolean){
+    val app=activity.applicationContext
+    val scope=rememberCoroutineScope()
+    val prefs=remember(app){app.getSharedPreferences("nexus-geometry-motion",Context.MODE_PRIVATE)}
+    val projectKey=project.orEmpty()
+    val slot="latest:"+NexusCorpusProtocol.digest(projectKey)
+    val pendingSlot="pending:"+NexusCorpusProtocol.digest(projectKey)
+    var source by remember(project){mutableStateOf<E04ModelSource?>(null)}
+    var donor by remember(project){mutableStateOf<E04OriginalModel?>(null)}
+    var donorClips by remember(project){mutableStateOf<List<Pair<Int,String>>>(emptyList())}
+    var donorClip by remember(project){mutableStateOf<Int?>(null)}
+    var motions by remember(project){mutableStateOf<List<JSONObject>>(emptyList())}
+    var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
+    var seconds by remember(project){mutableStateOf("4")}
+    var fps by remember(project){mutableStateOf("24")}
+    var loop by remember(project){mutableStateOf(false)}
+    var status by remember(project){mutableStateOf("")}
+    var busy by remember(project){mutableStateOf<CancellationSignal?>(null)}
+    var latest by remember(project){mutableStateOf<JSONObject?>(null)}
+    var pending by remember(project){mutableStateOf(prefs.getString(pendingSlot,null)?.let(::JSONObject))}
+    val idle=hostIdle&&busy==null
+    DisposableEffect(project){onDispose{busy?.cancel();source?.close()}}
+    fun run(block:suspend (CancellationSignal)->Unit){
+        if(!idle)return
+        val signal=CancellationSignal();busy=signal
+        scope.launch{
+            try{block(signal)}
+            catch(cancel:CancellationException){signal.cancel();throw cancel}
+            catch(e:Exception){status=if(signal.isCanceled)"Stopped. Retained originals and completed clips are unchanged." else e.message?:"Model motion unavailable"}
+            catch(_:LinkageError){status="The matching native E03 runtime is unavailable"}
+            finally{if(busy===signal)busy=null}
+        }
+    }
+    fun open(row:JSONObject,signal:CancellationSignal):NexusAnimationGeneralRig.Clip{
+        require(row.optString("project")==projectKey)
+        val pin=checkNotNull(NexusPrivateReviewSource.parse(app,Uri.parse(row.getString("producer"))))
+        require(pin.profile=="E03")
+        val original=row.optJSONObject("original")?.let(E04OriginalModel::read)
+        return NexusAnimationGeneralRig.open(app,pin,row.getString("key"),row.getString("source"),signal,original).also{
+            require(it.sha==row.getString("sha256")&&it.bytes==row.getLong("bytes"))
+        }
+    }
+    fun execute(request:JSONObject,signal:CancellationSignal):JSONObject{
+        require(request.getString("project")==projectKey)
+        val pin=checkNotNull(NexusPrivateReviewSource.parse(app,Uri.parse(request.getString("producer"))))
+        require(pin.profile=="E03")
+        val original=request.optJSONObject("originalModel")?.let(E04OriginalModel::read)
+        val target=if(original!=null)E04ModelSource.Original(original) else{
+            val (item,_)=NexusIntegratedResults.resolve(app,Uri.parse(request.getString("modelUri")))
+            require(item.profile=="E03"&&item.project.orEmpty()==projectKey)
+            E04ModelSource.Retained(item)
+        }
+        require(target.sha==request.getString("modelSha"))
+        val chosen=request.getJSONArray("knowledge")
+        val rules=List(chosen.length()){index->
+            val row=chosen.getJSONObject(index)
+            val actual=NexusKnowledgeFiles.metadata(app,NexusKnowledgeFiles.requireStudySelection(app,row))
+            require(actual.getString("sha256")==row.getString("sha256")&&actual.getString("profile")=="K06")
+            actual
+        }
+        val originalMotion=request.optJSONObject("motionSource")?.let(E04OriginalModel::read)
+        val ordinal=request.optInt("motionClip",-1).takeIf{it>=0}
+        target.use{
+            val result=NexusAnimationGeneralRig.prepare(app,pin,target,projectKey,rules,null,request.getInt("frames"),
+                request.getInt("fps"),request.getBoolean("loop"),signal,donor=originalMotion,donorClip=ordinal)
+            val key=checkNotNull(result.generalRigClip)
+            val clip=NexusAnimationGeneralRig.open(app,pin,key,target.sha,signal,original)
+            return JSONObject().put("project",projectKey).put("producer",request.getString("producer"))
+                .put("key",key).put("source",target.sha).put("sha256",clip.sha).put("bytes",clip.bytes)
+                .apply{original?.let{put("original",it.json())}}
+        }
+    }
+    suspend fun complete(request:JSONObject,signal:CancellationSignal){
+        val row=withContext(Dispatchers.IO){execute(request,signal)}
+        // Commit the completed exact clip and clear only this request.
+        require(prefs.getString(pendingSlot,null)==request.toString())
+        check(prefs.edit().putString(slot,row.toString()).remove(pendingSlot).commit())
+        latest=row;pending=null;status="Retained editable motion · "+row.getString("sha256").take(12)
+    }
+    LaunchedEffect(project){
+        val signal=CancellationSignal()
+        try{
+            motions=withContext(Dispatchers.IO){
+                NexusKnowledgeFiles.entries(app,signal).filter{it.optString("profile")=="K06"&&
+                    it.optString("project").let{p->p.isBlank()||p==projectKey}&&NexusMotionPhaseCooperation.hasTrajectory(it)}
+            }
+            val row=prefs.getString(slot,null)?.let(::JSONObject)
+            if(row!=null){
+                val clip=withContext(Dispatchers.IO){open(row,signal)}
+                latest=row;status="Retained editable motion · "+clip.sha.take(12)
+            }
+        }catch(cancel:CancellationException){signal.cancel();throw cancel}
+        catch(e:Exception){status=e.message?:"Retained motion could not be opened"}
+    }
+    val modelFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)run{signal->
+            val actual=withContext(Dispatchers.IO){E04OriginalModel.capture(app,uri,signal)}
+            source?.close();source=E04ModelSource.Original(actual)
+            status="Original model retained"
+        }
+    }
+    val motionFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)run{signal->
+            val (actual,clips)=withContext(Dispatchers.IO){
+                val original=E04OriginalModel.capture(app,uri,signal)
+                val pin=NexusOrdinaryVisualEdition.open(app,"E03",signal)
+                val rows=NexusAnimationGeneralRig.inspectOriginal(app,pin,original,signal).getJSONArray("authoredClips")
+                original to List(rows.length()){i->val row=rows.getJSONObject(i);row.getInt("ordinal") to
+                    row.optString("name").ifBlank{"Clip "+(i+1)}}
+            }
+            require(clips.isNotEmpty()){"The supplied GLB contains no authored motion"}
+            donor=actual;donorClips=clips;donorClip=clips.singleOrNull()?.first;selected=emptyMap()
+            status="Choose an authored clip"
+        }
+    }
+    val export=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){reply->
+        val uri=reply.data?.data
+        val choice=latest
+        if(uri!=null&&choice!=null&&reply.resultCode==Activity.RESULT_OK)run{signal->
+            val clip=withContext(Dispatchers.IO){
+                val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                val grant=NexusNativeOutputGrant
+                require(grant.admitted(reply.data?.flags?:0,flags,grant.identity(app,uri),emptyList())&&
+                    app.contentResolver.getType(uri)==NexusGeometryRetained.MIME){"Choose a readable, writable GLB document"}
+                val exact=open(choice,signal)
+                grant.export(app,exact.file,exact.bytes,exact.sha,uri,signal){/* exact byte checks performed by export */}
+                exact
+            }
+            status="Exported and rechecked editable GLB · "+clip.sha.take(12)
+            activity.startActivity(Intent(activity,NexusGltfActivity::class.java).setData(uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("title","Editable model motion.glb"))
+        }
+    }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text("Editable model motion",style=MaterialTheme.typography.titleLarge)
+        Text("Choose an actual rig, then use an authored GLB clip or compatible Motion Knowledge. The native E03 receiver retains editable joint animation.")
+        CreativeResultPicker(listOf("E03"),NexusGeometryRetained.MIME,idle,project,personalRelevance=true){saved->
+            source?.close();source=E04ModelSource.Retained(saved)
+        }
+        OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose existing model")}
+        source?.let{Text("Model · "+it.sha.take(12));TextButton(enabled=idle,onClick={source?.close();source=null}){Text("Remove model")}}
+        OutlinedButton(enabled=idle,onClick={motionFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose authored GLB motion")}
+        donor?.let{
+            for((ordinal,name) in donorClips)FilterChip(donorClip==ordinal,{donorClip=ordinal},enabled=idle,label={Text(name)})
+            TextButton(enabled=idle,onClick={donor=null;donorClips=emptyList();donorClip=null}){Text("Remove authored motion")}
+        }
+        for(row in motions){
+            val id=row.getString("namespace")
+            FilterChip(id in selected,{selected=if(id in selected)selected-id else selected+(id to row)
+                donor=null;donorClips=emptyList();donorClip=null},enabled=idle,label={Text(row.optString("title").ifBlank{"Motion"})})
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f))
+            OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))
+        }
+        Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
+        Button(enabled=idle&&pending==null&&source!=null&&(selected.isNotEmpty()||donor!=null&&donorClip!=null),onClick={
+            val n=seconds.toIntOrNull();val rate=fps.toIntOrNull()
+            if(n==null||rate==null||n<=0||rate<=0){status="Choose positive seconds and FPS";return@Button}
+            val target=checkNotNull(source);val rules=selected.values.toList();val original=donor;val ordinal=donorClip;val repeat=loop
+            run{signal->
+                status="Constructing editable local motion"
+                val request=withContext(Dispatchers.IO){
+                    val frames=Math.multiplyExact(n,rate)
+                    val pin=NexusOrdinaryVisualEdition.open(app,"E03",signal)
+                    require(prefs.getString(pendingSlot,null)==null){"Continue the retained model motion first"}
+                    val row=JSONObject().put("project",projectKey).put("producer",NexusPrivateReviewSource.uri(app,pin).toString())
+                        .put("modelSha",target.sha).put("frames",frames).put("fps",rate).put("loop",repeat)
+                        .put("knowledge",org.json.JSONArray(rules))
+                        .apply{
+                            when(target){
+                                is E04ModelSource.Original->put("originalModel",target.item.json())
+                                is E04ModelSource.Retained->put("modelUri",NexusIntegratedResults.uri(app,target.item).toString())
+                            }
+                            original?.let{put("motionSource",it.json()).put("motionClip",checkNotNull(ordinal))}
+                        }
+                    check(prefs.edit().putString(pendingSlot,row.toString()).commit())
+                    row
+                }
+                pending=request
+                complete(request,signal)
+            }
+        }){Text("Create editable motion")}
+        pending?.let{request->
+            Text("An interrupted or pending editable motion is retained.",style=MaterialTheme.typography.bodySmall)
+            OutlinedButton(enabled=idle,onClick={run{signal->complete(request,signal)}}){Text("Continue same editable motion")}
+            TextButton(enabled=idle,onClick={
+                // Deliberately discard the pending request, never completed clips or source originals.
+                if(prefs.getString(pendingSlot,null)==request.toString()&&prefs.edit().remove(pendingSlot).commit()){
+                    pending=null;status="Pending request discarded. Models and completed clips retained."
+                }
+            }){Text("Discard pending request")}
+        }
+        latest?.let{OutlinedButton(enabled=idle,onClick={
+            export.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(NexusGeometryRetained.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                .putExtra(Intent.EXTRA_TITLE,"model-motion-"+it.getString("sha256").take(8)+".glb"))
+        }){Text("Export and inspect retained GLB")}}
+        if(busy!=null)TextButton(onClick={busy?.cancel()}){Text("Stop")}
+        if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
+    }
+}

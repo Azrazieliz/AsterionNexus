@@ -91,7 +91,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             FilterChip(selected=!raw,onClick={raw=false},label={Text("Finished")})
-            FilterChip(selected=raw,enabled=observed?.raw!=null,onClick={raw=true;map=false},label={Text("Raw winner")})
+            if(observed?.raw!=null)FilterChip(selected=raw,onClick={raw=true;map=false},label={Text("Historical intermediate")})
             FilterChip(selected=map,enabled=observed!=null,onClick={map=!map;raw=false},label={Text("Review map")})
             TextButton(onClick=::open){Text("Full size")}
             FilterChip(selected=compareMode,onClick={compareMode=!compareMode;if(!compareMode)comparison=null},label={Text("Compare another")})
@@ -108,20 +108,21 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
             if(report){
                 native.optJSONObject("artworkFoundationFrame")?.let{frame->
                     val source=frame.getJSONArray("nativeResolution");val crop=frame.getJSONObject("crop")
-                    Text("Foundation framing: ${source.getInt(0)} × ${source.getInt(1)} native → ${crop.getInt("width")} × ${crop.getInt("height")} undistorted composition · ${frame.getJSONArray("alternatives").length()} placements reviewed",style=MaterialTheme.typography.bodySmall)
+                    Text("Foundation framing: ${source.getInt(0)} × ${source.getInt(1)} native → ${crop.getInt("width")} × ${crop.getInt("height")} undistorted composition · ${frame.optJSONArray("alternatives")?.length()?:1} framing observations",style=MaterialTheme.typography.bodySmall)
                 }
                 val phases=native.getJSONArray("artworkPhases")
                 for(i in 0 until phases.length()){
                     val phase=phases.getJSONObject(i)
                     val label=NexusArtworkPlan.Phase.entries.getOrNull(i)?.label?:phase.getString("phase")
-                    Text("${i+1}. $label · ${phase.getJSONArray("candidates").length()} candidates · "+
-                        (if(phase.optString("selection")=="retained-parent")"previous construction preserved" else "winner retained"))
-                    val candidates=phase.getJSONArray("candidates")
-                    val actual=(0 until candidates.length()).map{candidates.getJSONObject(it)}
+                    val current=phase.optJSONObject("construction")
+                    val legacy=phase.optJSONArray("candidates")
+                    val actual=if(current!=null)listOf(current)else (0 until (legacy?.length()?:0)).map{checkNotNull(legacy).getJSONObject(it)}
+                    Text("${i+1}. $label · "+if(phase.optString("state")=="retained-preceding-state"||phase.optString("selection")=="retained-parent")"preceding state preserved" else "construction retained")
                     val fused=actual.sumOf{it.optLong("actualFusedWindows")}
-                    val winning=actual.firstOrNull{phase.optString("winnerSeed").isNotBlank()&&it.optString("seed")==phase.optString("winnerSeed")}
-                    if(fused>0)Text("Wider composition fused with local field in $fused attempted windows"+
-                        (winning?.optLong("actualFusedWindows")?.takeIf{it>0}?.let{" · $it in chosen candidate"}?:""),style=MaterialTheme.typography.bodySmall)
+                    val winning=current?.takeIf{it.optString("rasterSha256")==phase.optString("rasterSha256")}?:actual.firstOrNull{
+                        phase.optString("winnerSeed").isNotBlank()&&it.optString("seed")==phase.optString("winnerSeed")}
+                    if(fused>0)Text("Wider composition fused with local field in $fused windows",style=MaterialTheme.typography.bodySmall)
+                    winning?.optJSONObject("integratedTexture")?.let{Text("Acquired texture integrated during fine construction",style=MaterialTheme.typography.bodySmall)}
                     winning?.optJSONObject("fullRaster")?.optJSONObject("nativeWindowOverlap")?.let{overlap->
                         val rms=overlap.optDouble("linearRgbDisagreementRms",Double.NaN)
                         if(rms.isFinite())Text("Native overlap disagreement: "+String.format(java.util.Locale.ROOT,"%.3f",rms)+

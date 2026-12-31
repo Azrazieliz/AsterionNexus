@@ -914,7 +914,7 @@ private fun NexusHome(
         "Library" to listOf("Gallery"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
         "Downloading" to listOf("Modules","Suggestions","Search"),
-        "Astra" to listOf("Art","Sound","Writer","Foundry","Executables")
+        "Astra" to listOf("Executables","Knowledge")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
     var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
@@ -926,7 +926,7 @@ private fun NexusHome(
             navigationPrefs.getString("downloading_context","Modules").orEmpty().takeIf{it in contexts.getValue("Downloading")} ?: "Modules") }
     var astraContext by rememberSaveable { mutableStateOf(
         section.takeIf{it.startsWith("Astra:")}?.substringAfter(":")
-            ?: navigationPrefs.getString("astra_context","Art").orEmpty().takeIf{it in contexts.getValue("Astra")} ?: "Art") }
+            ?: navigationPrefs.getString("astra_context","Executables").orEmpty().takeIf{it in contexts.getValue("Astra")} ?: "Executables") }
     LaunchedEffect(section){
         if(section.startsWith("Astra:"))astraContext=section.substringAfter(":")
         when(section){

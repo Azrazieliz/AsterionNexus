@@ -158,6 +158,35 @@ class NexusDownloadV11SpecialistTest {
         assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(sourceId="other"),mapOf("base-slot" to digest)))
         assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base,emptyMap()))
     }
+    @Test fun crossSiteDlcRequiresGlobalIdentityExactVersionAndVerifiedBaseDependency(){
+        val hash="a".repeat(64)
+        val global="https://publisher.invalid/games/fictional-title"
+        val source=NexusDownloadV11Contract.Source("mirror","https://mirror.invalid","Mirror","Games")
+        val original=NexusDownloadV11Contract.Member("source-local-slot","https://publisher.invalid/base","base.zip",sha256=hash,
+            metadata=JSONObject().put("version","1.2").toString())
+        val base=NexusDownloadV11Contract.Work("base","original-publisher","Games","Fictional Title",global,"standard",
+            listOf(original),true,metadata=JSONObject().put("platform","Android").put("releaseVersion","1.2").toString())
+        val patch=NexusDownloadV11Contract.Member("dlc","https://mirror.invalid/dlc","dlc.zip",sha256="b".repeat(64))
+        val meta=JSONObject().put("releaseRole","dlc").put("platform","android")
+            .put("compatibleBase",JSONObject().put("identity",global).put("edition","standard").put("platform","Android").put("version","1.2"))
+            .put("dependencies",org.json.JSONArray(listOf(JSONObject().put("baseMemberId","different-site-slot")
+                .put("sha256",hash).put("version","1.2"))))
+        val update=NexusDownloadV11Specialist.packageInventory(source,base.copy(id="dlc",sourceId="mirror",identity="mirror:dlc",edition="dlc",
+            members=listOf(patch),metadata=meta.toString()))
+        assertTrue(update.completeInventory)
+        assertTrue(NexusDownloadV11Specialist.matchesOwnedBase(update,base,mapOf(original.id to hash)))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(metadata=JSONObject(base.metadata).put("releaseVersion","1.3").toString()),mapOf(original.id to hash)))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(identity="https://publisher.invalid/games/sequel"),mapOf(original.id to hash)))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base,mapOf(original.id to "c".repeat(64))))
+        val sequel=base.copy(id="sequel",sourceId="mirror",identity="https://publisher.invalid/games/sequel")
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(sequel,base,mapOf(original.id to hash)))
+    }
+    @Test fun emptyAssetHistoryDoesNotAuthorizeCatalogueDespiteLargeWorkspace(){
+        assertFalse(NexusAssetStoragePolicy.comprehensive(100,null,0,10_000_000_000L))
+        assertTrue(NexusAssetStoragePolicy.comprehensive(0,null,0,0))
+        assertTrue(NexusAssetStoragePolicy.comprehensive(100,150,500,1))
+        assertFalse(NexusAssetStoragePolicy.comprehensive(151,150,100_000,10_000))
+    }
     @Test fun exactExternalDependencyIsAnOrdinaryRequiredPackageMember(){
         val source=NexusDownloadV11Contract.Source("publisher","https://publisher.invalid","Publisher","3D Assets")
         val hash="a".repeat(64)

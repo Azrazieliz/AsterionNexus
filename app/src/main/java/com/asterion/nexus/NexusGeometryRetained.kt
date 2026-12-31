@@ -3,6 +3,7 @@ package com.asterion.nexus
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
 
 /** Witness for the actual nativeMeasuredGeometry artifact, not an edit or delivery grant. */
 internal object NexusGeometryRetained {
@@ -49,6 +50,54 @@ internal object NexusGeometryRetained {
             p.digest(binding)
         }
         return Proof(operation,resource,p.integer(a,"size",36L,0xffff_ffffL),sha,namespace,revision,producer,direction,knowledge,route,task)
+    }
+
+    /** Independently reopen the portable model and measure actual active
+     * geometry, material UV bindings and assembled skin, not producer metadata.
+     * Reserve working space from live heap headroom. The JVM ByteBuffer address
+     * range is an implementation requirement, not a model complexity target. */
+    fun observeEditable(file:File,bytes:Long,sha:String,active:()->Unit):JSONObject {
+        checkGlb(file,bytes,active)
+        require(p.sha.matches(sha))
+        val runtime=Runtime.getRuntime()
+        val free=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
+        require(free>0&&bytes<=Int.MAX_VALUE.toLong()){"Editable model qualification needs an available mapped source workspace"}
+        val observation=RandomAccessFile(file,"r").use{r->
+            NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,bytes),
+                active,bytes,free/4,assemblyReadback=true)
+        }
+        checkEditableObservation(observation)
+        return JSONObject().put("schema","nexus.editable-glb-readback/1").put("artifactSha256",sha)
+            .put("artifactBytes",bytes).put("observation",observation)
+    }
+    internal fun checkEditableObservation(row:JSONObject){
+        require(row.getBoolean("independentStructuralReadback")&&row.getLong("vertices")>0&&
+            row.getLong("triangles")>0&&row.getLong("measuredTriangles")==row.getLong("triangles")&&
+            row.getLong("unmeasuredPrimitives")==0L&&row.getDouble("localSurfaceArea").let{it.isFinite()&&it>0.0}){
+            "The reopened model contains incomplete or unusable geometry."
+        }
+        val assembly=row.getJSONObject("assemblyReadback")
+        require(assembly.getLong("unmeasuredTriangles")==0L&&assembly.getDouble("worldSurfaceArea").let{it.isFinite()&&it>0.0}&&
+            assembly.getLong("missingTextureCoordinates")==0L&&
+            assembly.getLong("completeSkinPrimitives")==row.getLong("riggedPrimitives")&&
+            assembly.getLong("completeWeightPrimitives")==row.getLong("riggedPrimitives")){
+            "The reopened model does not establish usable assembled skin or material bindings."
+        }
+        val defects=row.getJSONArray("localDefects")
+        val invalid=setOf("default-skin-collapsed-face","world-transform-collapsed-face",
+            "unweighted-skinned-vertex","out-of-palette-weighted-joint","invalid-skin-weight","unbound-texture-coordinate")
+        require((0 until defects.length()).none{index->val d=defects.getJSONObject(index)
+            d.getString("defect") in invalid&&d.getLong("count")>0}){
+            "The reopened editable model has invalid skeletal deformation or texture coordinates."
+        }
+    }
+    fun checkEditableReceipt(studio:JSONObject,item:NexusIntegratedResults.Saved){
+        // Previously retained results are not reconstructed or relabelled.
+        if(studio.optString("schema")!="nexus.geometry-studio/2")return
+        val readback=studio.getJSONObject("editableGlbReadback")
+        require(readback.getString("schema")=="nexus.editable-glb-readback/1"&&
+            readback.getString("artifactSha256")==item.sha&&readback.getLong("artifactBytes")==item.bytes)
+        checkEditableObservation(readback.getJSONObject("observation"))
     }
 
     /** The signed producer emits one v2 JSON chunk and one embedded BIN chunk.

@@ -330,6 +330,7 @@ internal object NexusOriginalInitiative {
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject):String{
         w.optJSONObject("projectDuetSeed")?.let{source->return if(source.optBoolean("parallel"))"Develop one independently composed original simultaneous a-cappella vocal work for this established project cast, preserving both fictional performers' distinct voices." else "Develop one independently composed original alternating vocal work for this established project cast, preserving each fictional performer's own voice."}
+        w.optJSONObject("nativeExpression")?.let{return it.getString("line")}
         val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:w.optString("derivedBrief").takeIf{it.isNotBlank()}?:
             w.optJSONObject("specialistProposal")?.getString("goal")?:chosen(w).getString("text")
         val design=w.optJSONObject("characterDesign")?:return idea
@@ -503,8 +504,13 @@ internal object NexusOriginalInitiative {
         put(c,w);return id
     }
     fun enqueueAuthoredCharacter(c:Context,name:String,brief:String,project:String?,signal:CancellationSignal):String{
-        val identity=name.trim();require(identity.isNotBlank())
-        val definition=brief.trim().ifBlank{identity}
+        val requestedName=name.trim()
+        require(requestedName.isNotBlank()||brief.isNotBlank()){"Provide a name or an authored character concept"}
+        val unnamed=requestedName.isBlank()
+        // A private locator is not a canonical name; independent unnamed designs
+        // must never collide simply because they share a project.
+        val identity=if(unnamed)"Unnamed original "+UUID.randomUUID().toString() else requestedName
+        val definition=brief.trim().ifBlank{requestedName}
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
         var admitted:NexusPrivateReviewSource.Binding?=null
         val selectedProject=project?.takeIf{it.isNotBlank()}?.let{chosen->
@@ -520,7 +526,7 @@ internal object NexusOriginalInitiative {
         signal.throwIfCanceled()
         val native=admitted?:producer(c,"E01",signal)
         val intent=JSONObject().put("kind","explicit-character-creation").put("name",identity).put("scope",scope)
-            .put("briefSha",p.digest(definition))
+            .put("briefSha",p.digest(definition)).put("unnamedOriginal",unnamed)
         val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",selectedProject)
             .put("explicitBrief",definition).put("authoredCharacter",intent).put("title",identity)
             .put("workspaceName",identity).put("phase","workspace").put("due",0L)
@@ -537,7 +543,8 @@ internal object NexusOriginalInitiative {
         return JSONObject().put("project",project).put("identity",name).put("scope",scope).put("identityKey",identity)
             .put("originKind",intent.getString("kind")).put("originWork",work.getString("id"))
             .put("originIntentSha",p.digest(intent)).put("designRole","primary")
-            .put("designInstruction","Create the authored original character "+name+" from this specific intended design. Preserve its distinct identity; this is an authored definition, not recognition of another character.")
+            .put("unnamedOriginal",intent.optBoolean("unnamedOriginal"))
+            .put("designInstruction",if(intent.optBoolean("unnamedOriginal"))"Create an independently authored, currently unnamed original character from this specific intended design. A private locator is not a character name. Preserve its distinct identity." else "Create the authored original character "+name+" from this specific intended design. Preserve its distinct identity; this is an authored definition, not recognition of another character.")
     }
 
     /** The native ideator must actually have authored the character name in
@@ -976,6 +983,31 @@ internal object NexusOriginalInitiative {
             "E04"->"Original animation";"E05"->"Original acoustic work";else->error("Unsupported specialist")}
         val name=title+" · "+w.getString("id").take(8)
         w.put("title",name).put("workspaceName",name)
+        return true
+    }
+
+    /** E06 can originate a nonverbal expressive performance directly from
+     * its acquired native event inventory, even without any writing edition.
+     * Its actual literal score and immutable producer are retained before work. */
+    private fun prepareIndependentExpression(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Boolean{
+        if(pin.profile!="E06"||w.has("source")||w.has("explicitBrief")||w.has("inferredDirection"))return false
+        val proposal=try{
+            NexusVisualKnowledge.read(c,pin,signal){native->
+                val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+                    .put("expected",pin.revision).toString()))
+                val inventory=NexusVoiceInventory.read(info,pin.revision)
+                val events=inventory.phones.filter{it.event!=null}
+                val phone=events.minWithOrNull(compareBy{p.digest(w.getString("id")+it.id)})?:return@read null
+                val label=checkNotNull(phone.event).label
+                val line=NexusVoiceScore.line(inventory,label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)
+                JSONObject().put("schema","nexus.original-acquired-expression/1").put("phone",phone.id)
+                    .put("label",label).put("line",line).put("lineSha256",p.digest(line))
+                    .put("producer",pin.sha).put("revision",pin.revision)
+            }
+        }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();null}?:return false
+        w.remove("ideation")
+        val title=proposal.getString("label")
+        w.put("nativeExpression",proposal).put("title",title).put("workspaceName",title+" · "+w.getString("id").take(8)).put("phase","workspace")
         return true
     }
 
@@ -1697,24 +1729,26 @@ internal object NexusOriginalInitiative {
         while(plan.outline.all{it.complete}){
             signal.throwIfCanceled()
             val old=NexusWritingSequence.effectiveSections(record)
-            val incomplete=old.indexOfFirst{!it.getBoolean("complete")}
+            // A failed target must not starve other independently
+            // established defects. Reconsider a target only if the actual
+            // manuscript changed, not by manufacturing new attempts.
+            fun eligible(reason:String,section:Int):Boolean=(0 until edits.length()).none{i->
+                val edit=edits.getJSONObject(i)
+                !edit.getBoolean("improved")&&edit.getString("parent")==saved.sha&&
+                    edit.optString("reason")==reason&&edit.optInt("target",-1)==section
+            }
+            val incomplete=old.indices.firstOrNull{!old[it].getBoolean("complete")&&eligible("incomplete",it)}?:-1
             val duplicates=repeated(record,plan,saved)
+            val duplicate=duplicates.firstOrNull{eligible("repeated-section",it)}
             val priorChronology=chronology(saved)
-            val opposing=priorChronology.conflicts.firstOrNull()
-            val access=priorChronology.accessConflicts.firstOrNull()
-            val temporalCorrection=incomplete<0&&duplicates.isEmpty()&&opposing!=null
-            val accessCorrection=incomplete<0&&duplicates.isEmpty()&&opposing==null&&access!=null
-            val target=if(incomplete>=0)incomplete else duplicates.firstOrNull()?:opposing?.current?.source?.section?.minus(1)
+            val opposing=priorChronology.conflicts.firstOrNull{eligible("observed-opposing-chronology",it.current.source.section-1)}
+            val access=priorChronology.accessConflicts.firstOrNull{eligible("observed-unexplained-character-access",it.current.source.section-1)}
+            val temporalCorrection=incomplete<0&&duplicate==null&&opposing!=null
+            val accessCorrection=incomplete<0&&duplicate==null&&opposing==null&&access!=null
+            val target=if(incomplete>=0)incomplete else duplicate?:opposing?.current?.source?.section?.minus(1)
                 ?:access?.current?.source?.section?.minus(1)?:break
             val reason=if(incomplete>=0)"incomplete"else if(temporalCorrection)"observed-opposing-chronology"
                 else if(accessCorrection)"observed-unexplained-character-access"else "repeated-section"
-            if(edits.length()>0&&!edits.getJSONObject(edits.length()-1).getBoolean("improved")){
-                // A failed historical retake for a different independently
-                // observed condition must not prevent this new evaluation.
-                // Do not repeatedly retry the same unresolved reason.
-                val previous=edits.getJSONObject(edits.length()-1)
-                if(previous.optString("reason")==reason||!accessCorrection)break
-            }
             val correction=if(incomplete>=0)"Finish this incomplete section and resolve its actual narrative development. Preserve prior events, character knowledge, continuity and originally planned conclusion."
                 else if(temporalCorrection)NexusOriginalWritingCoherence.correction(checkNotNull(opposing))
                 else if(accessCorrection)NexusOriginalAccessContinuity.correction(checkNotNull(access))
@@ -1726,8 +1760,8 @@ internal object NexusOriginalInitiative {
             catch(e:OperationCanceledException){throw e}
             catch(e:Exception){
                 if(signal.isCanceled||NexusResidentBudget.retryablePressure(e))throw e
-                edits.put(JSONObject().put("parent",saved.sha).put("improved",false).put("reason",reason).put("failureType",e.javaClass.simpleName))
-                w.put("edits",edits);put(c,w);break
+                edits.put(JSONObject().put("parent",saved.sha).put("improved",false).put("reason",reason).put("target",target).put("failureType",e.javaClass.simpleName))
+                w.put("edits",edits);put(c,w);continue
             }
             val observed=exactWriting(c,pin,candidate,project,signal)
             val sections=NexusWritingSequence.effectiveSections(candidate)
@@ -1745,11 +1779,11 @@ internal object NexusOriginalInitiative {
                     NexusOriginalWritingCoherence.explicitAccessRepair(priorChronology,nextChronology,target+1)
                 else candidate.getBoolean("complete")&&revisedDuplicates.size<duplicates.size
             edits.put(JSONObject().put("parent",saved.sha).put("plan",candidate.getString("plan")).put("sha",observed.sha)
-                .put("improved",improved).put("reason",reason)
+                .put("improved",improved).put("reason",reason).put("target",target)
                 .put("chronologyBefore",priorChronology.wire()).put("chronologyAfter",nextChronology.wire())
                 .put("accessBefore",priorChronology.accessWire()).put("accessAfter",nextChronology.accessWire()))
             w.put("edits",edits);put(c,w)
-            if(!improved)break
+            if(!improved)continue
             plan=revised;record=candidate;saved=observed
         }
         val unresolvedRepeat=repeated(record,plan,saved).isNotEmpty()
@@ -2121,6 +2155,26 @@ internal object NexusOriginalInitiative {
             specialistSound(c,w,pin,project,idea,signal);return
         }
         if(w.getString("profile")=="E06"){
+            w.optJSONObject("nativeExpression")?.let{expression->
+                require(!w.has("ideation")&&!w.has("source")&&!w.has("explicitBrief")&&
+                    expression.getString("schema")=="nexus.original-acquired-expression/1"&&
+                    expression.getString("producer")==pin.sha&&expression.getString("revision")==pin.revision&&
+                    expression.getString("lineSha256")==p.digest(idea))
+                checkInitiative(c,w.getString("id"),signal)
+                val saved=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),0,null,false,signal,
+                    project=project,originalInitiative=w.getString("id"),originalExpressionPhone=expression.getInt("phone")){}
+                val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id))
+                val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+                val actual=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
+                require(actual.getString("originalInitiative")==w.getString("id")&&
+                    actual.getInt("originalExpressionPhone")==expression.getInt("phone")&&
+                    actual.getString("scriptDigest")==expression.getString("lineSha256")&&actual.getString("waveSha256")==saved.sha&&actual.getLong("frames")>0)
+                w.put("nativeExpressionUse",JSONObject().put("receipt",digest).put("waveSha256",saved.sha)
+                    .put("independentQualityAccepted",false)).put("audioCandidate",saved.sha);put(c,w)
+                checkInitiative(c,w.getString("id"),signal)
+                finish(c,w,output(saved),NexusSoundLibrary.publish(c,saved,signal).item)
+                return
+            }
             w.optJSONObject("projectSceneDialogue")?.let{scene->
                 validateDerivedSource(c,w,signal)
                 try{
@@ -4217,7 +4271,7 @@ internal object NexusOriginalInitiative {
                 // Independent exploration is not solely an emergency
                 // fallback. Give specialized learned producers ordinary
                 // opportunities to originate without the writing engine.
-                if(!continuationOpportunity&&!(profile=="E05"&&new.optBoolean("song"))&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                if(!continuationOpportunity&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
                 if(profile in setOf("E01","E02")&&continuationOpportunity){
                     specialistCharacterContinuation(app,profile,pin,signal)?.let{(design,character)->
                         new.put("requestedProject",design.getString("project")).put("characterDesign",design)
@@ -4381,7 +4435,7 @@ internal object NexusOriginalInitiative {
                 if(ideation==null){
                     val source=new.optJSONObject("source")
                     if(source==null){
-                        if(prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                        if(prepareSpecialist(app,new,pin,signal)||prepareIndependentExpression(app,new,pin,signal)){put(app,new);return true}
                         continue
                     }
                     val excerpt=source.getString("excerpt")

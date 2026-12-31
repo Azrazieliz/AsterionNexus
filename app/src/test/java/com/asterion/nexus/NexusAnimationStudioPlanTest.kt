@@ -181,4 +181,44 @@ class NexusAnimationStudioPlanTest {
         assertFalse(still.shotMotion);assertFalse(still.studioMotionTimeline)
         assertTrue(NexusMotionPhaseCooperation.hasTrajectory(timing.put("visual",true)))
     }
+    @Test fun plannedSceneKeepsScreenMotionAndOtherInputsWithoutForcingDirectProjection(){
+        val motion=knowledge('d',"K06","Screen law").put("temporalMotion",true).put("visual",false)
+        val actor=knowledge('a',"K01","Character")
+        val sources=listOf(original('b'),original('c'))
+        val plan="The traveler turns and the cloth follows."
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,plan,listOf(motion,actor),sources,5,24,false,steps=4)
+        assertFalse(take.studioAuthoredMotion)
+        assertEquals(120,take.check())
+        assertEquals(plan,take.studioBrief)
+        assertEquals(listOf(motion.getString("sha256"),actor.getString("sha256")),take.knowledge)
+        assertEquals(sources,take.shots.flatMap{it.originalKeys}.map{it.original})
+        assertEquals(4,take.studioSteps)
+        assertEquals(take,E04Take.read(take.json()))
+    }
+    @Test fun directScreenRouteDoesNotDiscardAdditionalReferenceOrDirections(){
+        val motion=knowledge('d',"K06","Screen law").put("responsiveMotion",true)
+        val refs=listOf(original('b'),original('c'))
+        val direct=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",listOf(motion),refs.take(1),5,24,false)
+        assertTrue(direct.studioAuthoredMotion)
+        val combined=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"A changing expression.",listOf(motion),refs,5,24,false)
+        assertFalse(combined.studioAuthoredMotion)
+        assertEquals(refs,combined.shots.single().originalKeys.map{it.original})
+        assertEquals("A changing expression.",combined.studioBrief)
+    }
+    @Test fun ordinaryAudioChoosesFeasibleClockPositionInsteadOfDiscardingLongCue(){
+        val sound=E04Sound("E05",java.util.UUID.randomUUID().toString(),"output-0.wav","a".repeat(64),44+3L*144000,java.util.UUID.randomUUID().toString(),"b".repeat(64),"c".repeat(64),48000,1,144000)
+        val frame=NexusAnimationStudioPlan.audioStart(sound,96,120,24,48000)
+        assertEquals(48,frame)
+        assertEquals(E04Cue.tick(120,24,48000),E04Cue(sound,frame).place(120,24,48000).until)
+        assertEquals(144000,E04Cue(sound,frame).end)
+    }
+    @Test fun referenceStudioKeepsExplicitCutsWithoutDiscardingEitherIllustration(){
+        val refs=listOf(original('b'),original('c'))
+        val plan="The traveler turns.\nCut 2: A different view."
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,plan,emptyList(),refs,5,24,false)
+        assertEquals(2,take.shots.size)
+        assertEquals(refs,take.shots.flatMap{it.originalKeys}.map{it.original})
+        assertEquals(120,take.check())
+        assertEquals(plan,take.studioBrief)
+    }
 }

@@ -89,7 +89,7 @@ internal object NexusArtworkLibrary {
             observed.file to record
         }
         signal.throwIfCanceled()
-        if(native.has("artworkPlan"))require(NexusArtworkPlan(native.getJSONObject("artworkPlan").getInt("candidates")).defects(native.getJSONObject("review")).isEmpty())
+        if(native.has("artworkPlan"))require(NexusArtworkPlan().defects(native.getJSONObject("review")).isEmpty())
         val registry=NexusRegistry(c)
         val selected=format(native);val key=identity(saved,selected)
         val existing=registry.findSourceIdentity(KIND,"device",key)

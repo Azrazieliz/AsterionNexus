@@ -39,4 +39,20 @@ class NexusGeometryTrialObservationTest {
         val value=NexusGeometryTrialObservation.inspect(model(true),{})
         assertEquals(1L,value.getLong("zeroAreaTriangles"));assertEquals(0.0,value.getDouble("localSurfaceArea"),0.0);assertFalse(value.getBoolean("artisticAcceptance"))
     }
+    @Test fun ordinaryEditableReadbackAdmitsRealGeometryButRejectsCollapsedMesh(){
+        val bytes=model().let{buffer->ByteArray(buffer.remaining()).also{buffer.get(it)}}
+        val dir=java.nio.file.Files.createTempDirectory("nexus-editable-readback").toFile()
+        try{
+            val file=java.io.File(dir,"model.glb").canonicalFile
+            file.writeBytes(bytes)
+            val sha=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+            val observed=NexusGeometryRetained.observeEditable(file,file.length(),sha,{})
+            assertEquals(sha,observed.getString("artifactSha256"))
+            assertEquals(1L,observed.getJSONObject("observation").getJSONObject("assemblyReadback").getLong("observedTriangles"))
+            val broken=model(true).let{buffer->ByteArray(buffer.remaining()).also{buffer.get(it)}}
+            file.writeBytes(broken)
+            val brokenSha=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(broken))
+            assertTrue(runCatching{NexusGeometryRetained.observeEditable(file,file.length(),brokenSha,{})}.isFailure)
+        }finally{dir.deleteRecursively()}
+    }
 }

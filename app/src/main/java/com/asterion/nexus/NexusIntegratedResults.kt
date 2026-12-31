@@ -374,6 +374,7 @@ internal object NexusIntegratedResults {
                 require(model.get("file")==NexusGeometryRetained.FILE&&model.get("mime")==NexusGeometryRetained.MIME&&
                     model.getLong("bytes")==geometry.bytes&&model.get("sha256")==geometry.sha)
                 NexusGeometryRetained.checkGlb(File(directory,NexusGeometryRetained.FILE),geometry.bytes,signal::throwIfCanceled)
+                output.put("editableGlbReadback",NexusGeometryRetained.observeEditable(File(directory,NexusGeometryRetained.FILE).canonicalFile,geometry.bytes,geometry.sha,signal::throwIfCanceled))
             }
             if(pin.profile=="E03"&&output.has("geometryStudio")){
                 observedGeometry?.let{observe->

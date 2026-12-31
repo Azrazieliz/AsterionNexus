@@ -331,6 +331,10 @@ internal object NexusKnowledgeFiles {
             if(row.optString("profile")!="K01"||row.optBoolean("provisionalUnresolvedCharacter")||
                 NexusKnowledgeAutonomy.contradicted(c,row,signal))return@mapNotNull null
             val pin=binding(row)
+            if(row.optJSONObject("originalProjectIdentity")?.optBoolean("unnamedOriginal")==true){
+                val named=try{NexusK01IdentificationIntake.inspect(c,row,signal)}catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){return@mapNotNull null}
+                if(!NexusK01IdentificationIntake.nameReady(row,named.getJSONObject("identity")))return@mapNotNull null
+            }
             val stored=row.optJSONObject("identificationRegistration")
             val registration=if(stored!=null&&stored.optString("state")=="pending-k07-association"&&
                 stored.optString("namespace")==pin.namespace&&stored.optString("revision")==pin.revision&&

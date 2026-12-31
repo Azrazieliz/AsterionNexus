@@ -89,7 +89,12 @@ internal object NexusAnimationStudioPlan {
         val direction=if(cap==null||fullDirection.toByteArray(Charsets.UTF_8).size<cap/3)fullDirection else ""
         // Preserve the owner's physical cuts. Splitting a long paragraph
         // for the native token capacity must never reset temporal motion.
-        val sections=if(mode!=Mode.PLANNED&&!(mode==Mode.RIG&&splitRig))listOf(brief)else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
+        val explicitCuts=Regex("(?im)\\r?\\n(?=\\s*(?:Shot|Scene|Cut)\\s+\\d+\\s*[:.—-])")
+        val sections=when {
+            mode==Mode.PLANNED||mode==Mode.RIG&&splitRig->brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
+            mode==Mode.REFERENCE->brief.split(explicitCuts).map{it.trim()}.filter{it.isNotBlank()}
+            else->listOf(brief)
+        }
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
         // actual reference moments over the shots, and retain every source.
@@ -143,7 +148,14 @@ internal object NexusAnimationStudioPlan {
         shot.surface==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null&&
             !independentScene.containsMatchIn(shot.instruction.trimStart())
     }.map{it.id}
-    private fun soundMatch(clock:JSONObject,sounds:List<E04Sound>)=sounds==listOf(E04Sound.read(clock.getJSONObject("sound")))
+    internal fun directScreen(mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,steps:Int?)=
+        mode==Mode.REFERENCE&&references.size==1&&knowledge.isNotEmpty()&&knowledge.all(NexusResponsiveMotion::accepts)&&plan.isBlank()&&steps==null
+    private fun soundMatch(clock:JSONObject,sounds:List<E04Sound>)=sounds.count{it==E04Sound.read(clock.getJSONObject("sound"))}==1
+    internal fun audioStart(sound:E04Sound,desired:Int,frames:Int,fps:Int,rate:Int):Int {
+        val room=E04Cue.tick(frames,fps,rate)-E04Cue.tick(sound.samples,sound.rate,rate)
+        require(room>=0){"A selected sound is longer than the entire picture clock; extend the film or choose a compatible source."}
+        return minOf(desired,frames-1,Math.toIntExact(minOf(frames.toLong()-1,Math.multiplyExact(room,fps.toLong())/rate)))
+    }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
               sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null,exactFiniteRigFrames:Int?=null):E04Take{
         require(seconds>0&&fps in 1..65535)
@@ -154,15 +166,14 @@ internal object NexusAnimationStudioPlan {
             exactFiniteRigFrames
         }else if(authoredDialogueClock==null)Math.multiplyExact(seconds,fps)else{
             val clock=authoredDialogueClock
-            require(mode==Mode.PLANNED&&!loop&&surface==null&&references.isEmpty()&&project==clock.getString("project")&&
+            require(mode==Mode.PLANNED&&!loop&&surface==null&&project==clock.getString("project")&&
                 plan==NexusOriginalAnimationDialogue.direction(clock)&&soundMatch(clock,sounds)&&seconds==NexusOriginalAnimationDialogue.seconds(clock,fps))
             NexusOriginalAnimationDialogue.frames(clock,fps)
         }
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
         require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
-        val authoredMotion=mode==Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
-        if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&plan.isBlank()&&steps==null){"For direct authored screen Motion, choose one original illustration and its Motion files. Use a learned animation for additional scene generation."}
+        val authoredMotion=directScreen(mode,plan,knowledge,references,steps)
         // This motion already supplies every actual pose. The owner's full
         // direction remains the take's editable studioBrief, but allocating
         // frames to learned text chunks would change the original action's
@@ -174,7 +185,15 @@ internal object NexusAnimationStudioPlan {
             val full=if(labels.isBlank())""else " Selected Knowledge: $labels."
             val cap=contextCapacity?.let{it-2};val direction=if(cap==null||full.toByteArray(Charsets.UTF_8).size<cap/3)full else ""
             val actual=NexusOriginalAnimationDialogue.shots(authoredDialogueClock,fps){instruction->if(cap==null)1 else directionMinimum(instruction+direction,cap)}
-            AuthoredClock(plan,direction,actual.map{it.instruction},List(actual.size){ArrayList<E04Original>()},actual.map{it.frames},false)
+            val assigned=List(actual.size){ArrayList<E04Original>()}
+            require(references.size<=total){"The selected images need at least one dialogue picture frame each"}
+            var shot=0;var boundary=actual.first().frames
+            for((i,ref) in references.withIndex()){
+                val at=if(references.size==1)0 else (i.toLong()*(total-1)/(references.size-1)).toInt()
+                while(at>=boundary){shot++;boundary=Math.addExact(boundary,actual[shot].frames)}
+                assigned[shot].add(ref)
+            }
+            AuthoredClock(plan,direction,actual.map{it.instruction},assigned,actual.map{it.frames},false)
         }
         val brief=clock.brief;val direction=clock.direction;val sections=clock.sections;val assigned=clock.assigned;val frames=clock.frames;val lastExtra=clock.lastExtra
         val shots=sections.mapIndexed{i,section->
@@ -189,20 +208,26 @@ internal object NexusAnimationStudioPlan {
         // cut, preserving its samples; an overlong input is a visible timing
         // error rather than silent trimming or fake synchronized audio.
         var start=0;val starts=shots.map{val n=start;start=Math.addExact(start,it.frames);n}
-        val rawCues=if(authoredDialogueClock!=null)listOf(NexusOriginalAnimationDialogue.cue(authoredDialogueClock))else sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
-            (i.toLong()*(starts.size-1)/(sounds.size-1)).toInt()])}
         val mixRate=maxOf(48000,sounds.maxOfOrNull{it.rate}?:0)
+        val dialogue=authoredDialogueClock?.let(NexusOriginalAnimationDialogue::cue)
+        val other=sounds.filterNot{it==dialogue?.sound}
+        val independent=other.mapIndexed{i,sound->
+            val cut=starts[if(other.size<=1)0 else (i.toLong()*(starts.size-1)/(other.size-1)).toInt()]
+            E04Cue(sound,audioStart(sound,cut,total,fps,mixRate))
+        }
+        val rawCues=listOfNotNull(dialogue)+independent
         // A normal single cue keeps its real level; overlapping selected
         // sources share headroom instead of clipping the final PCM. The
         // owner can still adjust exact gains in the advanced Director.
         val events=rawCues.flatMap{cue->val start=E04Cue.tick(cue.frame,fps,mixRate);listOf(start to 1,(start+E04Cue.tick(cue.end-cue.start,cue.sound.rate,mixRate)) to -1)}.sortedWith(compareBy({it.first},{it.second}))
         var active=0;var overlap=1;for((_,change)in events){active+=change;overlap=maxOf(overlap,active)}
-        val cues=rawCues.map{it.copy(gain=1.0/overlap)}
+        val cues=if(dialogue==null||independent.isEmpty())rawCues.map{it.copy(gain=1.0/overlap)}else
+            rawCues.map{it.copy(gain=if(it.id==dialogue.id)0.8 else 0.2/independent.size)}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
             fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),
             studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=if(authoredMotion)resolution?:references.single().let{it.width to it.height}else resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
             studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion,
-            studioPlateContinuations=if(mode==Mode.PLANNED)plateContinuations(shots)else emptyList(),
+            studioPlateContinuations=if(!authoredMotion&&mode!=Mode.RIG)plateContinuations(shots)else emptyList(),
             studioAppearanceHistory=!authoredMotion&&mode!=Mode.RIG)
         require(take.check()==total);return take
     }

@@ -55,9 +55,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var privateOutput by remember{mutableStateOf<NexusArtworkPrivateReview.Result?>(null)}
     var automatic by remember{mutableStateOf(NexusArtworkLearning.enabled(app,profile))}
     var options by rememberSaveable{mutableStateOf(false)}
+    var direction by rememberSaveable(project,profile){mutableStateOf("")}
     var width by rememberSaveable{mutableStateOf("1536")}
     var height by rememberSaveable{mutableStateOf("2048")}
-    var candidates by rememberSaveable{mutableStateOf("3")}
     var steps by rememberSaveable{mutableStateOf("")}
     var format by rememberSaveable{mutableStateOf("png")}
     // Same exact inputs/seed resume the interrupted native window journal.
@@ -108,7 +108,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     fun run(){
         if(!idle)return
         val w=width.toIntOrNull()?:return;val h=height.toIntOrNull()?:return
-        val n=candidates.toIntOrNull()?:return
+        val n=1
         val count=steps.takeIf{it.isNotBlank()}?.toIntOrNull()
         if(steps.isNotBlank()&&count==null)return
         val exact=selected.values.toList()
@@ -117,6 +117,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         val selectedFormat=if(reviewTarget==null)NexusArtworkPlan.Format.fromWire(format)else NexusArtworkPlan.Format.PNG
         if(jobState=="complete"){if(variation==null)seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
         val exactSeed=seed
+        val authoredDirection=direction.takeIf{it.isNotBlank()}
         val controlled=variation
         val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
         val signal=CancellationSignal();busy=signal;output=null;privateOutput=null;status=if(reviewTarget==null)"Preparing artwork" else "Preparing private Artwork review"
@@ -127,7 +128,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     val review=reviewTarget?.let{NexusArtworkPrivateReview.open(app,it,signal)}
                     val pin=review?.pin?:controlled?.producer?:NexusOrdinaryVisualEdition.open(app,profile,signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled,review)
+                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled,review,authoredDirection=authoredDirection)
                 }
                 signal.throwIfCanceled()
                 currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
@@ -146,8 +147,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     val signal=CancellationSignal();busy=signal
                     scope.launch{
                         try{val original=withContext(Dispatchers.IO){NexusArtworkJobs.variation(app,saved,signal)}
-                            privateReviewJob=null;privateOutput=null;variation=original;seed=original.seed;width=original.width.toString();height=original.height.toString()
-                            candidates=original.plan.candidates.toString();steps=original.plan.steps?.toString().orEmpty();format=original.plan.outputFormat.wire
+                            privateReviewJob=null;privateOutput=null;variation=original;direction=original.direction.orEmpty();seed=original.seed;width=original.width.toString();height=original.height.toString()
+                            steps=original.plan.steps?.toString().orEmpty();format=original.plan.outputFormat.wire
                             selected=original.knowledge.associateBy{row->if(row.getString("profile")=="K01")row.getString("namespace") else row.getString("profile")}
                             versionId=original.plan.themeVersion;scoreValues=original.plan.themeScores.mapValues{it.value.toString()}
                             currentJob=null;jobState="";output=null;status="Change the desired Knowledge or Theme control. The original seed and producer are retained.";view="Create"
@@ -232,6 +233,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             Text("Controlled variation · same acquired model and seed",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
             TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();jobState="";currentJob=null;output=null}){Text("New artwork")}
         }
+        OutlinedTextField(direction,{direction=it},Modifier.fillMaxWidth(),enabled=idle,label={Text("Direction (optional)")},minLines=2)
         Text("Select Knowledge to direct the illustration.",style=MaterialTheme.typography.bodyMedium)
         for((role,label) in profileLabels){
             val subjects=selected.values.filter{it.getString("profile")==role}
@@ -263,7 +265,6 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             if(privateReviewJob==null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 for(option in NexusArtworkPlan.Format.entries)FilterChip(selected=format==option.wire,enabled=idle,onClick={format=option.wire},label={Text(option.title)})
             }
-            OutlinedTextField(candidates,{candidates=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Candidates per pass")},keyboardOptions=numeric)
             OutlinedTextField(steps,{steps=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Integration steps (auto if empty)")},keyboardOptions=numeric)
             if(versions.size>1){
                 Text("Theme version",style=MaterialTheme.typography.labelLarge)
@@ -278,11 +279,11 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     label={Text(score.label)},placeholder={Text(score.default.toString())},singleLine=true,enabled=idle,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
             }
-            Text(if(privateReviewJob==null)"Five internal passes. The native PNG master is kept for review; the chosen format is saved to Library."
-                else "Five internal passes, with exact full-resolution raw and final PNGs retained privately.",style=MaterialTheme.typography.bodySmall)
+            Text(if(privateReviewJob==null)"One continuous creation with five internal phases. The chosen format is saved to Library."
+                else "One continuous creation; the full-resolution result is retained privately.",style=MaterialTheme.typography.bodySmall)
             TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
         }
-        val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
+        val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(1,steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
         if(currentJob!=null&&jobState in setOf("paused","blocked")){
             Button(enabled=idle,onClick={
                 val id=checkNotNull(currentJob)
@@ -313,9 +314,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             Text("Review · ${result.receipt.getInt("width")} × ${result.receipt.getInt("height")}",style=MaterialTheme.typography.titleMedium)
             Text("Actual candidate output. Artistic acceptance remains unreviewed.",style=MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                for(raw in listOf(true,false)){
+                for(raw in listOf(false)){
                     val uri=NexusArtworkPrivateReview.uri(app,job,result,raw)
-                    val label=if(raw)"Raw winner" else "Final artwork"
+                    val label="Artwork"
                     Column(Modifier.weight(1f)){
                         Text(label,style=MaterialTheme.typography.labelLarge)
                         NexusSharedArtworkPreview(uri.toString(),label,Modifier.fillMaxWidth().height(220.dp).clickable(enabled=idle){
