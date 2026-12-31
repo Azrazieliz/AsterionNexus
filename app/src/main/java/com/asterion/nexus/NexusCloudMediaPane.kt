@@ -1340,13 +1340,13 @@ internal fun NexusCloudMediaPane(
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){
                     prefetch(last,rows.size,6)
-                    preloadCloudNeighbours(context,rows,last,6)
+                    preloadCloudNeighbours(context,rows,last,6,gridPreviewEdge(context,2))
                 }
                 LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
                     contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp)){
                     items(rows,key={it.version}){item->
-                        val state=cloudPreviewState(item,previewDispatcher,true)
+                        val state=cloudPreviewState(item,previewDispatcher,true,targetEdge=gridPreviewEdge(context,2))
                         val bitmap=state.image
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                             .combinedClickable(onClick={open(item)},onLongClick={toggle(item)})){
@@ -1364,7 +1364,7 @@ internal fun NexusCloudMediaPane(
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){
                     prefetch(last,rows.size,6)
-                    preloadCloudNeighbours(context,rows,last,6)
+                    preloadCloudNeighbours(context,rows,last,6,gridPreviewEdge(context,2))
                 }
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
                     autoplayEnabled=false, // ordinary Gallery uses the locally prepared poster only
@@ -1378,9 +1378,9 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (!(videoShelf&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}
-                LaunchedEffect(last,rows.size,hasMore,busy){
+                LaunchedEffect(last,rows.size,hasMore,busy,density){
                     prefetch(last,rows.size,6)
-                    preloadCloudNeighbours(context,rows,last,6)
+                    preloadCloudNeighbours(context,rows,last,6,gridPreviewEdge(context,density))
                 }
                 NexusAdaptiveGallery(rows,density,{density=it},Modifier.weight(1f).fillMaxWidth(),
                     keyOf={it.version},initialRatio={item->
@@ -1397,7 +1397,7 @@ internal fun NexusCloudMediaPane(
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val optionalPreview=NexusMediaPreviews.optionalVisual(item.name)||item.mime.startsWith("audio/")
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")||optionalPreview
-                        val state=if(visual)cloudPreviewState(item,previewDispatcher,book,allowOriginal=false) else null
+                        val state=if(visual)cloudPreviewState(item,previewDispatcher,book,allowOriginal=false,targetEdge=gridPreviewEdge(context,density)) else null
                         val bitmap=state?.image
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.version in selectedLookup
@@ -1722,7 +1722,12 @@ internal fun NexusMediaGlyph(kind:String,tint:Color,modifier:Modifier=Modifier){
     }
 }
 
-private suspend fun preloadCloudNeighbours(context:Context,items:List<CloudMedia>,at:Int,count:Int){
+// The authoritative WebP stays full-size. A two-column/tighter grid only
+// needs enough decoded pixels for the physical cell and typical aspect.
+internal fun gridPreviewEdge(context:Context,columns:Int)=
+    (context.resources.displayMetrics.widthPixels.toLong()*17/(10*columns.coerceAtLeast(1))).coerceIn(256L,1920L).toInt()
+
+private suspend fun preloadCloudNeighbours(context:Context,items:List<CloudMedia>,at:Int,count:Int,targetEdge:Int=0){
     if(at<0||items.isEmpty())return
     // Nearby exact metadata in the current order only; an async projection
     // update must not substitute old ordinal assumptions for source identity.
@@ -1733,7 +1738,7 @@ private suspend fun preloadCloudNeighbours(context:Context,items:List<CloudMedia
                 NexusMediaPreviews.optionalVisual(item.path))
     }.map{NexusCloudPreviewSource(it.scope,it.path,it.name,it.size,it.modified,it.objectId,it.checksum,
         NexusMediaPreviews.bookCover(it.path))}
-    NexusMediaPreviews.preload(context,candidates)
+    NexusMediaPreviews.preload(context,candidates,targetEdge)
 }
 
 @Composable
@@ -1749,15 +1754,18 @@ private fun cloudPreviewState(
     item: CloudMedia,
     dispatcher: kotlinx.coroutines.CoroutineDispatcher,
     book: Boolean,
-    allowOriginal:Boolean=true
+    allowOriginal:Boolean=true,
+    targetEdge:Int=0
 ): HomePreview {
     val context = LocalContext.current
     val restored=NexusPreviewRestoration.version(item.uri).toString()+":"+NexusMediaPreviews.modelEpoch(item.path)
-    val warm=remember(item.version,book,restored){
-        NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book,item.checksum)
+    val warm=remember(item.version,book,restored,targetEdge){
+        NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book,item.checksum,targetEdge)
     }
-    val state=homePreview("cloud:$book:$allowOriginal:${item.version}:$restored",warm){publish,onFailure->
-        if(book){
+    val state=homePreview("cloud:$book:$allowOriginal:${item.version}:$restored:$targetEdge",warm){publish,onFailure->
+        if(targetEdge>0){
+            if(warm==null)NexusMediaPreviews.awaitPreparedSized(context,item.uri,book,item.size,item.modified,item.objectId,targetEdge,publish)
+        }else if(book){
             if(warm==null)NexusMediaPreviews.awaitPrepared(context,item.uri,true,item.size,item.modified,item.objectId,publish)
         }else{
             // The same bounded quick/original workers deliver pixels first.

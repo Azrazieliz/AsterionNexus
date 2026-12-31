@@ -70,13 +70,13 @@ internal object NexusDevicePreviews {
      * observation. Restore the corresponding immutable derived pixels using
      * only the retained Android read grant. A miss still takes the ordinary
      * exact original validation/decoder path; no new revision is inferred. */
-    fun cached(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,memoryOnly:Boolean=false):Bitmap?{
+    fun cached(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,memoryOnly:Boolean=false,targetEdge:Int=0):Bitmap?{
         val kind=kind(name,mime)?:return null
         val selected=NexusDeviceRevision.Observation(bytes,modified).revision(uri)?:return null
         if(!NexusDeviceRevision.hasRetainedRead(c,uri))return null
         val identity=key(uri.toString(),selected.identity(),kind)
-        val pixels=if(memoryOnly)FgDerivedPreviewCache.peekDurableMemory(c,identity)
-            else FgDerivedPreviewCache.loadDurable(c,identity){kind!="video"||FgRounderVideoPreviews.usableFrame(it)}
+        val pixels=if(memoryOnly)FgDerivedPreviewCache.peekDurableMemory(c,identity,targetEdge)
+            else FgDerivedPreviewCache.loadDurable(c,identity,{kind!="video"||FgRounderVideoPreviews.usableFrame(it)},targetEdge)
         return pixels?.takeIf{NexusDeviceRevision.hasRetainedRead(c,uri)&&
             (kind!="video"||FgRounderVideoPreviews.usableFrame(it))}
     }

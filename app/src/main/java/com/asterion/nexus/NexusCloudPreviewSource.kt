@@ -57,13 +57,13 @@ internal data class NexusCloudPreviewSource(
         if(path.endsWith(".obj",true)&&checksum!=null)add(FgDerivedPreviewCache.cloudPreparedIdentity(
             scope,path,objectId,this@NexusCloudPreviewSource.size,modified,NexusMeshPreview.KIND,checksum))
     }.distinct()
-    fun cachedMemory(c:Context):Bitmap?{
+    fun cachedMemory(c:Context,targetEdge:Int=0):Bitmap?{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||(textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return null
         // A linked-resource model may have a changing dependency roster.
         // Its token is checked on the background path, not through SQLite
         // from composition. Self-contained exact models can reuse warm pixels.
         for(identity in keys(null)){
-            val pixels=FgDerivedPreviewCache.peekDurableMemory(c,identity)?:continue
+            val pixels=FgDerivedPreviewCache.peekDurableMemory(c,identity,targetEdge)?:continue
             if(valid(pixels)&&FgTeraboxClient.retainedScopeActive(c,scope))return pixels
         }
         return null
@@ -81,12 +81,12 @@ internal data class NexusCloudPreviewSource(
             }else FgDerivedPreviewCache.hasVerifiedDurable(c,identity)
         }
     }
-    fun durable(c:Context):Bitmap?{
+    fun durable(c:Context,targetEdge:Int=0):Bitmap?{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||
             (textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return null
         val link=linked(c)
         for(identity in keys(link)){
-            val pixels=FgDerivedPreviewCache.loadDurable(c,identity){valid(it)}?:continue
+            val pixels=FgDerivedPreviewCache.loadDurable(c,identity,{valid(it)},targetEdge)?:continue
             if(identity==link&&linked(c)!=link)continue
             if(valid(pixels)&&FgTeraboxClient.retainedScopeActive(c,scope))return pixels
         }

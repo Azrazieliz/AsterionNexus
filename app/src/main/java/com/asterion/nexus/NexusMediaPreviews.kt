@@ -107,14 +107,14 @@ internal object NexusMediaPreviews {
     /** No disk or network decode in composition. Only an already authorized,
      * fully identified revision may reuse warm pixels synchronously. */
     fun cachedCloud(context:Context,scope:String,path:String,size:Long,modified:Long,
-                    objectId:String,book:Boolean,checksum:String?=null):Bitmap?{
+                    objectId:String,book:Boolean,checksum:String?=null,targetEdge:Int=0):Bitmap?{
         if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
         return try{
             if(!FgTeraboxClient.retainedScopeActive(context,scope))return null
             val known=com.openlocal.office.core.FgCloudRevision.checksum(checksum)
             if(NexusTextPagePreview.supports(path)&&known==null)return null
             val s=NexusCloudPreviewSource(scope,path,path.substringAfterLast('/'),size,modified,objectId,known,book)
-            val image=s.cachedMemory(context)
+            val image=s.cachedMemory(context,targetEdge)
             if(!FgTeraboxClient.retainedScopeActive(context,scope))return null
             image
         }catch(_:Exception){null}
@@ -123,7 +123,7 @@ internal object NexusMediaPreviews {
     /** Read only locally retained pixels for the current filesystem identity.
      * Network state does not invalidate already prepared previews. */
     fun cachedCloudDisk(context:Context,uri:Uri,book:Boolean=false,size:Long=-1,
-                        modified:Long=0,objectId:String="",queueMissing:Boolean=true): Bitmap?{
+                        modified:Long=0,objectId:String="",queueMissing:Boolean=true,targetEdge:Int=0): Bitmap?{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
         return try{
             val file=FgTeraboxDocumentsProvider.scopedFile(uri)
@@ -137,12 +137,13 @@ internal object NexusMediaPreviews {
             val indexed=if(exact==null||exact.md5==null||textPage)com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(
                 context,file.scope,file.path,requested.size)?.takeIf{requested.accepts(it.size,it.modified,it.objectId)} else null
             val checksum=if(textPage)com.openlocal.office.core.FgTextPagePreview.retainedChecksum(exact?.md5,indexed?.checksum,indexed!=null)
-                ?:return null else exact?.md5?:indexed?.checksum
+                else exact?.md5?:indexed?.checksum
             val selected=if(indexed!=null)NexusCloudPreviewKey(indexed.size,indexed.modified,indexed.objectId) else requested
             if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())return null
             val source=NexusCloudPreviewSource(file.scope,file.path,file.path.substringAfterLast('/'),
                 selected.size,selected.modified,selected.objectId,checksum,book)
-            val image=source.durable(context)
+            val image=try{source.durable(context,targetEdge)}
+                catch(interrupted:java.io.InterruptedIOException){throw interrupted}catch(_:Exception){null}
             val valid=image?.takeIf{FgTeraboxClient.retainedScopeActive(context,file.scope)}
             // Do not repeatedly reopen the repair database for an offscreen
             // banner scan. Visible exact misses enter the durable priority lane.
@@ -156,14 +157,19 @@ internal object NexusMediaPreviews {
     /** A missing tile listens for preparation instead of opening the original.
      * Only missing visible tiles retry locally; background coverage is independent. */
     suspend fun awaitPrepared(context:Context,uri:Uri,book:Boolean=false,size:Long=-1,
-                              modified:Long=0,objectId:String="",onPreview:(Bitmap)->Unit){
+                              modified:Long=0,objectId:String="",onPreview:(Bitmap)->Unit)=
+        awaitPreparedSized(context,uri,book,size,modified,objectId,0,onPreview)
+
+    suspend fun awaitPreparedSized(context:Context,uri:Uri,book:Boolean,size:Long,
+                              modified:Long,objectId:String,targetEdge:Int,onPreview:(Bitmap)->Unit){
         val file=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrNull()?:return
         // Subscribe before the first local lookup. A completed producer is
         // observed even if it commits between lookup and suspend.
         NexusPreviewPreparation.watch(file.scope,file.path).use{watch->
             while(FgTeraboxClient.retainedScopeActive(context,file.scope)){
                 val observed=watch.version()
-                val prepared=runInterruptible(quickDispatcher){cachedCloudDisk(context,uri,book,size,modified,objectId)}
+                val prepared=try{runInterruptible(quickDispatcher){cachedCloudDisk(context,uri,book,size,modified,objectId,targetEdge=targetEdge)}}
+                    catch(pressure:OutOfMemoryError){com.openlocal.office.core.FgDerivedPreviewCache.clearMemory();null}
                 if(prepared!=null){onPreview(prepared);return}
                 watch.awaitChange(observed)
             }
@@ -173,14 +179,14 @@ internal object NexusMediaPreviews {
     /** Existing prepared neighbours are decoded in browsing order, never
      * generated on the foreground lane. Missing neighbours are queued like
      * visible misses only when explicitly selected by the viewport caller. */
-    suspend fun preload(context:Context,sources:List<NexusCloudPreviewSource>){
+    suspend fun preload(context:Context,sources:List<NexusCloudPreviewSource>,targetEdge:Int=0){
         runInterruptible(neighbourDispatcher){
             for(source in sources){
                 if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Neighbour preview cancelled")
                 if(!FgTeraboxClient.retainedScopeActive(context,source.scope))continue
                 try{
-                    if(source.cachedMemory(context)==null)
-                        cachedCloudDisk(context,source.uri(),source.book,source.size,source.modified,source.objectId,queueMissing=false)
+                    if(source.cachedMemory(context,targetEdge)==null)
+                        cachedCloudDisk(context,source.uri(),source.book,source.size,source.modified,source.objectId,queueMissing=false,targetEdge=targetEdge)
                 }catch(interrupted:java.io.InterruptedIOException){throw interrupted}
                 catch(_:Exception){/* Independent ongoing preparation owns this source. */}
                 catch(_:OutOfMemoryError){break}
@@ -190,12 +196,12 @@ internal object NexusMediaPreviews {
 
     /** A standalone selection may already have an original-derived thumbnail.
      * Reuse only the exact memory entry; never consult the path index on UI. */
-    fun cachedSelection(context:Context,uri:Uri):Bitmap?{
+    fun cachedSelection(context:Context,uri:Uri,targetEdge:Int=0):Bitmap?{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
         return try{
             val version=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return null
             val file=FgTeraboxDocumentsProvider.scopedFile(uri)
-            cachedCloud(context,file.scope,version.path,version.size,version.modified,version.objectId.toString(),false,version.md5)
+            cachedCloud(context,file.scope,version.path,version.size,version.modified,version.objectId.toString(),false,version.md5,targetEdge)
         }catch(_:Exception){null}
     }
 

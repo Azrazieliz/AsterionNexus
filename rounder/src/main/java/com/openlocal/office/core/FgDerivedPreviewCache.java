@@ -86,8 +86,9 @@ public final class FgDerivedPreviewCache {
         public Produced(Bitmap bitmap,boolean durable){this.bitmap=bitmap;this.durable=durable;}
     }
     private static final class Entry {
-        final File file; final long expires;
-        Entry(File file,long expires){this.file=file;this.expires=expires;}
+        final File file; final long expires; final int width,height;
+        Entry(File file,long expires){this(file,expires,0,0);}
+        Entry(File file,long expires,int width,int height){this.file=file;this.expires=expires;this.width=width;this.height=height;}
     }
     public static String identity(String... parts){
         StringBuilder out=new StringBuilder("derived-1440-v2:");
@@ -225,7 +226,7 @@ public final class FgDerivedPreviewCache {
             if(".webp".equals(extension)&&!"image/webp".equals(bounds.outMimeType))throw new IOException("Invalid WebP payload");
             long now=System.currentTimeMillis();
             if(now-file.lastModified()>=60000L)file.setLastModified(now);
-            return new Entry(file,expires);
+            return new Entry(file,expires,bounds.outWidth,bounds.outHeight);
         }catch(InterruptedIOException interrupted){throw interrupted;}
         catch(Exception invalid){corrupt.incrementAndGet();return null;}
     }
@@ -351,6 +352,7 @@ public final class FgDerivedPreviewCache {
             if(!partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
             writes.incrementAndGet();encodedBytes.addAndGet(target.length());
             Entry entry=new Entry(target,expires);
+            dropDisplayVariants(context,key);
             rememberName(context,targetDir,key,".webp",entry);
             return entry;
         }finally{if(partial.exists())partial.delete();}
@@ -412,7 +414,8 @@ public final class FgDerivedPreviewCache {
             if(!targetDir.equals(oldDir))reservePayload(context,targetDir,old.file.length(),null);
             if(old.file.renameTo(target)){
                 migrations.incrementAndGet();
-                Entry migrated=new Entry(target,0);
+                Entry migrated=new Entry(target,0,old.width,old.height);
+                dropDisplayVariants(context,key);
                 rememberName(context,bucket,key,".webp",migrated);
                 return migrated;
             }
@@ -459,6 +462,7 @@ public final class FgDerivedPreviewCache {
                 if(!partial.renameTo(destination))throw new IOException("Derived preview atomic commit failed");
                 Entry verified=verifyEntry(destination,".webp");
                 if(verified==null)return false;
+                dropDisplayVariants(context,to);
                 rememberName(context,bucket,to,".webp",verified);
                 writes.incrementAndGet();encodedBytes.addAndGet(bytes);
                 return true;
@@ -674,31 +678,80 @@ public final class FgDerivedPreviewCache {
             }
         });
     }
+    private static int displayEdge(int requested){return FgPreviewDisplayPolicy.edge(requested,PREVIEW_EDGE);}
+    private static String displayMemoryKey(String base,int edge){return edge<=0?base:base+":display:"+edge;}
+    private static void dropDisplayVariants(Context context,String key){
+        String prefix=root(context).getAbsolutePath()+":"+key+":display:";
+        for(String candidate:memory.snapshot().keySet())if(candidate.startsWith(prefix))memory.remove(candidate);
+    }
     /** One verified cold disk lookup and decode, not hasVerifiedDurable()
      * followed by a second checksum/bounds read. Temporary thumbnails
      * cannot stand in for an original-derived persistent preview. */
     public static Bitmap loadDurable(Context context,String identity,java.util.function.Predicate<Bitmap> valid)throws Exception{
-        String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
-        Memory hit=memory.get(memoryKey);
+        return loadDurable(context,identity,valid,0);
+    }
+    /** Normal grid drawing needs only enough decoded pixels for the cell.
+     * A sampled display bitmap is memory-only and independently keyed; it
+     * never replaces, downsamples or recompresses the persistent WebP or the
+     * full-resolution viewer/crop/certification cache. */
+    public static Bitmap loadDurable(Context context,String identity,java.util.function.Predicate<Bitmap> valid,int targetEdge)throws Exception{
+        String key=key(identity),base=root(context).getAbsolutePath()+":"+key;
+        int edge=displayEdge(targetEdge);
+        if(edge>=PREVIEW_EDGE)edge=0;
+        String memoryKey=displayMemoryKey(base,edge);
+        Memory hit=memory.get(base);
+        if((hit==null||hit.expires!=0||hit.image.isRecycled())&&edge>0)hit=memory.get(memoryKey);
         if(hit!=null&&hit.expires==0&&!hit.image.isRecycled()){
             if(valid==null||valid.test(hit.image)){memoryHits.incrementAndGet();return hit.access();}
-            synchronized(memory){if(memory.get(memoryKey)==hit)memory.remove(memoryKey);}
+            synchronized(memory){
+                if(memory.get(base)==hit)memory.remove(base);
+                if(memory.get(memoryKey)==hit)memory.remove(memoryKey);
+            }
         }
+        final int requested=edge;
         return lookup(context,key,legacyKey(identity),entry->{
             if(entry.expires!=0)return null;
-            Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
-            if(image==null)throw new IOException("Durable preview could not be decoded");
-            if(valid!=null&&!valid.test(image)){
-                image.recycle();entry.file.delete();invalidPayload.incrementAndGet();return null;
+            BitmapFactory.Options options=new BitmapFactory.Options();
+            if(requested>0){
+                int width=entry.width,height=entry.height;
+                if(width<=0||height<=0){
+                    BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+                    BitmapFactory.decodeFile(entry.file.getAbsolutePath(),bounds);
+                    width=bounds.outWidth;height=bounds.outHeight;
+                }
+                options.inSampleSize=FgPreviewDisplayPolicy.sample(width,height,requested);
             }
-            memory.put(memoryKey,new Memory(image,0));
+            Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath(),options);
+            if(image==null)throw new IOException("Durable preview could not be decoded");
+            String decodedKey=options.inSampleSize>1?memoryKey:base;
+            if(valid!=null&&!valid.test(image)){
+                image.recycle();
+                // A tiny sampled frame is not authority to delete the
+                // persistent original-quality derivative. Check its actual
+                // full-resolution pixels before marking it invalid.
+                if(options.inSampleSize>1){
+                    image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
+                    if(image!=null&&valid.test(image))decodedKey=base;
+                    else{
+                        if(image!=null)image.recycle();
+                        entry.file.delete();invalidPayload.incrementAndGet();return null;
+                    }
+                }else{entry.file.delete();invalidPayload.incrementAndGet();return null;}
+            }
+            memory.put(decodedKey,new Memory(image,0));
             return image;
         });
     }
     /** Memory-only proof for a retained-source display. */
     public static Bitmap peekDurableMemory(Context context,String identity){
+        return peekDurableMemory(context,identity,0);
+    }
+    public static Bitmap peekDurableMemory(Context context,String identity,int targetEdge){
         try{
-            Memory hit=memory.get(root(context).getAbsolutePath()+":"+key(identity));
+            String base=root(context).getAbsolutePath()+":"+key(identity);
+            Memory hit=memory.get(base);
+            if((hit==null||hit.expires!=0||hit.image.isRecycled())&&targetEdge>0)
+                hit=memory.get(displayMemoryKey(base,displayEdge(targetEdge)));
             if(hit!=null&&hit.expires==0&&!hit.image.isRecycled()){
                 memoryHits.incrementAndGet();return hit.access();
             }

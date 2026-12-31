@@ -35,6 +35,11 @@ internal object NexusRetainedSoundMix {
         require(frames in 1L..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/6)){"This mix exceeds one standard WAV container."}
         return Timeline(rate,frames,placed)
     }
+    internal fun recipeDigest(receipt:JSONObject):String{
+        val exact=JSONObject(receipt.toString())
+        for(field in listOf("outputSha256","outputBytes","libraryLocation","masterPeak","masterGain","masterCorrection","verifiedOverlapPcm"))exact.remove(field)
+        return NexusCorpusProtocol.digest(exact)
+    }
     fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false,verifyOriginalMaster:Boolean=false,requireCleanOriginal:Boolean=false,requiredAudibleSpans:List<Pair<Long,Long>> = emptyList()):Saved{
         require(!requireCleanOriginal||verifyOriginalMaster)
         require(!voiceBalance||layers.any{it.sound.profile=="E05"}&&layers.any{it.sound.profile=="E06"}&&layers.all{it.sound.profile in setOf("E05","E06")})
@@ -96,8 +101,6 @@ internal object NexusRetainedSoundMix {
         }
         fun verifiedReceipt(receipt:JSONObject,expectedSha:String):Pair<JSONObject?,JSONObject?>{
             require(NexusCorpusProtocol.sha.matches(expectedSha))
-            val exact=JSONObject(receipt.toString())
-            for(field in listOf("outputSha256","outputBytes","libraryLocation","masterPeak","masterGain","masterCorrection","verifiedOverlapPcm"))exact.remove(field)
             if(mastered){
                 val gain=receipt.getDouble("masterGain")
                 require(if(!receipt.has("masterPeak"))gain==1.0&&!NexusSoundMasterGain.surveyRequired(layers.map{it.level},voiceBalance)
@@ -121,14 +124,15 @@ internal object NexusRetainedSoundMix {
             if(requiredAudibleSpans.isNotEmpty())require(overlapProof!=null&&overlapProof.getString("source")==expectedSha&&
                 overlapProof.getString("spanDigest")==NexusCorpusProtocol.digest(JSONObject().put("spans",overlapSpans))&&overlapProof.getInt("observedSpans")==requiredAudibleSpans.size&&
                 NexusCorpusProtocol.sha.matches(overlapProof.getString("measurements")))else require(overlapProof==null)
-            require(NexusCorpusProtocol.digest(exact)==key&&receipt.getString("outputSha256")==expectedSha&&
+            require(recipeDigest(receipt)==key&&receipt.getString("outputSha256")==expectedSha&&
                 receipt.getLong("outputBytes")==extent){
                 "The saved mix receipt differs from this exact layer plan."
             }
             return correction to overlapProof
         }
         fun completed(item:NexusRegistry.Item,receipt:JSONObject):Saved{
-            require(item.length==extent&&item.mime=="audio/wav"&&registry.retainedOutput(item))
+            // Every caller has just verified exact retained output custody.
+            require(item.length==extent&&item.mime=="audio/wav")
             val (correction,overlapProof)=verifiedReceipt(receipt,item.sha256)
             for(layer in layers)if(registry.find(layer.sound.sha)!=null)
                 registry.linkDerivative(item.sha256,layer.sound.sha,"derived_from",identity)

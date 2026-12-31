@@ -166,12 +166,11 @@ internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,m
     var attempt by remember(uri,version){mutableIntStateOf(0)}
     val restored=NexusPreviewRestoration.version(uri)
     key(uri,version,attempt,restored){
-        val warm=remember{NexusMediaPreviews.cachedSelection(context,uri)}
-        val result by produceState(NexusPosterResult(warm),uri,version,attempt){
-            var failed=false
-            NexusMediaPreviews.observePreview(context,uri,version,size,modified,parent,page,objectId,
-                warm,true,{failed=true}){value=NexusPosterResult(it)}
-            value=value.copy(finished=true,failed=failed)
+        val targetEdge=gridPreviewEdge(context,2)
+        val warm=remember(targetEdge){NexusMediaPreviews.cachedSelection(context,uri,targetEdge)}
+        val result by produceState(NexusPosterResult(warm),uri,version,attempt,targetEdge){
+            if(warm==null)NexusMediaPreviews.awaitPreparedSized(context,uri,false,size,modified,objectId,targetEdge){value=NexusPosterResult(it)}
+            value=value.copy(finished=true,failed=value.image==null)
         }
         val phase=NexusVideoHandoff.phase(result.image!=null,result.finished,result.failed)
         NexusVideoTile(title,result.image,selected,onOpen,onLong,uri,autoplay,onOpenAt,

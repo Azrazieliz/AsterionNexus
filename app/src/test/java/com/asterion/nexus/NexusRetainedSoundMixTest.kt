@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
 
 class NexusRetainedSoundMixTest {
     private fun pin(profile:String,rate:Int,samples:Int,sha:String)=E04Sound(profile,
@@ -26,5 +27,16 @@ class NexusRetainedSoundMixTest {
         assertEquals(52_800L,clock.frames)
         assertEquals(48_000L,clock.placements[1].first)
         assertEquals(0.0,clock.placements[1].cue.gain,0.0)
+    }
+    @Test fun pendingAndCommittedReceiptsRetainIdenticalImmutableRecipe(){
+        val spec=JSONObject().put("schema","nexus.retained-sound-mix/1").put("sampleRate",48000)
+            .put("frames",4800).put("project","exact")
+        val key=NexusCorpusProtocol.digest(spec)
+        val pending=JSONObject(spec.toString()).put("outputSha256","c".repeat(64)).put("outputBytes",28844L)
+            .put("masterGain",1.0).put("masterCorrection",JSONObject().put("selected",false))
+        val committed=JSONObject(pending.toString()).put("libraryLocation",13L)
+        assertEquals(key,NexusRetainedSoundMix.recipeDigest(pending))
+        assertEquals(key,NexusRetainedSoundMix.recipeDigest(committed))
+        assertNotEquals(key,NexusRetainedSoundMix.recipeDigest(JSONObject(committed.toString()).put("frames",4801)))
     }
 }

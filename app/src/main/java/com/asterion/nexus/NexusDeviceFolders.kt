@@ -842,7 +842,7 @@ internal fun NexusDeviceFolders(
                         if(row.folder)DeviceTile(row,row.version in selectionLookup,selecting,
                             Modifier.fillMaxWidth().aspectRatio(16f/9f),{},{toggle(row)},{open(row)})
                         else{
-                            val state=devicePreview(row)
+                            val state=devicePreview(row,gridPreviewEdge(activity,2))
                             val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)
                             NexusVideoTile(row.name,state.image,row.version in selectionLookup,{open(row)},{toggle(row)},
                                 row.uri,active,{position->open(row,position)},NexusPosterControls(phase,state.retry),
@@ -1021,17 +1021,18 @@ private fun deviceFolderRepresentative(context:Context,folder:DeviceChild,rotate
 }
 
 @Composable
-private fun devicePreview(row:DeviceChild):HomePreview{
+private fun devicePreview(row:DeviceChild,targetEdge:Int=0):HomePreview{
     val context=LocalContext.current.applicationContext
     val restored=NexusPreviewRestoration.version(row.uri)
-    val warm=remember(row.version,restored){
-        if(row.folder)null else runCatching{NexusDevicePreviews.cached(context,row.uri,row.name,row.resolved,row.size,row.modified,memoryOnly=true)}.getOrNull()
+    val warm=remember(row.version,restored,targetEdge){
+        if(row.folder)null else runCatching{NexusDevicePreviews.cached(context,row.uri,row.name,row.resolved,row.size,row.modified,memoryOnly=true,targetEdge=targetEdge)}.getOrNull()
     }
-    return homePreview("device:"+row.version+":restore:"+restored,warm){publish,_->
+    return homePreview("device:"+row.version+":restore:"+restored+":"+targetEdge,warm){publish,_->
         if(warm==null){
             val image=runInterruptible(localPreviewSlots){
                 if(row.folder)deviceFolderRepresentative(context,row)
-                else NexusDevicePreviews.load(context,row.uri,row.name,row.resolved,row.size,row.modified,false)
+                else NexusDevicePreviews.cached(context,row.uri,row.name,row.resolved,row.size,row.modified,targetEdge=targetEdge)
+                    ?:NexusDevicePreviews.load(context,row.uri,row.name,row.resolved,row.size,row.modified,false)
             }
             image?.let(publish)
             if(row.folder&&image!=null){
@@ -1054,7 +1055,7 @@ private fun devicePreview(row:DeviceChild):HomePreview{
 private fun DeviceTile(row:DeviceChild,selected:Boolean,selecting:Boolean,cellSize:Modifier,onRatio:(Float)->Unit,onLong:()->Unit,onOpen:()->Unit){
     val animate=LocalNexusAnimatedTile.current&&!row.folder&&NexusAnimatedTile.isGif(row.resolved,row.name)
     val canPreview=row.folder||NexusDevicePreviews.kind(row.name,row.resolved)!=null
-    val state=if(!animate&&canPreview)devicePreview(row)else null
+    val state=if(!animate&&canPreview)devicePreview(row,if(row.folder)0 else gridPreviewEdge(LocalContext.current,3))else null
     val preview=state?.image
     if(!row.folder&&preview!=null)SideEffect{onRatio(preview.width.toFloat()/preview.height.coerceAtLeast(1))}
     Box(cellSize.background(NexusVisual.imageBackdrop)
