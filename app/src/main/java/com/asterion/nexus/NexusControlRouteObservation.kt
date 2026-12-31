@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.os.SystemClock
+import android.net.Network
 import android.provider.Settings
 import android.util.AtomicFile
 import com.azrael.pixivdumpsync.AsterionPeerTrust
@@ -21,8 +22,16 @@ object NexusControlRouteObservation {
     private const val VALIDITY_MS=30_000L
     private fun file(c:Context)=AtomicFile(File(c.noBackupFilesDir,"nexus-control-current-route.json"))
     private fun boot(c:Context)=Settings.Global.getInt(c.contentResolver,"boot_count",-1)
-    private fun sameBoot(c:Context,reported:Int)=reported>=0&&reported==boot(c)
     private fun now()=SystemClock.elapsedRealtime()
+
+    internal fun proofFresh(boot:Int,expectedBoot:Int,observed:Long,now:Long):Boolean =
+        boot>=0&&boot==expectedBoot&&observed>=0&&observed<=now&&now-observed<=VALIDITY_MS
+
+    /** Application installs this on every service/worker process. Do not
+     * depend on an already-open Control provider or an Activity. */
+    @JvmStatic fun install(){
+        FgDownloadNetwork.installControlAuthority{context,network->currentOwner(context,network)}
+    }
 
     @JvmStatic @Synchronized fun record(c:Context,callerUid:Int,raw:String):JSONObject {
         val peer=AsterionPeerTrust.verifiedCaller(c,callerUid)
@@ -35,48 +44,72 @@ object NexusControlRouteObservation {
         val state=value.getString("state")
         require(state in setOf("active","lost"))
         val observed=value.getLong("elapsed_realtime_ms")
-        val age=now()-observed
         val handle=value.getLong("network_handle")
-        require(handle!=0L&&sameBoot(c,value.getInt("boot_count"))&&age in 0..VALIDITY_MS){
+        require(handle!=0L&&proofFresh(value.getInt("boot_count"),boot(c),observed,now())){
             "Control route observation is not current on this boot"
         }
         val atomic=file(c)
-        if(state=="lost"){
-            val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
-            if(previous!=null&&previous.optLong("network_handle")==handle&&previous.optLong("elapsed_realtime_ms")<=observed)atomic.delete()
+        val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
+        val previousOnBoot=previous?.takeIf{it.optInt("boot_count",-1)==boot(c)}
+        val previousTime=previousOnBoot?.optLong("elapsed_realtime_ms",-1)?:-1L
+        if(state=="lost"&&previousOnBoot!=null&&
+            (previousOnBoot.optLong("network_handle")!=handle||previousTime>observed))
             return status(c).put("ok",true).put("status","completed")
+        require(previousTime<=observed){"Older route evidence cannot replace a newer observation"}
+        if(state=="active"&&previousTime==observed){
+            require(previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
+                previousOnBoot.optLong("network_handle")==handle&&
+                previousOnBoot.optString("signer")==peer.digest){
+                "An active observation cannot resurrect a lost or different route"
+            }
         }
-        val kind=value.getString("kind")
-        require(kind in setOf("wireguard","tor"))
-        val network=FgDownloadNetwork.requiredNetwork(c)
-        require(network.networkHandle==handle){"Control route does not match the actual full-tunnel network visible to Nexus"}
-        val row=JSONObject().put("version",1).put("network_handle",handle)
+        val kind=if(state=="active")value.getString("kind") else previousOnBoot?.optString("kind").orEmpty()
+        if(state=="active"){
+            require(kind in setOf("wireguard","tor"))
+            // This observes transport only; requiring a receipt before recording
+            // the first receipt would create an admission deadlock.
+            val network=FgDownloadNetwork.observedFullTunnel(c)
+            require(network.networkHandle==handle){"Control route does not match the actual full-tunnel network visible to Nexus"}
+        }
+        // Keep a loss tombstone through the receipt validity period, rather than
+        // deleting the row and permitting a delayed active replay.
+        val row=JSONObject().put("version",1).put("state",state).put("network_handle",handle)
             .put("boot_count",boot(c)).put("elapsed_realtime_ms",observed)
             .put("owner_uid",callerUid).put("signer",peer.digest).put("kind",kind)
-        val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
-        require(previous==null||previous.optInt("boot_count")!=boot(c)||previous.optLong("elapsed_realtime_ms")<=observed){
-            "Older route evidence cannot replace a newer observation"
-        }
+        val wasCurrent=previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
+            previousOnBoot.optLong("network_handle")==handle&&
+            previousOnBoot.optString("signer")==peer.digest&&
+            proofFresh(previousOnBoot.optInt("boot_count"),boot(c),previousTime,now())
         val out=atomic.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
         catch(t:Throwable){atomic.failWrite(out);throw t}
+        // Wake existing independent agents only when authority is restored,
+        // not every heartbeat. Runtime retains pause/backoff and app-power rules.
+        if(state=="active"&&!wasCurrent)runCatching{NexusDownloadV11Runtime.kick(c.applicationContext)}
         return status(c).put("ok",true).put("status","completed")
     }
 
-    /** Returns only currently matching signed-owner evidence and a separately
-     * observed full tunnel. No assertion from a merely installed package. */
-    @JvmStatic fun status(c:Context):JSONObject {
-        val network=runCatching{FgDownloadNetwork.requiredNetwork(c)}.getOrNull()
-            ?:return JSONObject().put("full_tunnel",false).put("control_owner_verified",false)
+    private fun currentRow(c:Context,network:Network):JSONObject? {
         val row=runCatching{JSONObject(file(c).readFully().toString(Charsets.UTF_8))}.getOrNull()
-        val current=row!=null&&row.optInt("version")==1&&sameBoot(c,row.optInt("boot_count",-1))&&
-            row.optLong("network_handle")==network.networkHandle&&
-            now()-row.optLong("elapsed_realtime_ms") in 0..VALIDITY_MS&&
-            AsterionPeerTrust.currentApproved(c,PACKAGE,row.optString("signer"))&&
-            c.packageManager.getPackagesForUid(row.optInt("owner_uid",-1)).orEmpty().contains(PACKAGE)
-        return JSONObject().put("full_tunnel",true).put("control_owner_verified",current).apply{
-            if(current){
-                put("kind",checkNotNull(row).getString("kind"))
+            ?:return null
+        return row.takeIf{it.optInt("version")==1&&it.optString("state","active")=="active"&&
+            proofFresh(it.optInt("boot_count",-1),boot(c),it.optLong("elapsed_realtime_ms",-1),now())&&
+            it.optLong("network_handle")==network.networkHandle&&
+            it.optString("kind") in setOf("wireguard","tor")&&
+            AsterionPeerTrust.currentApproved(c,PACKAGE,it.optString("signer"))&&
+            c.packageManager.getPackagesForUid(it.optInt("owner_uid",-1)).orEmpty().contains(PACKAGE)}
+    }
+    @JvmStatic fun currentOwner(c:Context,network:Network):Boolean=currentRow(c,network)!=null
+
+    /** Independent status: do not call the guarded acquisition path from the
+     * receipt verifier, and do not claim that a generic VPN is Control. */
+    @JvmStatic fun status(c:Context):JSONObject {
+        val network=runCatching{FgDownloadNetwork.observedFullTunnel(c)}.getOrNull()
+            ?:return JSONObject().put("full_tunnel",false).put("control_owner_verified",false)
+        val row=currentRow(c,network)
+        return JSONObject().put("full_tunnel",true).put("control_owner_verified",row!=null).apply{
+            if(row!=null){
+                put("kind",row.getString("kind"))
                 put("proof_authority","authenticated Control observation and the exact Android full-tunnel network")
             }
         }

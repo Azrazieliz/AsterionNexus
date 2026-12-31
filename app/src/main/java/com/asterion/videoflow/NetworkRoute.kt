@@ -14,8 +14,8 @@ import java.net.URL
 import java.util.Locale
 
 /** Per-provider network route. This does not fabricate exit addresses or
- * silently install, rent or activate VPN/proxy services. A Download connection is admitted only on a verified full-tunnel
- * Android VPN, never an exposed ordinary connection.
+ * silently install, rent or activate VPN/proxy services. A Download connection is admitted only on a full-tunnel Android VPN with a current authenticated Control observation,
+ * never an exposed ordinary connection or an unrelated VPN.
  */
 internal object NetworkRoute {
     private const val PREFS="asterion_network_routes_v1"
@@ -250,8 +250,8 @@ internal object NetworkRoute {
         return requested
     }
     /** Download may only use the exact active Android full-tunnel VPN.
-     * This observes dual-stack transport coverage, not the identity of the
-     * VPN owner application, which Android does not expose to this client. */
+     * Require both dual-stack transport coverage and the current authenticated
+     * Control-owner receipt, not a generic installed VPN. */
     internal fun androidNetwork(context:Context):Network=try{
         com.openlocal.office.core.FgDownloadNetwork.requiredNetwork(context)
     }catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,lost)}
@@ -324,7 +324,7 @@ internal object NetworkRoute {
                 .connectTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS)
                 .readTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS)
                 .callTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS).build()
-            return PublicVideoConnection(client,URL(address))
+            return PublicVideoConnection(client,URL(address)){checkCurrent()}
         }
         /** A rendered catalogue may supply only explicitly admitted GET
          * resources through this exact network. The HTTP client has no

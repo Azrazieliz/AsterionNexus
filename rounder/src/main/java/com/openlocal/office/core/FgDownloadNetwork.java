@@ -24,9 +24,28 @@ import java.util.WeakHashMap;
 public final class FgDownloadNetwork {
     private FgDownloadNetwork() {}
     private static final ThreadLocal<Lease> CURRENT=new ThreadLocal<>();
+    /** The application installs the authenticated Control receipt authority in
+     * every acquisition process. Absence of the authority is fail-closed. */
+    public interface ControlAuthority {
+        boolean isCurrent(Context context,Network expected);
+    }
+    private static volatile ControlAuthority authority;
+    public static void installControlAuthority(ControlAuthority verifier){
+        authority=java.util.Objects.requireNonNull(verifier);
+    }
+    private static boolean controlOwned(Context context,Network expected){
+        ControlAuthority verifier=authority;
+        if(verifier==null)return false;
+        try{return verifier.isCurrent(context,expected);}
+        catch(RuntimeException failure){return false;}
+    }
+    private static final java.util.concurrent.ScheduledExecutorService WATCH=
+        java.util.concurrent.Executors.newScheduledThreadPool(2,r->{
+            Thread t=new Thread(r,"nexus-download-route-guard");t.setDaemon(true);return t;
+        });
 
     private static InterruptedIOException unavailable(){
-        return new InterruptedIOException("Download requires the current verified full-tunnel VPN route; retained work can continue when it returns.");
+        return new InterruptedIOException("Download requires the current authenticated Control full-tunnel route; retained work can continue when it returns.");
     }
     private static ConnectivityManager manager(Context context)throws IOException{
         ConnectivityManager cm=context.getApplicationContext().getSystemService(ConnectivityManager.class);
@@ -90,19 +109,28 @@ public final class FgDownloadNetwork {
             &&!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             &&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
     }
-    public static Network requiredNetwork(Context context)throws IOException{
+    /** Transport observation is deliberately separate from authorization:
+     * it is used only while validating an authenticated peer receipt. */
+    public static Network observedFullTunnel(Context context)throws IOException{
         ConnectivityManager cm=manager(context);
         Network network=cm.getActiveNetwork();
         if(!admitted(cm,network))throw unavailable();
         return network;
     }
+    public static Network requiredNetwork(Context context)throws IOException{
+        Network network=observedFullTunnel(context);
+        if(!controlOwned(context,network))throw unavailable();
+        return network;
+    }
     public static void checkNetwork(Context context,Network expected)throws IOException{
-        if(!admitted(manager(context),expected))throw unavailable();
+        if(!admitted(manager(context),expected)||!controlOwned(context,expected))throw unavailable();
     }
 
     private static final class Lease {
+        final Context context;
         final ConnectivityManager cm;
         final Network network;
+        java.util.concurrent.ScheduledFuture<?> watcher;
         final WeakHashMap<HttpURLConnection,Boolean> connections=new WeakHashMap<>();
         volatile boolean invalid=false;
         boolean registered=false;
@@ -113,12 +141,18 @@ public final class FgDownloadNetwork {
             @Override public void onAvailable(Network n){if(!network.equals(n))invalidate();}
         };
         Lease(Context context)throws IOException{
-            cm=manager(context);network=cm.getActiveNetwork();
-            if(!admitted(cm,network))throw unavailable();
+            this.context=context.getApplicationContext();
+            cm=manager(this.context);network=requiredNetwork(this.context);
             try{
                 cm.registerDefaultNetworkCallback(callback);
                 registered=true;
                 check();
+                // Peer expiry, loss, or revocation can occur without an Android
+                // network callback. Abort current sockets even during a blocked
+                // response; a fresh proof can resume the durable job.
+                watcher=WATCH.scheduleWithFixedDelay(()->{
+                    try{check();}catch(IOException ignored){}
+                },1,1,java.util.concurrent.TimeUnit.SECONDS);
             }catch(RuntimeException|IOException failure){
                 close();
                 if(failure instanceof IOException)throw (IOException)failure;
@@ -126,7 +160,9 @@ public final class FgDownloadNetwork {
             }
         }
         synchronized void check()throws InterruptedIOException {
-            if(invalid||!admitted(cm,network)){invalidate();throw unavailable();}
+            if(invalid||!admitted(cm,network)||!controlOwned(context,network)){
+                invalidate();throw unavailable();
+            }
         }
         void invalidate(){
             List<HttpURLConnection> detached;
@@ -141,13 +177,16 @@ public final class FgDownloadNetwork {
             check();
             HttpURLConnection connection=(HttpURLConnection)network.openConnection(url);
             synchronized(this){
-                if(invalid||!admitted(cm,network)){connection.disconnect();invalidate();throw unavailable();}
+                if(invalid||!admitted(cm,network)||!controlOwned(context,network)){
+                    connection.disconnect();invalidate();throw unavailable();
+                }
                 connections.put(connection,Boolean.TRUE);
             }
             return connection;
         }
         void close(){
             invalidate();
+            if(watcher!=null)watcher.cancel(false);
             if(registered){registered=false;try{cm.unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}}
         }
     }

@@ -27,6 +27,8 @@ class AsterionApplication:Application() {
     }
     override fun onCreate() {
         super.onCreate()
+        // Install authenticated route admission before starting any acquisition worker.
+        com.asterion.nexus.NexusControlRouteObservation.install()
         // The private model renderer process receives only shared in-memory
         // admitted geometry. Never start Library agents or provider sessions.
         if(Application.getProcessName()==packageName+":model_preview")return
