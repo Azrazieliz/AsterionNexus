@@ -47,9 +47,11 @@ class NexusVideoEditionPolicyTest {
         assertTrue(NexusAssetStoragePolicy.comprehensive(0,null,1000,0))
         assertTrue(NexusAssetStoragePolicy.comprehensive(1000,1100,100,0))
         assertFalse(NexusAssetStoragePolicy.comprehensive(1101,1100,1,10000000))
-        assertTrue(NexusAssetStoragePolicy.comprehensive(1000,null,0,1000))
-        assertTrue(NexusAssetStoragePolicy.comprehensive(1000,null,0,10000))
-        assertTrue(NexusAssetStoragePolicy.comprehensive(5000,1000,6000,0))
+        assertFalse(NexusAssetStoragePolicy.comprehensive(1000,null,0,1000))
+        assertFalse(NexusAssetStoragePolicy.comprehensive(1000,null,0,10000))
+        assertTrue(NexusAssetStoragePolicy.comprehensive(1000,null,1000,0))
+        assertFalse(NexusAssetStoragePolicy.comprehensive(1001,null,1000,10000000))
+        assertFalse(NexusAssetStoragePolicy.comprehensive(5000,1000,6000,0))
         assertFalse(NexusAssetStoragePolicy.comprehensive(6001,1000,6000,10000))
     }
 }

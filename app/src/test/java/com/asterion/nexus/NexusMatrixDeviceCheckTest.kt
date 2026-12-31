@@ -9,7 +9,7 @@ class NexusMatrixDeviceCheckTest {
     private val checks = NexusMatrixDeviceCheck
     private val settings = NexusLearningExperiment
 
-    private fun draft() = JSONObject().put("profile","E05").put("authority",JSONObject())
+    private fun draft() = JSONObject().put("schema","asterion.initial-native-acquisition/1").put("profile","E05").put("authority",JSONObject())
         .put("proposal",JSONObject().put("acquisition",JSONObject().put("device","cpu"))
             .put("architecture",JSONObject().put("source",JSONObject())))
 
@@ -31,12 +31,16 @@ class NexusMatrixDeviceCheckTest {
             val resumed = draft()
             settings.bind(resumed,first)
             assertTrue(NexusCorpusProtocol.same(first,resumed))
+            assertFalse(resumed.getJSONObject("authority").has("maximumSliceWork"))
             val second = draft()
             settings.bind(second,null)
             assertEquals(checks.BOTH,second.getJSONObject("authority").get(checks.FIELD))
+            val resourceAllowance = 16_000_000_000L + 64L * NexusCreatorSpans.LEGACY_BYTES
+            assertEquals(resourceAllowance,second.getJSONObject("authority").getLong("maximumSliceWork"))
             val ordinary = draft()
             settings.bind(ordinary,null)
             assertFalse(ordinary.getJSONObject("authority").has(checks.FIELD))
+            assertEquals(resourceAllowance,ordinary.getJSONObject("authority").getLong("maximumSliceWork"))
             assertEquals(NexusTrainingAcceleration.MODE,ordinary.getJSONObject("authority").get(NexusTrainingAcceleration.FIELD))
             assertEquals("native",ordinary.getJSONObject("proposal").getJSONObject("acquisition").getString("device"))
             // A historical signed CPU run remains frozen, not silently

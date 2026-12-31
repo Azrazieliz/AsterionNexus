@@ -55,7 +55,10 @@ class NexusWritingIntakeTest {
         }
         val ordinary = request()
         NexusLearningExperiment.bind(ordinary, null, writing = owner)
-        assertFalse(ordinary.getJSONObject("authority").has("maximumSliceWork"))
+        assertEquals(minOf(NexusCreatorSpans.STORAGE_LIMIT,16_000_000_000L + 64L * pin.maximumStorageBytes),
+            ordinary.getJSONObject("authority").getLong("maximumSliceWork"))
+        assertEquals(NexusTrainingAcceleration.MODE, ordinary.getJSONObject("authority").getString(NexusTrainingAcceleration.FIELD))
+        assertTrue(NexusCorpusProtocol.same(unchanged, NexusLearningExperiment.settings("E07")))
         assertNull(NexusMatrixDeviceCheck.mode(ordinary.getJSONObject("authority")))
         assertFalse(ordinary.getJSONObject("authority").has("optimizerInvestigation"))
     }

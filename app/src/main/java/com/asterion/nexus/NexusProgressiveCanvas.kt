@@ -516,7 +516,7 @@ internal object NexusProgressiveCanvas {
                 if(artwork.localizerAreaProjection)record.put("artworkLocalizerAreaProjectionProtocol",NexusArtworkGlobalField.LOCALIZER_AREA_PROJECTION)
             }
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
-            record.put("artworkPlan",artwork.wire())
+            record.put("artworkPlan",artwork.continuousWire())
             if(artwork.coarseMatchedStyleDetail&&artwork.renderingProtocol=="coverage-native/2"&&
                 (subordinateStyle!=null||(0 until regional.length()).any{val rule=regional.getJSONObject(it);val field=rule.optJSONObject("structure")?.optJSONObject("field")
                     rule.optString("profile")=="K04"&&(field?.optJSONObject("lift")!=null||field?.optJSONObject("chroma_lift")!=null)}))
