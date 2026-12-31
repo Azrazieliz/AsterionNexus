@@ -14,7 +14,7 @@ public class FgPreviewPublicationTest {
         File directory=Files.createTempDirectory("preview-stage").toFile();
         File lockFile=new File(directory,"cache.lock");
         File ready=new File(directory,"already-ready");
-        Files.writeString(ready.toPath(),"retained");
+        Files.write(ready.toPath(),"retained".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         ReentrantLock lock=new ReentrantLock(true);
         CountDownLatch staging=new CountDownLatch(1),release=new CountDownLatch(1);
         AtomicBoolean cleaned=new AtomicBoolean();
@@ -28,7 +28,7 @@ public class FgPreviewPublicationTest {
                 assertTrue(lock.isHeldByCurrentThread());return "published";
             }));
             assertTrue(staging.await(5,TimeUnit.SECONDS));
-            Future<String> cold=threads.submit(()->FgPreviewPublication.locked(lock,lockFile,()->Files.readString(ready.toPath())));
+            Future<String> cold=threads.submit(()->FgPreviewPublication.locked(lock,lockFile,()->new String(Files.readAllBytes(ready.toPath()),java.nio.charset.StandardCharsets.UTF_8)));
             assertEquals("retained",cold.get(5,TimeUnit.SECONDS));
             assertFalse(producer.isDone());
             release.countDown();
