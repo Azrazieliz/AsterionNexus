@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="nexus_obsidian">#020205</color>
-    <color name="nexus_canvas">#0D0E13</color>
-    <color name="nexus_panel">#161820</color>
-    <color name="nexus_raised">#20232D</color>
-    <color name="nexus_divider">#2C2E3A</color>
-    <color name="nexus_text">#F1EEF5</color>
-    <color name="nexus_textmuted">#A9A7B7</color>
-    <color name="nexus_accent">#C3B0F6</color>
-    <color name="nexus_selected">#423958</color>
-    <color name="nexus_error">#FFB4AB</color>
-    <color name="nexus_silver">#D4D9E1</color>
+    <color name="nexus_canvas">#0E1013</color>
+    <color name="nexus_panel">#171B20</color>
+    <color name="nexus_raised">#222A31</color>
+    <color name="nexus_divider">#343E47</color>
+    <color name="nexus_text">#F3F5F6</color>
+    <color name="nexus_textmuted">#BDC8D0</color>
+    <color name="nexus_accent">#C2DFEF</color>
+    <color name="nexus_selected">#30434E</color>
+    <color name="nexus_error">#DDA5AE</color>
+    <color name="nexus_silver">#BDC8D0</color>
 </resources>

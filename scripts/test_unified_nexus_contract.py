@@ -256,9 +256,9 @@ def check():
     icon=(APP/"res/drawable-nodpi/ic_asterion_nexus.png").read_bytes()
     palette = (ROOT/"fusion/src/main/java/com/ailm/android/ui/theme/AsterionTheme.kt").read_text(encoding="utf-8")
     xml_colors = {node.attrib["name"]: node.text for node in ET.parse(APP/"res/values/nexus_palette.xml").getroot()}
-    for role, rgb in (("Canvas","0D0E13"), ("Panel","161820"), ("Raised","20232D"), ("Divider","2C2E3A"),
-                      ("Text","F1EEF5"), ("TextMuted","A9A7B7"), ("Silver","D4D9E1"), ("Accent","C3B0F6"),
-                      ("Selected","423958"), ("Error","FFB4AB")):
+    for role, rgb in (("Canvas","0E1013"), ("Panel","171B20"), ("Raised","222A31"), ("Divider","343E47"),
+                      ("Text","F3F5F6"), ("TextMuted","BDC8D0"), ("Silver","BDC8D0"), ("Accent","C2DFEF"),
+                      ("Selected","30434E"), ("Error","DDA5AE")):
         assert f"val {role} = Color(0xFF{rgb})" in palette and f"AsterionColors.{role}" in visual, role
         assert xml_colors["nexus_"+role.lower()] == "#"+rgb, role
     assert attr(application,"theme") == "@style/NexusTheme" and "AsterionTheme {" in visual
