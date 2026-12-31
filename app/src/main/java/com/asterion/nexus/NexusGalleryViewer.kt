@@ -171,7 +171,8 @@ internal fun NexusGalleryDialog(
     val usageSession=rememberSaveable(initialKey){NexusUsageEvidence.session()}
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
     var chrome by rememberSaveable { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf("Continuous") }
+    val defaultImageNavigation=NexusGalleryPreferences.imageNavigation(LocalContext.current)
+    var mode by rememberSaveable { mutableStateOf(defaultImageNavigation) }
     // Keep visual state above asynchronous re-pagination and both lazy layouts.
     var retainedFocus by rememberSaveable(initialKey,stateSaver=galleryFocusSaver){
         mutableStateOf<NexusGalleryFocus.Anchor?>(null)
@@ -314,7 +315,7 @@ internal fun NexusGalleryDialog(
         // to a different file. Require both the inspected key and scoped URI.
         val metadataItem=inspected
         val horizontal=mode=="Pages"||horizontalContinuous
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0E1013))){
             // Never mount a list of zero-sized items during window changes:
             // otherwise the lazy layout can request every thumbnail at once.
             if(!constraints.hasBoundedWidth||!constraints.hasBoundedHeight||
@@ -326,12 +327,12 @@ internal fun NexusGalleryDialog(
             val feedbackVisible=metadataItem==null&&!(chrome&&(loading||failed)&&at>=items.lastIndex-1)
             fun Modifier.activeTarget(item:NexusGalleryItem):Modifier=
                 if(metadataItem!=null&&metadataItem.key==item.key&&metadataItem.uri==item.uri)
-                    border(3.dp,NexusVisual.silver).semantics{
+                    semantics{
                         selected=true
                         stateDescription="Showing details for "+item.title
                     }
                 else if(mode=="Continuous"&&chrome&&!scrolling&&current!=null&&current.key==item.key&&current.uri==item.uri)
-                    border(1.dp,NexusVisual.silver).semantics{selected=true}
+                    semantics{selected=true}
                 else this
             // Navigation and metadata are temporary overlays; neither
             // changes the actual image viewport, page or zoom transform.
@@ -525,11 +526,11 @@ internal fun NexusGalleryDialog(
                 }
             }
             if(chrome&&!scrolling&&current!=null&&metadataItem==null){
-                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.78f),Color.Transparent)))){
+                Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding(),verticalAlignment=Alignment.CenterVertically){
+                    NexusFloatingAction("Back","Close viewer",onClose)
                     Text("${indexOffset+(at+1).coerceIn(1,items.size)} / ${indexOffset+items.size}"+if(hasMore)"+" else "",
                         Modifier.weight(1f).padding(start=12.dp),color=NexusVisual.text,fontSize=15.sp,maxLines=1)
-                    NexusFloatingAction("Back","Close viewer",onClose)
                     Box{
                         NexusFloatingAction("Filter","Viewing mode"){showLayouts=true}
                         DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
@@ -637,7 +638,7 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
             }
         }
         if(accessible!=true){
-            Surface(modifier,color=NexusVisual.panel){
+            Surface(modifier,color=Color.Transparent){
                 Column(Modifier.padding(12.dp)){
                     Text(if(accessible==null)"Checking the selected file…" else "File changed or access expired. Reopen the device folder.")
                     Row{
@@ -649,117 +650,102 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
             return
         }
     }
-    if(pane==NexusViewerPane.Actions){
-        // The exact current item owns the operation. Open the existing
-        // verified action dialog directly instead of showing an empty
-        // secondary panel containing only another "File actions" button.
-        val close by rememberUpdatedState(onClose)
-        var unavailable by remember(item.key,item.uri){mutableStateOf(false)}
-        LaunchedEffect(item.key,item.uri){
-            if(NexusFileDetails.showOrdinaryActions(activity,item))close() else unavailable=true
-        }
-        if(unavailable)Surface(modifier,color=NexusVisual.panel){
-            Column(Modifier.padding(12.dp)){
-                Text("File operations require an exact authorized original location.")
-                TextButton(onClick=onClose){Text("Close")}
-            }
-        }
-        return
-    }
-    // Replace, rather than cover, the metadata contents. The selected
-    // original stays mounted with its current zoom, transform and lease.
-    if(pane!=NexusViewerPane.Details){
+    val fade=androidx.compose.ui.graphics.Brush.verticalGradient(
+        listOf(Color.Transparent,Color(0xE60E1013),Color(0xFA0E1013)))
+    if(pane==NexusViewerPane.Rating){
         val close by rememberUpdatedState(onClose)
         key(item.key,item.uri,pane,item.deviceDocument){
-            val host=remember{NexusFileDetails.ViewerPanel(pane==NexusViewerPane.Rating){close()}}
+            val host=remember{NexusFileDetails.ViewerPanel(true){close()}}
             DisposableEffect(host){onDispose{host.dispose()}}
-            Surface(modifier,color=NexusVisual.panel){
-                Column(Modifier.fillMaxSize()){
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        NexusFloatingAction("Back","Back to file details"){onPane(NexusViewerPane.Details)}
-                        Text(item.title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
-                            color=NexusVisual.text,fontSize=14.sp)
-                        TextButton(onClick=onClose){Text("Close")}
-                    }
-                    AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host,
-                        item.deviceImage,item.deviceDocument,item.refreshDeviceFolder,item.cloudChanged)},
-                        modifier=Modifier.fillMaxWidth().weight(1f))
-                }
+            Column(modifier.background(fade).padding(horizontal=14.dp,vertical=10.dp)){
+                AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host,
+                    item.deviceImage,item.deviceDocument,item.refreshDeviceFolder,item.cloudChanged)},
+                    modifier=Modifier.fillMaxWidth().wrapContentHeight())
             }
         }
         return
     }
     var retry by remember(item.key,item.uri){mutableIntStateOf(0)}
-    val lifecycle=LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle,item.uri){
-        var left=false
-        val observer=LifecycleEventObserver{_,event->
-            if(event==Lifecycle.Event.ON_PAUSE)left=true
-            if(left&&event==Lifecycle.Event.ON_RESUME){left=false;retry++}
+    val scope=rememberCoroutineScope()
+    val rating by key(item.key,item.uri,retry,NexusFileDetails.ratingRevision.intValue){produceState<String?>(null){
+        value=try{com.ailm.android.runtime.NexusMetadataRead.read{
+            NexusFileDetails.ratingSummary(activity,item.uri,item.mime,includeEvidence=false)
+        }}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){null}
+    }}
+    val score=rating?.substringAfter("Rating: ")?.substringBefore(" · ")
+        ?.takeIf{it.toIntOrNull()!=null||it.replace("−","-").toIntOrNull()!=null}
+    if(pane==NexusViewerPane.Actions){
+        var searching by remember(item.key,item.uri){mutableStateOf(false)}
+        var unavailable by remember(item.key,item.uri){mutableStateOf(false)}
+        val cloud=item.uri.authority==FgTeraboxDocumentsProvider.AUTHORITY
+        Column(modifier.background(fade).padding(horizontal=22.dp,vertical=8.dp)
+            .verticalScroll(androidx.compose.foundation.rememberScrollState())){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                NexusFloatingAction("Close","Dismiss file actions",onClose)
+            }
+            if(item.mime.startsWith("image/")){
+                Text(if(searching)"Finding similar artwork…" else if(unavailable)"Retry similar artwork" else "Find similar artwork",
+                    Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=!searching){
+                        searching=true;unavailable=false
+                        scope.launch{
+                            try{unavailable=!NexusFileDetails.similarArtwork(activity,item)}
+                            catch(cancelled:CancellationException){throw cancelled}
+                            catch(_:Exception){unavailable=true}
+                            finally{searching=false}
+                        }
+                    }.padding(vertical=14.dp),color=NexusVisual.text,fontSize=15.sp)
+            }
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{onPane(NexusViewerPane.Rating)},
+                verticalAlignment=Alignment.CenterVertically){
+                Text("Rating",Modifier.weight(1f),fontSize=15.sp,color=NexusVisual.text)
+                if(score!=null)Text(score,color=NexusVisual.accent,fontSize=15.sp)
+            }
+            if(cloud){
+                for(action in listOf("Copy","Move","Delete")){
+                    Text(action,Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{
+                        NexusFileDetails.performCloudAction(activity,item,action)
+                        onClose()
+                    }.padding(vertical=14.dp),
+                        fontSize=15.sp,color=if(action=="Delete")NexusVisual.error else NexusVisual.text)
+                }
+            }else if(item.deviceDocument!=null){
+                Text("File actions",Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{
+                    if(NexusFileDetails.showOrdinaryActions(activity,item))onClose()
+                }.padding(vertical=14.dp),color=NexusVisual.text,fontSize=15.sp)
+            }
         }
-        lifecycle.addObserver(observer)
-        onDispose{lifecycle.removeObserver(observer)}
+        return
     }
     val description by key(item.key,item.uri,retry){produceState<String?>(null){
         value=try{com.ailm.android.runtime.NexusMetadataRead.read{NexusFileDetails.describe(activity,item.uri,item.mime)}}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){"Metadata unavailable"}
     }}
-    val rating by key(item.key,item.uri,retry,NexusFileDetails.ratingRevision.intValue){produceState<String?>(null){
+    val evidence by key(item.key,item.uri,retry){produceState<String?>(null){
         value=try{com.ailm.android.runtime.NexusMetadataRead.read{
             NexusFileDetails.ratingSummary(activity,item.uri,item.mime,includeEvidence=true)
+                .lineSequence().drop(1).filterNot{it.endsWith("Not recorded")||it.startsWith("Recognition: ")||
+                    it.startsWith("Unconfirmed suggestions: ")}.joinToString("\n")
         }}
         catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){"Personal rating unavailable"}
+        catch(_:Exception){null}
     }}
-    val extent=if(horizontalBrowsing)Modifier.fillMaxWidth()
-        else Modifier.fillMaxHeight()
-    Surface(modifier.then(extent),color=NexusVisual.panel){
-        val location=remember(item.uri){
-            runCatching{com.ailm.android.runtime.FolderUriUtils.artworkFolder(item.uri.toString())}
-                .getOrDefault("Folder unavailable")
+    Column(modifier.background(fade).padding(horizontal=20.dp,vertical=12.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text(item.title,Modifier.weight(1f),color=NexusVisual.text,maxLines=2,fontSize=16.sp,overflow=TextOverflow.Ellipsis)
+            NexusFloatingAction("Close","Dismiss metadata",onClose)
         }
-        val summary:@Composable ()->Unit={
-            Row(verticalAlignment=Alignment.CenterVertically){
-                Text((position?.let{"$it · "}?:"")+item.title,
-                    Modifier.weight(1f),color=NexusVisual.text,maxLines=2,fontSize=16.sp,overflow=TextOverflow.Ellipsis)
-                TextButton(onClick=onClose){Text("Close")}
-            }
-            Text(location,color=NexusVisual.muted,fontSize=14.sp)
-            Text(description?:"Reading source metadata…",color=NexusVisual.muted,fontSize=14.sp)
-            if(description=="Metadata unavailable"||rating=="Personal rating unavailable")
-                TextButton(onClick={retry++}){Text("Retry metadata")}
+        description?.let{Text(it,color=NexusVisual.muted,fontSize=14.sp)}
+        evidence?.takeIf{it.isNotBlank()}?.let{Text(it,color=NexusVisual.muted,fontSize=14.sp)}
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{onPane(NexusViewerPane.Rating)},
+            verticalAlignment=Alignment.CenterVertically){
+            Text("Rating",Modifier.weight(1f),color=NexusVisual.text,fontSize=15.sp)
+            Text(score?:if(rating==null)"" else "Pending",color=NexusVisual.accent,fontSize=15.sp)
         }
-        val evidence:@Composable ()->Unit={
-            val lines=(rating?:"Reading personal rating…").lineSequence().filter{it.isNotBlank()}.toList()
-            Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-                lines.forEachIndexed{index,line->
-                    val label=line.substringBefore(':',"")
-                    val value=line.substringAfter(':',line).trim()
-                    if(label.isNotBlank()&&value!=line){
-                        Text(label,color=NexusVisual.muted,fontSize=12.sp)
-                        Text(value,color=NexusVisual.text,fontSize=if(index==0)22.sp else 14.sp,
-                            fontWeight=if(index==0)FontWeight.SemiBold else FontWeight.Normal)
-                    }else Text(line,color=NexusVisual.text,fontSize=14.sp)
-                }
-            }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton(onClick={onPane(NexusViewerPane.Rating)}){Text("Rate")}
-                TextButton(onClick={onPane(NexusViewerPane.Actions)}){Text("Actions")}
-            }
-        }
-        key(item.key,item.uri){
-            BoxWithConstraints(Modifier.fillMaxWidth()){
-                if(horizontalBrowsing&&maxWidth>=600.dp){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(16.dp)){
-                        Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState())){summary()}
-                        Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState())){evidence()}
-                    }
-                }else Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp)){
-                    summary();evidence()
-                }
-            }
-        }
+        TextButton(onClick={onPane(NexusViewerPane.Actions)}){Text("File actions",color=NexusVisual.accent)}
+        if(description=="Metadata unavailable")TextButton(onClick={retry++}){Text("Retry")}
     }
 }
 
@@ -1073,7 +1059,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
         when{
             moving!=null->Box(gestures){
-                NexusAnimatedPixels(moving,item.title,imageModifier)
+                NexusAnimatedPixels(moving,item.title,imageModifier,controls=true)
             }
             bitmap!=null&&decoded!=null->Box(gestures){
                 val imageWidth=fittedW*scale
@@ -1153,14 +1139,14 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     if(feedbackVisible)Surface(
                         modifier=Modifier.align(if(preview!=null)Alignment.BottomCenter else Alignment.Center)
                             .navigationBarsPadding().padding(8.dp).widthIn(max=440.dp),
-                        color=NexusVisual.panel,shape=RoundedCornerShape(14.dp)
+                        color=Color.Black.copy(alpha=.72f),shape=RoundedCornerShape(0.dp)
                     ){
                         Row(Modifier.padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){
-                                Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
+                                Text(item.title,
                                     color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,maxLines=2,
                                     overflow=TextOverflow.Ellipsis)
-                                Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=13.sp)
+                                Text(if(preview!=null)"Original unavailable · preview shown" else "Original unavailable",color=NexusVisual.muted,fontSize=13.sp)
                             }
                             val parts=(opened as ImageOpen.Failed).byParts
                             TextButton(onClick={recovery=parts;reload++}){
@@ -1176,14 +1162,11 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             else->Box(gestures,contentAlignment=Alignment.Center){
                 // Opening an animated original must not masquerade as a
                 // successfully opened static PNG. Loading/failure remain distinct.
-                if(preview!=null&&!expectsAnimation)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
+                if(preview!=null)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
                 VisibleFeedback(viewport,visibleSlice){
-                    if(preview!=null&&!expectsAnimation){
-                        if(feedbackVisible)Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
-                            color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
-                            Text("Preview shown · loading original",modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp),
-                                color=NexusVisual.text,fontSize=12.sp)
-                        }
+                    if(preview!=null){
+                        // The preview takes the final area immediately. Quietly signal the actual original/animation upgrade.
+                        if(feedbackVisible)Text(if(expectsAnimation)"Opening animation" else "Opening original",Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp).background(Color.Black.copy(alpha=.5f)),color=NexusVisual.muted,fontSize=12.sp)
                     }else{
                         Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
                             verticalArrangement=Arrangement.spacedBy(8.dp)){

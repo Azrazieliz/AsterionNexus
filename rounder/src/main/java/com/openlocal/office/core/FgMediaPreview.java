@@ -20,6 +20,9 @@ public final class FgMediaPreview implements AutoCloseable {
     private final ExoPlayer player;
     private AutoCloseable audioSubscription;
     private boolean closed;
+    private final android.os.Handler seekHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final FgSeekRequests seeks=new FgSeekRequests();
+    private final Runnable commitSeek;
 
     public FgMediaPreview(Context context, Uri uri, Runnable ready, Runnable failed,
                           Consumer<Float> aspectRatio) {
@@ -37,6 +40,7 @@ public final class FgMediaPreview implements AutoCloseable {
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build())
             .build();
+        commitSeek=()->{if(!closed&&seeks.pending())player.seekTo(seeks.consume());};
         try {
             player.setVideoTextureView(view);
             player.setVolume(0f);
@@ -76,10 +80,21 @@ public final class FgMediaPreview implements AutoCloseable {
     public TextureView getView() { return view; }
     public long positionMs() { return closed?-1L:player.getCurrentPosition(); }
     public void pause() { if(!closed)player.pause(); }
+    public boolean playing(){return !closed&&player.getPlayWhenReady();}
+    public void toggle(){if(!closed){if(player.getPlayWhenReady())player.pause();else player.play();}}
+    public void seekRelative(long delta){
+        if(closed)return;
+        seekToPosition(seeks.targetOr(player.getCurrentPosition())+delta);
+    }
+    public void seekToPosition(long target){
+        if(closed||!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))return;
+        seeks.offer(target,player.getDuration());
+        seekHandler.removeCallbacks(commitSeek);seekHandler.postDelayed(commitSeek,90L);
+    }
 
     @Override public void close() {
         if(closed)return;
-        closed=true;
+        closed=true;seekHandler.removeCallbacks(commitSeek);seeks.clear();
         if(audioSubscription!=null){try{audioSubscription.close();}catch(Exception ignored){}audioSubscription=null;}
         try { player.clearVideoTextureView(view); } catch(RuntimeException ignored) { }
         finally { try { player.release(); } catch(RuntimeException ignored) { } }

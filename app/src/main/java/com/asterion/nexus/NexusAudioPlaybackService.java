@@ -23,6 +23,27 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class NexusAudioPlaybackService extends Service {
     private static final String CHANNEL="nexus-audio", OPEN="audio.open", STOP="audio.stop";
     private static final int NOTICE=3817;
+    private static volatile NexusAudioPlaybackService live;
+    static NexusAudioPlaybackService live(){return live!=null&&live.selected!=null?live:null;}
+    static record Live(String identity,String title,String artist,long position,long duration,Bitmap artwork,boolean playing){}
+    static Live snapshot(){
+        var service=live();
+        return service==null?null:new Live(service.audioKey(),service.title,service.music()?service.artist:"",
+            service.position(),service.duration(),service.artwork,service.playing());
+    }
+    private String audioKey(){
+        if(selected==null)return "";
+        String key=com.openlocal.office.core.FgVideoTiming.cloudKey(selected.uri());
+        if(key!=null)return "track:"+key;
+        if(binding!=null&&"local".equals(binding.kind())){
+            String location=selected.uri().getQueryParameter("location");
+            if(location!=null)return "track:"+location+":"+binding.identity();
+        }
+        return selected.identity();
+    }
+    static void activeToggle(){var s=live();if(s!=null){if(s.playing())s.pause();else s.play();}}
+    static void activeNext(){var s=live();if(s!=null)s.next();}
+    static void activeSeek(long millis){var s=live();if(s!=null)s.seek(millis);}
     private static final String PREF="nexus-audio-current";
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newSingleThreadExecutor();
@@ -63,7 +84,9 @@ public final class NexusAudioPlaybackService extends Service {
     }
     @Override public IBinder onBind(Intent intent){return binder;}
     @Override public void onCreate(){
-        super.onCreate();
+        super.onCreate();live=this;
+        int savedMode=getSharedPreferences("nexus_playback_mode",MODE_PRIVATE).getInt("mode",0);
+        repeat=savedMode==1;shuffle=savedMode==2;
         var nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Audio playback",NotificationManager.IMPORTANCE_LOW));
         session=new MediaSession(this,"NexusAudio");
@@ -95,7 +118,7 @@ public final class NexusAudioPlaybackService extends Service {
                 }
                 return START_NOT_STICKY;
             }
-            save(false);disposePlayer();
+            save(false);disposePlayer();releaseArchiveSelection();
             usageDeliberate=intent.getBooleanExtra("usage_deliberate",false);usageSession=NexusUsageEvidence.session();
             selected=null;queue=List.of();cursor=null;index=-1;token=null;title="Opening audio";artist="";artwork=null;error="";busy=true;
             int request=++generation;
@@ -177,7 +200,7 @@ public final class NexusAudioPlaybackService extends Service {
                                     opts.inJustDecodeBounds=false;opts.inSampleSize=Math.max(1,Math.max(opts.outWidth,opts.outHeight)/512);
                                     artwork=android.graphics.BitmapFactory.decodeByteArray(metadata.artworkData,0,metadata.artworkData.length,opts);
                                 }
-                                if(opened.binding()!=null)NexusObservedAudio.observe(source,opened.binding().kind(),opened.binding().identity(),
+                                if(opened.binding()!=null&&!archiveMember())NexusObservedAudio.observe(source,opened.binding().kind(),opened.binding().identity(),
                                     new FgMediaPlayer.AudioObservation(title,artist,
                                         metadata.albumTitle==null?"":metadata.albumTitle.toString(),duration(),artwork));
                                 publish();
@@ -231,7 +254,7 @@ public final class NexusAudioPlaybackService extends Service {
                         // a deliberate selection of the resulting recording.
                         load(at,complete?0L:-1L,requested,null,!complete&&!random,true);
                     }
-                    else {if(complete)pause();publish();}
+                    else {if(complete){stopPlayback();return;}publish();}
                 }});
             }catch(Exception failure){main.post(()->{if(request==generation){busy=false;error="Queue continuation unavailable. Tap Next to retry.";publish();}});}
         });
@@ -252,13 +275,33 @@ public final class NexusAudioPlaybackService extends Service {
     void pause(){requested=false;if(player!=null){player.pause();save(false);}publish();}
     void next(){navigate(1,false);} void previous(){navigate(-1,false);}
     void seek(long ms){if(player!=null){usageDeliberate=true;observeAudio("seek",position(),duration(),false);player.seekTo(Math.max(0,ms));publish();}}
-    void toggleRepeat(){repeat=!repeat;publish();} void toggleShuffle(){shuffle=!shuffle;publish();}
+    private void saveMode(){getSharedPreferences("nexus_playback_mode",MODE_PRIVATE).edit().putInt("mode",mode()).apply();publish();}
+    int mode(){return repeat?1:shuffle?2:0;}
+    void cycleMode(){int next=mode()==0?2:mode()==2?1:0;repeat=next==1;shuffle=next==2;saveMode();}
+    void toggleRepeat(){repeat=!repeat;if(repeat)shuffle=false;saveMode();}
+    void toggleShuffle(){shuffle=!shuffle;if(shuffle)repeat=false;saveMode();}
+    boolean music(){
+        if(selected==null)return false;
+        String path="";
+        try{path=FgTeraboxDocumentsProvider.scopedFile(selected.uri()).path;}
+        catch(Exception unavailable){path=selected.uri().getPath();}
+        if(path!=null){
+            for(String part:path.split("/")){
+                if(part.equalsIgnoreCase("Music"))return true;
+                if(part.equalsIgnoreCase("Sound")||part.equalsIgnoreCase("Voice")||part.equalsIgnoreCase("Recordings"))return false;
+            }
+        }
+        // Metadata may be present for ordinary local tracks with no meaningful folder path.
+        return artwork!=null&&!artist.isBlank();
+    }
     boolean repeating(){return repeat;} boolean shuffling(){return shuffle;}
     boolean playing(){return player!=null?player.getPlayWhenReady():busy&&requested;}
     String title(){return title;} String artist(){return artist;} String error(){return error;} Bitmap artwork(){return artwork;}
     long position(){return player==null?0:Math.max(0,player.getCurrentPosition());}
     long duration(){return player==null?0:Math.max(0,player.getDuration());}
     NexusPlaybackHistory.Info info(){return openedInfo;}
+    String filename(){return selected==null?title:selected.name();}
+    boolean archiveMember(){return selected!=null&&NexusPlaybackHistory.archiveMember(this,selected.uri());}
     boolean muted(){return appMuted;}
     void toggleMuted(){FgApplicationAudio.requestMuted(this,!appMuted,ok->{
         if(!ok){error="Could not save audio setting.";publish();}
@@ -288,13 +331,15 @@ public final class NexusAudioPlaybackService extends Service {
         if(lease!=null){lease.close();lease=null;}
         binding=null;openedInfo=null;
     }
-    private void stopPlayback(){save(false);generation++;disposePlayer();selected=null;busy=false;foreground=false;session.setActive(false);
+    private void releaseArchiveSelection(){if(archiveMember())NexusArchiveMemberProvider.release(this,selected.uri());}
+    private void stopPlayback(){save(false);generation++;disposePlayer();releaseArchiveSelection();selected=null;busy=false;foreground=false;session.setActive(false);
+        getSharedPreferences(PREF,MODE_PRIVATE).edit().remove("token").remove("index").remove("witness").apply();
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
     private PendingIntent command(String name){return PendingIntent.getService(this,name.hashCode(),new Intent(this,getClass()).setAction(name),
         PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
     private Notification notice(){
         var n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(title).setContentText(error.isEmpty()?artist:error).setContentIntent(session.getController().getSessionActivity())
+            .setContentTitle(music()?title:filename()).setContentText(error.isEmpty()?(music()?artist:""):error).setContentIntent(session.getController().getSessionActivity())
             .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(playing()||busy)
             .setDeleteIntent(command(STOP)).setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2))
             .addAction(android.R.drawable.ic_media_previous,"Previous",command("audio.previous"))
@@ -311,11 +356,11 @@ public final class NexusAudioPlaybackService extends Service {
         session.setPlaybackState(new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|
             PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS|
             PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_STOP).setState(state,position(),player!=null&&player.isPlaying()?1f:0f).build());
-        var md=new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST,artist).putLong(MediaMetadata.METADATA_KEY_DURATION,duration());
+        var md=new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,music()?title:filename())
+            .putString(MediaMetadata.METADATA_KEY_ARTIST,music()?artist:"").putLong(MediaMetadata.METADATA_KEY_DURATION,duration());
         if(artwork!=null)md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,artwork);
         session.setMetadata(md.build());
         if(foreground)getSystemService(NotificationManager.class).notify(NOTICE,notice());
     }
-    @Override public void onDestroy(){save(false);generation++;main.removeCallbacksAndMessages(null);disposePlayer();session.release();io.shutdown();super.onDestroy();}
+    @Override public void onDestroy(){if(live==this)live=null;save(false);generation++;main.removeCallbacksAndMessages(null);disposePlayer();releaseArchiveSelection();session.release();io.shutdown();super.onDestroy();}
 }

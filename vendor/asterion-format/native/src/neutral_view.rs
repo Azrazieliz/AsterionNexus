@@ -64,15 +64,27 @@ pub(crate) fn registered_plate_bitmap(value:&Value,maximum:u64,work:&mut u64,max
 
 // Host-neutral surface roles, matched to NexusVisual. Never reinterpret
 // authored palettes, identification evidence, or publication typography.
-const BG:[u8;3]=[13,14,19];
-const CARD:[u8;3]=[22,24,32];
-const RAISED:[u8;3]=[32,35,45];
-const LINE:[u8;3]=[44,46,58];
-const INK:[u8;3]=[241,238,245];
-const MUTED:[u8;3]=[169,167,183];
-const ACCENT:[u8;3]=[195,176,246];
+const BG:[u8;3]=[14,16,19];
+const CARD:[u8;3]=[23,27,32];
+const RAISED:[u8;3]=[34,42,49];
+const LINE:[u8;3]=[52,62,71];
+const INK:[u8;3]=[243,245,246];
+const MUTED:[u8;3]=[189,200,208];
+const ACCENT:[u8;3]=[194,223,239];
 const SELECTED:[u8;3]=[66,57,88];
 const ERROR:[u8;3]=[255,180,171];
+const ATLAS_TABS:[(&str,&str);5]=[("model","Model"),("identity","Identity"),("studies","Studies"),("details","Details"),("items","Items")];
+fn atlas_role(tab:&str,role:&str)->bool{
+    match tab{
+        "model"=>role=="character.model",
+        "identity"=>role=="character.identity",
+        "studies"=>matches!(role,"character.canonical"|"character.clinical"),
+        "details"=>role=="character.details",
+        "items"=>matches!(role,"character.clothing"|"character.weapons"|"character.equipment"),
+        _=>false
+    }
+}
+
 /// Disposable decoded image cache. Pins and exact native content are part of
 /// every key; eviction never changes a file-owned representation or authority.
 struct NativeMediaEntry{key:String,image:Arc<image::RgbaImage>,reusable:Option<String>}
@@ -986,6 +998,36 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],gran
     Ok(())
 }
 
+// K01's atlas is a media workspace, not a row of derivative administration
+// cards. All drawing, picking, palette/legend navigation and correspondence
+// still use the same exact native objects and revision-bound actions.
+fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,r:[f32;4],tab:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    grant.charge(1)?;if !visible(f,r){return Ok(());}check(c)?;
+    let ui=Ui{session:s,grant,held,cancel:c};
+    let id=value["id"].as_str().ok_or("E_TYPE: Character atlas object")?;
+    let title=value["title"].as_str().unwrap_or("");
+    let mut q=select_action(snapshot,id);if tab=="identity"{q["pane"]=json!("knowledge");}
+    ui.interaction(f,r,q.clone(),Some(("group",title)))?;
+    let mut media=r;
+    if tab!="model"{
+        ui.text(f,r[0]+8.,r[1]+24.,17.,title,INK,r[2]-16.,Face::Sans)?;
+        media=[r[0]+8.,r[1]+36.,r[2]-16.,(r[3]-36.).max(1.)];
+    }
+    if tab=="identity"{
+        let bottom=media[1]+media[3]-36.;
+        ui.interaction(f,[media[0],bottom,media[2],36.],q,Some(("button","Read complete identity")))?;
+        ui.text(f,media[0],bottom+22.,14.,"Read complete identity  ›",ACCENT,media[2],Face::Sans)?;
+        media[3]=(media[3]-42.).max(1.);
+    }
+    // A real model is directly orbitable; original illustrations and paired
+    // item geometry retain their own selection and magnification targets.
+    // Expanded pairs resolve links by exact pinned child ID.
+    if let Err(e)=draw_content(s,snapshot,value,f,media,tab=="items"||tab=="studies"||tab=="details",grant,held,c){
+        if c.load(Ordering::Acquire){return Err(e);}ui.error(f,media,&e.to_string())?;
+    }
+    Ok(())
+}
+
 fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],state:&Value,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     let value=&card["native"];let raw=&value["nodes"];
     let remaining=available(s,held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: graph viewport memory")?)?;let mut index_bytes=2048u64;
@@ -1084,8 +1126,12 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     back["object"]=s.view_state["pairedParent"].clone();back["pane"]=json!("representation");
     let (footer,action_h)=footer_heights(h);
     let controls_y=h-footer-action_h;
-    let side=if w>=900.{300.}else{0.};let content=[24.,150.,w-48.-side-if side>0.{20.}else{0.},controls_y-150.];grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);
-    let inner=[content[0]+12.,content[1]+12.,content[2]-24.,content[3]-24.];
+    let atlas=snapshot["profile"]=="K01"&&s.view_state["atlasTab"].is_string();
+    let side=if w>=900.{300.}else{0.};
+    let margin=if atlas{8.}else{24.};let top=if atlas{140.}else{150.};
+    let content=[margin,top,w-margin*2.-side-if side>0.{20.}else{0.},(controls_y-top).max(1.)];
+    if !atlas{grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);}
+    let inner=if atlas{content}else{[content[0]+12.,content[1]+12.,content[2]-24.,content[3]-24.]};
     let context={
         let selection_bytes=value_memory(&[&selected])?;let selected_native=s.view_state["selected"]["feature"].as_str().and_then(|id|object(snapshot,id).ok()).map(body).unwrap_or(&Value::Null);
         let needed=value_memory(&[card,&selected["context"],&selected["featureRecord"],&selected["featureRelations"],&selected["correspondence"],selected_native])?.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: expanded native context")?;
@@ -1098,7 +1144,11 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     let knowledge=s.view_state["detailPane"]=="knowledge";
     let retained=held.checked_add(value_memory(&[&selected,&context])?).ok_or("E_LIMIT: expanded native selection retention")?;
     let ui=Ui{session:s,grant,held:retained,cancel:c};
-    ui.button(f,[24.,98.,84.,48.],"Back",back,false)?;ui.text(f,124.,129.,20.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Sans)?;
+    if atlas{
+        ui.interaction(f,[8.,96.,48.,40.],back,Some(("button","Back")))?;
+        ui.text(f,20.,122.,20.,"‹",INK,36.,Face::Sans)?;
+        ui.text(f,56.,122.,18.,card["title"].as_str().unwrap_or(""),INK,w-64.,Face::Sans)?;
+    }else{ui.button(f,[24.,98.,84.,48.],"Back",back,false)?;ui.text(f,124.,129.,20.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Sans)?;}
     let result=if knowledge{information(s,snapshot,&context,f,inner,grant,retained,c)}else{draw_content(s,snapshot,card,f,inner,true,grant,retained,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}ui.error(f,inner,&e.to_string())?;}
     let has_text=crate::operative::text::available(&card["native"]);
@@ -1174,11 +1224,33 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     let title=descriptor["title"].as_str().unwrap_or("Asterion");
     let scroll=s.view_state["scroll"].as_f64().unwrap_or(0.).max(0.) as f32;
     let (footer,_)=footer_heights(height);
+    let atlas=descriptor["profile"]=="K01"&&s.view_state["atlasTab"].is_string();
     let mut pan=action(&snapshot,"viewPan");pan["offset"]=json!(scroll);ui.interaction(&mut f,[0.,94.,width,(height-footer-96.).max(0.)],pan,None)?;
     if let Some(id)=selected(s){expanded(s,&snapshot,id,&mut f,&grant,held,c)?;}
     else{
         let cards=section["cards"].as_array().ok_or("E_PROFILE: native cards")?;let mut y=112.-scroll;let gap=20.;let available=width-48.;
-        if descriptor["profile"]=="K01"{
+        if descriptor["profile"]=="K01"&&s.view_state["atlasTab"].is_string(){
+            let tab=s.view_state["atlasTab"].as_str().unwrap_or("model");
+            y=98.-scroll;
+            let mut shown=0usize;
+            for value in cards{
+                grant.charge(1)?;
+                if !atlas_role(tab,value["role"].as_str().unwrap_or("")){continue;}
+                let row=if tab=="model"{(height-footer-98.).max(100.)}else if tab=="identity"{(height-footer-98.).max(300.)}else{(height-footer-115.).max(240.)};
+                atlas_surface(s,&snapshot,value,&mut f,[8.,y,width-16.,row],tab,&grant,held,c)?;
+                y+=row+12.;shown+=1;
+            }
+            if tab=="studies"&&section["privateClinicalPanel"].is_object(){
+                let row=if available>=660.{540.}else{1052.};
+                let rect=[24.,y,available,row];
+                if visible(&f,rect){clinical_pair(s,&snapshot,&section["privateClinicalPanel"],&mut f,rect,&grant,held,c)?;}
+                y+=row+gap;shown+=1;
+            }
+            if shown==0{
+                ui.text(&mut f,24.,y+24.,16.,"No retained representation is available.",MUTED,available,Face::Sans)?;
+                y+=50.;
+            }
+        }else if descriptor["profile"]=="K01"{
             let model=cards.iter().find(|c|c["role"]=="character.model");let identity=cards.iter().find(|c|c["role"]=="character.identity");
             if width>=700.{let left=available*0.60;let row=480.;
                 if let Some(card_value)=model{card(s,&snapshot,card_value,&mut f,[24.,y,left-gap*0.5,row],&grant,held,c)?;}
@@ -1264,12 +1336,27 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     ui.interaction(&mut f,[0.,0.,width,94.],json!({"method":"viewState"}),None)?;
     ui.text(&mut f,24.,30.,22.,title,INK,width-48.,Face::Sans)?;let mut x=24.;
     let mut navigation_width=0.;for section in sections{navigation_width+=(ui.measured(&f,section["title"].as_str().unwrap_or(""),14.,Face::Sans)?+26.).max(80.)+8.;}
-    if navigation_width>width-48.{let mut q=action(&snapshot,"viewMenu");q["kind"]=json!("sections");ui.button(&mut f,[24.,40.,width-48.,48.],section["title"].as_str().unwrap_or("Sections"),q,true)?;}
+    if atlas{
+        let mut q=action(&snapshot,"conversationPrompt");q["selection"]=s.view_state["selected"].clone();q["version"]=s.view_state["version"].clone();
+        ui.interaction(&mut f,[24.,40.,width-48.,48.],q,Some(("button","Ask about or change this file")))?;
+        ui.text(&mut f,24.,69.,13.,"Ask about or change this file",MUTED,width-48.,Face::Sans)?;
+    }else if navigation_width>width-48.{let mut q=action(&snapshot,"viewMenu");q["kind"]=json!("sections");ui.button(&mut f,[24.,40.,width-48.,48.],section["title"].as_str().unwrap_or("Sections"),q,true)?;}
     else{for (i,section) in sections.iter().enumerate(){let label=section["title"].as_str().unwrap_or("");let bw=(ui.measured(&f,label,14.,Face::Sans)?+26.).max(80.);
         let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();ui.button(&mut f,[x,40.,bw,48.],label,q,i==current)?;x+=bw+8.;}}
     ui.fill(&mut f,[0.,height-footer,width,footer],BG)?;ui.interaction(&mut f,[0.,height-footer,width,footer],json!({"method":"viewState"}),None)?;
     let mut q=action(&snapshot,"conversationPrompt");q["selection"]=s.view_state["selected"].clone();q["version"]=s.view_state["version"].clone();
-    ui.button(&mut f,[24.,height-footer+4.,(width-48.).min(280.),footer-8.],"Ask about or change this file",q,false)?;
+    if atlas{
+        let cell=(width-12.)/5.;
+        for (index,(id,label)) in ATLAS_TABS.iter().enumerate(){
+            let left=6.+cell*index as f32;
+            let mut action=action(&snapshot,"viewSection");action["section"]=json!("atlas");action["atlasTab"]=json!(id);
+            ui.interaction(&mut f,[left,height-footer,cell,footer],action,Some(("button",*label)))?;
+            let active=s.view_state["atlasTab"]==*id;
+            let label_width=ui.measured(&f,label,13.,Face::Sans)?;
+            ui.text(&mut f,left+((cell-label_width)/2.).max(2.),height-footer+footer*0.57,13.,label,if active{INK}else{MUTED},cell-4.,Face::Sans)?;
+            if active{ui.fill(&mut f,[left+6.,height-3.,cell-12.,1.],ACCENT)?;}
+        }
+    }else{ui.button(&mut f,[24.,height-footer+4.,(width-48.).min(280.),footer-8.],"Ask about or change this file",q,false)?;}
     Ok((f,grant.work_used()))
 }
 
@@ -1513,7 +1600,26 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
         "viewSection"=>{let profile=s.source.reader.manifest().manifest.profile.ok_or("E_PROFILE: native derivative")?.to_string();let definition=crate::derivatives::profile(&profile)?;
             let id=q["section"].as_str().ok_or("E_TYPE: section")?;work.charge(4096,0)?;
             if !definition["sections"].as_array().is_some_and(|sections|sections.iter().any(|value|value["id"]==id)){return Err("E_SCOPE: derivative section".into());}
-            state["section"]=json!(id);state["selected"]=Value::Null;state["pairedParent"]=Value::Null;state["scroll"]=json!(0);},
+            if let Some(tab)=q.get("atlasTab"){
+                let tab=tab.as_str().ok_or("E_TYPE: Character atlas tab")?;
+                if profile!="K01"||id!="atlas"||!ATLAS_TABS.iter().any(|entry|entry.0==tab){return Err("E_SCOPE: Character atlas tab".into());}
+                if let Some(previous)=state["atlasTab"].as_str().map(str::to_owned){
+                    if previous==tab{return Ok(Some(s.view_state.clone()));}
+                    let mut presentation=serde_json::Map::new();
+                    for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","palettePage","legendPage"]{
+                        presentation.insert(key.to_owned(),state[key].clone());
+                    }
+                    state["atlasVisits"][previous.as_str()]=Value::Object(presentation);
+                }
+                let previous=state["atlasVisits"][tab].clone();
+                state["atlasTab"]=json!(tab);
+                state["section"]=json!(id);
+                for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","palettePage","legendPage"]{
+                    state[key]=previous[key].clone();
+                }
+            }else{
+                state["section"]=json!(id);state["selected"]=Value::Null;state["pairedParent"]=Value::Null;state["scroll"]=json!(0);
+            }},
         "viewOrbit"|"viewMode"|"viewIsolate"=>{let validated=view(s,q)?;let value=validated.value();
             for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}
             if method=="viewOrbit"{state["authoredCameraNode"]=Value::Null;state["authoredCameraObject"]=Value::Null;}
@@ -1792,6 +1898,76 @@ mod presentation_clip_clock_contract {
         bind_media_clock(&mut state,"audio",&json!({"medium":"audio"}),None)?;
         assert!(state["animation"].is_null());assert!(state["animationStart"].is_null());
         assert_eq!(state["mediaGeneration"],10);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gallery_atlas_tests {
+    use super::*;
+    use crate::{native_session::native_value,neutral::{self,cbor,ChunkKind,
+        container::{Writer,ReadLimits},identity::{NamespaceId,SemanticId,Profile,Genesis,
+        RevisionManifest,Export,AuthorityScope,SignedManifest,TrustedKeys},merkle::MerkleMap,
+        closure::{Closure,Edge}}};
+    use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
+
+    #[test]
+    fn gallery_atlas_tabs_preserve_exact_native_selection_and_bottom_navigation()->Result<()>{
+        // Independently authored neutral test fixtures, not a purported
+        // character study or evidence about actual creative quality.
+        let directory=tempfile::tempdir()?;
+        let path=directory.path().join("atlas-projection.asterion");
+        let key=ed25519_dalek::SigningKey::from_bytes(&[71;32]);
+        let namespace=NamespaceId([74,74,74,74,74,74,0x40,74,0x80,74,74,74,74,74,74,74]);
+        let identity=|tag:u8|{let mut local=[tag;16];local[6]=0x40;local[8]=0x80;SemanticId{namespace,local}};
+        let root=identity(1);let authored=identity(2);
+        let mut writer=Writer::create(&path,ReadLimits::default())?;
+        let genesis=Genesis::bind(namespace,"Neutral atlas routing fixture",&key)?;
+        let genesis_hash=writer.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?;
+        let root_record=json!({"id":root.to_string(),"kind":"Object","type":"native:profile","payload":{
+            "title":"Neutral atlas routing fixture","content":{"character.identity":[authored.to_string()]},
+            "data":{},"operations":{}}});
+        let authored_record=json!({"id":authored.to_string(),"kind":"Object","type":"character:identity","payload":{
+            "title":"Independently authored routing counterexample","canonicalForm":"routing-test","name":"Routing test"}});
+        let mut map=MerkleMap::default();let mut root_hash=None;
+        for (id,value) in [(root,&root_record),(authored,&authored_record)]{
+            let hash=writer.put(ChunkKind::OBJECT,&cbor::encode(&native_value(value)?,Default::default())?)?;
+            map=map.insert(&mut writer,&id.key(),hash)?;
+            if id==root{root_hash=Some(hash);}
+        }
+        let contract=writer.put(ChunkKind::NATIVE,&cbor::encode(&cbor::Value::Null,Default::default())?)?;
+        let root_ref=writer.reference(root_hash.ok_or("fixture profile")?)?;
+        let closure=writer.put(ChunkKind::CLOSURE,&Closure{operation:"asterion.profile".into(),roots:vec![Edge{
+            target:root_ref,class:neutral::identity::DependencyClass::Operative,scope:"asterion.profile".into(),
+        }]}.bytes()?)?;
+        let mut manifest=RevisionManifest::new(namespace,genesis_hash,Some(Profile::Knowledge(1)))?;
+        manifest.semantic_roots.insert("objects".into(),map.root.ok_or("fixture object root")?);
+        manifest.exports.insert("asterion.profile".into(),Export{object:root,contract,closure,policy:cbor::Value::Null});
+        let mut trust=TrustedKeys::default();trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        writer.commit(SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&key)?,|m|trust.authorize(m),&AtomicBool::new(false))?;
+        drop(writer);
+        let keys=BTreeMap::from([(namespace.to_string(),vec![key.verifying_key().to_bytes().iter().map(|v|format!("{v:02x}")).collect::<String>()])]);
+        let mut session=NativeSession::open(&path,&json!({"trustedKeys":keys}))?;
+        let cancel=Arc::new(AtomicBool::new(false));
+        let tab=|id:&str|json!({"method":"viewSection","section":"atlas","atlasTab":id});
+        session.request(&tab("model"),cancel.clone())?;
+        let frame=render(&session,400,720,&cancel)?;
+        let tabs=frame.hits.iter().filter(|h|h.action["method"]=="viewSection"&&h.action["atlasTab"].is_string()).collect::<Vec<_>>();
+        assert_eq!(tabs.len(),5);
+        assert!(tabs.iter().all(|h|h.rect[1]>630.));
+        let identity_tab=tabs.iter().find(|h|h.action["atlasTab"]=="identity").ok_or("identity tab")?;
+        session.request(&identity_tab.action,cancel.clone())?;
+        let result=session.request(&json!({"method":"viewSelect","object":authored.to_string()}),cancel.clone())?;
+        assert_eq!(result["selection"]["object"],authored.to_string());
+        session.request(&json!({"method":"viewScroll","offset":12}),cancel.clone())?;
+        session.request(&tab("items"),cancel.clone())?;
+        let state=session.request(&json!({"method":"viewState"}),cancel.clone())?;
+        assert_eq!(state["atlasTab"],"items");assert!(state["selected"].is_null());
+        session.request(&tab("identity"),cancel.clone())?;
+        let state=session.request(&json!({"method":"viewState"}),cancel.clone())?;
+        assert_eq!(state["selected"]["object"],authored.to_string());
+        assert_eq!(state["scroll"],12);
+        assert!(session.request(&tab("invented"),cancel).is_err());
         Ok(())
     }
 }

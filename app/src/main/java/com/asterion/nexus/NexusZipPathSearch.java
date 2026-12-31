@@ -85,7 +85,7 @@ final class NexusZipPathSearch {
                         list.setOnItemClickListener((parent,view,index,id)->{
                             if(!current(request))return;
                             SeekableZip.PathHit selected=results.get(index);
-                            if(openText!=null&&NexusArchiveMemberText.kind(selected.path())!=null){
+                            if(openText!=null){
                                 dialog.dismiss();openText.accept(selected);return;
                             }
                             long target=(selected.ordinal()-1)/100L;

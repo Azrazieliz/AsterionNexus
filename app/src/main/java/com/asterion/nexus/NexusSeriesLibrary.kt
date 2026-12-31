@@ -5,6 +5,10 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,6 +34,7 @@ import com.openlocal.office.core.FgTeraboxSearchIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun NexusSeriesLibrary(modifier:Modifier,account:String,refresh:Boolean,
@@ -61,16 +66,42 @@ import kotlinx.coroutines.runInterruptible
     }
     BackHandler(enabled=series!=null){up()}
     val path=folderPath?:return
+    val rootChrome=LocalNexusGalleryRoot.current
+    val entryChrome=LocalNexusRequestChrome.current
+    LaunchedEffect(seriesId,characterId,path){entryChrome()}
+    DisposableEffect(rootChrome){rootChrome(false);onDispose{rootChrome(true)}}
     val metadataFilter=remember(filterDraft){NexusGalleryFilter.decode(filterDraft)}
     var snapshotId by rememberSaveable(account,path,filterDraft,filenameQuery){mutableStateOf<String?>(null)}
     var snapshot by remember(account,path,filterDraft,filenameQuery){mutableStateOf<NexusGalleryProjection.SeriesSnapshot?>(null)}
     var snapshotFailed by remember(account,path){mutableStateOf(false)}
     var snapshotBuilding by remember(account,path){mutableStateOf(true)}
     var selectedPhoto by rememberSaveable(account,path,seriesId,characterId){mutableStateOf<String?>(null)}
+    val selectionKey="series:"+org.json.JSONArray(listOf(navigationKey,seriesId,characterId)).toString()
+    var selectedVersions by rememberSaveable(selectionKey){mutableStateOf(arrayListOf<String>())}
+    var bulkRef by remember(selectionKey){mutableStateOf<NexusGalleryBulkSelection.Ref?>(null)}
+    var bulkBusy by remember(selectionKey){mutableStateOf(false)}
+    var bulkIssue by remember(selectionKey){mutableStateOf<String?>(null)}
+    val operations=rememberCoroutineScope()
+    val selectionActive=selectedVersions.isNotEmpty()||bulkRef!=null||bulkBusy
+    val selectionChrome=LocalNexusContextualChrome.current
+    DisposableEffect(selectionActive,selectionChrome){selectionChrome(selectionActive);onDispose{selectionChrome(false)}}
+    LaunchedEffect(selectionKey){
+        bulkRef=runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.activeId(activity,selectionKey)?.let{
+            NexusGalleryBulkSelection.resume(activity,it,account,path,selectionKey)
+        }}
+    }
+    fun clearSelection(){
+        if(bulkBusy)return
+        val prior=bulkRef
+        if(prior?.state in setOf("AUTHORIZED","RUNNING","PAUSED")){return}
+        selectedVersions=arrayListOf();bulkRef=null;bulkIssue=null
+        if(prior!=null)operations.launch{runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(activity,prior)}}
+    }
+    BackHandler(enabled=selectionActive){clearSelection()}
     val cardHandoff=remember(account,path,seriesId,characterId){NexusHomeHandoff()}
     DisposableEffect(cardHandoff){onDispose{cardHandoff.cancel()}}
     val latestSnapshot by rememberUpdatedState(snapshot)
-    val viewing by rememberUpdatedState(selectedPhoto!=null)
+    val viewing by rememberUpdatedState(selectedPhoto!=null||selectionActive)
     // A Series snapshot is immutable private metadata, not an original.
     // Disposal on activity recreation must not destroy the currently issued
     // sequence. Its ordinary age-based reclamation remains in the projector.
@@ -98,7 +129,7 @@ import kotlinx.coroutines.runInterruptible
     }
     // Preserve the frozen sequence while the original is being viewed. New
     // inventory and corrected identities update automatically after closing.
-    val autoRefresh by rememberUpdatedState(selectedPhoto==null&&!snapshotBuilding)
+    val autoRefresh by rememberUpdatedState(selectedPhoto==null&&!selectionActive&&!snapshotBuilding)
     LaunchedEffect(account,path,filterDraft,filenameQuery){
         while(true){
             kotlinx.coroutines.delay(5000L)
@@ -129,9 +160,14 @@ import kotlinx.coroutines.runInterruptible
         page=previous.copy(loading=true,error=false)
         try{
             page=runInterruptible(Dispatchers.IO){
-                if(character==null){
+                if(character==null&&request!="photos"){
                     val next=NexusGalleryProjection.seriesGroups(activity,retained,account,path,series,filter,previous.groups.lastOrNull(),40)
-                    previous.copy(groups=previous.groups+next.rows,moreGroups=next.hasMore,loading=false,error=false)
+                    val direct=if(series!=null&&!next.hasMore)NexusGalleryProjection.seriesDirectOriginals(activity,retained,account,path,series,"",60)else null
+                    previous.copy(groups=previous.groups+next.rows,photos=direct?.rows?:previous.photos,moreGroups=next.hasMore,
+                        morePhotos=direct?.hasMore?:false,loading=false,error=false)
+                }else if(character==null){
+                    val next=NexusGalleryProjection.seriesDirectOriginals(activity,retained,account,path,checkNotNull(series),previous.photos.lastOrNull()?.path.orEmpty(),60)
+                    previous.copy(photos=previous.photos+next.rows,morePhotos=next.hasMore,loading=false,error=false)
                 }else{
                     val next=NexusGalleryProjection.seriesOriginals(activity,retained,account,path,checkNotNull(series),character,
                         previous.photos.lastOrNull()?.path.orEmpty(),60)
@@ -141,6 +177,62 @@ import kotlinx.coroutines.runInterruptible
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){page=previous.copy(loading=false,error=true)}
     }
+    fun version(row:FgTeraboxSearchIndex.HomeMedia)="$account:${row.path}:${row.objectId}:${row.size}:${row.modified}"+(row.checksum?.let{":$it"}?:"")
+    var bulkVisible by remember(selectionKey){mutableStateOf(emptySet<String>())}
+    LaunchedEffect(bulkRef,page.photos.size){
+        val current=bulkRef
+        bulkVisible=if(current==null)emptySet() else runInterruptible(Dispatchers.IO){
+            NexusGalleryBulkSelection.selectedVisible(activity,current,page.photos.map(::version))
+        }
+    }
+    fun toggle(photo:FgTeraboxSearchIndex.HomeMedia){
+        val identity=version(photo)
+        val issued=bulkRef
+        if(bulkBusy)return
+        if(issued==null)selectedVersions=ArrayList(if(identity in selectedVersions)selectedVersions-identity else selectedVersions+identity)
+        else if(issued.state=="SELECTED"){
+            bulkBusy=true;operations.launch{
+                try{bulkRef=runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.toggle(activity,issued,identity)}}
+                catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){bulkIssue="Selection could not be updated"}
+                finally{bulkBusy=false}
+            }
+        }
+    }
+    fun selectAll(){
+        val retained=snapshot?:return;val subject=series?:return
+        if(bulkBusy||bulkRef!=null)return
+        bulkBusy=true;bulkIssue=null
+        operations.launch{
+            try{
+                val issued=runInterruptible(Dispatchers.IO){
+                    NexusGalleryBulkSelection.create(activity,account,path,selectionKey,retained.id,"",readPage={cursor->
+                        val after=if(cursor==retained.id)"" else cursor
+                        val part=if(character==null)NexusGalleryProjection.seriesDirectOriginals(activity,retained,account,path,subject,after,256)
+                            else NexusGalleryProjection.seriesOriginals(activity,retained,account,path,subject,character,after,256)
+                        part.rows to (if(part.hasMore)part.rows.last().path else null)
+                    }).also{NexusGalleryBulkSelection.activate(activity,it)}
+                }
+                bulkRef=issued;selectedVersions=arrayListOf()
+            }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){bulkIssue="Could not prepare exact selection"}
+            finally{bulkBusy=false}
+        }
+    }
+    val pickedPhotos=page.photos.filter{version(it) in selectedVersions}
+    val canOperate=!bulkBusy&&((bulkRef?.count?:0)>0||pickedPhotos.isNotEmpty()&&pickedPhotos.size==selectedVersions.size)
+    fun act(mode:String){
+        val issued=bulkRef
+        if(!canOperate)return
+        if(issued!=null)NexusCloudTreeActions.showBulk(activity,issued,requestedMode=mode,updated={bulkRef=it},changed={
+            clearSelection();revision++
+        })
+        else{
+            val exact=pickedPhotos.mapNotNull{row->row.objectId.toLongOrNull()?.takeIf{it>0}?.let{
+                NexusCloudTreeOrganization.Pick(account,row.path,it,false,row.size,row.modified,row.checksum)
+            }}
+            if(exact.size!=pickedPhotos.size){bulkIssue="Exact selected originals unavailable";return}
+            NexusCloudTreeActions.performSelected(activity,exact,pickedPhotos.map{it.uri()},mode){clearSelection();revision++}
+        }
+    }
     fun more(){
         if(!page.loading&&!page.error){
             when {
@@ -148,6 +240,9 @@ import kotlinx.coroutines.runInterruptible
                 page.morePhotos -> {page=page.copy(loading=true);request="photos";sequence++}
             }
         }
+    }
+    LaunchedEffect(selectedVersions,page.photos.size,page.loading,page.error,page.morePhotos,page.moreGroups){
+        if(selectedVersions.isNotEmpty()&&!page.loading&&!page.error&&pickedPhotos.size<selectedVersions.size)more()
     }
     val grid=key(seriesId,characterId,filter){rememberLazyGridState()}
     val anchorKeys=page.groups.map{"group:"+it.id}+page.photos.map{galleryWitness(it.uri().toString())}
@@ -174,37 +269,52 @@ import kotlinx.coroutines.runInterruptible
                 seriesPreview(activity,item.uri)
             })
     }
-    Column(modifier){
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            TextButton(onClick={if(series!=null)up() else onClose()}){Text("‹ Back")}
-            Text(if(series==null)"Series" else if(character==null)seriesName else "$seriesName / $characterName",
-                Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
-            TextButton(onClick={revision++}){Text("Refresh")}
-        }
-        if(character==null)OutlinedTextField(filter,{filter=it},Modifier.fillMaxWidth().padding(horizontal=12.dp),
-            singleLine=true,label={Text(if(series==null)"Find series" else "Find character")})
-        if(page.loading||snapshotBuilding)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(metadataFilter.active)Text("Active Gallery filters",Modifier.padding(horizontal=12.dp),style=MaterialTheme.typography.labelSmall)
-        if(snapshot?.complete==false)Text("Library indexing continues; newly indexed illustrations will appear automatically.",Modifier.padding(12.dp),style=MaterialTheme.typography.labelSmall)
-        if(snapshotFailed)Text("The retained inventory is unavailable or changed during preparation. Retrying automatically.",Modifier.padding(12.dp))
-        if(page.error)Text("Could not read the accepted Library index. Refresh to retry.",Modifier.padding(12.dp))
-        if(snapshot!=null&&!page.loading&&!page.error&&page.groups.isEmpty()&&page.photos.isEmpty())
-            Text("No accepted originals in this view yet.",Modifier.padding(12.dp))
-        LazyVerticalGrid(GridCells.Adaptive(124.dp),Modifier.weight(1f).fillMaxWidth(),state=grid,
-            contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),
-            verticalArrangement=Arrangement.spacedBy(6.dp)){
-            items(page.groups,key={"group:"+it.id}){g->
-                OutlinedButton(onClick={
+    BoxWithConstraints(modifier.fillMaxSize()){
+        val bandHeight=maxHeight/6
+        LazyVerticalGrid(GridCells.Fixed(2),Modifier.fillMaxSize(),state=grid,
+            contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(1.dp),
+            verticalArrangement=Arrangement.spacedBy(1.dp)){
+            items(page.groups,key={"group:"+it.id},span={GridItemSpan(maxLineSpan)}){g->
+                val snapshotForGroup=snapshot
+                val bitmap by produceState<android.graphics.Bitmap?>(null,snapshotForGroup?.id,g.id){
+                    val retained=snapshotForGroup?:return@produceState
+                    NexusPreviewPreparation.watch(account,path.trimEnd('/')+"/").use{watch->
+                        while(true){
+                            val epoch=watch.version()
+                            val loaded=try{runInterruptible(Dispatchers.IO){
+                                var after=""
+                                while(true){
+                                    val candidates=NexusGalleryProjection.seriesRepresentative(activity,retained,account,path,series,g.id,after)
+                                    for(row in candidates.rows){
+                                        val cached=NexusMediaPreviews.cachedCloudDisk(activity,row.uri(),queueMissing=false)
+                                        if(cached!=null)return@runInterruptible cached
+                                    }
+                                    if(!candidates.hasMore)break
+                                    after=candidates.rows.last().path
+                                }
+                                null
+                            }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+                            if(loaded!=null){value=loaded;break}
+                            watch.awaitChange(epoch)
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(bandHeight).background(NexusVisual.imageBackdrop).clickable{
+                    if(selectionActive)return@clickable
                     if(series==null){seriesId=g.id;seriesName=g.name}
                     else {characterId=g.id;characterName=g.name}
-                },modifier=Modifier.fillMaxWidth().heightIn(min=64.dp)){Text(g.name,maxLines=3,overflow=TextOverflow.Ellipsis)}
+                }){
+                    bitmap?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+                    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.65f),Color.Transparent))))
+                    Text(g.name,Modifier.align(Alignment.CenterStart).padding(horizontal=20.dp),color=NexusVisual.text,style=MaterialTheme.typography.titleMedium)
+                }
             }
-            if(page.photos.isNotEmpty()&&character==null)item(span={GridItemSpan(maxLineSpan)}){Text("All originals in $seriesName",style=MaterialTheme.typography.titleMedium)}
             items(page.photos,key={galleryWitness(it.uri().toString())}){original->
                 val uri=remember(original){original.uri()}
                 val bitmap=seriesPreview(activity,uri)
-                Column(Modifier.fillMaxWidth().combinedClickable(
-                    onClickLabel="Open original",onClick={
+                Box(Modifier.fillMaxWidth().combinedClickable(
+                    onClickLabel="Open original",onLongClick={toggle(original)},onClick={
+                        if(selectionActive){toggle(original);return@combinedClickable}
                         cardHandoff.cancel()
                         val selected=galleryWitness(uri.toString())
                         if(NexusCardMarker.possible("image/*",original.name)){
@@ -213,15 +323,40 @@ import kotlinx.coroutines.runInterruptible
                             fun current()=cardHandoff.accepts(ticket)&&snapshot==issuedSnapshot&&selectedPhoto==null
                             NexusCardOpen.openIfCard(activity,uri,original.name,Runnable{if(current())selectedPhoto=selected},::current)
                         }else selectedPhoto=selected
-                    })){
+                    }),contentAlignment=Alignment.Center){
                     Box(Modifier.fillMaxWidth().aspectRatio(.85f),contentAlignment=Alignment.Center){
                         if(bitmap!=null)Image(bitmap.asImageBitmap(),original.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                        else Text("Preview pending",style=MaterialTheme.typography.labelSmall)
+                        else Text(original.name,style=MaterialTheme.typography.labelSmall)
+                        if(version(original) in selectedVersions||version(original) in bulkVisible)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.text)
                     }
-                    Text(original.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
                 }
             }
         }
+        if(selectionActive){
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.78f),Color.Transparent))).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick=::clearSelection,enabled=!bulkBusy){Text("×")}
+                Text(bulkIssue?:if(bulkBusy)"Preparing selection…" else "${bulkRef?.count?:selectedVersions.size.toLong()} selected",Modifier.weight(1f),color=NexusVisual.text)
+                if(bulkRef==null)TextButton(onClick=::selectAll,enabled=!bulkBusy){Text("Select all")}
+            }
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.85f)))).padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){
+                val issued=bulkRef
+                if(issued?.state in setOf("AUTHORIZED","RUNNING","PAUSED"))TextButton(onClick={act(issued?.mode?:"Copy")},enabled=canOperate){Text("Resume ${issued?.mode}")}
+                else listOf("Copy","Move","Delete").forEach{mode->TextButton(onClick={act(mode)},enabled=canOperate){Text(mode,color=if(mode=="Delete")Color(0xffCF9FA3) else NexusVisual.text)}}
+            }
+        }else if(LocalNexusChromeVisible.current){
+            Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(
+                Brush.verticalGradient(listOf(Color.Black.copy(alpha=.65f),Color.Transparent))).padding(4.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={if(series!=null)up() else onClose()}){Text("‹",color=NexusVisual.text)}
+                Text(if(series==null)path.substringAfterLast('/') else if(character==null)seriesName else characterName,
+                    Modifier.weight(1f),color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Spacer(Modifier.width(80.dp))
+            }
+        }
+        if(page.loading||snapshotBuilding)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp))
+        if(snapshotFailed||page.error)TextButton(onClick={if(snapshot==null)revision++ else sequence++},modifier=Modifier.align(Alignment.Center)){Text("Retry")}
+        if(snapshot!=null&&!page.loading&&!page.error&&page.groups.isEmpty()&&page.photos.isEmpty())
+            Text("No matching illustrations",Modifier.align(Alignment.Center),color=NexusVisual.muted)
     }
 }
 

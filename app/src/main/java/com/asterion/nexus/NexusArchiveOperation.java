@@ -80,6 +80,40 @@ public final class NexusArchiveOperation {
             }
         });
     }
+    /** Select one exact member for cloud extraction. Never offers local
+     * save, flattened registration or mutation of the archive itself. */
+    public static void selectCloudMember(Activity activity,Uri uri,String name,String mime){
+        Context app=activity.getApplicationContext();
+        AtomicBoolean cancelled=new AtomicBoolean();
+        AlertDialog loading=new AlertDialog.Builder(activity).setTitle("Select archive member")
+            .setMessage("Reading the selected original")
+            .setNegativeButton("Cancel",(dialog,which)->cancelled.set(true)).create();
+        loading.setOnCancelListener(dialog->cancelled.set(true));loading.show();
+        WORK.execute(()->{
+            Closeable retained=null;
+            try{
+                NexusArchiveSource.Selection selection;
+                NexusArchiveSession.Plan plan;
+                try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
+                    NexusArchiveSession session=NexusArchiveSession.openPaged(app,input.getFile(),cancelled::get)){
+                    input.verifyCurrent(cancelled);selection=input.getSelection();plan=session.plan;retained=plan.retain();
+                }
+                Closeable lease=retained;
+                activity.runOnUiThread(()->{
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get()){close(lease);return;}
+                    loading.dismiss();
+                    NexusArchiveInspection.show(activity,plan,WORK,null,null,
+                        member->NexusArchiveFolderExtraction.chooseCloudMember(activity,selection,member),()->close(lease));
+                });
+            }catch(Exception failure){
+                close(retained);
+                activity.runOnUiThread(()->{
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
+                    loading.dismiss();notify(activity,"Archive unavailable",String.valueOf(failure.getMessage()));
+                });
+            }
+        });
+    }
     /** Native Gallery opening for ordinary RAR/7z/archive inventory. This
      * only retains the admitted directory metadata; the exact temporary
      * original is released after scanning, and there is no extraction,

@@ -269,12 +269,8 @@ internal fun NexusCloudMediaPane(
     var observedFolderId by rememberSaveable(accountScope){
         mutableLongStateOf(preferences.getLong(identityKey,0L))
     }
-    var density by rememberSaveable { mutableIntStateOf(preferences.getInt("gallery_density",3).coerceIn(2,5)) }
+    var density by rememberSaveable { mutableIntStateOf(NexusGalleryPreferences.density(context)) }
     LaunchedEffect(density){preferences.edit().putInt("gallery_density",density).apply()}
-    var searchAllFolders by rememberSaveable(accountScope) { mutableStateOf(true) }
-    // New Library queries search the account catalog by default. The current-folder
-    // view remains an explicit alternative for narrowing a search.
-    LaunchedEffect(query) { if (query.isBlank()) searchAllFolders = true }
     val accountIds = accounts.map { it.scope }
     val browse = NexusFolderPolicy.browseScope(accountScope,folderScope,folder,accountIds.toSet())
     val activeAccount = browse.owner
@@ -303,9 +299,14 @@ internal fun NexusCloudMediaPane(
     val physical=if(browse.available)listOf(path)+selectedIds+listOfNotNull(folderId?.let{"id:$it"})
         else listOf("unavailable",path,activeAccount)
     val physicalKey=org.json.JSONArray(physical).toString()
+    val bannerDay=remember(physicalKey){java.time.LocalDate.now().toEpochDay()}
     // A draft belongs to this physical folder, including its selected
     // account and any verified replacement ID. Relayout is not a new edit.
     var filterDialog by key(physicalKey){rememberSaveable{mutableStateOf(false)}}
+    val rootChrome=LocalNexusGalleryRoot.current
+    val entryChrome=LocalNexusRequestChrome.current
+    LaunchedEffect(path,activeAccount){entryChrome()}
+    DisposableEffect(path,rootChrome){rootChrome(path=="/");onDispose{rootChrome(true)}}
     val directoryKey=if(defaultView)physicalKey else org.json.JSONArray(
         physical+listOf(viewOrder,filterDraft,shuffleSeed.toString())).toString()
     // Keep separate scroll anchors for each sort/filter. Presentation and
@@ -313,9 +314,24 @@ internal fun NexusCloudMediaPane(
     var gallerySelection by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
     var gallerySnapshot by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
     var coverView by rememberSaveable(physicalKey){mutableStateOf<Boolean?>(null)}
-    var videoFeed by rememberSaveable(physicalKey){mutableStateOf(false)}
+    var videoFeed by rememberSaveable(physicalKey){mutableStateOf(NexusGalleryPreferences.videoFeed(context))}
     // Restoring a saved folder/view is not a request to stream originals.
     var feedPlaybackRequested by remember(physicalKey){mutableStateOf(false)}
+    // A settings change updates the visible folder immediately. Unrelated
+    // reader changes must not erase a local folder presentation override.
+    val settingsRevision=NexusGalleryPreferences.changeRevision()
+    var lastDensitySetting by remember(context){mutableIntStateOf(NexusGalleryPreferences.density(context))}
+    var lastCoverSetting by remember(context){mutableStateOf(NexusGalleryPreferences.bookCovers(context))}
+    var lastFeedSetting by remember(context){mutableStateOf(NexusGalleryPreferences.videoFeed(context))}
+    LaunchedEffect(settingsRevision){
+        val nextDensity=NexusGalleryPreferences.density(context)
+        val nextCovers=NexusGalleryPreferences.bookCovers(context)
+        val nextFeed=NexusGalleryPreferences.videoFeed(context)
+        if(lastDensitySetting!=nextDensity)density=nextDensity
+        if(lastCoverSetting!=nextCovers)coverView=null
+        if(lastFeedSetting!=nextFeed){videoFeed=nextFeed;feedPlaybackRequested=false}
+        lastDensitySetting=nextDensity;lastCoverSetting=nextCovers;lastFeedSetting=nextFeed
+    }
     var retainedLayout by remember(physicalKey){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
     var sampleEpoch by remember(physicalKey){mutableIntStateOf(0)}
     val samples=remember(physicalKey,sampleEpoch){LruCache<String,CloudMedia>(256)}
@@ -409,23 +425,22 @@ internal fun NexusCloudMediaPane(
         if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery() else up()
     }
     val cloudQuery=remember(query){NexusCloudFilenameQuery(query)}
-    if (browse.available && selected.isNotEmpty() && searchAllFolders && cloudQuery.eligible) {
-        BackHandler { searchAllFolders = false; onClearQuery() }
-        val searchableAccounts=selected
+    if (searchVisible && accounts.isNotEmpty()) {
+        BackHandler { onClearQuery() }
+        val searchableAccounts=accounts
         // Already browsed account-scoped metadata must not disappear just
         // because the recursive index has not reached that folder.
         val knownMatches=(directory.folders+directory.files).mapNotNull{item->
             val owner=searchableAccounts.firstOrNull{it.scope==item.scope}?:return@mapNotNull null
-            if(cloudQuery.rank(item.name)<0)return@mapNotNull null
+            if(item.folder||cloudQuery.rank(item.name)<0)return@mapNotNull null
             FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
                 item.objectId,item.parent,item.listingPage,item.checksum)
         }
         NexusFolderSearch(searchableAccounts, "All", cloudQuery, knownMatches=knownMatches,
-            onBackToFolder = { searchAllFolders = false },
+            onBackToFolder = onClearQuery,
             onBrowseAccount = onAccount,
             onFolder = { target, owner, identity ->
                 navigate(target,owner,identity)
-                searchAllFolders = false
             }, onOpen = onOpen)
         return
     }
@@ -678,7 +693,9 @@ internal fun NexusCloudMediaPane(
     }
 
     if(filterDialog&&browse.available&&selected.isNotEmpty())key(physicalKey){
-        NexusGalleryFilterDialog(metadataFilter,{filterDialog=false}){value->filterDraft=value.encode()}
+        NexusGalleryFilterDialog(metadataFilter,{filterDialog=false},viewOrder,{order->
+            if(order=="Random"&&shuffleSeed==0L)shuffleSeed=java.security.SecureRandom().nextLong();viewOrder=order
+        },onShuffle={shuffleSeed=java.security.SecureRandom().nextLong()},onSeries=if(NexusFolderPolicy.seriesEligible(path,directory.files.any{it.mime.startsWith("image/")}))({draft->onSeries(activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()},path,draft.encode())})else null){value->filterDraft=value.encode()}
     }
     folderStates.SaveableStateProvider(directoryKey) {
     val viewFilter="All"
@@ -710,7 +727,7 @@ internal fun NexusCloudMediaPane(
     }
     val bookEligible=viewFilter=="Books"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
     val videoShelf=viewFilter=="Videos"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
-    val bookLayout=(coverView?:true)&&bookEligible
+    val bookLayout=(coverView?:NexusGalleryPreferences.bookCovers(context))&&bookEligible
     val bookShelf=rows.filter{!it.folder&&NexusMediaPreviews.bookCover(it.path)}
     val compact=viewFilter in setOf("Audio","Documents","Other")||
         viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
@@ -772,6 +789,8 @@ internal fun NexusCloudMediaPane(
     var bulkToggle by remember(bulkSelectionKey){mutableStateOf(false)}
     val bulkRestoring=bulkId!=null&&bulkRef==null
     val selectionActive=selectionState.active||bulkId!=null||bulkRef!=null
+    val contextualChrome=LocalNexusContextualChrome.current
+    DisposableEffect(selectionActive,filterDialog,contextualChrome){contextualChrome(selectionActive||filterDialog);onDispose{contextualChrome(false)}}
     SideEffect{selectionHold=selectionActive;bulkHold=bulkId!=null||bulkRef!=null}
     LaunchedEffect(bulkId,bulkSelectionKey){
         val id=bulkId?:return@LaunchedEffect
@@ -814,7 +833,7 @@ internal fun NexusCloudMediaPane(
             catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptySet()}
     }
     val selectedLookup=if(bulkRef!=null)bulkVisible else remember(selectedKeys){selectedKeys.toHashSet()}
-    val selectedItems=remember(selectedKeys,loadedVersions){selectedKeys.mapNotNull{loadedVersions[it]}}
+    val selectedItems=remember(selectedKeys,loadedVersions){selectedKeys.mapNotNull{loadedVersions[it]}.filterNot{it.folder}}
     val selectedFiles=remember(selectedItems){selectedItems.filterNot{it.folder}}
     val allPagesLoaded=selectedIds.isNotEmpty()&&!busy&&!failed&&selectedIds.all{directory.next[it]==0}
     LaunchedEffect(selectAllWhenReady,selectionFreezePending,allPagesLoaded,hasMore,busy,failed,directory.next.toMap()){
@@ -828,7 +847,7 @@ internal fun NexusCloudMediaPane(
                     // Folder rows in a descendant/tag projection are
                     // navigation, not qualifying originals. Selecting
                     // them recursively would include excluded descendants.
-                    val visibleFolders=if(metadataFilter.active)emptyList()else folders
+                    val visibleFolders=emptyList<CloudMedia>()
                     val visibleFiles=rows
                     selectedKeys=runInterruptible(Dispatchers.Default){
                         (visibleFolders.asSequence()+visibleFiles.asSequence()).map{it.version}.distinct().toList()
@@ -859,10 +878,7 @@ internal fun NexusCloudMediaPane(
         selectionState.matches(items.map{it.version})&&items.all(::sameRow)
     fun toggle(item:CloudMedia){
         if(selectionState.restoring||bulkRestoring||selectAllWhenReady||!sameRow(item))return
-        if(item.folder&&metadataFilter.active){
-            android.widget.Toast.makeText(activity,"Clear the active filter to act on an entire folder.",android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
+        if(item.folder)return
         handoff.cancel()
         requestChrome()
         val bulk=bulkRef
@@ -892,7 +908,7 @@ internal fun NexusCloudMediaPane(
         selectAllWhenReady=true
         // Every continuation must belong to one immutable retained
         // inventory. Provider offsets alone may shift during a long scan.
-        val attemptLeaf=metadataFilter.active||folders.isEmpty()
+        val attemptLeaf=true
         if(!attemptLeaf&&directory.indexed[owner]?.snapshot!=null)return
         val priorCursor=directory.indexed[owner]?.snapshot
         selectionFreezePending=true
@@ -918,7 +934,7 @@ internal fun NexusCloudMediaPane(
                 val issued=if(attemptLeaf)try{
                     runInterruptible(Dispatchers.IO){
                         NexusGalleryBulkSelection.create(context,owner,path,bulkSelectionKey,
-                            checkNotNull(first.snapshotCursor),query,requireLeafOnly=!metadataFilter.active)
+                            checkNotNull(first.snapshotCursor),query,requireLeafOnly=false)
                     }
                 }catch(_:NexusGalleryBulkSelection.MixedFolder){null}else null
                 if(issued!=null){
@@ -991,6 +1007,7 @@ internal fun NexusCloudMediaPane(
         }
     }
     fun open(item: CloudMedia,position:Long=-1L) {
+        if(item.folder&&selectionActive)return
         when(NexusFolderSelectionPolicy.rowTap(selectionState.restoring||bulkRestoring,selectionActive,sameRow(item),item.folder)){
             NexusFolderSelectionPolicy.RowTap.IGNORE->return
             NexusFolderSelectionPolicy.RowTap.TOGGLE->{toggle(item);return}
@@ -1099,76 +1116,6 @@ internal fun NexusCloudMediaPane(
         val statusInset=if(!canFloat||hasQueueAction)0.dp else if(failed)152.dp else 104.dp
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)){
-            if(bulkRestoring){
-                NexusSelectionBar(bulkId.orEmpty(),"Restoring exact bulk selection…",
-                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList(),onClear=::clearBulkSelection)
-            }else if(bulkRef!=null){
-                val ref=checkNotNull(bulkRef)
-                val running=ref.state in setOf("AUTHORIZED","RUNNING","PAUSED")
-                NexusSelectionBar(ref.id,if(running)"${ref.verified} of ${ref.count} verified" else "${ref.count} selected originals",
-                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),
-                    primary=NexusSelectionAction(if(running)"Resume ${ref.mode}" else "File actions",!bulkToggle&&ref.count>0){
-                        NexusCloudTreeActions.showBulk(activity,ref,updated={latest->
-                            if(bulkRef?.id==latest.id)bulkRef=latest
-                        },changed={
-                            if(bulkRef?.id==ref.id)clearBulkSelection()
-                            refreshAfterAction=true
-                        })
-                    },options=emptyList(),onClear=::clearBulkSelection)
-            }else if(selectionState.restoring){
-                NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
-                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){
-                    selectedKeys=emptyList()
-                }
-            }else if(selectedKeys.isNotEmpty()){
-                val exact=selectedItems.size==selectedKeys.size
-                val organize=NexusSelectionAction("File actions",!selectAllWhenReady&&exact&&browse.available&&
-                    selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true}){
-                    if(!currentSelection(selectedItems))return@NexusSelectionAction
-                    val targets=selectedItems.map{
-                        NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified,if(it.folder)null else it.checksum)
-                    }
-                    NexusCloudTreeActions.show(activity,targets,
-                        selectedFiles.map{it.uri}){
-                        // A cancelled or failed mutation can have an
-                        // unresolved receipt. Retain the selected versions
-                        // until the refreshed inventory proves their status.
-                        refreshAfterAction=true
-                    }
-                }
-                val primary=when{
-                    selectAllWhenReady->NexusSelectionAction("Cancel full selection"){cancelFullSelection()}
-                    !browse.available->NexusSelectionAction("Return to Gallery"){
-                        selectedKeys=emptyList()
-                        if(accountScope.isEmpty())navigate("/","")else onAccount("")
-                    }
-                    exact&&selectedFiles.size==1&&selectedKeys.size==1->
-                        NexusSelectionAction("File actions"){
-                            if(currentSelection(selectedFiles))details(selectedFiles.single())
-                        }
-                    !exact&&(failed||hasMore)->NexusSelectionAction(if(failed)"Retry" else "Load selection",!busy){
-                        requestMore(refresh=failed)
-                    }
-                    else->organize
-                }
-                NexusSelectionBar(selectionState.menuKey,when{
-                    selectAllWhenReady->"Preparing complete selection…"
-                    exact->"${selectedKeys.size} selected"
-                    allPagesLoaded->"${selectedKeys.size-selectedItems.size} missing"
-                    else->"${selectedItems.size} of ${selectedKeys.size} loaded"
-                },Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
-                    options=buildList{
-                        if(selectAllWhenReady)return@buildList
-                        if(exact&&selectedFiles.size==1&&selectedKeys.size==1)add(organize)
-                        if(!exact&&allPagesLoaded&&selectedItems.isNotEmpty())add(NexusSelectionAction(
-                            "Keep ${selectedItems.size} available"){selectedKeys=selectedItems.map{it.version}})
-                        // Never label a loaded prefix as the entire inventory.
-                        add(NexusSelectionAction("Select all",
-                            loadedVersions.isNotEmpty()&&browse.available&&!busy){beginFullSelection()})
-                        if(exact&&selectedItems.any{it.objectId.toLongOrNull()?.let{v->v>0}!=true})
-                            add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
-                    },onClear={cancelFullSelection();selectedKeys=emptyList()})
-            }
             failedQueue?.let{(item,position)->
                 val same=sameRow(item)
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1187,7 +1134,7 @@ internal fun NexusCloudMediaPane(
                 Text("Preparing media view…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
                 TextButton(onClick=::cancelPlaylist){Text("Cancel")}
             }
-            if(selected.isNotEmpty() && (path=="/" || failed)){
+            if(selected.isNotEmpty() && failed){
                 val affected=selected.filter{it.scope in directory.errors || it.scope in directory.refreshErrors}
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp).padding(end=statusInset),
                     horizontalArrangement=Arrangement.SpaceBetween){
@@ -1211,44 +1158,63 @@ internal fun NexusCloudMediaPane(
                         modifier=Modifier.fillMaxWidth(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                 }
             }
-            if (!compact&&folders.isNotEmpty() && rows.isNotEmpty()) {
-                val rail = rememberLazyListState()
-                NexusRestoreListAnchor(rail,folders.map{it.version},anchorContext+":folders-rail",allPagesLoaded,hasMore&&!busy,::more)
-                val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
-                LaunchedEffect(last, folders.size, hasMore, busy) {
-                    prefetch(last, folders.size, 3)
-                }
-                LazyRow(state = rail, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rowItems(folders, key = { it.version }) { item ->
-                        // A mixed directory keeps its media viewport. Do not
-                        // launch a nested cover scan for every folder in the rail.
-                        FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(288.dp),
-                            folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
-                            selected=item.version in selectedLookup,onSelect={toggle(item)}) {
-                            open(item)
+            if(folders.isNotEmpty()){
+                // One continuous viewport: full-width named physical bands
+                // precede the actual files. Neither delayed pixels nor folder
+                // long-presses can change the selection or fixed band height.
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
+                    val bandHeight=maxHeight/6
+                    val files=folders+rows
+                    var last by remember{mutableIntStateOf(-1)}
+                    LaunchedEffect(last,files.size,hasMore,busy,density){
+                        prefetch(last,files.size,6)
+                        preloadCloudNeighbours(context,rows,(last-folders.size).coerceAtLeast(0),6,gridPreviewEdge(context,density))
+                    }
+                    NexusAdaptiveGallery(files,density,{density=it;lastDensitySetting=it},Modifier.fillMaxSize(),keyOf={it.version},
+                        initialRatio={item->if(item.folder)(maxWidth/bandHeight).coerceIn(.18f,8f) else when{
+                            item.mime.startsWith("video/")->16f/9f
+                            NexusMediaPreviews.bookCover(item.path)->.70f
+                            item.mime.startsWith("image/")->1f
+                            else->3.8f}},
+                        onVisible={last=it},anchorScope=anchorContext+":mixed-bands",entriesComplete=allPagesLoaded,
+                        restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,allowAnimation=false,
+                        fullRow={it.folder},fixedHeight={if(it.folder)bandHeight else null}){item,cellSize,onRatio->
+                        if(item.folder)FolderTile(item,null,cellSize,folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,bannerDay)){open(item)}
+                        else {
+                            val book=NexusMediaPreviews.bookCover(item.path)
+                            val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")||NexusMediaPreviews.optionalVisual(item.name)||item.mime.startsWith("audio/")
+                            val state=if(visual)cloudPreviewState(item,previewDispatcher,book,allowOriginal=false,targetEdge=gridPreviewEdge(context,density))else null
+                            val bitmap=state?.image
+                            bitmap?.let{SideEffect{onRatio(it.width.toFloat()/it.height.coerceAtLeast(1))}}
+                            Box(cellSize.background(NexusVisual.imageBackdrop).combinedClickable(onClick={open(item)},onLongClick={toggle(item)}),
+                                contentAlignment=Alignment.Center){
+                                if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                                else Text(item.name,Modifier.padding(8.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                if(item.version in selectedLookup)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.silver)
+                            }
                         }
                     }
                 }
-            }
-            if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
+            }else if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
                 val list=rememberLazyListState()
                 val files=folders+rows
                 NexusRestoreListAnchor(list,files.map{it.version},anchorContext+":files-list",allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
+                val musicDirectory=path.split('/').any{it.equals("Music",true)}
+                if(musicDirectory)NexusActiveAudioHeader()
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
                     contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
                     rowItems(files,key={it.version}){item->
                         if(item.folder)FolderTile(item,null,Modifier.fillMaxWidth().padding(vertical=4.dp),
-                            folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
+                            folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,bannerDay),
                             selected=item.version in selectedLookup,onSelect={toggle(item)}){open(item)}
                         else NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
                             folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
                             png=if(!item.folder&&NexusCardMarker.possible(item.mime,item.name))item.uri else null,
                             audioKey=if(!item.folder&&item.mime.startsWith("audio/"))
                                 remember(item.version){NexusObservedAudio.cloud(item.uri)} else null,
-                            selected=item.version in selectedLookup,
+                            selected=item.version in selectedLookup,music=musicDirectory,
                             onOpen={open(item)},
                             onSelect={toggle(item)},
                             onDetails=if(item.folder||!rowControls)null else ({
@@ -1265,43 +1231,22 @@ internal fun NexusCloudMediaPane(
                     preloadCloudNeighbours(context,bookShelf,pager.settledPage,2)
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                    val gutter=(maxWidth*.065f).coerceIn(12.dp,48.dp)
+                    val gutter=maxWidth*.025f
                     HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=gutter),pageSpacing=6.dp,
                         modifier=Modifier.fillMaxSize(),key={bookShelf[it].version}){index->
                         val item=bookShelf[index]
                         val preview=cloudPreview(item,previewDispatcher,book=true)
-                        Box(Modifier.fillMaxSize().graphicsLayer{
-                            val offset=((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(-1f,1f)
-                            val distance=kotlin.math.abs(offset)
-                            scaleX=1f-.10f*distance;scaleY=1f-.10f*distance
-                            translationY=8.dp.toPx()*distance
-                            rotationZ=offset*1.5f
-                            alpha=1f-.18f*distance
-                        }.combinedClickable(onLongClick={
+                        Box(Modifier.fillMaxSize().combinedClickable(onLongClick={
                             toggle(item)
                         },onClick={
                             open(item)
                         }),contentAlignment=Alignment.Center){
-                            CloudPoster(item,preview)
+                            Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
+                                Box(Modifier.weight(1f).fillMaxWidth()){CloudPoster(item,preview)}
+                                Text(item.name.substringBeforeLast('.'),Modifier.padding(8.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text("${index+1} / ${bookShelf.size}",Modifier.padding(bottom=18.dp),color=NexusVisual.muted,fontSize=11.sp)
+                            }
                             if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
-                        }
-                    }
-                }
-            } else if (rows.isEmpty() && folders.isNotEmpty()) {
-                val grid = rememberLazyGridState()
-                NexusRestoreGridAnchor(grid,folders.map{it.version},anchorContext+":folder-banners",allPagesLoaded,hasMore&&!busy,::more)
-                val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
-                LaunchedEffect(last, folders.size, hasMore, busy) {
-                    prefetch(last, folders.size, 4)
-                }
-                LazyVerticalGrid(state = grid, columns = GridCells.Fixed(1), modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(folders, key = { it.version }) { item ->
-                        FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
-                            folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
-                            selected=item.version in selectedLookup,onSelect={toggle(item)}) {
-                            open(item)
                         }
                     }
                 }
@@ -1382,7 +1327,7 @@ internal fun NexusCloudMediaPane(
                     prefetch(last,rows.size,6)
                     preloadCloudNeighbours(context,rows,last,6,gridPreviewEdge(context,density))
                 }
-                NexusAdaptiveGallery(rows,density,{density=it},Modifier.weight(1f).fillMaxWidth(),
+                NexusAdaptiveGallery(rows,density,{density=it;lastDensitySetting=it},Modifier.weight(1f).fillMaxWidth(),
                     keyOf={it.version},initialRatio={item->
                         when{
                             item.mime.startsWith("video/")->16f/9f
@@ -1420,10 +1365,7 @@ internal fun NexusCloudMediaPane(
                             }
                             if(!chosen&&NexusCardMarker.possible(item.mime,item.name))
                                 NexusCardMarker.badge(item.uri,Modifier.align(Alignment.BottomStart).padding(4.dp))
-                            if(chosen)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
-                                shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
-                                Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
-                            }
+                            if(chosen)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.silver)
                         }
                 }
             } else if (videoShelf) {
@@ -1459,54 +1401,65 @@ internal fun NexusCloudMediaPane(
             }
         }
         }
-        if(folderTools){
-            NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
-                    Box{
-                        var folderMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
-                        NexusAnchoredMenu(expanded=folderMenu,onDismissRequest={folderMenu=false},title="Folder path and actions"){
-                            if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
-                            DropdownMenuItem(text={Text("Root")},onClick={
-                                folderMenu=false;navigate("/",accountScope)
-                            })
-                            val parts=path.split('/').filter(String::isNotBlank)
-                            parts.forEachIndexed{index,part->
-                                DropdownMenuItem(text={Text(part)},onClick={
-                                    folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount,backwards=true)
-                                })
-                            }
-                            if(failed)DropdownMenuItem(text={Text("Retry")},onClick={folderMenu=false;requestMore(refresh=true)})
-                        }
+        if(selectionActive){
+            val exact=selectedItems.size==selectedKeys.size&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true}
+            val ref=bulkRef
+            val running=ref?.state in setOf("AUTHORIZED","RUNNING","PAUSED")
+            val selectionReady=!selectAllWhenReady&&!bulkRestoring&&!selectionState.restoring&&!bulkToggle&&browse.available
+            val canOperate=selectionReady&&if(ref!=null)ref.count>0 else exact&&selectedItems.isNotEmpty()
+            fun act(mode:String){
+                if(!canOperate)return
+                if(ref!=null){
+                    NexusCloudTreeActions.showBulk(activity,ref,requestedMode=mode,updated={latest->
+                        if(bulkRef?.id==latest.id)bulkRef=latest
+                    },changed={
+                        if(bulkRef?.id==ref.id)clearBulkSelection()
+                        refreshAfterAction=true
+                    })
+                }else{
+                    if(!currentSelection(selectedItems))return
+                    val targets=selectedItems.map{NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),false,it.size,it.modified,it.checksum)}
+                    NexusCloudTreeActions.performSelected(activity,targets,selectedFiles.map{it.uri},mode){refreshAfterAction=true}
+                }
+            }
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(
+                Brush.verticalGradient(listOf(Color.Black.copy(alpha=.78f),Color.Transparent))).padding(6.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick=::clearBulkSelection){Text("×",fontSize=22.sp)}
+                Text(when{
+                    bulkRestoring||selectionState.restoring->"Restoring selection"
+                    selectAllWhenReady->"Preparing selection…"
+                    ref!=null&&running->"${ref.verified} / ${ref.count} verified"
+                    ref!=null->"${ref.count} selected"
+                    !exact->"${selectedItems.size} / ${selectedKeys.size} available"
+                    else->"${selectedKeys.size} selected"
+                },Modifier.weight(1f),color=NexusVisual.text)
+                if(!exact&&ref==null&&!selectAllWhenReady&&failed)TextButton(onClick={requestMore(refresh=true)},enabled=!busy){Text("Retry")}
+                if(ref==null)TextButton(onClick={if(selectAllWhenReady)cancelFullSelection()else beginFullSelection()},enabled=!busy){
+                    Text(if(selectAllWhenReady)"Cancel" else "Select all",color=NexusVisual.text)
+                }
+            }
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(
+                Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.88f)))).padding(horizontal=16.dp,vertical=20.dp),
+                horizontalArrangement=Arrangement.SpaceBetween){
+                if(running)TextButton(onClick={act(ref?.mode?:"Copy")},enabled=canOperate){Text("Resume ${ref?.mode}")}
+                else listOf("Copy","Move","Delete").forEach{mode->
+                    TextButton(onClick={act(mode)},enabled=canOperate){
+                        Text(mode,color=if(mode=="Delete")Color(0xffCF9FA3) else NexusVisual.text)
                     }
-                    if(browse.available&&selected.isNotEmpty())Box{
-                        var mediaMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
-                        NexusAnchoredMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false},title="Folder presentation"){
-                            DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
-                                onClick={mediaMenu=false;handoff.cancel();filterDialog=true})
-                            if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
-                                mediaMenu=false;filterDraft=NexusGalleryFilter().encode()
-                            })
-                            HorizontalDivider()
-                            Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),color=NexusVisual.muted,fontSize=11.sp)
-                            NexusGalleryProjection.orders.forEach{order->
-                                DropdownMenuItem(text={Text(order)},trailingIcon=if(order==viewOrder){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                    onClick={if(order=="Random"&&shuffleSeed==0L)shuffleSeed=java.security.SecureRandom().nextLong();viewOrder=order;mediaMenu=false})
-                            }
-                            if(viewOrder=="Random")DropdownMenuItem(text={Text("Refresh shuffle")},onClick={shuffleSeed=java.security.SecureRandom().nextLong();mediaMenu=false})
-                            if(NexusFolderPolicy.seriesEligible(path,directory.files.any{it.mime.startsWith("image/")}))
-                                DropdownMenuItem(text={Text("Series")},onClick={mediaMenu=false;onSeries(activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()},path,filterDraft)})
-                            HorizontalDivider()
-                            if(cloudQuery.eligible)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
-                            if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
-                                mediaMenu=false;coverView=!bookLayout
-                            })
-                            if(videoShelf)DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
-                                mediaMenu=false;videoFeed=!videoFeed;feedPlaybackRequested=videoFeed
-                            })
-                        }
-                    }
-                if(failed)NexusFloatingAction("Refresh","Retry folder"){requestMore(refresh=true)}
+                }
+            }
+        }
+        if(folderTools&&path!="/"){
+            Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(
+                Brush.verticalGradient(listOf(Color.Black.copy(alpha=.68f),Color.Transparent)))
+                .padding(start=4.dp,end=0.dp,top=4.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick=::up){Text("‹",color=NexusVisual.text,fontSize=24.sp)}
+                Text(path.substringAfterLast('/'),Modifier.weight(1f),color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(bookEligible)NexusFloatingAction(if(bookLayout)"Gallery" else "Folder","Toggle book covers and grid"){coverView=!bookLayout}
+                if(videoShelf)NexusFloatingAction("Gallery","Toggle stills and video feed"){videoFeed=!videoFeed;feedPlaybackRequested=videoFeed}
+                Spacer(Modifier.width(48.dp))
+                NexusFloatingAction("Filter","Order and filter"){handoff.cancel();filterDialog=true}
             }
         }
 
@@ -1518,6 +1471,8 @@ internal fun NexusCloudMediaPane(
         }
     }
 }
+
+internal object NexusBannerRotation { val launchId=java.util.UUID.randomUUID().toString() }
 
 private data class FolderBanner(val bitmap:Bitmap,val alignment:Alignment,val scale:ContentScale)
 
@@ -1563,13 +1518,12 @@ private fun folderPreview(
     listingDispatcher:kotlinx.coroutines.CoroutineDispatcher,
     previewDispatcher:kotlinx.coroutines.CoroutineDispatcher,
     samples:LruCache<String,CloudMedia>,
+    day:Long,
     allowNetwork:Boolean=false,
     onlyWarm:Boolean=false
 ):FolderBanner?{
     val context=LocalContext.current.applicationContext
-    val week by produceState(System.currentTimeMillis()/604800000L){
-        while(true){kotlinx.coroutines.delay(60_000);value=System.currentTimeMillis()/604800000L}
-    }
+    val rotation=remember(folder.version,day){day.toString()+":"+NexusBannerRotation.launchId}
     val prefs=remember(context){context.getSharedPreferences("nexus_folder_banners",Context.MODE_PRIVATE)}
     val identity=remember(folder.scope,folder.objectId,folder.path){
         NexusCorpusProtocol.digest(folder.scope+":"+folder.objectId+":"+folder.path)
@@ -1581,13 +1535,13 @@ private fun folderPreview(
                 sample.objectId,NexusMediaPreviews.bookCover(sample.path),sample.checksum)
         }?.let{FolderBanner(it,folderBannerAlignment(it),ContentScale.Crop)}
     }
-    val banner by produceState<FolderBanner?>(warm,folder.version,week,samples){
+    val banner by produceState<FolderBanner?>(warm,folder.version,day,samples){
         val prefix=folder.path.trimEnd('/')+"/"
         val chosenPath=prefs.getString(identity+":path","").orEmpty().takeIf{it.startsWith(prefix)}
-        val chosenWeek=prefs.getLong(identity+":week",-1L)
+        val chosenRotation=prefs.getString(identity+":rotation","")
         // The last real descendant is an exact local lookup, not a cursor
         // positioned one character before its name. Restore it first even
-        // when a weekly rotation is due, so the cover cannot become blank.
+        // when a cold-start or new local-day rotation is due, so the cover cannot become blank.
         val existing=try{runInterruptible(listingDispatcher){
             val p=chosenPath?:return@runInterruptible null
             val row=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,folder.scope,p,-1L)
@@ -1601,7 +1555,7 @@ private fun folderPreview(
             val (item,pixels)=existing
             value=FolderBanner(pixels,folderBannerAlignment(pixels),ContentScale.Crop)
             samples.put(identity,item)
-            if(chosenWeek==week){
+            if(chosenRotation==rotation){
                 value=try{runInterruptible(previewDispatcher){subjectAwareBanner(context,item,pixels)}}
                     catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){value}
                 return@produceState
@@ -1614,33 +1568,48 @@ private fun folderPreview(
         while(true){
             val observed=watch.version()
             val result=try{runInterruptible(listingDispatcher){
-                var after=chosenPath.orEmpty()
-                var wrapped=false
-                while(true){
-                    val paths=NexusPreviewPreparation.bannerReadyPaths(context,folder.scope,folder.path,after,64)
-                    if(paths.isEmpty()){
-                        if(wrapped||chosenPath==null)break
-                        after="";wrapped=true;continue
+                val relative=chosenPath?.removePrefix(prefix)
+                val previousBranch=relative?.substringBefore('/')
+                // The child path range begins at slash and ends before "0"
+                // under the same BINARY collation as bannerReadyPaths.
+                // Jump the whole prior descendant branch, then wrap once.
+                val branchEnd=if(relative!=null&&'/' in relative)prefix+previousBranch+"0" else chosenPath.orEmpty()
+                fun scan(start:String,excludePrior:Boolean):Pair<CloudMedia,Bitmap>?{
+                    var after=start
+                    var wrapped=false
+                    while(true){
+                        val paths=NexusPreviewPreparation.bannerReadyPaths(context,folder.scope,folder.path,after,64)
+                        if(paths.isEmpty()){
+                            if(wrapped||start.isEmpty())return null
+                            after="";wrapped=true;continue
+                        }
+                        val batch=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreparedFolderBanners(context,folder.scope,folder.path,paths)
+                        for(row in batch){
+                            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Banner cancelled")
+                            val branch=row.path.removePrefix(prefix).substringBefore('/')
+                            // During wrap stop before descending into the
+                            // previous large branch; same-branch fallback
+                            // is an independent pass only if none other exists.
+                            if(excludePrior&&branch==previousBranch)continue
+                            if(row.path==chosenPath)continue
+                            val item=CloudMedia(row.scope,row.name,row.path,row.parent,row.size,row.modified,row.page,false,row.objectId,row.checksum)
+                            val cached=NexusMediaPreviews.cachedCloudDisk(context,item.uri,
+                                NexusMediaPreviews.bookCover(item.path),item.size,item.modified,item.objectId,queueMissing=false)
+                            if(cached!=null)return item to cached
+                        }
+                        after=paths.last()
+                        if(wrapped&&after>=start)return null
+                        // Jump the previous branch on wrapped traversal too.
+                        if(excludePrior&&relative!=null&&'/' in relative&&after.startsWith(prefix+previousBranch+"/"))after=branchEnd
                     }
-                    val batch=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreparedFolderBanners(
-                        context,folder.scope,folder.path,paths)
-                    for(row in batch){
-                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Banner cancelled")
-                        val item=CloudMedia(row.scope,row.name,row.path,row.parent,row.size,row.modified,row.page,false,row.objectId,row.checksum)
-                        val cached=NexusMediaPreviews.cachedCloudDisk(context,item.uri,
-                            NexusMediaPreviews.bookCover(item.path),item.size,item.modified,item.objectId,queueMissing=false)
-                        if(cached!=null)return@runInterruptible item to cached
-                    }
-                    after=paths.last()
-                    if(wrapped&&after>=chosenPath.orEmpty())break
                 }
-                null
+                scan(branchEnd,true)?:scan(chosenPath.orEmpty(),false)?:existing
             }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
             if(result!=null){
                 val (item,pixels)=result
                 value=FolderBanner(pixels,folderBannerAlignment(pixels),ContentScale.Crop)
                 samples.put(identity,item)
-                prefs.edit().putString(identity+":path",item.path).putLong(identity+":week",week).apply()
+                prefs.edit().putString(identity+":path",item.path).putString(identity+":rotation",rotation).apply()
                 value=try{runInterruptible(previewDispatcher){subjectAwareBanner(context,item,pixels)}}
                     catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){value}
                 break
@@ -1658,18 +1627,11 @@ private fun folderPreview(
 @OptIn(ExperimentalFoundationApi::class)
 private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, preview:FolderBanner?,
                        selected:Boolean=false,onSelect:(()->Unit)?=null,onOpen: () -> Unit) {
-    Surface(modifier=modifier.combinedClickable(onClick=onOpen,onLongClick=onSelect),color=if(selected)NexusVisual.raisedPanel else NexusVisual.panel,
-        shape=RoundedCornerShape(12.dp),border=BorderStroke(.6.dp,NexusVisual.border)){
-        Box(Modifier.fillMaxWidth().aspectRatio(3.2f).background(NexusVisual.raisedPanel)){
-            if(preview!=null){
-                Image(preview.bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=preview.scale,alignment=preview.alignment)
-            }
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-                Color.Transparent,Color.Black.copy(alpha=.20f),Color.Black.copy(alpha=.85f)))))
-            Text(item.name,Modifier.align(Alignment.BottomStart).padding(12.dp),color=Color.White,
-                style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
-            if(selected)Text("Selected",Modifier.align(Alignment.TopEnd).padding(8.dp),color=Color.White)
-        }
+    Box(modifier.clickable(onClick=onOpen).background(NexusVisual.imageBackdrop)){
+        if(preview!=null)Image(preview.bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=preview.scale,alignment=preview.alignment)
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.64f),Color.Black.copy(alpha=.10f),Color.Transparent))))
+        Text(item.name,Modifier.align(Alignment.CenterStart).padding(horizontal=20.dp),color=NexusVisual.text,
+            style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
     }
 }
 

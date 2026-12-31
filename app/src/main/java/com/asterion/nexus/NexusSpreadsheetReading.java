@@ -7,6 +7,8 @@ import java.util.List;
  * A renderer sees one bounded occupied grid window; source readers own
  * package verification, temporary storage and their exact cell locations. */
 interface NexusSpreadsheetReading extends java.io.Closeable {
+    record SheetTab(int firstPage,String name){}
+    List<SheetTab> sheetTabs() throws IOException;
     int count();
     String label(int index);
     String html(int index) throws IOException;
@@ -23,8 +25,7 @@ final class NexusSpreadsheetGrid {
     private static String escape(String text){return text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
     static String html(Page p,Source source)throws IOException{return html(p,source,null);}
     static String html(Page p,Source source,NexusSpreadsheetTextIndex.Cell selected)throws IOException{
-        StringBuilder h=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#16191e;color:#f2f4f6;font:14px sans-serif;margin:8px}table{border-collapse:collapse}th,td{border:1px solid #444b56;padding:7px;min-width:76px;max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}th{background:#282d35;color:#cdd3dd;min-width:34px}small{display:block;color:#9da8b8;margin-top:3px}</style><h3>");
-        h.append(escape(label(p))).append("</h3><p>Read-only · stored values; formulas are not executed.</p><table><tr><th></th>");
+        StringBuilder h=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#0e1013;color:#f3f5f6;font:14px sans-serif;margin:12px 8px 80px}table{border-collapse:collapse}th,td{border-bottom:1px solid #24282e;padding:10px 7px;min-width:76px;max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}th{color:#bdc8d0;min-width:34px;font-weight:400}small{display:block;color:#bdc8d0;margin-top:3px}summary{cursor:pointer;list-style:none;overflow:hidden;text-overflow:ellipsis;max-height:3em}summary::-webkit-details-marker{display:none}details[open] summary{border-bottom:1px solid #c2dfef}details section{position:fixed;bottom:0;left:0;right:0;background:#0e1013;color:#f3f5f6;padding:14px 18px;max-height:40vh;overflow:auto;z-index:5;white-space:pre-wrap;overflow-wrap:anywhere}nav{display:flex;gap:26px;white-space:nowrap;overflow-x:auto;padding:12px 8px;position:sticky;top:0;background:#0e1013;color:#bdc8d0}nav a{color:inherit;text-decoration:none}nav a[aria-current=true]{color:#c2dfef;border-bottom:1px solid #c2dfef}</style><table><tr><th></th>");
         for(long col=p.firstCol;col<=p.lastCol;col++){h.append("<th>").append(column(col)).append("</th>");if(col==p.lastCol)break;}h.append("</tr>");
         List<Cell> cells=source.read(p);
         int at=0;
@@ -32,12 +33,15 @@ final class NexusSpreadsheetGrid {
             NexusSpreadsheetStream.active();h.append("<tr><th>").append(row).append("</th>");
             for(long col=p.firstCol;col<=p.lastCol;col++){
                 boolean focus=selected!=null&&p.sheet==selected.sheet()&&row==selected.row()&&col==selected.column();
-                h.append(focus?"<td style='outline:2px solid #91b9e1;background:#293747'>":"<td>");
+                h.append(focus?"<td style='border-bottom:1px solid #c2dfef'>":"<td>");
                 if(at<cells.size()){
                     Cell cell=cells.get(at);
                     if(cell.row==row&&cell.col==col){
-                        h.append(escape(cell.text));
+                        String value=escape(cell.text);
+                        h.append("<details name='sheet-cells'><summary>").append(value.isEmpty()?"&nbsp;":value)
+                            .append("</summary><section><small>").append(column(col)).append(row).append("</small>").append(value);
                         if(!cell.formula.isEmpty())h.append("<small>Formula: ").append(escape(cell.formula)).append("</small>");
+                        h.append("</section></details>");
                         at++;
                     }
                 }

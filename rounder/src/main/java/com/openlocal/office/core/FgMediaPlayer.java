@@ -236,24 +236,6 @@ public final class FgMediaPlayer implements AutoCloseable {
             // central transport, native seek timeline and compact mode bar.
             // No duplicate Media3 transport or oversized PREV/NEXT panels.
             final float dp=activity.getResources().getDisplayMetrics().density;
-            final android.graphics.drawable.GradientDrawable pill=
-                new android.graphics.drawable.GradientDrawable();
-            pill.setColor(0xc51b1e26);pill.setCornerRadius(999*dp);
-            final int[] selectedRotation={0}; // 0: video aspect auto, 1: portrait, 2: landscape
-            final boolean[] rotationLocked={false},verticalSource={false};
-            final Runnable applyRotation=()->{
-                int requested=rotationLocked[0]?
-                    ActivityInfo.SCREEN_ORIENTATION_LOCKED:
-                    selectedRotation[0]==1?ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT:
-                    selectedRotation[0]==2?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:
-                    verticalSource[0]?ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT:
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-                if(activity.getRequestedOrientation()!=requested)
-                    activity.setRequestedOrientation(requested);
-                activity.getWindow().getDecorView().postDelayed(()->{
-                    if(!closed)forceImmersiveBars();
-                },220);
-            };
             final LinearLayout heading=new LinearLayout(activity);
             heading.setGravity(Gravity.CENTER_VERTICAL);
             heading.setPadding((int)(7*dp),0,(int)(8*dp),0);
@@ -261,7 +243,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0xb5000000,0x42000000,0x00000000}));
             final Button close=new Button(activity);
-            close.setText("×");close.setTextColor(-1);close.setTextSize(22);
+            close.setText("←");close.setTextColor(-1);close.setTextSize(22);
             close.setAllCaps(false);close.setBackgroundColor(0x00000000);
             close.setContentDescription("Close video and return to library");
             close.setOnClickListener(v->onExit.run());
@@ -271,77 +253,39 @@ public final class FgMediaPlayer implements AutoCloseable {
             videoTitle.setTextColor(-1);videoTitle.setSingleLine(true);
             videoTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
             heading.addView(videoTitle,new LinearLayout.LayoutParams(0,-2,1f));
-            heading.addView(audioToggle,new LinearLayout.LayoutParams((int)(68*dp),(int)(48*dp)));
+            playbackTracks=new FgPlaybackTracks(activity,player,original,deviceTracks);
+            final View subtitlesButton=new View(activity){
+                final android.graphics.Paint ink=new android.graphics.Paint(3);
+                @Override protected void onDraw(android.graphics.Canvas canvas){
+                    float cx=getWidth()/2f,cy=getHeight()/2f;
+                    ink.setColor(playbackTracks.subtitlesVisible()?0xffc2dfef:0xffbdc8d0);
+                    ink.setStrokeWidth(1.6f*dp);ink.setStyle(android.graphics.Paint.Style.STROKE);
+                    canvas.drawRoundRect(cx-10*dp,cy-7*dp,cx+10*dp,cy+7*dp,2*dp,2*dp,ink);
+                    canvas.drawLine(cx-6*dp,cy,cx-1*dp,cy,ink);
+                    canvas.drawLine(cx+2*dp,cy,cx+6*dp,cy,ink);
+                    canvas.drawLine(cx-6*dp,cy+3*dp,cx+6*dp,cy+3*dp,ink);
+                }
+            };
+            subtitlesButton.setVisibility(View.GONE);
+            subtitlesButton.setFocusable(true);
+            subtitlesButton.setOnClickListener(v->{
+                playbackTracks.toggleSubtitles();
+                subtitlesButton.setContentDescription(playbackTracks.subtitlesVisible()?"English subtitles on":"English subtitles off");
+                subtitlesButton.invalidate();
+            });
+            heading.addView(subtitlesButton,new LinearLayout.LayoutParams((int)(48*dp),(int)(48*dp)));
+            player.addListener(new Player.Listener(){
+                @Override public void onTracksChanged(androidx.media3.common.Tracks tracks){
+                    subtitlesButton.setVisibility(playbackTracks.hasEnglishSubtitles()?View.VISIBLE:View.GONE);
+                    subtitlesButton.setContentDescription(playbackTracks.subtitlesVisible()?"English subtitles on":"English subtitles off");
+                    subtitlesButton.invalidate();
+                }
+            });
             if(onDetails!=null){
-                Button details=new Button(activity);details.setText("Details");details.setTextColor(-1);
-                details.setAllCaps(false);details.setBackgroundColor(0x00000000);
+                TextView details=smallChromeIcon("⋯","File actions",dp);
                 details.setOnClickListener(v->onDetails.run());
-                heading.addView(details,new LinearLayout.LayoutParams((int)(76*dp),(int)(48*dp)));
+                heading.addView(details,new LinearLayout.LayoutParams((int)(48*dp),(int)(48*dp)));
             }
-            // Native vector phone / padlock icons, never diamond or share.
-            final View orientation=new View(activity){
-                final android.graphics.Paint p=new android.graphics.Paint(3);
-                @Override protected void onDraw(android.graphics.Canvas c){
-                    super.onDraw(c);
-                    float u=activity.getResources().getDisplayMetrics().density;
-                    float cx=getWidth()/2f,cy=getHeight()/2f;
-                    boolean horizontal=(selectedRotation[0]==2||
-                        (selectedRotation[0]==0&&!verticalSource[0]));
-                    c.save();
-                    if(horizontal)c.rotate(90,cx,cy);
-                    p.setColor(0xfff0f4ff);p.setStrokeWidth(1.9f*u);
-                    p.setStyle(android.graphics.Paint.Style.STROKE);
-                    c.drawRoundRect(cx-8*u,cy-12*u,cx+8*u,cy+12*u,3*u,3*u,p);
-                    c.drawLine(cx-4*u,cy-8.5f*u,cx+4*u,cy-8.5f*u,p);
-                    p.setStyle(android.graphics.Paint.Style.FILL);
-                    c.drawCircle(cx,cy+9*u,1.2f*u,p);
-                    c.restore();
-                }
-            };
-            orientation.setClickable(true);orientation.setFocusable(true);
-            orientation.setContentDescription("Phone orientation. Tap for portrait or landscape.");
-            final View lock=new View(activity){
-                final android.graphics.Paint p=new android.graphics.Paint(3);
-                @Override protected void onDraw(android.graphics.Canvas c){
-                    super.onDraw(c);
-                    float u=activity.getResources().getDisplayMetrics().density;
-                    float cx=getWidth()/2f,cy=getHeight()/2f;
-                    p.setColor(0xffeff5ff);p.setStrokeWidth(2*u);
-                    p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-                    p.setStyle(android.graphics.Paint.Style.STROKE);
-                    c.drawArc(cx-6*u,cy-10*u,cx+6*u,cy+4*u,185,170,false,p);
-                    p.setStyle(android.graphics.Paint.Style.FILL);
-                    c.drawRoundRect(cx-10*u,cy-2*u,cx+10*u,cy+12*u,2.5f*u,2.5f*u,p);
-                    p.setColor(0xff101924);
-                    c.drawCircle(cx,cy+3*u,1.9f*u,p);
-                    c.drawRect(cx-.8f*u,cy+4*u,cx+.8f*u,cy+8*u,p);
-                    if(rotationLocked[0]){
-                        p.setColor(0xff87c6d1);
-                        p.setStyle(android.graphics.Paint.Style.STROKE);
-                        p.setStrokeWidth(1.6f*u);
-                        c.drawCircle(cx,cy+4*u,14*u,p);
-                    }
-                }
-            };
-            lock.setClickable(true);lock.setFocusable(true);
-            lock.setContentDescription("Lock video orientation");
-            orientation.setOnClickListener(v->{
-                selectedRotation[0]= selectedRotation[0]==2?1:2;
-                rotationLocked[0]=false;
-                applyRotation.run();
-                orientation.invalidate();lock.invalidate();
-                orientation.setContentDescription(selectedRotation[0]==1?
-                    "Phone portrait orientation":"Phone landscape orientation");
-            });
-            lock.setOnClickListener(v->{
-                rotationLocked[0]=!rotationLocked[0];
-                applyRotation.run();
-                lock.invalidate();
-                lock.setContentDescription(rotationLocked[0]?
-                    "Unlock orientation":"Lock orientation");
-            });
-            heading.addView(orientation,new LinearLayout.LayoutParams((int)(44*dp),(int)(48*dp)));
-            heading.addView(lock,new LinearLayout.LayoutParams((int)(44*dp),(int)(48*dp)));
             FrameLayout.LayoutParams headPosition=new FrameLayout.LayoutParams(-1,(int)(58*dp),Gravity.TOP);
             headPosition.rightMargin=(int)(12*dp);
             root.addView(heading,headPosition);
@@ -349,12 +293,12 @@ public final class FgMediaPlayer implements AutoCloseable {
             final LinearLayout transport=new LinearLayout(activity);
             transport.setGravity(Gravity.CENTER);
             transport.setOrientation(LinearLayout.HORIZONTAL);
-            final VideoTransport previous=new VideoTransport(activity,0,dp);
+            final VideoTransport previous=new VideoTransport(activity,3,dp);
             final VideoTransport toggle=new VideoTransport(activity,1,dp);
-            final VideoTransport next=new VideoTransport(activity,2,dp);
+            final VideoTransport next=new VideoTransport(activity,4,dp);
             for(VideoTransport button:new VideoTransport[]{previous,toggle,next}){
-                button.setContentDescription(button==previous?"Previous video":
-                    button==next?"Next video":"Play or pause");
+                button.setContentDescription(button==previous?"Back ten seconds":
+                    button==next?"Forward ten seconds":"Play or pause");
                 int size=button==toggle?60:48;
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
                     (int)(size*dp),(int)(size*dp));
@@ -363,16 +307,12 @@ public final class FgMediaPlayer implements AutoCloseable {
             }
             previous.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                if(mediaNavigator!=null)mediaNavigator.navigate(-1,false);
+                relativeSeek(-10000L);
             });
             next.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                if(mediaNavigator!=null)mediaNavigator.navigate(1,false);
+                relativeSeek(10000L);
             });
-            if(mediaNavigator==null){
-                previous.setVisibility(View.GONE);
-                next.setVisibility(View.GONE);
-            }
             toggle.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 if(completed&&player.getPlaybackState()==Player.STATE_ENDED){
@@ -400,15 +340,31 @@ public final class FgMediaPlayer implements AutoCloseable {
             }
             final android.widget.SeekBar scrub=new android.widget.SeekBar(activity);
             scrub.setMax(1000);
-            scrub.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff7ec2cc));
-            scrub.setThumbTintList(android.content.res.ColorStateList.valueOf(0xff7ec2cc));
-            timeline.addView(elapsed,new LinearLayout.LayoutParams((int)(54*dp),-2));
-            timeline.addView(scrub,new LinearLayout.LayoutParams(0,-2,1f));
-            playbackTracks=new FgPlaybackTracks(activity,player,original,deviceTracks);
-            timeline.addView(duration,new LinearLayout.LayoutParams((int)(54*dp),-2));
+            scrub.setProgressTintList(android.content.res.ColorStateList.valueOf(0xffc2dfef));
+            scrub.setThumbTintList(android.content.res.ColorStateList.valueOf(0xfff3f5f6));
+            scrub.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x55bdc8d0));
+            scrub.setSplitTrack(false);
+            android.graphics.drawable.GradientDrawable thumb=new android.graphics.drawable.GradientDrawable();
+            thumb.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            thumb.setColor(0xfff3f5f6);thumb.setSize((int)(8*dp),(int)(8*dp));scrub.setThumb(thumb);
+            footer.addView(scrub,new LinearLayout.LayoutParams(-1,(int)(40*dp)));
+            LinearLayout timeRow=new LinearLayout(activity);
+            timeRow.addView(elapsed,new LinearLayout.LayoutParams(-2,-2));
+            timeRow.addView(new View(activity),new LinearLayout.LayoutParams(0,1,1f));
+            timeRow.addView(duration,new LinearLayout.LayoutParams(-2,-2));
+            footer.addView(timeRow,new LinearLayout.LayoutParams(-1,-2));
+            if(mediaNavigator!=null){
+                VideoTransport before=new VideoTransport(activity,0,dp),after=new VideoTransport(activity,2,dp);
+                before.setContentDescription("Previous video");after.setContentDescription("Next video");
+                before.setOnClickListener(v->mediaNavigator.navigate(-1,false));
+                after.setOnClickListener(v->mediaNavigator.navigate(1,false));
+                timeline.addView(before,new LinearLayout.LayoutParams((int)(48*dp),(int)(48*dp)));
+                timeline.addView(after,new LinearLayout.LayoutParams((int)(48*dp),(int)(48*dp)));
+            }
+            timeline.addView(new View(activity),new LinearLayout.LayoutParams(0,1,1f));
             footer.addView(timeline,new LinearLayout.LayoutParams(-1,(int)(48*dp)));
             // One 42dp playback-type symbol at the far right of the timeline.
-            // Tap cycles Play Next -> Replay -> Shuffle; no oversized options row.
+            // Tap cycles sequential / random / replay without changing the current item.
             final View modeSymbol=new View(activity){
                 final android.graphics.Paint paint=new android.graphics.Paint(3);
                 @Override protected void onDraw(android.graphics.Canvas canvas){
@@ -421,24 +377,13 @@ public final class FgMediaPlayer implements AutoCloseable {
                     paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
                     float r=10*scale;
                     if(playbackMode==0){
-                        paint.setStyle(android.graphics.Paint.Style.FILL);
-                        android.graphics.Path arrow=new android.graphics.Path();
-                        arrow.moveTo(cx-r*.65f,cy-r*.9f);
-                        arrow.lineTo(cx+r*.45f,cy);
-                        arrow.lineTo(cx-r*.65f,cy+r*.9f);arrow.close();
-                        canvas.drawPath(arrow,paint);
-                        paint.setStyle(android.graphics.Paint.Style.STROKE);
-                        canvas.drawLine(cx+r*.8f,cy-r,cx+r*.8f,cy+r,paint);
+                        canvas.drawLine(cx-r,cy,cx+r,cy,paint);
+                        canvas.drawLine(cx+r,cy,cx+r*.25f,cy-r*.65f,paint);
+                        canvas.drawLine(cx+r,cy,cx+r*.25f,cy+r*.65f,paint);
                     }else if(playbackMode==1){
-                        canvas.drawArc(cx-r,cy-r,cx+r,cy+r,38,300,false,paint);
-                        paint.setStyle(android.graphics.Paint.Style.FILL);
-                        android.graphics.Path arrow=new android.graphics.Path();
-                        arrow.moveTo(cx+r*.95f,cy-r*.9f);
-                        arrow.lineTo(cx+r*.95f,cy-r*.05f);
-                        arrow.lineTo(cx+r*.05f,cy-r*.5f);arrow.close();
-                        canvas.drawPath(arrow,paint);
-                        paint.setStyle(android.graphics.Paint.Style.STROKE);
-                        canvas.drawText("1",cx-r*.22f,cy+r*.33f,paint);
+                        canvas.drawArc(cx-r,cy-r,cx+r,cy+r,15,300,false,paint);
+                        canvas.drawLine(cx+r*.7f,cy-r*.72f,cx+r*.7f,cy-r*1.22f,paint);
+                        canvas.drawLine(cx+r*.7f,cy-r*.72f,cx+r*.15f,cy-r*.72f,paint);
                     }else{
                         canvas.drawLine(cx-r,cy-r*.75f,cx+r,cy+r*.75f,paint);
                         canvas.drawLine(cx-r,cy+r*.75f,cx+r,cy-r*.75f,paint);
@@ -460,12 +405,11 @@ public final class FgMediaPlayer implements AutoCloseable {
             timeline.addView(modeSymbol,new LinearLayout.LayoutParams((int)(46*dp),(int)(43*dp)));
             modeSymbol.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                playbackMode=(playbackMode+1)%3;
+                playbackMode=playbackMode==0?2:playbackMode==2?1:0;
                 activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).edit().putInt("mode",playbackMode).apply();
                 modeSymbol.invalidate();
                 modeSymbol.setContentDescription("Playback mode: "+playbackModeName()+". Tap to change.");
-                android.widget.Toast.makeText(activity,playbackModeName(),
-                    android.widget.Toast.LENGTH_SHORT).show();
+
             });
             FrameLayout.LayoutParams footerPosition=
                 new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
@@ -475,6 +419,18 @@ public final class FgMediaPlayer implements AutoCloseable {
             footerPosition.leftMargin=(int)(8*dp);
             footerPosition.bottomMargin=(int)(12*dp);
             root.addView(footer,footerPosition);
+            root.setOnApplyWindowInsetsListener((view,insets)->{
+                android.graphics.Insets safe=android.os.Build.VERSION.SDK_INT>=30?
+                    insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout()|
+                        android.view.WindowInsets.Type.systemGestures()):insets.getSystemWindowInsets();
+                headPosition.topMargin=safe.top;headPosition.leftMargin=safe.left;headPosition.rightMargin=safe.right;
+                footerPosition.leftMargin=Math.max(safe.left,(int)(8*dp));
+                footerPosition.rightMargin=Math.max(safe.right,(int)(8*dp));
+                footerPosition.bottomMargin=Math.max(safe.bottom,(int)(8*dp));
+                heading.setLayoutParams(headPosition);footer.setLayoutParams(footerPosition);
+                return insets;
+            });
+            root.requestApplyInsets();
             final boolean[] dragging={false};
             scrub.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
                 @Override public void onStartTrackingTouch(android.widget.SeekBar b){
@@ -515,97 +471,26 @@ public final class FgMediaPlayer implements AutoCloseable {
                 duration.setText(end>0?clockText(end):"–:–");
                 toggle.setPlaying(player.getPlayWhenReady());
                 if(!dragging[0]&&pendingPosition<0&&player.isPlaying() && transport.getVisibility()==View.VISIBLE &&
-                   android.os.SystemClock.uptimeMillis()-lastChromeInteraction[0]>3400){
+                   android.os.SystemClock.uptimeMillis()-lastChromeInteraction[0]>3000){
                     transport.setVisibility(View.GONE);
                     heading.setVisibility(View.GONE);
                     footer.setVisibility(View.GONE);
                 }
+                if(display.getSubtitleView()!=null)display.getSubtitleView().setBottomPaddingFraction(
+                    footer.getVisibility()==View.VISIBLE?.22f:.08f);
                 handler.postDelayed(clock[0],350);
             };
             handler.post(clock[0]);
-            // 1x means edge-to-edge cropped video, not fitted pillarboxes.
-            // Pinch up to 4x and pan when magnified; double tap center resets.
-            final float[] videoScale={1f},videoX={0f},videoY={0f};
-            final Runnable applyZoom=()->{
-                float scale=videoScale[0];
-                float maxX=Math.max(0,(root.getWidth()*(scale-1))/2f);
-                float maxY=Math.max(0,(root.getHeight()*(scale-1))/2f);
-                videoX[0]=Math.max(-maxX,Math.min(maxX,videoX[0]));
-                videoY[0]=Math.max(-maxY,Math.min(maxY,videoY[0]));
-                display.setPivotX(display.getWidth()/2f);
-                display.setPivotY(display.getHeight()/2f);
-                display.setScaleX(scale);display.setScaleY(scale);
-                display.setTranslationX(videoX[0]);display.setTranslationY(videoY[0]);
-            };
-            final android.view.ScaleGestureDetector scaler=
-                new android.view.ScaleGestureDetector(activity,
-                    new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener(){
-                        @Override public boolean onScale(android.view.ScaleGestureDetector detector){
-                            videoScale[0]=Math.max(1f,Math.min(4f,
-                                videoScale[0]*detector.getScaleFactor()));
-                            if(videoScale[0]<1.02f){
-                                videoScale[0]=1f;videoX[0]=0;videoY[0]=0;
-                            }
-                            applyZoom.run();return true;
-                        }
-                    });
-            final float[] lastPan={0f,0f};
+            // The complete video remains fitted in both orientations. A
+            // single unclaimed viewport tap changes only contextual chrome.
             final View tapLayer=new View(activity);
-            final GestureDetector detector=new GestureDetector(activity,
-                new GestureDetector.SimpleOnGestureListener(){
-                    @Override public boolean onDown(MotionEvent e){return true;}
-                    @Override public boolean onSingleTapConfirmed(MotionEvent e){
-                        lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                        int newVisibility=transport.getVisibility()==View.VISIBLE?
-                            View.GONE:View.VISIBLE;
-                        transport.setVisibility(newVisibility);
-                        heading.setVisibility(newVisibility);
-                        footer.setVisibility(newVisibility);
-                        return true;
-                    }
-                    @Override public boolean onDoubleTap(MotionEvent e){
-                        lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                        if(videoScale[0]>1.02f ||
-                           (e.getX()>=root.getWidth()*.33f&&
-                            e.getX()<=root.getWidth()*.67f)){
-                            videoScale[0]=1f;videoX[0]=0f;videoY[0]=0f;
-                            applyZoom.run();
-                            return true;
-                        }
-                        if(!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))return true;
-                        long amount=e.getX()<root.getWidth()/2?-10000:10000;
-                        long position=Math.max(0,requestedPositionMs()+amount);
-                        if(player.getDuration()>0)position=Math.min(position,player.getDuration());
-                        ownerGesture("seek");requestSeek(position);return true;
-                    }
-                });
-            tapLayer.setOnTouchListener((v,e)->{
-                scaler.onTouchEvent(e);
-                int action=e.getActionMasked();
-                if(action==MotionEvent.ACTION_DOWN){
-                    lastPan[0]=e.getX();lastPan[1]=e.getY();
-                }else if(action==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1&&
-                         !scaler.isInProgress()&&videoScale[0]>1.02f){
-                    videoX[0]+=e.getX()-lastPan[0];
-                    videoY[0]+=e.getY()-lastPan[1];
-                    applyZoom.run();
-                }
-                if(e.getPointerCount()==1){
-                    lastPan[0]=e.getX();lastPan[1]=e.getY();
-                }
-                return scaler.isInProgress() || detector.onTouchEvent(e) ||
-                       videoScale[0]>1.02f;
+            tapLayer.setOnClickListener(v->{
+                lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
+                int visibility=transport.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE;
+                transport.setVisibility(visibility);heading.setVisibility(visibility);footer.setVisibility(visibility);
             });
             // Gesture layer is behind all buttons, so playback actions stay clickable.
             root.addView(tapLayer,2,new FrameLayout.LayoutParams(-1,-1));
-            player.addListener(new Player.Listener(){
-                @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size){
-                    if(size.width>0&&size.height>0){
-                        verticalSource[0]=size.height>size.width;
-                        if(selectedRotation[0]==0&&!rotationLocked[0])applyRotation.run();
-                    }
-                }
-            });
             enterVideoFullscreen();
         }
         status=new TextView(activity);
@@ -946,8 +831,14 @@ public final class FgMediaPlayer implements AutoCloseable {
         return String.format(java.util.Locale.ROOT,"%02d:%02d",
             seconds/60L,seconds%60L);
     }
+    private void relativeSeek(long delta){
+        if(!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))return;
+        long target=Math.max(0L,requestedPositionMs()+delta);
+        if(player.getDuration()>0)target=Math.min(target,player.getDuration());
+        ownerGesture("seek");requestSeek(target);
+    }
     private String playbackModeName(){
-        return playbackMode==0?"Next":playbackMode==1?"Cycle":"Random";
+        return playbackMode==0?"In order":playbackMode==1?"Replay":"Random";
     }
     private String playbackSymbol(){
         // Drawable Unicode monochrome glyphs, not a word-sized button row.
@@ -1088,14 +979,22 @@ public final class FgMediaPlayer implements AutoCloseable {
         @Override protected void onDraw(android.graphics.Canvas c){
             super.onDraw(c);
             float cx=getWidth()/2f,cy=getHeight()/2f;
-            float radius=Math.min(getWidth(),getHeight())*.48f;
-            paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(role==1?0xe01d2d43:0xd21b2a3f);
-            c.drawCircle(cx,cy,radius,paint);
-            paint.setColor(0xfff0d3aa);
-            paint.setStrokeWidth(2.25f*dp);
+            paint.setColor(0xfff3f5f6);
+            paint.setStrokeWidth(1.7f*dp);
             paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            if(role==3||role==4){
+                float direction=role==3?-1f:1f;
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                float r=10*dp;
+                c.drawArc(cx-r,cy-r,cx+r,cy+r,role==3?230:310,285,false,paint);
+                c.drawLine(cx+direction*5*dp,cy-r,cx+direction*5*dp,cy-r-5*dp,paint);
+                c.drawLine(cx+direction*5*dp,cy-r,cx+direction*10*dp,cy-r,paint);
+                paint.setStyle(android.graphics.Paint.Style.FILL);paint.setTextSize(10*dp);
+                paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+                c.drawText("10",cx,cy+4*dp,paint);
+                return;
+            }
             if(role==1){
                 paint.setStyle(android.graphics.Paint.Style.FILL);
                 if(playing){

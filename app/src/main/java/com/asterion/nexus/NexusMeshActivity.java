@@ -22,7 +22,8 @@ public final class NexusMeshActivity extends Activity {
     private android.widget.HorizontalScrollView controls;
     private TextView status;
     private boolean chromeVisible=true;
-    private float savedYaw=30f,savedPitch=15f,savedZoom=1f;
+    private float savedYaw=30f,savedPitch=15f,savedZoom=1f,savedPanX,savedPanY;
+    private int axis=-1;private boolean axisReverse;
     private MeshRenderer renderer;
     private boolean paused;
     private final android.os.CancellationSignal reading=new android.os.CancellationSignal();
@@ -43,6 +44,8 @@ public final class NexusMeshActivity extends Activity {
         if(state!=null){
             usageSession=state.getString("nexus-owner-usage-session",usageSession);usageChosen=state.getBoolean("nexus-owner-usage-chosen",false);
             savedYaw=state.getFloat("yaw",30f);savedPitch=state.getFloat("pitch",15f);savedZoom=state.getFloat("zoom",1f);
+            savedPanX=state.getFloat("panX",0);savedPanY=state.getFloat("panY",0);
+            axis=state.getInt("axis",-1);axisReverse=state.getBoolean("axisReverse");
             chromeVisible=state.getBoolean("chrome",true);
             selectedDigest=state.getString("modelDigest");
             displayMode=Math.max(0,Math.min(2,state.getInt("meshMode",0)));
@@ -115,15 +118,16 @@ public final class NexusMeshActivity extends Activity {
     private void showMesh(MeshRenderer prepared){
         renderer=prepared;renderer.mode=displayMode;
         renderer.yaw=Float.isFinite(savedYaw)?savedYaw:30f;
-        renderer.pitch=Float.isFinite(savedPitch)?Math.max(-89f,Math.min(89f,savedPitch)):15f;
+        renderer.pitch=Float.isFinite(savedPitch)?Math.max(-90f,Math.min(90f,savedPitch)):15f;
         renderer.zoom=Float.isFinite(savedZoom)?Math.max(.35f,Math.min(3.2f,savedZoom)):1f;
+        renderer.panX=Float.isFinite(savedPanX)?savedPanX:0;renderer.panY=Float.isFinite(savedPanY)?savedPanY:0;
         surface=new GLSurfaceView(this);
         surface.setEGLContextClientVersion(2);
         surface.setEGLConfigChooser(8,8,8,8,16,0);
         surface.setPreserveEGLContextOnPause(true);
         surface.setRenderer(renderer);
         surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
-        surface.setContentDescription("Interactive 3D geometry. Drag to rotate, pinch to zoom, tap for controls.");
+        surface.setContentDescription("Interactive 3D geometry. Drag to orbit, pinch to zoom, two-finger drag to pan, tap for controls.");
         surface.setClickable(true);surface.setOnClickListener(v->setChrome(!chromeVisible));
         ScaleGestureDetector scale=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScale(ScaleGestureDetector d){
@@ -133,15 +137,24 @@ public final class NexusMeshActivity extends Activity {
             }
         });
         surface.setOnTouchListener(new View.OnTouchListener(){
-            float x,y,downX,downY;boolean single,moved;
+            float x,y,downX,downY,centroidX,centroidY;boolean single,moved,panning;
             @Override public boolean onTouch(View v,android.view.MotionEvent e){
                 scale.onTouchEvent(e);
-                if(e.getActionMasked()==MotionEvent.ACTION_DOWN){downX=x=e.getX();downY=y=e.getY();single=true;moved=false;return true;}
-                if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN||e.getActionMasked()==MotionEvent.ACTION_POINTER_UP){single=false;moved=true;setChrome(false);return true;}
+                if(e.getActionMasked()==MotionEvent.ACTION_DOWN){downX=x=e.getX();downY=y=e.getY();single=true;moved=false;panning=false;return true;}
+                if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN||e.getActionMasked()==MotionEvent.ACTION_POINTER_UP){single=false;moved=true;panning=false;setChrome(false);return true;}
+                if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==2){
+                    float cx=(e.getX(0)+e.getX(1))/2f,cy=(e.getY(0)+e.getY(1))/2f;
+                    if(panning&&v.getHeight()>0){
+                        float units=4.2f/(Math.max(1,v.getHeight())*renderer.zoom);
+                        renderer.panX+=(cx-centroidX)*units;renderer.panY-=(cy-centroidY)*units;
+                        observeModel();surface.requestRender();
+                    }
+                    centroidX=cx;centroidY=cy;panning=true;return true;
+                }
                 if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1&&!scale.isInProgress()){
                     float nx=e.getX(),ny=e.getY();
                     if(Math.hypot(nx-downX,ny-downY)>8*getResources().getDisplayMetrics().density){moved=true;setChrome(false);}
-                    if(single&&moved){observeModel();renderer.yaw=(renderer.yaw+(nx-x)*.35f)%360f;renderer.pitch=Math.max(-89f,Math.min(89f,renderer.pitch+(ny-y)*.35f));surface.requestRender();}
+                    if(single&&moved){axis=-1;observeModel();renderer.yaw=(renderer.yaw+(nx-x)*.35f)%360f;renderer.pitch=Math.max(-89f,Math.min(89f,renderer.pitch+(ny-y)*.35f));surface.requestRender();}
                     x=nx;y=ny;single=true;
                 }
                 if(e.getActionMasked()==MotionEvent.ACTION_UP){if(!moved)v.performClick();single=false;}
@@ -163,18 +176,19 @@ public final class NexusMeshActivity extends Activity {
             surface.requestRender();
         });
         actions.addView(mode);
-        String[] labels={"Rotate left","Rotate right","Zoom −","Zoom +","Tilt up","Tilt down","Front","Reset"};
+        String[] labels={"X","Y","Z","Reset"};
         for(int i=0;i<labels.length;i++){
-            final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(14);NexusViewRoles.action(b);
+            final int action=i;TextView b=new TextView(this);b.setText(labels[i]);b.setTextColor(NexusViewRoles.TEXT);b.setGravity(Gravity.CENTER);b.setTextSize(15);NexusViewRoles.action(b);
+            b.setContentDescription(i<3?"Align "+labels[i]+" axis; repeat to reverse":"Restore opening view");
             b.setOnClickListener(v->{
-                observeModel();if(action==0)renderer.yaw-=20;
-                else if(action==1)renderer.yaw+=20;
-                else if(action==2)renderer.zoom=Math.max(.35f,renderer.zoom/1.25f);
-                else if(action==3)renderer.zoom=Math.min(3.2f,renderer.zoom*1.25f);
-                else if(action==4)renderer.pitch=Math.max(-89f,renderer.pitch-15f);
-                else if(action==5)renderer.pitch=Math.min(89f,renderer.pitch+15f);
-                else if(action==6){renderer.yaw=0;renderer.pitch=0;renderer.zoom=1;}
-                else{renderer.yaw=30;renderer.pitch=15;renderer.zoom=1;}
+                observeModel();
+                if(action==3){
+                    renderer.yaw=30;renderer.pitch=15;renderer.zoom=1;renderer.panX=0;renderer.panY=0;axis=-1;axisReverse=false;
+                }else{
+                    axisReverse=axis==action&&!axisReverse;axis=action;
+                    renderer.yaw=action==0?(axisReverse?-90:90):action==2?(axisReverse?180:0):0;
+                    renderer.pitch=action==1?(axisReverse?-90:90):0;
+                }
                 surface.requestRender();
             });
             actions.addView(b,new LinearLayout.LayoutParams(-2,-2));
@@ -194,6 +208,8 @@ public final class NexusMeshActivity extends Activity {
         state.putFloat("yaw",renderer==null?savedYaw:renderer.yaw);
         state.putFloat("pitch",renderer==null?savedPitch:renderer.pitch);
         state.putFloat("zoom",renderer==null?savedZoom:renderer.zoom);
+        state.putFloat("panX",renderer==null?savedPanX:renderer.panX);state.putFloat("panY",renderer==null?savedPanY:renderer.panY);
+        state.putInt("axis",axis);state.putBoolean("axisReverse",axisReverse);
         state.putBoolean("chrome",chromeVisible);
         state.putString("modelDigest",selectedDigest);state.putInt("meshMode",displayMode);
     }
@@ -206,7 +222,7 @@ public final class NexusMeshActivity extends Activity {
         private final Problem problem;
         private final ByteBuffer corners;
         volatile int mode;
-        volatile float yaw=30,pitch=15,zoom=1;
+        volatile float yaw=30,pitch=15,zoom=1,panX,panY;
         private final float[] projection=new float[16],view=new float[16],model=new float[16],mv=new float[16],mvp=new float[16];
         private int program,pos,norm,corner,trans,rotation,display;private boolean valid;
         private float baseX,baseY;
@@ -268,7 +284,7 @@ public final class NexusMeshActivity extends Activity {
             // Keep the eye outside the model even at maximum magnification.
             float scale=zoom;projection[0]=baseX*scale;projection[5]=baseY*scale;
             Matrix.setLookAtM(view,0,0,0,4.7f,0,0,0,0,1,0);
-            Matrix.setIdentityM(model,0);Matrix.rotateM(model,0,pitch,1,0,0);Matrix.rotateM(model,0,yaw,0,1,0);
+            Matrix.setIdentityM(model,0);Matrix.translateM(model,0,panX,panY,0);Matrix.rotateM(model,0,pitch,1,0,0);Matrix.rotateM(model,0,yaw,0,1,0);
             Matrix.multiplyMM(mv,0,view,0,model,0);Matrix.multiplyMM(mvp,0,projection,0,mv,0);
             GLES20.glUseProgram(program);GLES20.glUniformMatrix4fv(trans,1,false,mvp,0);GLES20.glUniformMatrix4fv(rotation,1,false,mv,0);
             GLES20.glUniform1i(display,mode);

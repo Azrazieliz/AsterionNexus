@@ -4,6 +4,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -90,25 +97,89 @@ object NexusCardOpen {
 
 class NexusCardOpenActivity:ComponentActivity(){
     private var dialog:AlertDialog?=null
+    private lateinit var portrait:ImageView
+    private lateinit var resultAction:TextView
+    private lateinit var status:TextView
+    private var retainedModel:Uri?=null
     private val source get()=requireNotNull(intent.data)
     private val titleText get()=intent.getStringExtra("title")?:"Character"
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         if(intent.data==null){finish();return}
+        installPortrait()
+        lifecycleScope.launch{
+            val bitmap=withContext(Dispatchers.IO){
+                val cached=NexusMediaPreviews.cachedSelection(applicationContext,source,1080)
+                    ?:NexusMediaPreviews.cachedCloudDisk(applicationContext,source,queueMissing=false,targetEdge=1080)
+                cached?:try{
+                    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                    contentResolver.openInputStream(source)?.use{BitmapFactory.decodeStream(it,null,bounds)}
+                    var sample=1
+                    while(maxOf(bounds.outWidth,bounds.outHeight)/sample>2160)sample*=2
+                    val options=BitmapFactory.Options().apply{inSampleSize=sample}
+                    contentResolver.openInputStream(source)?.use{BitmapFactory.decodeStream(it,null,options)}
+                }catch(_:Exception){null}
+            }
+            if(!isFinishing&&bitmap!=null)portrait.setImageBitmap(bitmap)
+        }
         resolve()
     }
+
+    private fun installPortrait(){
+        val root=FrameLayout(this).apply{setBackgroundColor(NexusViewRoles.CANVAS)}
+        portrait=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription=titleText}
+        root.addView(portrait,FrameLayout.LayoutParams(-1,-1))
+        fun label(text:String)=TextView(this).apply{
+            this.text=text;setTextColor(NexusViewRoles.TEXT);textSize=16f
+            gravity=Gravity.CENTER_VERTICAL;setPadding(24,8,24,8)
+            NexusViewRoles.action(this)
+        }
+        val header=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(NexusViewRoles.OVERLAY)}
+        header.addView(label("‹").apply{contentDescription="Back";setOnClickListener{finish()}})
+        header.addView(label(titleText).apply{isFocusable=false},LinearLayout.LayoutParams(0,-2,1f))
+        root.addView(header,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        val footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(NexusViewRoles.OVERLAY)}
+        status=label("Checking character resources…").apply{textSize=13f;setTextColor(NexusViewRoles.MUTED);isFocusable=false}
+        footer.addView(status)
+        resultAction=label("View model").apply{visibility=View.GONE}
+        footer.addView(resultAction)
+        root.addView(footer,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        portrait.setOnLongClickListener{
+            NexusFileDetails.showRating(this,source,"image/png",titleText);true
+        }
+        NexusViewRoles.install(this,root)
+    }
+
+    private fun displayResolution(resolved:NexusCardOpen.Resolution){
+        resultAction.visibility=View.VISIBLE
+        val model=resolved.rendered
+        if(retainedModel!=model?.uri){
+            model?.let{NexusCardRenderCache.claim(it.uri)}
+            retainedModel?.let{NexusCardRenderCache.release(this,it)}
+            retainedModel=model?.uri
+        }
+        if(model!=null){
+            status.text=titleText
+            resultAction.text="View model"
+            resultAction.setOnClickListener{
+                NexusCardOpen.launchModel(this,model,titleText,resolved.reading.uri)
+            }
+        }else{
+            status.text="Compatible character resources are required."
+            resultAction.text="Resolve resources"
+            resultAction.setOnClickListener{recovery(resolved)}
+        }
+    }
+
     private fun resolve(){
         dialog?.dismiss()
-        val progress=AlertDialog.Builder(this).setTitle(titleText)
-            .setMessage("Checking the original character or image…")
-            .setNegativeButton("Cancel"){_,_->finish()}.create()
-        progress.setOnCancelListener{finish()};dialog=progress;progress.show()
+        status.text="Checking character resources…"
+        resultAction.visibility=View.GONE
         lifecycleScope.launch{
             val result=try{Result.success(runInterruptible(Dispatchers.IO){NexusCardOpen.resolve(applicationContext,source,titleText)})}
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(failure:Exception){Result.failure(failure)}
             if(isDestroyed||isFinishing)return@launch
-            progress.dismiss()
             val resolved=result.getOrNull()
             if(resolved==null){
                 failure("Original could not be checked. "+(result.exceptionOrNull()?.message?:"Reopen its folder."))
@@ -119,11 +190,7 @@ class NexusCardOpenActivity:ComponentActivity(){
                     .setDataAndType(resolved.reading.uri,"image/png")
                 startActivity(original);finish();return@launch
             }
-            if(resolved.rendered!=null){
-                NexusCardOpen.launchModel(this@NexusCardOpenActivity,resolved.rendered,titleText,resolved.reading.uri)
-                finish();return@launch
-            }
-            recovery(resolved)
+            displayResolution(resolved)
         }
     }
 
@@ -167,8 +234,8 @@ class NexusCardOpenActivity:ComponentActivity(){
             append("\n\nThe original card is intact. No substitute portrait or placeholder mesh has been shown.")
         }
         val recovery=AlertDialog.Builder(this).setTitle(titleText).setMessage(summary)
-            .setNegativeButton("Close"){_,_->finish()}
-            .setPositiveButton("Retry"){_,_->resolve()}.setOnCancelListener{finish()}
+            .setNegativeButton("Close",null)
+            .setPositiveButton("Retry"){_,_->resolve()}
         // Discovery itself is read-only and uses only already owner-approved
         // signed partners. Sending an original is still explicitly confirmed.
         if(missing.isEmpty())
@@ -245,15 +312,15 @@ class NexusCardOpenActivity:ComponentActivity(){
                 .setItems(observed.choices.map{it.first.label}.toTypedArray()){_,index->
                     val (partner,action)=observed.choices[index]
                     confirm(resolved,partner,action)
-                }.setNegativeButton("Close"){_,_->finish()}.setOnCancelListener{finish()}.show()
+                }.setNegativeButton("Close",null).show()
         }
     }
 
     private fun confirm(resolved:NexusCardOpen.Resolution,partner:NexusPartnerBridge.Partner,action:NexusPartnerBridge.Action){
         dialog=AlertDialog.Builder(this).setTitle("Render character")
             .setMessage("Verify this exact selected card and give "+partner.label+" temporary read-only access to resolve its assets and return a self-contained model?")
-            .setNegativeButton("Cancel"){_,_->finish()}
-            .setPositiveButton("Render"){_,_->render(resolved,partner,action)}.setOnCancelListener{finish()}.show()
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Render"){_,_->render(resolved,partner,action)}.show()
     }
 
     private fun render(resolved:NexusCardOpen.Resolution,partner:NexusPartnerBridge.Partner,action:NexusPartnerBridge.Action){
@@ -279,11 +346,14 @@ class NexusCardOpenActivity:ComponentActivity(){
             if(isDestroyed||isFinishing)return@launch
             progress.dismiss()
             if(result?.second!=null){
-                NexusCardOpen.launchModel(this@NexusCardOpenActivity,requireNotNull(result.second),titleText,NexusLibraryProvider.uriForItem(this@NexusCardOpenActivity,result.third))
-                finish()
+                displayResolution(resolved.copy(registered=result.third,rendered=result.second))
             }else failure("A usable character model was not returned. "+(result?.first?.message?:"Check the runtime and missing assets.")+
                 "\n\nThe original remains intact. Retry after resolving the missing resources.")
         }
     }
-    override fun onDestroy(){dialog?.dismiss();super.onDestroy()}
+    override fun onDestroy(){
+        retainedModel?.let{NexusCardRenderCache.release(this,it)}
+        retainedModel=null
+        dialog?.dismiss();super.onDestroy()
+    }
 }

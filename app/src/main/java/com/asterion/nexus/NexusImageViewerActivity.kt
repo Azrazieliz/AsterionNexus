@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.view.WindowCompat
@@ -27,9 +28,15 @@ class NexusImageViewerActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy(){
+        if(isFinishing&&!isChangingConfigurations)NexusArchiveMemberProvider.release(this,intent.data)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val incoming=intent.data?:run{finish();return}
+        val readOnly=NexusArchiveMemberProvider.owns(this,incoming)
         val cloud=incoming.authority==FgTeraboxDocumentsProvider.AUTHORITY
         if(cloud&&savedInstanceState?.getString("image.cloud.source")==NexusOriginalStore.sourceKey(incoming.toString())){
             val retained=savedInstanceState?.getString("image.cloud.original")?.let(Uri::parse)
@@ -49,22 +56,22 @@ class NexusImageViewerActivity : ComponentActivity() {
                 var metadata by rememberSaveable{mutableStateOf(false)}
                 var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
                 var actionUri by remember(item.uri){mutableStateOf<Uri?>(null)}
-                fun observe(){NexusUsageEvidence.observe(applicationContext,actionUri?:item.uri,null,"image","view-interaction",usageSession,-1L,-1L,false)}
-                fun inspect(section:NexusViewerPane){pane=section;metadata=true;chrome=false}
+                fun observe(){if(!readOnly)NexusUsageEvidence.observe(applicationContext,actionUri?:item.uri,null,"image","view-interaction",usageSession,-1L,-1L,false)}
+                fun inspect(section:NexusViewerPane){if(!readOnly){pane=section;metadata=true;chrome=false}}
                 var zoomed by remember{mutableStateOf(false)}
                 androidx.activity.compose.BackHandler(metadata){metadata=false}
                 val app=this@NexusImageViewerActivity.applicationContext
-                val warm=remember(item.key){NexusMediaPreviews.cachedSelection(app,item.uri)}
+                val warm=remember(item.key){if(readOnly)null else NexusMediaPreviews.cachedSelection(app,item.uri)}
                 val thumbnail by produceState<android.graphics.Bitmap?>(warm,item.key){
-                    if(warm==null)value=NexusMediaPreviews.thumbnailOnly(app,item.uri)
+                    if(!readOnly&&warm==null)value=NexusMediaPreviews.thumbnailOnly(app,item.uri)
                 }
-                BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+                BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0E1013))){
                     val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)
                     Box(Modifier.fillMaxSize()
-                        .nexusMetadataGesture(true,!zoomed&&!metadata){inspect(NexusViewerPane.Details)}){
+                        .nexusMetadataGesture(true,!readOnly&&!zoomed&&!metadata){inspect(NexusViewerPane.Details)}){
                         NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,feedbackVisible=!metadata,
                             onTap={if(metadata)metadata=false else {observe();chrome=!chrome}},onZoom={zoomed=it},
-                            onLongPress={inspect(NexusViewerPane.Rating)},
+                            onLongPress=if(readOnly)null else { {inspect(NexusViewerPane.Rating)} },
                             onCloudOriginal=if(cloud)({exact:Uri->
                                 // A restored decoder starts with its original
                                 // pin. Publish actions only after it readmits it.
@@ -72,10 +79,10 @@ class NexusImageViewerActivity : ComponentActivity() {
                             })else null)
                     }
                     if(chrome&&!metadata){
-                        androidx.compose.material3.Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                NexusImageChrome(item,1,1,false,Modifier.weight(1f),metadata={inspect(NexusViewerPane.Details)}){finish()}
-                                NexusImageActions(item,onActions={inspect(NexusViewerPane.Actions)})
+                        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.78f),Color.Transparent)))){
+                            Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding(),verticalAlignment=Alignment.CenterVertically){
+                                NexusImageChrome(item,1,1,false,Modifier.weight(1f),metadata=if(readOnly)null else { {inspect(NexusViewerPane.Details)} }){finish()}
+                                if(!readOnly)NexusImageActions(item,onActions={inspect(NexusViewerPane.Actions)})
                             }
                         }
                     }

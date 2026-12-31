@@ -6,6 +6,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -409,6 +416,7 @@ internal class ScopedFolderSearch(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun NexusFolderSearch(
     accounts: List<FgTeraboxClient.Account>,
     category: String,
@@ -420,6 +428,7 @@ internal fun NexusFolderSearch(
     onOpen: (android.net.Uri, String, String, Int) -> Unit
 ) {
     val context = LocalContext.current
+    if(!query.eligible){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text("Search filenames",color=NexusVisual.muted)};return}
     val selectedAccounts=accounts.distinctBy{it.scope}
     val scopes=selectedAccounts.map{it.scope}
     // Filename search is a separate, single-purpose operation. Its old
@@ -460,7 +469,7 @@ internal fun NexusFolderSearch(
     // older hint for one of the returned rows. Normalize each hit once.
     val ranked=remember(merged.rows,query.term,filter){
         merged.rows.mapNotNull{match->
-            if((!match.directory&&match.size<0)||!filter.accepts(match.name,match.size,match.directory))null
+            if(match.directory||match.size<0||!filter.accepts(match.name,match.size,false))null
             else query.rank(match.name).takeIf{it>=0}?.let{rank->rank to match}
         }
     }
@@ -576,54 +585,20 @@ internal fun NexusFolderSearch(
             selectedAccounts.size==1->selectedAccounts.first().label
             else->selectedAccounts.size.toString()+" connected accounts"
         }
-        NexusSearchReadout(results.size,detail,incomplete,searching||indexing,showCoverage,{showCoverage=!showCoverage}){
-            if(!showCoverage&&merged.conflicts.isNotEmpty())TextButton(onClick=::returnToFolder){Text("Back to folder")}
-            else if(!showCoverage&&orderProblem)TextButton(enabled=!searching,onClick={
-                if(isCurrent())current.forEach{it.search(query.term)}
-            }){Text("Refresh")}
-            else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
+        Text("GALLERY",Modifier.padding(start=16.dp,top=12.dp,bottom=8.dp),color=NexusVisual.muted,fontSize=11.sp)
+        if(incomplete||searching||indexing)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(detail,Modifier.weight(1f),style=MaterialTheme.typography.labelSmall,color=NexusVisual.muted)
+            if(incomplete)TextButton(onClick=::retry,enabled=!searching){Text("Retry")}
         }
-        // Retry only refreshes a catalogue. Make sign-in independently reachable
-        // for prior persisted errors, failed account readers and partial matches.
         BrowseReconnectAction(selectedAccounts){previous,verified->
             if(isCurrent()){
                 if(verified.scope!=previous)onBrowseAccount(verified.scope)
                 else searches.firstOrNull{it.account.scope==previous&&it.serves(query)}?.refreshCatalogue(false)?:run{connectionRetry++}
             }
         }
-        if(showCoverage)Column(Modifier.fillMaxWidth().heightIn(max=180.dp).verticalScroll(rememberScrollState())){
-            if(merged.conflicts.isNotEmpty()){
-                Text("${merged.conflicts.size} conflicting paths not shown. Return to the folder and refresh its listing.",
-                    color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick=::returnToFolder){Text("Back to folder")}
-            }
-            searches.forEach{search->
-                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.weight(1f)){
-                        Text(search.account.label,style=MaterialTheme.typography.titleSmall)
-                        Text(search.coverage.caption(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
-                        if(search in affected)Text(search.problem.ifBlank{
-                            search.coverageGap?.explanation?:"Catalogue changed; refresh results"
-                        },
-                            color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(enabled=!search.loading&&(search.serves(query)||search.accessLost),onClick={
-                        if(isCurrent()){
-                            if(!search.serves(query)){if(search.accessLost)search.search(query.term)}
-                            else if(search in affected)search.retryResults() else search.refreshCatalogue()
-                        }
-                    }){
-                        Text(if(search in affected)"Retry" else "Refresh")
-                    }
-                }
-            }
-            if(searches.size!=selectedAccounts.size&&!searching)TextButton(onClick={connectionRetry++}){
-                Text("Retry unavailable accounts")
-            }
-        }
         if(selectedAccounts.isNotEmpty()&&results.isEmpty()&&!searching&&!building&&!failed&&!orderProblem&&
             merged.conflicts.isEmpty()&&current.none{it.hasMore}&&affected.none{it.problem.isNotBlank()}){
-            Text(if(incomplete)"No matches in the indexed portion." else "No matching files",
+            Text(if(incomplete)"No matches in the indexed portion." else "No matching filenames",
                 color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
@@ -731,36 +706,32 @@ internal fun NexusFolderSearch(
                 }
             }
         }else{
-            LazyVerticalGrid(columns=GridCells.Adaptive(150.dp),modifier=Modifier.weight(1f),
-                contentPadding=PaddingValues(start=5.dp,end=5.dp,bottom=14.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
-                verticalArrangement=Arrangement.spacedBy(8.dp)){
-                val displayed=results
-                items(displayed,key={it.version},span={match->GridItemSpan(if(NexusFederationPolicy.contentKind(match.directory,match.mime,match.book) in setOf("Image","Video","Book"))1 else maxLineSpan)}){match->
+            val list=rememberLazyListState()
+            NexusRestoreListAnchor(list,results.map{it.version},"gallery-persistent:filename:"+query.term,
+                current.none{it.hasMore||it.loading},current.any{it.canPage},::page)
+            val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+            LaunchedEffect(last,results.size){onVisible(last)}
+            LazyColumn(state=list,modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=16.dp)){
+                listItems(results,key={it.version}){match->
                     val preview=searchPreview(match)
-                    val kind=NexusFederationPolicy.contentKind(match.directory,match.mime,match.book)
-                    NexusSearchOriginal(match.name,kind,match.account.label,match.parent,match.mime,match.size,
-                        FgCloudRevision.canonicalMillis(match.modified),preview,true,
-                        onOpen={open(match)},
-                        fileActions=if(match.directory||activity==null)null else ({
-                            open(match,NexusSearchSelection.Action.FILE_ACTIONS)
-                        }))
+                    Row(Modifier.fillMaxWidth().combinedClickable(onClick={open(match)},
+                        onLongClick={open(match,NexusSearchSelection.Action.FILE_ACTIONS)}).padding(vertical=4.dp),
+                        verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.width(72.dp).height(84.dp).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+                            if(preview!=null)Image(preview.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+                            else NexusMediaGlyph(match.mime.substringBefore('/'),NexusVisual.muted,Modifier.size(24.dp))
+                        }
+                        Column(Modifier.weight(1f).padding(start=12.dp)){
+                            Text(match.name,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(match.parent.trim('/').replace("/"," / "),color=NexusVisual.muted,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
                 }
-                item(span={GridItemSpan(maxLineSpan)}){Column{more()}}
+                item{more()}
             }
         }
     }
-    NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
-        NexusFloatingAction("Folder","Return to current folder",::returnToFolder)
-        Box{
-            NexusFloatingAction("More","Search actions"){options=true}
-            androidx.compose.material3.DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                if(current.any{it.catalogueChanged})androidx.compose.material3.DropdownMenuItem(
-                    text={Text("Update results")},onClick={options=false;if(isCurrent())current.forEach{if(it.serves(query))it.search(query.term)}})
-                androidx.compose.material3.DropdownMenuItem(text={Text(if(failed||blocked>0)"Retry" else "Refresh catalogue")},
-                    enabled=!searching&&(!building||failed||blocked>0),onClick={options=false;retry()})
-            }
-        }
-    }
+
     }
 }
 
@@ -780,7 +751,7 @@ internal fun searchPreview(match:FolderMatch):Bitmap?{
             if(warm==null)NexusMediaPreviews.awaitPrepared(context,match.uri,true,match.size,match.modified,match.objectId){value=it}
         }else{
             NexusMediaPreviews.progressive(context,match.uri,match.version,match.size,match.modified,
-                match.parent,match.page,match.objectId,warm){value=it}
+                match.parent,match.page,match.objectId,warm,allowOriginal=false){value=it}
         }
     }}
     return preview

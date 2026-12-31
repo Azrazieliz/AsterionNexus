@@ -469,6 +469,16 @@ internal object NexusArchiveFolderExtraction {
     }.getOrNull()?.takeIf{it.isNotBlank()}?: "Connected folder"
     @JvmStatic fun choose(a:Activity,selection:NexusArchiveSource.Selection)=chooseScoped(a,selection,null)
     @JvmStatic fun chooseMember(a:Activity,source:NexusArchiveSource.Selection,member:MemberPin)=chooseScoped(a,source,member)
+    /** Gallery extraction never offers a device destination or bulk registration. */
+    @JvmStatic fun chooseCloudMember(a:Activity,source:NexusArchiveSource.Selection,member:MemberPin){
+        task(a,"Choose TeraBox destination",{_,_->NexusCloudArchiveExtraction.destinations(a)}){slots->
+            val slot=slots.singleOrNull()
+            if(slot!=null)NexusCloudArchiveExtraction.choose(a,source,slot,member)
+            else AlertDialog.Builder(a).setTitle("TeraBox unavailable")
+                .setMessage("Reconnect your Library before extracting this member.").setPositiveButton("Close",null).show()
+        }
+    }
+
 
     private fun chooseScoped(a:Activity,selection:NexusArchiveSource.Selection,member:MemberPin?){
         task(a,"Choose extraction location",{_,_->

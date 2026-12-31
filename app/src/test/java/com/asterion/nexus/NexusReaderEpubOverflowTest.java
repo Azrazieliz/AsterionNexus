@@ -33,4 +33,12 @@ public final class NexusReaderEpubOverflowTest {
             assertTrue(reading.selectFirst("style").data().contains("overflow-y:hidden!important"));
         }
     }
+    @Test public void ordinaryProseUsesQuietLiteraryPaletteWithoutChangingFixedArt(){
+        String prose=NexusReaderActivity.epubReadingHtml(CHAPTER,BASE,false,false);
+        assertTrue(prose.contains("background:#0e1013!important"));
+        assertTrue(prose.contains("font-family:Georgia,serif!important"));
+        String fixed=NexusReaderActivity.epubReadingHtml(CHAPTER,BASE,true,false);
+        assertTrue(!fixed.contains("font-family:Georgia,serif!important"));
+        assertEquals(120,Jsoup.parse(fixed).select("main p").size());
+    }
 }

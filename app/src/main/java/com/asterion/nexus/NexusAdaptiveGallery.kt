@@ -172,7 +172,7 @@ internal object NexusGalleryRows {
             var sum=initial
             while(end<values.size&&end-first<density.coerceIn(2,5)+1){
                 val next=ratio(values[end])
-                if(next>=wide&&sum>=target*.65f)break
+                if(next>=wide)break
                 if(sum>=target*.8f&&abs(sum-target)<=abs(sum+next-target))break
                 sum+=next;end++
                 if(sum>=target)break
@@ -201,6 +201,8 @@ internal fun <T> NexusAdaptiveGallery(
     animationCandidate:(T)->Boolean={false},
     allowAnimation:Boolean=true,
     deviceEdges:((Int,Int)->Unit)?=null,
+    fullRow:(T)->Boolean={false},
+    fixedHeight:(T)->androidx.compose.ui.unit.Dp?={null},
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -235,7 +237,7 @@ internal fun <T> NexusAdaptiveGallery(
     var touching by remember{mutableStateOf(false)}
     val layout=remember(plannedKeys,density,geometryEpoch,anchorScope){
         NexusGalleryRows.layout(previous[0],plannedKeys,density){index->
-            NexusGalleryRows.known(plannedKeys[index],initialRatio(entries[index]))
+            if(fullRow(entries[index]))8f else NexusGalleryRows.known(plannedKeys[index],initialRatio(entries[index]))
         }
     }
     SideEffect{previous[0]=layout}
@@ -414,8 +416,8 @@ internal fun <T> NexusAdaptiveGallery(
                 // A completed aspect-aware row fills its available width.
                 // Only an unfinished last row keeps the current density;
                 // do not shrink completed media merely to meet a height cap.
-                val height=if(index==rows.lastIndex&&row.tail&&count<density&&row.sum<1.45f)
-                    naturalHeight.coerceAtMost(cap) else naturalHeight
+                val height=if(count==1&&fullRow(entries[row.start]))fixedHeight(entries[row.start])?:naturalHeight else
+                    if((count==1||index==rows.lastIndex&&row.tail&&count<density)&&row.sum<1.45f)naturalHeight.coerceAtMost(cap) else naturalHeight
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.Start)){
                     for(i in row.start until row.end){
                         val item=entries[i]
@@ -424,8 +426,8 @@ internal fun <T> NexusAdaptiveGallery(
                             val admitted=animationsAllowed&&activeTurn?.key==id
                             CompositionLocalProvider(LocalNexusAnimatedTile provides admitted,
                                 LocalNexusGifHandoff provides (if(admitted)handoff else null)){
-                            cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
-                                if(measured.isFinite()&&measured>0f){
+                            cell(item,Modifier.width(if(fullRow(item))width else (height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
+                                if(!fullRow(item)&&measured.isFinite()&&measured>0f){
                                     val value=NexusGalleryRows.ratio(measured)
                                     NexusGalleryRows.remember(context,id,value)
                                     if(abs(value-proportions[i])>proportions[i]*.01f)pending[i]=id to value

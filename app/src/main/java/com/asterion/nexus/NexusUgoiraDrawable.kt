@@ -24,7 +24,7 @@ internal class NexusUgoiraDrawable private constructor(
     private val cache:File,private val innerLease:FgRounderOriginalPreviews.OriginalSourceLease,
     private val pipe:ParcelFileDescriptor,private val zip:SeekableZip,private val indexFile:File,
     private val frames:List<Frame>,private val viewport:IntSize,private val authorized:()->Unit
-):Drawable(),Animatable,Closeable{
+):Drawable(),Animatable,Closeable,NexusTimedAnimation{
     private data class Frame(val name:String,val delay:Long)
     private data class Manifest(val bytes:Long,val sha:String,val frames:List<Frame>)
     companion object{
@@ -105,6 +105,10 @@ internal class NexusUgoiraDrawable private constructor(
     @Volatile private var closed=false
     private var remaining=frames.first().delay;private var target=0L
     private var pending:Bitmap?=null;private var pendingIndex=0
+    private var generation=0L
+    private val frameEnds=LongArray(frames.size).also{ends->
+        var total=0L;frames.forEachIndexed{i,frame->total=Math.addExact(total,frame.delay);ends[i]=total}
+    }
     private val tick=Runnable{present()}
     init{current=decode(0)}
     private fun decode(at:Int):Bitmap{
@@ -177,6 +181,42 @@ internal class NexusUgoiraDrawable private constructor(
     override fun setAlpha(value:Int){paint.alpha=value;invalidateSelf()}
     override fun setColorFilter(value:ColorFilter?){paint.colorFilter=value;invalidateSelf()}
     override fun isRunning()=running
+    override fun animationEnded()=false // Publisher animation is cyclic.
+    override fun animationFailed()=failed
+    override fun animationWaiting()=running&&loading&&pending==null
+    override fun durationMillis()=frameEnds.last()
+    override fun positionMillis():Long{
+        val first=if(position==0)0L else frameEnds[position-1]
+        return first+(frames[position].delay-(if(running)max(0L,target-SystemClock.uptimeMillis())else remaining))
+            .coerceIn(0L,frames[position].delay)
+    }
+    override fun seekable()=true
+    override fun replayAnimation(){seekAnimation(0L)}
+    override fun seekAnimation(millis:Long){
+        if(closed||failed)return
+        val at=millis.coerceIn(0,durationMillis()-1)
+        var low=0;var high=frameEnds.lastIndex
+        while(low<high){val mid=(low+high) ushr 1;if(frameEnds[mid]<=at)low=mid+1 else high=mid}
+        val selected=low;val until=frameEnds[selected]-at
+        val request=++generation
+        main.removeCallbacks(tick);pending?.recycle();pending=null;loading=true
+        // Independent, verified original frames may be decoded directly at a
+        // requested timestamp. The last displayed frame stays visible during
+        // retrieval. Stale prefetch/seek callbacks cannot move the playhead.
+        worker.execute{
+            try{
+                val frame=decode(selected)
+                main.post{
+                    if(closed||request!=generation){frame.recycle();return@post}
+                    loading=false;current?.recycle();current=frame;position=selected
+                    remaining=until;target=SystemClock.uptimeMillis()+remaining
+                    invalidateSelf();arm()
+                }
+            }catch(_:Exception){main.post{if(request==generation&&!closed){loading=false;running=false;failed=true;invalidateSelf()}}}
+            catch(_:OutOfMemoryError){main.post{if(request==generation&&!closed){loading=false;running=false;failed=true;invalidateSelf()}}}
+        }
+    }
+
     private fun arm(){
         if(!running||closed)return
         if(pending!=null){main.removeCallbacks(tick);main.postDelayed(tick,max(0L,target-SystemClock.uptimeMillis()))}
@@ -195,16 +235,16 @@ internal class NexusUgoiraDrawable private constructor(
     }
     private fun prefetch(){
         if(closed||loading||pending!=null)return
-        val next=(position+1)%frames.size;loading=true
+        val next=(position+1)%frames.size;loading=true;val request=generation
         worker.execute{
             try{
                 val frame=decode(next)
                 main.post{
-                    loading=false;if(closed){frame.recycle();return@post}
-                    pending=frame;pendingIndex=next;arm()
+                    if(closed||request!=generation){frame.recycle();return@post}
+                    loading=false;pending=frame;pendingIndex=next;arm()
                 }
-            }catch(_:Exception){main.post{loading=false;running=false;failed=true;invalidateSelf()}}
-            catch(_:OutOfMemoryError){main.post{loading=false;running=false;failed=true;invalidateSelf()}}
+            }catch(_:Exception){main.post{if(request==generation&&!closed){loading=false;running=false;failed=true;invalidateSelf()}}}
+            catch(_:OutOfMemoryError){main.post{if(request==generation&&!closed){loading=false;running=false;failed=true;invalidateSelf()}}}
         }
     }
     private fun release(){try{zip.close()}finally{try{pipe.close()}finally{try{innerLease.close()}finally{indexFile.delete()}}}}

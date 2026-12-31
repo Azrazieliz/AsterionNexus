@@ -269,7 +269,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     try{
                     player=new FgMediaPlayer(this,opened.playbackUri(),item.name(),!item.mime().startsWith("audio/"),
                         this::finish,hasQueueNavigation()?this::navigate:null,
-                        ()->{
+                        NexusPlaybackHistory.archiveMember(this,opened.playbackUri())?null:()->{
                             if(request!=openingGeneration||player==null||!resumed||isFinishing()||isDestroyed())return;
                             var file=opened.info(item);
                             if(file==null){
@@ -617,6 +617,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
         cancelPages();queueIO.shutdownNow();progressIO.shutdown();
         handler.removeCallbacks(checkpoint);
         if (player != null) player.close();
+        if(isFinishing()&&!queue.isEmpty()){
+            var item=queue.get(index);
+            if(!item.mime().startsWith("audio/")&&NexusPlaybackHistory.archiveMember(this,item.uri()))
+                NexusArchiveMemberProvider.release(this,item.uri());
+        }
         super.onDestroy();
         new Thread(()->{try{while(!progressIO.awaitTermination(1,java.util.concurrent.TimeUnit.SECONDS)){} }
             catch(InterruptedException ignored){Thread.currentThread().interrupt();return;}

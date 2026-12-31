@@ -493,7 +493,7 @@ internal object NexusMixedStorageActions {
     }
     /** The same account-scoped picker serves cross-storage copies and
      * deliberate uploads. Outbox publication requires a positive folder ID. */
-    fun chooseCloudFolder(a:Activity,includeRoot:Boolean=false,chosen:(String,String,Long)->Unit){
+    fun chooseCloudFolder(a:Activity,includeRoot:Boolean=false,galleryMode:String?=null,chosen:(String,String,Long)->Unit){
         if(!includeRoot&&!com.azrael.pixivdumpsync.AppPower.enabled(a)){
             NexusPhoneUploadActions.notice(a,"Nexus is off. Turn it back on before uploading.")
             return
@@ -504,9 +504,10 @@ internal object NexusMixedStorageActions {
             entry?.scope.orEmpty()
         },{scope->
             if(scope.isEmpty()||NduSettings.expired(a))showFilesystemConnection(a,scope.takeIf{it.isNotBlank()}){
-                chooseCloudFolder(a,includeRoot,chosen)
-            }else cloudBrowse(a,scope,listOf(FolderPage("/",0L)),includeRoot,chosen)
-        },retryChoice={chooseCloudFolder(a,includeRoot,chosen)},
+                chooseCloudFolder(a,includeRoot,galleryMode,chosen)
+            }else if(galleryMode!=null)showNexusGalleryDestination(a,scope,galleryMode,chosen)
+            else cloudBrowse(a,scope,listOf(FolderPage("/",0L)),includeRoot,chosen)
+        },retryChoice={chooseCloudFolder(a,includeRoot,galleryMode,chosen)},
             retryMessage="Couldn’t open folders. Try again.")
     }
     private data class FolderPage(val folder:String,val id:Long,val number:Int=1)

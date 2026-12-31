@@ -128,6 +128,10 @@ public final class NexusFileOpen {
     public static boolean openNative(Activity activity,Uri uri,String mime,String title,long positionMs){
         if(uri==null)throw new IllegalArgumentException("File location missing");
         String resolved=resolveMime(mime,title);
+        if("application/vnd.android.package-archive".equals(resolved)){
+            NexusGameInstall.offerSelected(activity,uri,title==null?"Game":title);
+            return true;
+        }
         Class<? extends Activity> handler=nativeHandler(resolved,title);
         if(handler==null)return false;
         if(handler==NexusRounderPlaybackActivity.class&&"content".equals(uri.getScheme())){
@@ -142,6 +146,24 @@ public final class NexusFileOpen {
         intent.putExtra("title",title);
         if(positionMs>=0)intent.putExtra("nexus_position_ms",positionMs);
         activity.startActivity(intent);
+        return true;
+    }
+    /** Member viewers never dispatch packages, install, edit or modify the
+     * outer archive. All access stays within private read-only native routes. */
+    static Class<? extends Activity> archiveMemberHandler(String mime,String name){
+        String resolved=resolveMime(mime,name);
+        Class<? extends Activity> handler=nativeHandler(resolved,name);
+        if(handler==NexusCardOpenActivity.class)return NexusImageViewerActivity.class;
+        if(handler==NexusImageViewerActivity.class||handler==NexusRounderPlaybackActivity.class)return handler;
+        if(handler==NexusReaderActivity.class&&!gamePackage(resolved,name)&&!zipReader(resolved)&&!NexusRarBook.supported(resolved))
+            return handler;
+        return null;
+    }
+    static boolean openArchiveMember(Activity owner,Uri uri,String mime,String name){
+        if(!NexusArchiveMemberProvider.owns(owner,uri))return false;
+        Class<? extends Activity> handler=archiveMemberHandler(mime,name);
+        if(handler==null)return false;
+        owner.startActivity(new Intent(owner,handler).setDataAndType(uri,resolveMime(mime,name)).putExtra("title",name));
         return true;
     }
     public static void openAt(Activity activity,Uri uri,String mime,String title,long positionMs){

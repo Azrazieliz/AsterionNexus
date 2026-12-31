@@ -300,6 +300,7 @@ internal class NexusNativeSurface(
 
     fun saveState(outState:Bundle){
         displayedRevision?.let{outState.putString("nexus.inspectedRevision",it)}
+        view?.currentAtlasTab()?.let{outState.putString("nexus.atlasTab",it)}
     }
 
     private fun selectTrust(choice:TrustChoice){
@@ -440,6 +441,11 @@ internal class NexusNativeSurface(
                 }
                 if(selectedArtwork!=null&&next.inspection.optString("profile")!="E08"){
                     next.close();throw IOException("Select the actual native E08 Identification file for this artwork")
+                }
+                if(next.inspection.optString("profile")=="K01"){
+                    try{next.runtime.request(JSONObject().put("method","viewSection").put("expected",next.revision)
+                        .put("section","atlas").put("atlasTab",retainedState?.getString("nexus.atlasTab")?:"model").toString())}
+                    catch(problem:Exception){next.close();throw problem}
                 }
                 if(disposed.get()||cancellation.isCanceled){next.close();return@execute}
                 if(durable&&NexusNativeAcquisitionJobs.productionActive(applicationContext,next.inspection.getString("namespace"),next.revision,productionProject)){

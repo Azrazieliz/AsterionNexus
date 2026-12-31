@@ -46,6 +46,10 @@ final class NexusZipBrowser implements Closeable {
     synchronized List<SeekableZip.PathHit> find(String query,long after,int limit,android.os.CancellationSignal signal)throws IOException{
         if(closed)throw new IOException("Archive directory closed");return zip.findFiles(query,after,limit,signal);
     }
+    synchronized List<SeekableZip.DirectoryHit> directory(String prefix,String after,int limit)throws IOException{
+        if(closed)throw new IOException("Archive directory closed");return zip.directoryPage(prefix,after,limit);
+    }
+    synchronized ZipEntry entry(long ordinal)throws IOException{return fileAt(ordinal);}
     private ZipEntry fileAt(long ordinal)throws IOException{
         if(closed||ordinal<1||ordinal>files)throw new IOException("Archive member unavailable");
         List<ZipEntry> rows=zip.filePage(ordinal-1,1);
@@ -58,6 +62,12 @@ final class NexusZipBrowser implements Closeable {
     synchronized InputStream textStream(NexusArchiveMemberText.Selection selected)throws IOException{
         ZipEntry entry=fileAt(selected.ordinal());
         if(!selected.equals(NexusArchiveMemberText.selection(selected.ordinal(),entry)))
+            throw new IOException("Archive member identity changed");
+        return zip.verifiedMember(entry);
+    }
+    synchronized InputStream verifiedStream(long ordinal,String expected)throws IOException{
+        ZipEntry entry=fileAt(ordinal);
+        if(expected==null||!expected.equals(NexusArchiveMemberProvider.witness(ordinal,entry)))
             throw new IOException("Archive member identity changed");
         return zip.verifiedMember(entry);
     }

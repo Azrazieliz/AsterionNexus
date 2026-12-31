@@ -13,6 +13,7 @@ import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.Skybox
 import com.google.android.filament.utils.ModelViewer
+import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -36,6 +37,12 @@ class NexusGltfActivity : Activity() {
     private var restoredAnimation=0
     private var restoredElapsed=0f
     private var viewer:ModelViewer?=null
+    private var orbit:Manipulator?=null
+    private var axisTray:LinearLayout?=null
+    private var activeAxis=-1
+    private var reversedAxis=false
+    private var restoredEye:FloatArray?=null
+    private var restoredTarget:FloatArray?=null
     private var renderSurface:SurfaceView?=null
     private var renderStage:FrameLayout?=null
     private var sky:Skybox?=null
@@ -177,6 +184,10 @@ class NexusGltfActivity : Activity() {
         restoredElapsed=(state?.getFloat("elapsed",0f)?:0f).takeIf{it.isFinite()&&it>=0f}?:0f
         playing=state?.getBoolean("playing",true)?:true
         chromeVisible=state?.getBoolean("chrome",true)?:true
+        restoredEye=state?.getFloatArray("cameraEye")?.takeIf{it.size==3&&it.all(Float::isFinite)}
+        restoredTarget=state?.getFloatArray("cameraTarget")?.takeIf{it.size==3&&it.all(Float::isFinite)}
+        activeAxis=state?.getInt("cameraAxis",-1)?.coerceIn(-1,2)?:-1
+        reversedAxis=state?.getBoolean("cameraReverse",false)==true
         root=FrameLayout(this).apply{setBackgroundColor(NexusViewRoles.CANVAS)}
         chrome=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setBackgroundColor(NexusViewRoles.OVERLAY)
@@ -509,7 +520,16 @@ class NexusGltfActivity : Activity() {
                 renderBackend="OpenGL"
                 Engine.create(Engine.Backend.OPENGL)
             }
-        val v=try{ModelViewer(surface,engine=engine)}catch(failure:Throwable){
+        val manipulator=Manipulator.Builder().viewport(surface.width,surface.height)
+            .targetPosition(0f,0f,-4f).orbitHomePosition(0f,0f,0f)
+            .panning(true).build(Manipulator.Mode.ORBIT)
+        orbit=manipulator
+        if(restoredEye!=null&&restoredTarget!=null){
+            val e=restoredEye!!;val t=restoredTarget!!
+            if(e.indices.sumOf{(e[it]-t[it]).toDouble()*(e[it]-t[it])}>0.0001)
+                runCatching{manipulator.jumpToBookmark(cameraBookmark(surface,e,t))}
+        }
+        val v=try{ModelViewer(surface,engine=engine,manipulator=manipulator)}catch(failure:Throwable){
             runCatching{engine.destroy()}
             throw failure
         }
@@ -528,7 +548,7 @@ class NexusGltfActivity : Activity() {
         val gestures=android.view.GestureDetector(this,object:android.view.GestureDetector.SimpleOnGestureListener(){
             override fun onDown(event:android.view.MotionEvent)=true
             override fun onScroll(first:android.view.MotionEvent?,last:android.view.MotionEvent,dx:Float,dy:Float):Boolean{
-                if(renderReady){observeModel();chromeVisible=false;updateChrome()};return false
+                if(renderReady){observeModel();activeAxis=-1;chromeVisible=false;updateChrome()};return false
             }
             override fun onSingleTapConfirmed(event:android.view.MotionEvent):Boolean{
                 chromeVisible=!chromeVisible;updateChrome();return true
@@ -553,6 +573,7 @@ class NexusGltfActivity : Activity() {
         val extent=v.asset!!.boundingBox.halfExtent
         check(extent.all{it.isFinite()&&it>=0f}&&extent.maxOrNull()!!>0f){"Invalid model bounds"}
         v.transformToUnitCube()
+        installAxisControls(surface,manipulator)
         inspect.visibility=if(survey!=null)View.VISIBLE else View.GONE
         pose.visibility=if(rig!=null)View.VISIBLE else View.GONE
         clearPose.visibility=if(rig?.turn()?.atRest()==false)View.VISIBLE else View.GONE
@@ -611,6 +632,56 @@ class NexusGltfActivity : Activity() {
         if(!combined)installMorphControls(v)
         if(lifecycleActive)startFrames()
     }
+    private fun cameraBookmark(surface:SurfaceView,eye:FloatArray,target:FloatArray):com.google.android.filament.utils.Bookmark{
+        val candidate=Manipulator.Builder().viewport(surface.width,surface.height)
+            .targetPosition(target[0],target[1],target[2]).orbitHomePosition(eye[0],eye[1],eye[2])
+            .panning(true).build(Manipulator.Mode.ORBIT)
+        return candidate.homeBookmark
+    }
+
+    private fun installAxisControls(surface:SurfaceView,manipulator:Manipulator){
+        val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+        val labels=listOf("X","Y","Z")
+        val axes=ArrayList<TextView>()
+        fun redraw(){
+            for(i in axes.indices){
+                axes[i].text=if(activeAxis==i&&reversedAxis)"−"+labels[i] else labels[i]
+                axes[i].setTextColor(if(activeAxis==i)0xffc2dfef.toInt() else 0xffbdc8d0.toInt())
+                axes[i].contentDescription="Align camera along "+labels[i]+if(activeAxis==i&&reversedAxis)" reverse" else ""
+            }
+        }
+        fun control(label:String,action:()->Unit):TextView=TextView(this).apply{
+            text=label;gravity=Gravity.CENTER;textSize=16f
+            setTextColor(0xffc2dfef.toInt());minWidth=NexusViewRoles.dp(this,48);minHeight=NexusViewRoles.dp(this,48)
+            isClickable=true;isFocusable=true;setOnClickListener{action()}
+        }
+        for(axis in 0..2){
+            val view=control(labels[axis]){
+                observeModel()
+                reversedAxis=activeAxis==axis&&!reversedAxis
+                activeAxis=axis
+                val eye=FloatArray(3);val target=FloatArray(3);val up=FloatArray(3)
+                manipulator.getLookAt(eye,target,up)
+                val d=kotlin.math.sqrt(eye.indices.sumOf{(eye[it]-target[it]).toDouble()*(eye[it]-target[it])}).toFloat().coerceAtLeast(.1f)
+                val e=target.clone()
+                e[axis]+=d*(if(reversedAxis)-1f else 1f)
+                // A tiny pole offset avoids an undefined orbit azimuth at ±Y.
+                if(axis==1)e[2]+=d*0.00001f
+                manipulator.jumpToBookmark(cameraBookmark(surface,e,target));redraw()
+            }
+            axes.add(view);row.addView(view)
+        }
+        row.addView(control("↺"){
+            observeModel();activeAxis=-1;reversedAxis=false
+            manipulator.jumpToBookmark(manipulator.homeBookmark);redraw()
+        }.apply{contentDescription="Reset camera to opening view"})
+        axisTray=row
+        checkNotNull(renderStage).addView(row,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END).apply{
+            topMargin=NexusViewRoles.dp(row,100)
+        })
+        redraw()
+    }
+
     private fun installManualPose(v:ModelViewer):Boolean{
         val manifest=mmdFeatures?.optJSONObject("manualPose")?:return false
         if(mmdFeatures?.optJSONObject("motion")!=null)return false
@@ -775,6 +846,7 @@ class NexusGltfActivity : Activity() {
     }
     private fun updateChrome(){
         headerScroll.visibility=if(chromeVisible||!renderReady)View.VISIBLE else View.GONE
+        axisTray?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
         animationControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
         morphControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
     }
@@ -797,6 +869,11 @@ class NexusGltfActivity : Activity() {
             state.putInt("manualPoseSelection",restoredPoseSelection)
         }
         state.putBoolean("playing",playing);state.putBoolean("chrome",chromeVisible)
+        orbit?.let{
+            val eye=FloatArray(3);val target=FloatArray(3);it.getLookAt(eye,target,FloatArray(3))
+            state.putFloatArray("cameraEye",eye);state.putFloatArray("cameraTarget",target)
+        }
+        state.putInt("cameraAxis",activeAxis);state.putBoolean("cameraReverse",reversedAxis)
         manualPose?.let{state.putString("manualPoseHash",it.fingerprint());state.putFloatArray("manualPoseWeights",manualWeights.clone());state.putInt("manualPoseSelection",manualSelected)}
         resourceTree?.let{state.putString("resourceTree",it.toString())}
         motionUri?.let{state.putString("motionUri",it.toString())}
@@ -812,7 +889,7 @@ class NexusGltfActivity : Activity() {
             v.scene.indirectLight=null;ambient?.let{v.engine.destroyIndirectLight(it)}
         }}
         // ModelViewer owns its engine and releases it on surface detach.
-        viewer=null;renderSurface=null;sky=null;ambient=null
+        viewer=null;orbit=null;axisTray=null;renderSurface=null;sky=null;ambient=null
         survey=null;mmdFeatures=null;objFeatures=null;inspect.visibility=View.GONE
         rig=null;pose.visibility=View.GONE;clearPose.visibility=View.GONE
         renderStage?.let{root.removeView(it)};renderStage=null

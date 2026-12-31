@@ -3,6 +3,14 @@ package com.asterion.nexus
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -63,9 +71,14 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
     }
 }
 
-@Composable internal fun NexusGalleryFilterDialog(current:NexusGalleryFilter,onClose:()->Unit,onApply:(NexusGalleryFilter)->Unit){
+@Composable internal fun NexusGalleryFilterDialog(current:NexusGalleryFilter,onClose:()->Unit,
+    currentOrder:String="Folder order",onOrder:(String)->Unit={},onShuffle:()->Unit={},onSeries:((NexusGalleryFilter)->Unit)?=null,
+    onApply:(NexusGalleryFilter)->Unit){
     val context=androidx.compose.ui.platform.LocalContext.current
     var draft by remember{mutableStateOf(current)}
+    var order by remember{mutableStateOf(currentOrder)}
+    var tab by remember{mutableStateOf(false)}
+    var refreshShuffle by remember{mutableStateOf(false)}
     var kind by remember{mutableStateOf("series")}
     var query by remember{mutableStateOf("")}
     var edge by remember(kind,query){mutableStateOf<NexusGalleryTaxonomy.Option?>(null)}
@@ -80,11 +93,11 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
         catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
         catch(_:Exception){error=true}
     }
-    val neutralColor=MaterialTheme.colorScheme.surfaceVariant
+    val neutralColor=Color(0xff9AA2AA)
     fun color(mode:NexusGalleryCondition?)=when(mode){
-        NexusGalleryCondition.AND->Color(0xff3f8755)
-        NexusGalleryCondition.OR->Color(0xffb16b29)
-        NexusGalleryCondition.NOT->Color(0xffa43e43)
+        NexusGalleryCondition.AND->Color(0xffA8C6B3)
+        NexusGalleryCondition.OR->Color(0xffD2B689)
+        NexusGalleryCondition.NOT->Color(0xffCF9FA3)
         null->neutralColor
     }
     fun cycle(k:String,id:String,title:String){
@@ -92,34 +105,68 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
         val next=when(prior?.condition){null->NexusGalleryCondition.AND;NexusGalleryCondition.AND->NexusGalleryCondition.OR;NexusGalleryCondition.OR->NexusGalleryCondition.NOT;NexusGalleryCondition.NOT->null}
         draft=draft.copy(terms=draft.terms.filterNot{it.kind==k&&it.id==id}+listOfNotNull(next?.let{NexusGalleryTerm(k,id,title,it)}))
     }
-    AlertDialog(onDismissRequest=onClose,title={Text("Series, characters and tags")},text={
-        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            Text("Green AND  ·  Orange OR  ·  Red NOT  ·  Neutral inactive")
-            Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                listOf("series" to "Series","character" to "Characters","tag" to "Tags").forEach{(k,title)->
-                    FilterChip(selected=kind==k,onClick={kind=k;query="";backwards=false},label={Text(title)})
+    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+            Color.Transparent,Color(0xff0E1013).copy(alpha=.72f),Color(0xff0E1013),Color(0xff0E1013))))){
+            TextButton(onClick=onClose,modifier=Modifier.align(Alignment.TopEnd).padding(10.dp)){Text("×",fontSize=24.sp,color=NexusVisual.text)}
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp).padding(bottom=18.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    TextButton(onClick={tab=false}){Text("Order",color=if(!tab)NexusVisual.text else NexusVisual.muted)}
+                    TextButton(onClick={tab=true}){Text("Filter",color=if(tab)NexusVisual.text else NexusVisual.muted)}
                 }
-            }
-            if(kind=="tag")Row{Checkbox(mediaTags,{mediaTags=it;edge=null;backwards=false});Text("Include media-specific metadata",Modifier.padding(top=10.dp))}
-            OutlinedTextField(query,{query=it;backwards=false},singleLine=true,label={Text("Find canonical $kind")})
-            Row{Checkbox(draft.sameSubject,{draft=draft.copy(sameSubject=it)});Text("Match traits on the same subject",Modifier.padding(top=10.dp))}
-            LazyColumn(Modifier.heightIn(max=300.dp)){
-                items(draft.terms,key={it.kind+":"+it.id}){term->
-                    FilterChip(selected=true,onClick={cycle(term.kind,term.id,term.title)},label={Text("${term.title} · ${term.condition}")},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=color(term.condition)))
+                if(!tab){
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        TextButton(onClick={order="Folder order"}){Text("Folder order"+if(order=="Folder order")" ✓" else "",color=NexusVisual.text)}
+                        TextButton(onClick={if(order=="Random")refreshShuffle=true;order="Random"}){Text("Shuffle"+if(order=="Random")" ✓" else "",color=NexusVisual.text)}
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        TextButton(onClick={order=if(order=="Name A–Z")"Name Z–A" else "Name A–Z"}){Text("Name "+when(order){"Name A–Z"->"↑ ✓";"Name Z–A"->"↓ ✓";else->""},color=NexusVisual.text)}
+                        TextButton(onClick={order=if(order=="Rating low–high")"Rating high–low" else "Rating low–high"}){Text("Rating "+when(order){"Rating low–high"->"↑ ✓";"Rating high–low"->"↓ ✓";else->""},color=NexusVisual.text)}
+                    }
+                    if(onSeries!=null)TextButton(onClick={onApply(draft);onClose();onSeries(draft)}){Text("Series & characters",color=NexusVisual.text)}
+                }else {
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                        listOf("series" to "Series","character" to "Characters","tag" to "Tags").forEach{(k,title)->
+                            TextButton(onClick={kind=k;query="";edge=null;backwards=false},contentPadding=PaddingValues(3.dp)){Text(title,color=if(kind==k)NexusVisual.text else NexusVisual.muted,fontSize=12.sp)}
+                        }
+                    }
+                    BasicTextField(query,{query=it;edge=null;backwards=false},Modifier.fillMaxWidth().padding(vertical=10.dp),
+                        singleLine=true,textStyle=MaterialTheme.typography.bodyMedium.copy(color=NexusVisual.text),
+                        decorationBox={inner->Row{Text("⌕  ",color=NexusVisual.muted);Box{if(query.isEmpty())Text("Find terms",color=NexusVisual.muted);inner()}}})
+                    if(kind=="tag")TextButton(onClick={mediaTags=!mediaTags;edge=null;backwards=false}){
+                        Text(if(mediaTags)"Media terms · canonical tags" else "Canonical tags · media terms",color=NexusVisual.muted,fontSize=11.sp)
+                    }
+                    LazyColumn(Modifier.heightIn(max=310.dp)){
+                        val active=draft.terms.filter{it.kind==kind}
+                        val choices=page?.rows.orEmpty().filter{row->active.none{it.id==row.id}&&row.title.trim().lowercase()!="text"}
+                        items(active,key={it.kind+":"+it.id}){term->
+                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{cycle(term.kind,term.id,term.title)},
+                                verticalAlignment=Alignment.CenterVertically){
+                                Text(term.title,Modifier.weight(1f),color=NexusVisual.text)
+                                Text(term.condition.name+"  •",color=color(term.condition),fontSize=12.sp)
+                            }
+                        }
+                        items(choices,key={"choice:$kind:${it.id}"}){row->
+                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{cycle(kind,row.id,row.title)},
+                                verticalAlignment=Alignment.CenterVertically){
+                                Text(row.title,Modifier.weight(1f),color=NexusVisual.text)
+                                Text("OFF  •",color=color(null),fontSize=12.sp)
+                            }
+                        }
+                        if(error)item{Text("Terms unavailable. Change the search to retry.",color=NexusVisual.muted)}
+                    }
+                    Row{
+                        TextButton(enabled=page?.previous==true,onClick={backwards=true;edge=page?.rows?.firstOrNull()}){Text("Previous")}
+                        TextButton(enabled=page?.next==true,onClick={backwards=false;edge=page?.rows?.lastOrNull()}){Text("More")}
+                    }
                 }
-                items(page?.rows.orEmpty().filter{row->draft.terms.none{it.kind==kind&&it.id==row.id}},key={"choice:$kind:${it.id}"}){row->
-                    FilterChip(selected=false,onClick={cycle(kind,row.id,row.title)},label={Text(row.title)})
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    TextButton(onClick={if(tab)draft=NexusGalleryFilter() else {order="Folder order";refreshShuffle=false}}){Text("Reset",color=NexusVisual.muted)}
+                    TextButton(onClick={if(refreshShuffle)onShuffle();onOrder(order);onApply(draft);onClose()}){Text("Apply",color=Color(0xffC2DFEF))}
                 }
-                if(error)item{Text("Taxonomy unavailable. Change the search to retry.")}
-            }
-            Row{
-                TextButton(enabled=page?.previous==true,onClick={backwards=true;edge=page?.rows?.firstOrNull()}){Text("Previous")}
-                TextButton(enabled=page?.next==true,onClick={backwards=false;edge=page?.rows?.lastOrNull()}){Text("More choices")}
             }
         }
-    },confirmButton={TextButton(onClick={onApply(draft);onClose()}){Text("Apply")}},dismissButton={
-        Row{TextButton(onClick={onApply(NexusGalleryFilter());onClose()}){Text("Clear")};TextButton(onClick=onClose){Text("Cancel")}}
-    })
+    }
 }
 
 /** A bounded, disk-backed view of one indexed inventory revision. No originals
@@ -331,6 +378,7 @@ internal object NexusGalleryProjection {
                 db.execSQL("INSERT INTO sequence(path) SELECT path FROM rows ORDER BY $orderBy")
                 if(series){
                     db.execSQL("CREATE INDEX series_members ON membership(series,character,path)")
+                    db.execSQL("CREATE INDEX series_paths ON membership(series,path)")
                     check("illustration-context-v2:"+StandaloneRuntime.nexusGallerySeriesRevision(c)==knowledgeRevision){"Series knowledge changed; retry"}
                 }
             }
@@ -346,7 +394,7 @@ internal object NexusGalleryProjection {
             val id=if(series==null)"series" else "character"
             val name=if(series==null)"series_name" else "character_name"
             val fold=if(series==null)"series_fold" else "character_fold"
-            val where=if(series==null)"" else "WHERE series=?"
+            val where=if(series==null)"" else "WHERE series=? AND character<>'~unidentified'"
             val args=mutableListOf<String>()
             series?.let{args+=it}
             val cursor=if(after==null)"" else " AND (name COLLATE NOCASE>? OR (name COLLATE NOCASE=? AND id>?))"
@@ -356,6 +404,43 @@ internal object NexusGalleryProjection {
             val rows=db.rawQuery("SELECT id,name FROM (SELECT $id AS id,MAX($name) AS name,MAX($fold) AS folded FROM membership $where GROUP BY $id) "+
                 "WHERE instr(folded,?)>0"+cursor+" ORDER BY name COLLATE NOCASE,id LIMIT ?",args.toTypedArray()).use{r->
                 buildList{while(r.moveToNext())add(SeriesGroup(r.getString(0),r.getString(1)))}
+            }
+            SeriesPage(rows.take(limit),rows.size>limit)
+        }
+    }
+    fun seriesDirectOriginals(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,series:String,after:String,
+                              limit:Int):SeriesPage<FgTeraboxSearchIndex.HomeMedia>{
+        require(limit in 1..256)
+        return withSeries(c,snapshot,scope,path){db->
+            val rows=db.rawQuery("SELECT r.path,r.name,r.kind,r.bytes,r.modified,r.object_id,r.parent,r.page,r.checksum "+
+                "FROM membership m JOIN rows r ON r.path=m.path WHERE m.series=? AND m.character='~unidentified' AND m.path>? "+
+                "AND NOT EXISTS(SELECT 1 FROM membership actual WHERE actual.path=m.path AND actual.series=m.series AND actual.character<>'~unidentified') "+
+                "ORDER BY m.path LIMIT ?",arrayOf(series,after,(limit+1).toString())).use{r->
+                buildList{while(r.moveToNext())add(FgTeraboxSearchIndex.HomeMedia(scope,r.getString(0),r.getString(1),r.getString(2),
+                    r.getLong(3),r.getLong(4),r.getString(5),r.getString(6),r.getInt(7),r.getString(8)))}
+            }
+            SeriesPage(rows.take(limit),rows.size>limit)
+        }
+    }
+    fun seriesRepresentative(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,series:String?,group:String,
+                             after:String="",limit:Int=32):SeriesPage<FgTeraboxSearchIndex.HomeMedia>{
+        require(limit in 1..256)
+        val prepared=c.getDatabasePath("nexus-preview-preparation-v1.db")
+        if(!prepared.isFile)return SeriesPage(emptyList(),false)
+        return withSeries(c,snapshot,scope,path){db->
+            // Join just local verified-readiness metadata by exact path.
+            // No original fetch; the caller checks the candidate's actual
+            // revision and durable derivative before displaying pixels.
+            db.execSQL("ATTACH DATABASE ? AS prepared",arrayOf(prepared.absolutePath))
+            val condition=if(series==null)"m.series=?" else "m.series=? AND m.character=?"
+            val args=(if(series==null)listOf(group)else listOf(series,group))+listOf(after,scope,scope,(limit+1).toString())
+            val rows=db.rawQuery("SELECT DISTINCT r.path,r.name,r.kind,r.bytes,r.modified,r.object_id,r.parent,r.page,r.checksum "+
+                "FROM membership m JOIN rows r ON r.path=m.path WHERE $condition AND m.path>? "+
+                "AND (EXISTS(SELECT 1 FROM prepared.preview_results p WHERE p.scope=? AND p.path=m.path AND p.ready=1) "+
+                "OR EXISTS(SELECT 1 FROM prepared.banner_adoptions p WHERE p.scope=? AND p.path=m.path)) "+
+                "ORDER BY m.path LIMIT ?",args.toTypedArray()).use{r->
+                buildList{while(r.moveToNext())add(FgTeraboxSearchIndex.HomeMedia(scope,r.getString(0),r.getString(1),r.getString(2),
+                    r.getLong(3),r.getLong(4),r.getString(5),r.getString(6),r.getInt(7),r.getString(8)))}
             }
             SeriesPage(rows.take(limit),rows.size>limit)
         }

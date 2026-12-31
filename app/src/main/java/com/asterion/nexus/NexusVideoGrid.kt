@@ -16,14 +16,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -86,14 +91,14 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
     autoplayEnabled:Boolean=false,anchorScope:String="",entriesComplete:Boolean=true,
     restoreCanPage:Boolean=false,onMissingAnchor:()->Unit={},deviceEdges:((Int,Int)->Unit)?=null,
     cell:@Composable (T,Boolean)->Unit){
-    val state=rememberLazyGridState()
+    val state=rememberLazyStaggeredGridState()
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     LaunchedEffect(state,entries.size){
         snapshotFlow{state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.coerceAtMost(entries.lastIndex)?:-1}
             .collect{onVisibleCurrent(it)}
     }
     val keys=entries.map(keyOf)
-    val restoring=NexusRestoreGridAnchor(state,keys,anchorScope,entriesComplete,restoreCanPage,onMissingAnchor)
+    val restoring=NexusRestoreStaggeredAnchor(state,keys,anchorScope,entriesComplete,restoreCanPage,onMissingAnchor)
     val currentEdges by rememberUpdatedState(deviceEdges)
     LaunchedEffect(state,keys,restoring,deviceEdges!=null){
         if(deviceEdges==null||restoring)return@LaunchedEffect
@@ -124,11 +129,11 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
             if(candidate!=null){delay(350);activeKey=candidate}
         }
     }
-    LazyVerticalGrid(columns=GridCells.Fixed(2),state=state,modifier=modifier.fillMaxWidth(),
-        contentPadding=PaddingValues(horizontal=4.dp,vertical=4.dp),
-        horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),state=state,modifier=modifier.fillMaxWidth(),
+        contentPadding=PaddingValues(0.dp),
+        horizontalArrangement=Arrangement.spacedBy(0.dp),verticalItemSpacing=0.dp){
         items(entries,key=keyOf){cell(it,allowed&&activeKey==keyOf(it))}
-        item(key="video-grid-footer",span={GridItemSpan(maxLineSpan)}){footer()}
+        item(key="video-grid-footer",span=StaggeredGridItemSpan.FullLine){footer()}
     }
 }
 internal enum class NexusPosterPhase { PREPARING, READY, UNAVAILABLE, FAILED }
@@ -191,14 +196,16 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
     var ready by remember(uri,durationKey,active){mutableStateOf(false)}
     var failed by remember(uri,durationKey,active){mutableStateOf(false)}
     var ratio by remember(uri,durationKey,active){mutableFloatStateOf(16f/9f)}
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+    // Stable geometry from the bound item, not a late preview measurement.
+    val posterAspect=remember(uri,title){.88f+((uri?.toString()?:title).hashCode().ushr(1)%4)*.1f}
+    Column(Modifier.fillMaxWidth()
         .combinedClickable(onClick={
             val position=NexusVideoHandoff.position(active,ready,failed,runCatching{player?.positionMs()}.getOrNull())
             runCatching{player?.pause()}
             if(position!=null&&onOpenAt!=null)onOpenAt(position)else onOpen()
         },onLongClick=onLong).semantics{contentDescription=if(selected)"Selected: "+title else "Open "+title}){
-        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
-            if(preview!=null)Image(preview.asImageBitmap(),title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(posterAspect).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+            if(preview!=null)Image(preview.asImageBitmap(),title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
             else if(!ready||failed){
                 val waiting=poster?.phase==NexusPosterPhase.PREPARING||(poster==null&&active&&!failed)
                 val label=when{
@@ -231,15 +238,15 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
                         view.tag=null
                     },update={})
             }
-            // Poster/content is the accessible tap target. No permanent
-            // play glyph or Muted label over the media.
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=4.dp)){
-            if(selected)Text("✓",Modifier.padding(end=4.dp),color=NexusVisual.silver)
-            Text(remember(title){NexusMediaCaption.title(title)},Modifier.weight(1f),color=NexusVisual.text,
-                style=MaterialTheme.typography.labelMedium,minLines=2,maxLines=2,overflow=TextOverflow.Ellipsis)
-            if(clock!=null)Text(clock,Modifier.padding(start=4.dp),color=NexusVisual.muted,
-                style=MaterialTheme.typography.labelSmall,maxLines=1)
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+                    androidx.compose.ui.graphics.Color.Transparent,androidx.compose.ui.graphics.Color.Black.copy(alpha=.78f))))
+                .padding(start=12.dp,end=12.dp,top=30.dp,bottom=11.dp)){
+                Text(remember(title){NexusMediaCaption.title(title)},color=NexusVisual.text,
+                    style=MaterialTheme.typography.labelLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
+                if(clock!=null)Text(clock,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall,maxLines=1)
+            }
+            if(selected)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.silver)
         }
     }
 }
@@ -257,11 +264,16 @@ internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boole
         var ready by remember{mutableStateOf(false)}
         var failed by remember{mutableStateOf(false)}
         var ratio by remember{mutableFloatStateOf(16f/9f)}
+        var playing by remember{mutableStateOf(true)}
+        var seeking by remember{mutableStateOf(false)}
+        var seekProgress by remember{mutableFloatStateOf(0f)}
+        val observedPosition by produceState(0L,active,ready){
+            if(active)while(true){value=preview?.positionMs()?.coerceAtLeast(0L)?:0L;delay(300L)}
+        }
         BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)
             .combinedClickable(onLongClick=onLong,onClick={
-                val position=NexusVideoHandoff.position(active,ready,failed,runCatching{preview?.positionMs()}.getOrNull())
-                runCatching{preview?.pause()}
-                onOpen(position?:-1L)
+                if(active&&ready&&!failed){preview?.toggle();playing=preview?.playing()==true}
+                else if(failed||!active)onOpen(-1L)
             }).semantics{contentDescription=if(selected)"Selected: $title" else "Open $title"},
             contentAlignment=Alignment.Center){
             if(!ready||failed){
@@ -286,17 +298,54 @@ internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boole
                         view.tag=null
                     },update={})
             }
+            if(active&&ready&&!failed&&LocalNexusChromeVisible.current){
+                Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(30.dp)){
+                    androidx.compose.material3.TextButton(onClick={preview?.seekRelative(-10000L)}){Text("↶10",color=NexusVisual.text)}
+                    androidx.compose.material3.TextButton(onClick={preview?.toggle();playing=preview?.playing()==true}){Text(if(playing)"Ⅱ" else "▶",color=NexusVisual.text)}
+                    androidx.compose.material3.TextButton(onClick={preview?.seekRelative(10000L)}){Text("10↷",color=NexusVisual.text)}
+                }
+            }
             if(LocalNexusChromeVisible.current||selected){
-                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
-                        androidx.compose.ui.graphics.Color.Transparent,androidx.compose.ui.graphics.Color.Black.copy(alpha=.9f))))
-                    .padding(start=16.dp,end=16.dp,top=32.dp,bottom=16.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    if(selected)Text("✓",Modifier.padding(end=8.dp),color=NexusVisual.silver)
-                    Text(title,Modifier.weight(1f),color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,
-                        maxLines=2,overflow=TextOverflow.Ellipsis)
-                    if(clock!=null)Text(clock,Modifier.padding(start=8.dp),color=NexusVisual.text,
-                        style=MaterialTheme.typography.labelMedium,maxLines=1)
+                        androidx.compose.ui.graphics.Color.Transparent,androidx.compose.ui.graphics.Color.Black.copy(alpha=.85f))))
+                    .padding(start=16.dp,end=16.dp,top=32.dp,bottom=16.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        if(selected)Text("✓",Modifier.padding(end=8.dp),color=NexusVisual.silver)
+                        Text(title,Modifier.weight(1f),color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,
+                            maxLines=2,overflow=TextOverflow.Ellipsis)
+                        if(clock!=null)Text(clock,Modifier.padding(start=8.dp),color=NexusVisual.text,
+                            style=MaterialTheme.typography.labelMedium,maxLines=1)
+                        androidx.compose.material3.TextButton(onClick={
+                            val position=NexusVideoHandoff.position(active,ready,failed,runCatching{preview?.positionMs()}.getOrNull())
+                            runCatching{preview?.pause()};onOpen(position?:-1L)
+                        }){Text("⋯",color=NexusVisual.text)}
+                    }
+                    val progress=if(seeking)seekProgress else if(timeline>0)observedPosition.toFloat()/timeline else 0f
+                    val muted=NexusVisual.muted.copy(alpha=.45f);val accent=NexusVisual.accent
+                    Canvas(Modifier.fillMaxWidth().height(48.dp)
+                        .semantics{contentDescription="Playback position"}
+                        .pointerInput(timeline,active,ready){
+                            if(active&&ready&&timeline>0)awaitEachGesture{
+                                val down=awaitFirstDown(requireUnconsumed=false);down.consume()
+                                seeking=true
+                                seekProgress=(down.position.x/size.width).coerceIn(0f,1f)
+                                var pressed=true
+                                while(pressed){
+                                    val event=awaitPointerEvent()
+                                    val change=event.changes.firstOrNull{it.id==down.id}?:break
+                                    seekProgress=(change.position.x/size.width).coerceIn(0f,1f)
+                                    change.consume();pressed=change.pressed
+                                }
+                                preview?.seekToPosition((timeline*seekProgress).toLong())
+                                seeking=false
+                            }
+                        }){
+                        val x=size.width*progress.coerceIn(0f,1f)
+                        drawLine(muted,Offset(0f,center.y),Offset(size.width,center.y),strokeWidth=1.5.dp.toPx())
+                        drawLine(accent,Offset(0f,center.y),Offset(x,center.y),strokeWidth=1.5.dp.toPx())
+                    }
                 }
             }
         }

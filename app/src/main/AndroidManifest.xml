@@ -74,6 +74,9 @@
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusKnowledgeCreationActivity"
             android:exported="false"/>
+        <provider android:name="com.asterion.nexus.NexusArchiveMemberProvider"
+            android:authorities="${applicationId}.nexus-archive-member"
+            android:exported="false" android:grantUriPermissions="false"/>
         <provider android:name="com.asterion.nexus.NexusGeneratedContentProvider"
             android:authorities="${applicationId}.generated-content"
             android:exported="false" android:grantUriPermissions="false"/>

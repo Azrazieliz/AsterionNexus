@@ -64,7 +64,8 @@ internal object NexusGalleryBulkSelection{
         }
     }catch(_:Exception){null}
     class MixedFolder:IllegalStateException("Selected inventory also contains physical folders")
-    fun create(c:Context,scope:String,folder:String,selectionKey:String,snapshot:String,filename:String,requireLeafOnly:Boolean=false):Ref{
+    fun create(c:Context,scope:String,folder:String,selectionKey:String,snapshot:String,filename:String,requireLeafOnly:Boolean=false,
+               readPage:((String)->Pair<List<com.openlocal.office.core.FgTeraboxSearchIndex.HomeMedia>,String?>)?=null):Ref{
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
             SQLiteDatabase.openOrCreateDatabase(target,null).use{db->
@@ -75,10 +76,11 @@ internal object NexusGalleryBulkSelection{
                 val query=NexusCloudFilenameQuery(filename)
                 var cursor:String?=snapshot;var count=0L
                 do{
-                    active();val page=NexusGalleryProjection.read(c,scope,folder,checkNotNull(cursor),256)
+                    active();val currentCursor=checkNotNull(cursor)
+                    val page=readPage?.invoke(currentCursor)?:NexusGalleryProjection.read(c,scope,folder,currentCursor,256).let{it.rows to it.nextAfter}
                     db.beginTransaction()
                     try{
-                        for(row in page.rows){
+                        for(row in page.first){
                             if(!query.matches(row.name))continue
                             if(row.kind=="folder"){
                                 if(requireLeafOnly)throw MixedFolder()
@@ -95,7 +97,7 @@ internal object NexusGalleryBulkSelection{
                         }
                         db.setTransactionSuccessful()
                     }finally{db.endTransaction()}
-                    cursor=page.nextAfter
+                    cursor=page.second
                 }while(cursor!=null)
                 check(count>0){"No matching original files"}
                 db.execSQL("UPDATE binding SET count=?,state='SELECTED'",arrayOf(count))

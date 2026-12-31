@@ -953,17 +953,33 @@ internal object NexusCloudTreeActions{
             if(originals.size==items.count{!it.folder})add("Delete")
         }.toTypedArray()
         AlertDialog.Builder(a).setTitle("${items.size} selected").setItems(options){_,which->
-            when(val mode=options[which]){
-                "Delete"->if(items.any{it.folder})deleteTree(a,items,originals,changed) else deleteFiles(a,originals,changed)
-                else->destination(a,items,mode,changed)
-            }
+            performSelected(a,items,originals,options[which],changed)
         }.setNegativeButton("Cancel",null).show()
+    }
+
+    /** Direct operation from a contextual action. This is only a UI
+     * selection; the same reviewed destination/exact deletion path owns all
+     * authorization, verification and recovery. */
+    fun performSelected(a:Activity,selected:List<NexusCloudTreeOrganization.Pick>,
+                        originals:List<android.net.Uri>,mode:String,changed:()->Unit){
+        val items=selected.toList()
+        if(items.isEmpty()||items.map{it.scope}.distinct().size!=1){
+            AlertDialog.Builder(a).setMessage("Select items within the same storage.").setPositiveButton("Close",null).show();return
+        }
+        when(mode){
+            "Delete"->{
+                if(originals.size!=items.count{!it.folder})return
+                if(items.any{it.folder})deleteTree(a,items,originals,changed)else deleteFiles(a,originals,changed)
+            }
+            "Copy","Move"->destination(a,items,mode,changed)
+            else->throw IllegalArgumentException("Invalid Gallery action")
+        }
     }
 
     /** Complete disk-backed leaf selection: one ordinary action decision,
      * one streamed preflight, one confirmation, and a durable cursor over
      * exact per-original operation receipts. */
-    fun showBulk(a:Activity,issued:NexusGalleryBulkSelection.Ref,
+    fun showBulk(a:Activity,issued:NexusGalleryBulkSelection.Ref,requestedMode:String?=null,
                  updated:(NexusGalleryBulkSelection.Ref)->Unit,changed:()->Unit){
         val context=a.applicationContext
         fun execute(ref:NexusGalleryBulkSelection.Ref,confirm:Boolean){
@@ -1017,19 +1033,23 @@ internal object NexusCloudTreeActions{
         }
         if(issued.state=="COMPLETE"||issued.count<=0)return
         val options=arrayOf("Copy","Move","Delete")
-        AlertDialog.Builder(a).setTitle("${issued.count} selected originals").setItems(options){_,which->
-            val mode=options[which]
+        fun select(mode:String){
+            require(mode in options)
             if(mode=="Delete")review(mode,null)
-            else NexusMixedStorageActions.chooseCloudFolder(a,includeRoot=true){scope,folder,_->
+            else NexusMixedStorageActions.chooseCloudFolder(a,includeRoot=true,galleryMode=mode){scope,folder,_->
                 if(scope!=issued.scope)AlertDialog.Builder(a).setMessage("Choose a folder in your connected storage.")
                     .setPositiveButton("Close",null).show()
                 else review(mode,folder)
             }
+        }
+        if(requestedMode!=null)select(requestedMode)
+        else AlertDialog.Builder(a).setTitle("${issued.count} selected originals").setItems(options){_,which->
+            select(options[which])
         }.setNegativeButton("Cancel",null).show()
     }
 
     private fun destination(a:Activity,items:List<NexusCloudTreeOrganization.Pick>,mode:String,changed:()->Unit){
-        NexusMixedStorageActions.chooseCloudFolder(a,includeRoot=true){scope,folder,_->
+        NexusMixedStorageActions.chooseCloudFolder(a,includeRoot=true,galleryMode=mode){scope,folder,_->
             if(scope!=items.first().scope){
                 AlertDialog.Builder(a).setMessage("Choose a folder in your connected storage.").setPositiveButton("Close",null).show()
             }else review(a,items,mode,folder,null,changed)

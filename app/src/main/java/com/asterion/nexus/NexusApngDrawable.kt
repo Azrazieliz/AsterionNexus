@@ -23,7 +23,7 @@ internal class NexusApngDrawable private constructor(
     private val source:ParcelFileDescriptor.AutoCloseInputStream,
     private val cache:File,private val model:Model,viewport:IntSize,
     private val authorized:()->Unit
-):Drawable(),Animatable,Closeable{
+):Drawable(),Animatable,Closeable,NexusTimedAnimation{
     private data class Chunk(val type:String,val length:Int,val data:Long,val crc:Long)
     private data class Frame(val w:Int,val h:Int,val x:Int,val y:Int,val numerator:Int,val denominator:Int,
                              val dispose:Int,val blend:Int,val data:MutableList<Chunk> = ArrayList())
@@ -218,6 +218,38 @@ internal class NexusApngDrawable private constructor(
     override fun setAlpha(value:Int){drawPaint.alpha=value;invalidateSelf()}
     override fun setColorFilter(value:ColorFilter?){drawPaint.colorFilter=value;invalidateSelf()}
     override fun isRunning()=running
+    override fun animationEnded()=model.plays>0&&completed>=model.plays
+    override fun animationFailed()=failure
+    override fun animationWaiting()=running&&loading&&pending==null
+    private val frameEnds by lazy{LongArray(model.frames.size).also{ends->
+        var total=0L;model.frames.forEachIndexed{i,frame->total=Math.addExact(total,delay(frame));ends[i]=total}
+    }}
+    override fun durationMillis()=if(model.plays>0&&frameEnds.last()<=Long.MAX_VALUE/model.plays)frameEnds.last()*model.plays else frameEnds.last()
+    override fun positionMillis():Long{
+        val first=if(index==0)0L else frameEnds[index-1]
+        if(animationEnded())return durationMillis()
+        val prior=if(model.plays>0&&durationMillis()!=frameEnds.last())completed*frameEnds.last() else 0L
+        return prior+first+(delay(model.frames[index])-(if(running)max(0L,nextAt-SystemClock.uptimeMillis())else waiting))
+            .coerceIn(0L,delay(model.frames[index]))
+    }
+    override fun replayAnimation(){
+        if(closed||!animationEnded()||loading||running||failure)return
+        completed=0;pendingFinish=false;loading=true
+        running=true
+        work.execute{
+            try{
+                val frame=compose(0,true)
+                main.post{
+                    loading=false
+                    if(closed){frame.recycle();return@post}
+                    current?.recycle();current=frame;index=0
+                    waiting=delay(model.frames[0]);nextAt=SystemClock.uptimeMillis()+waiting
+                    invalidateSelf();arm()
+                }
+            }catch(_:Exception){main.post{loading=false;running=false;failure=true;invalidateSelf()}}
+            catch(_:OutOfMemoryError){main.post{loading=false;running=false;failure=true;invalidateSelf()}}
+        }
+    }
     /** Decode ahead while the displayed frame's publisher delay elapses.
      * Slow devices may present a late frame, but do not add every decode
      * duration to a normally sustainable frame clock or skip an original. */

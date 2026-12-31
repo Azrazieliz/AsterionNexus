@@ -508,6 +508,14 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
     synchronized String html(int index,NexusSpreadsheetTextIndex.Cell focus)throws IOException{
         return NexusSpreadsheetGrid.html(page(index),this::window,focus);
     }
+    @Override public synchronized java.util.List<NexusSpreadsheetReading.SheetTab> sheetTabs()throws IOException{
+        if(closed)throw new IOException("Spreadsheet is closed");
+        java.util.ArrayList<NexusSpreadsheetReading.SheetTab> tabs=new java.util.ArrayList<>();
+        try(Cursor row=db.rawQuery("SELECT min(page.id)-1,sheet.name FROM page JOIN sheet ON page.s=sheet.s GROUP BY sheet.s ORDER BY min(page.id)",null)){
+            while(row.moveToNext())tabs.add(new NexusSpreadsheetReading.SheetTab(row.getInt(0),row.getString(1)));
+        }
+        return tabs;
+    }
     @Override public synchronized String label(int index){try{return NexusSpreadsheetGrid.label(page(index));}catch(IOException e){return "Worksheet";}}
     @Override public synchronized String html(int index)throws IOException{return NexusSpreadsheetGrid.html(page(index),this::window);}
     @Override public synchronized android.graphics.Bitmap firstPreview()throws IOException{return NexusSpreadsheetGrid.firstPreview(page(0),this::window);}

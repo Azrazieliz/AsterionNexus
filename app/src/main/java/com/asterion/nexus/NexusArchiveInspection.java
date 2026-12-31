@@ -170,7 +170,7 @@ final class NexusArchiveInspection {
                             new AlertDialog.Builder(activity).setTitle("Extract only this file?")
                                 .setMessage(row.path()+"\n"+
                                     android.text.format.Formatter.formatFileSize(activity,row.bytes())+
-                                    "\nChoose a connected device folder. The original archive is kept.")
+                                    "\nChoose the destination folder. The original archive is kept.")
                                 .setNegativeButton("Cancel",null)
                                 .setPositiveButton("Choose folder",(whichDialog,which)->{
                                     if(generation.get()==request&&!activity.isFinishing()&&!activity.isDestroyed()){

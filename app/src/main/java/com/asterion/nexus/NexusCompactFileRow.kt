@@ -9,8 +9,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -31,10 +34,28 @@ internal fun NexusCompactFileRow(
     name:String,mime:String,length:Long,modified:Long,folder:Boolean=false,
     account:String?=null,selected:Boolean=false,onOpen:()->Unit,
     onSelect:(()->Unit)?=null,onDetails:(()->Unit)?=null,audioKey:String?=null,
-    png:android.net.Uri?=null,observed:NexusObservedDeviceImage?=null
+    png:android.net.Uri?=null,observed:NexusObservedDeviceImage?=null,music:Boolean?=null
 ){
     val audio=if(!folder&&mime.startsWith("audio/"))NexusObservedAudio.current(audioKey) else null
     val artwork=audio?.artwork()?.takeUnless{it.isRecycled}
+    if(!folder&&mime.startsWith("audio/")){
+        val showMusic=music?: (audio?.artwork()!=null&&audio?.artist()?.isNotBlank()==true)
+        val active by produceState(false,audioKey){
+            while(true){value=audioKey!=null&&NexusAudioPlaybackService.snapshot()?.identity()==audioKey;delay(1000L)}
+        }
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick=onOpen,onLongClick=onSelect)
+            .padding(horizontal=20.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+            if(active)Text("∿",Modifier.width(34.dp),color=NexusVisual.accent)
+            else if(selected)Text("✓",Modifier.width(34.dp),color=NexusVisual.accent)
+            Column(Modifier.weight(1f)){
+                Text(audio?.title()?.takeIf{showMusic&&it.isNotBlank()}?:name,
+                    color=if(active)NexusVisual.accent else NexusVisual.text,fontSize=15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                audio?.artist()?.takeIf{showMusic&&it.isNotBlank()}?.let{Text(it,color=NexusVisual.muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
+            }
+            audio?.let{NexusVideoHandoff.time(it.durationMs())}?.let{Text(it,color=NexusVisual.muted,fontSize=12.sp)}
+        }
+        return
+    }
     val extension=name.substringAfterLast('.',"").take(12).uppercase(Locale.ROOT)
     val hasCard=if(png!=null&&!folder)NexusCardMarker.present(png,observed) else false
     val kind=remember(folder,name,mime,hasCard){
@@ -103,4 +124,46 @@ internal fun NexusCompactFileRow(
         else if(folder)NexusActionMark("Chevron",NexusVisual.muted,16)
     }
     HorizontalDivider(color=NexusVisual.border.copy(alpha=.45f))
+}
+
+
+/** Only the existing service supplies this compact header. It is an item in
+ * the music directory's own scroll, never a global floating media overlay. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun NexusActiveAudioHeader(){
+    val context=LocalContext.current
+    val current by produceState(NexusAudioPlaybackService.snapshot()){
+        while(true){value=NexusAudioPlaybackService.snapshot();delay(500L)}
+    }
+    val session=current?:return
+    Box(Modifier.fillMaxWidth().height(238.dp).background(NexusVisual.canvas)){
+        session.artwork()?.takeUnless{it.isRecycled}?.let{Image(it.asImageBitmap(),null,
+            Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,NexusVisual.canvas))))
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp)){
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f).combinedClickable(onClick={
+                    context.startActivity(android.content.Intent(context,NexusAudioPlaybackActivity::class.java))
+                })){
+                    Text(session.title(),fontSize=24.sp,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(session.artist().isNotBlank())Text(session.artist(),color=NexusVisual.muted)
+                }
+                IconButton(onClick={NexusAudioPlaybackService.activeToggle()}){
+                    Text(if(session.playing())"Ⅱ" else "▶",fontSize=24.sp,color=NexusVisual.text)
+                }
+                IconButton(onClick={NexusAudioPlaybackService.activeNext()}){
+                    Text("|▶",fontSize=18.sp,color=NexusVisual.text)
+                }
+            }
+            val progress=if(session.duration()>0)session.position().toFloat()/session.duration() else 0f
+            Box(Modifier.fillMaxWidth().height(2.dp).background(NexusVisual.muted.copy(alpha=.35f))){
+                Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).height(2.dp).background(NexusVisual.accent))
+            }
+            Row(Modifier.fillMaxWidth().padding(top=7.dp)){
+                Text(NexusVideoHandoff.time(session.position())?:"00:00",fontSize=12.sp,color=NexusVisual.muted)
+                Spacer(Modifier.weight(1f));Text(NexusVideoHandoff.time(session.duration())?:"—",fontSize=12.sp,color=NexusVisual.muted)
+            }
+        }
+    }
 }

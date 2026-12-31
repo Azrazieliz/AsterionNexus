@@ -172,6 +172,30 @@ public final class SeekableZip implements Closeable {
         }
         return hits;
     }
+    /** Actual immediate children, including implicit/empty folders. A
+     * lexical keyset bounds the returned roster rather than walking every
+     * member through Java. File ordinals remain the admitted natural index. */
+    public record DirectoryHit(String name,boolean folder,long ordinal,long bytes){}
+    public synchronized List<DirectoryHit> directoryPage(String prefix,String after,int limit)throws IOException{
+        if(disk==null||closed||prefix==null||after==null||prefix.indexOf(0)>=0||after.indexOf(0)>=0||
+            (!prefix.isEmpty()&&!prefix.endsWith("/"))||limit<1||limit>256)throw new IOException("Invalid ZIP directory page");
+        disk.execSQL("CREATE INDEX IF NOT EXISTS file_order_entry ON file_order(entry)");
+        String upper=prefix.isEmpty()?"":prefix.substring(0,prefix.length()-1)+"0";
+        String range=prefix.isEmpty()?"e.name<>''":"e.name>=? AND e.name<? AND e.name<>?";
+        ArrayList<String> args=new ArrayList<>();args.add(prefix);
+        if(!prefix.isEmpty()){args.add(prefix);args.add(upper);args.add(prefix);}
+        args.add(after);args.add(Integer.toString(limit));
+        String sql="WITH candidates AS (SELECT substr(e.name,length(?)+1) rest,e.id,e.directory,e.unpacked "+
+            "FROM entry e WHERE "+range+"), child AS (SELECT CASE WHEN instr(rest,'/')>0 THEN substr(rest,1,instr(rest,'/')) ELSE rest END name,"+
+            "CASE WHEN instr(rest,'/')>0 OR directory=1 THEN 1 ELSE 0 END folder,id,unpacked FROM candidates) "+
+            "SELECT name,max(folder),max(CASE WHEN folder=0 THEN f.pos ELSE 0 END),max(CASE WHEN folder=0 THEN unpacked ELSE 0 END) "+
+            "FROM child LEFT JOIN file_order f ON f.entry=child.id WHERE name>? GROUP BY name ORDER BY name LIMIT ?";
+        ArrayList<DirectoryHit> result=new ArrayList<>(limit);
+        try(Cursor row=disk.rawQuery(sql,args.toArray(new String[0]))){
+            while(row.moveToNext())result.add(new DirectoryHit(row.getString(0),row.getInt(1)!=0,row.getLong(2),row.getLong(3)));
+        }
+        return result;
+    }
     public synchronized ZipEntry imageAt(long index)throws IOException{
         List<ZipEntry> rows=page("image_order",index,1);
         if(rows.size()!=1)throw new IOException("Image member unavailable");return rows.get(0);

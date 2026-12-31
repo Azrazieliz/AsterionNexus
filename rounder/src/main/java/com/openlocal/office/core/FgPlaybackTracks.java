@@ -20,6 +20,7 @@ import java.util.Objects;
 final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
     private final Player player;
     private boolean closed;
+    private boolean textEnabled=true;
 
     FgPlaybackTracks(Activity host, Player player, Uri original, String deviceTracks) {
         this.player=player;
@@ -136,7 +137,15 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         if(closed||tracks.isEmpty())return;
         Choice audio=originalAudio(tracks),text=englishSubtitle(tracks);
         if(audio!=null)apply(C.TRACK_TYPE_AUDIO,false,audio);
-        apply(C.TRACK_TYPE_TEXT,text==null,text);
+        apply(C.TRACK_TYPE_TEXT,!textEnabled||text==null,textEnabled?text:null);
+    }
+
+    boolean hasEnglishSubtitles(){return englishSubtitle(player.getCurrentTracks())!=null;}
+    boolean subtitlesVisible(){return textEnabled&&hasEnglishSubtitles();}
+    void toggleSubtitles(){
+        if(!hasEnglishSubtitles())return;
+        textEnabled=!textEnabled;
+        onTracksChanged(player.getCurrentTracks());
     }
 
     @Override public void close(){

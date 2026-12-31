@@ -15,13 +15,14 @@ public final class NexusPlaybackHistory {
     public record Binding(String kind,String identity,String observedChecksum,Uri resolvedCloudUri) {
         public Binding(String kind,String identity){this(kind,identity,null,null);}
         public Binding(String kind,String identity,String observedChecksum){this(kind,identity,observedChecksum,null);}
-        boolean sessionOnly(){return "generated-audio".equals(kind);}
+        boolean sessionOnly(){return "generated-audio".equals(kind)||"archive-member".equals(kind);}
     }
     record Info(Uri uri,String mime,String title) {}
     record Opened(Binding binding,long position,Uri playbackUri,String deviceTracks) {
         /** File actions follow the admitted stream. A historical path-only
          * queue entry must not rebind Info to whatever now occupies it. */
         Info info(NexusFileOpen.PlaybackItem queued){
+            if(binding!=null&&"archive-member".equals(binding.kind()))return null;
             if(FgTeraboxDocumentsProvider.AUTHORITY.equals(playbackUri.getAuthority())&&
                     (binding==null||!"cloud".equals(binding.kind())))return null;
             return new Info(playbackUri,queued.mime(),queued.name());
@@ -156,10 +157,19 @@ public final class NexusPlaybackHistory {
         return NexusOriginalStore.sourceKey("device-track-choice/1:"+before.digest()+":"+before.since()+":"+selected);
     }
 
+    static boolean archiveMember(Context context,Uri uri){
+        return uri!=null&&(context.getPackageName()+".nexus-archive-member").equals(uri.getAuthority());
+    }
     static Opened resolve(Context context,NexusFileOpen.PlaybackItem item,String restoredRevision) throws Exception {
         Uri uri=item.uri();String selected=item.identity();
         Uri playbackUri=uri;
         Binding binding;
+        if(archiveMember(context,uri)){
+            if(restoredRevision!=null&&!restoredRevision.equals(uri.toString()))throw new IOException("Archive member changed.");
+            // Its temporary provider validates and streams the exact member; it
+            // is neither an indexed original nor an independently rated file.
+            return new Opened(new Binding("archive-member",uri.toString()),0L,uri,null);
+        }
         if(item.mime().startsWith("audio/")&&NexusGeneratedAudioPlayback.isSource(context,uri)){
             var exact=NexusGeneratedAudioPlayback.resolve(context,uri,restoredRevision);
             return new Opened(new Binding("generated-audio",exact.getIdentity()),0L,exact.getUri(),null);

@@ -134,6 +134,11 @@ public final class PackageView extends View implements AutoCloseable {
     private FrameObserver frameObserver;
     private long frameGeneration,reportedFrame;
     private String frameState="{}",frameTree="{}",frameAudio="{}";
+    /** Last successfully rendered native atlas tab; no native I/O on the UI thread. */
+    public String currentAtlasTab(){
+        try{return new JSONObject(frameState).optString("atlasTab","model");}
+        catch(org.json.JSONException invalid){return "model";}
+    }
     public void setInputPicker(InputPicker picker){
         inputPicker=picker==null?null:(types,multiple,selection)->{
             if(!closed)picker.choose(types,multiple,uris->{if(!closed)selection.selected(uris);});

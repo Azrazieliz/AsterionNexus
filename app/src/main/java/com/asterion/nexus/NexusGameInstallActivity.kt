@@ -125,6 +125,51 @@ internal object NexusGameInstall {
         }finally{stageBusy.set(false)}
     }
 
+    /** Ordinary Gallery opening offers installation only after the actual
+     * selected remote object has a current complete Game publication. This
+     * avoids listing game package internals or silently installing an APK. */
+    @JvmStatic fun offerSelected(activity:Activity,uri:Uri,title:String){
+        val pending=android.app.ProgressDialog(activity).apply{
+            setMessage("Checking the selected game…");setCancelable(true)
+        }
+        val cancelled=AtomicBoolean(false)
+        pending.setOnCancelListener{cancelled.set(true)}
+        pending.show()
+        Thread({
+            val result=runCatching{
+                val app=activity.applicationContext
+                val scoped=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
+                val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(app,scoped.scope)
+                cloud.requireScope(scoped.scope)
+                val pin=NexusViewerOriginalPin().bind(scoped.scope,scoped.path,scoped.size,
+                    com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri),cloud.selectedFileMetadata(scoped.path))
+                cloud.requireScope(scoped.scope)
+                require(pin.hasChecksum){"Selected file has no verified checksum"}
+                val bindings=NexusDownloadV11Store(app).use{store->
+                    store.acquiredNamingBindings(pin.account,pin.revision.objectId,pin.revision.path,pin.revision.size,pin.md5)
+                        .filter{it.module=="Games"}.map{it.work}.distinct()
+                }
+                // Refuse ambiguous publisher/install rosters. A split can
+                // lead to its complete verified base+split package.
+                bindings.mapNotNull{id->admission(app,id)}.filter{candidate->
+                    candidate.parts.any{part->part.receipt.account==pin.account&&part.receipt.remoteId==pin.revision.objectId&&
+                        part.receipt.path==pin.revision.path&&part.receipt.bytes==pin.revision.size&&part.receipt.checksum.equals(pin.md5,true)}
+                }.distinctBy{it.rosterSha}.singleOrNull()
+            }
+            activity.runOnUiThread{
+                if(activity.isDestroyed||activity.isFinishing||cancelled.get())return@runOnUiThread
+                pending.dismiss()
+                val choice=result.getOrNull()
+                val dialog=android.app.AlertDialog.Builder(activity).setTitle(title)
+                    .setMessage(if(choice==null)"No complete verified Android installation is available for this selected file. The original remains in Gallery."
+                        else "Install this verified game through Android? Its Gallery files remain unchanged.")
+                    .setNegativeButton("Back",null)
+                if(choice!=null)dialog.setPositiveButton("Install"){_,_->open(activity,choice)}
+                dialog.show()
+            }
+        },"nexus-gallery-game-admission").start()
+    }
+
     fun open(c:Context,admission:Admission){
         c.startActivity(Intent(c,NexusGameInstallActivity::class.java)
             .putExtra("work",admission.id).putExtra("sha",admission.receipt.sha256)

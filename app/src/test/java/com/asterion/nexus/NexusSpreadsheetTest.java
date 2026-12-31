@@ -53,4 +53,16 @@ public class NexusSpreadsheetTest {
         try{NexusSpreadsheet.open("\"unterminated".getBytes(StandardCharsets.UTF_8),true);fail("Accepted incomplete CSV");}
         catch(IOException expected){}
     }
+    @Test public void gridShowsRealCoordinateAndCompleteEscapedValueInReadOnlySelection()throws Exception{
+        String value="Long <value> & exact";
+        var page=new NexusSpreadsheetGrid.Page(1,"Actual",2,3,2,3);
+        String html=NexusSpreadsheetGrid.html(page,p->java.util.List.of(new NexusSpreadsheetGrid.Cell(2,3,value,"=1+2")));
+        org.jsoup.nodes.Document document=org.jsoup.Jsoup.parse(html);
+        assertEquals("C",document.select("tr").first().select("th").last().text());
+        assertEquals(value,document.select("summary").first().text());
+        assertTrue(document.select("details section").first().text().contains("C2"));
+        assertTrue(document.select("details section").first().text().contains(value));
+        assertTrue(document.select("details section").first().text().contains("Formula: =1+2"));
+        assertEquals(0,document.select("script,input,textarea").size());
+    }
 }

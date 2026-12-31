@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -87,22 +88,107 @@ internal fun showNexusVisualComparison(activity: Activity,id: Int,source: Standa
     dialog.setOwnerActivity(activity)
     dialog.setContentView(ComposeView(activity).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        setContent {
+        setContent{
             NexusSkin {
-                Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            Text("Similar artwork",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                            TextButton(onClick={dialog.dismiss()}) { Text("Close") }
-                        }
-                        NexusVisualComparison(id,source)
-                    }
-                }
+                NexusSimilarArtworkResults(activity,id,source){dialog.dismiss()}
             }
         }
     })
     dialog.show()
     dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT)
+}
+
+private data class SimilarGalleryRow(val item:NexusVisualItem,val page:NexusVisualPage)
+
+/** Opened-file discovery uses the same revision-pinned ranking mechanism
+ * as the existing specialist picker, with a continuous Gallery projection.
+ * A returned viewer stays above the same grid and scroll anchor. */
+@Composable
+private fun NexusSimilarArtworkResults(activity:Activity,id:Int,source:StandaloneRuntime.NexusRatingSource,onClose:()->Unit){
+    val app=activity.applicationContext
+    val scope=rememberCoroutineScope()
+    val grid=rememberLazyGridState()
+    val expected=remember(id,source){NexusVisualSelection.witness(id,source)}
+    var rows by remember(id,source){mutableStateOf(emptyList<SimilarGalleryRow>())}
+    var cursor by remember(id,source){mutableStateOf<NexusVisualCursor?>(null)}
+    var more by remember(id,source){mutableStateOf(true)}
+    var busy by remember(id,source){mutableStateOf(false)}
+    var retry by remember{mutableIntStateOf(0)}
+    var problem by remember{mutableStateOf<String?>(null)}
+    var opening by remember{mutableStateOf<Int?>(null)}
+    val nearEnd by remember{derivedStateOf{
+        rows.isEmpty()||(grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0)>=rows.size-10
+    }}
+    LaunchedEffect(nearEnd,cursor,retry,more){
+        if(!nearEnd||!more||problem!=null)return@LaunchedEffect
+        busy=true
+        try{
+            val page=runInterruptible(Dispatchers.IO){
+                StandaloneRuntime.initialize(app)
+                val bound=checkNotNull(StandaloneRuntime.nexusRatingSource(id))
+                check(NexusVisualSelection.witness(id,bound)==expected){"The original changed. Reopen it to find similar artwork."}
+                StandaloneRuntime.nexusVisualPage(id,"",cursor,bound).also{
+                    check(StandaloneRuntime.nexusVisualPageCurrent(it))
+                }
+            }
+            check(cursor==null||cursor?.stamp==page.stamp){"The results changed. Retry to refresh."}
+            val prior=rows.mapTo(hashSetOf()){it.item.id}
+            check(page.items.none{it.id in prior}){"The visual index returned a repeated page"}
+            rows=rows+page.items.map{SimilarGalleryRow(it,page)}
+            check(page.next==null||page.next!=cursor){"The visual index did not advance"}
+            more=page.next!=null
+            cursor=page.next
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failed:Exception){problem=failed.message?:"The artwork is unavailable"}
+        finally{busy=false}
+    }
+    fun open(row:SimilarGalleryRow){
+        if(opening!=null)return
+        opening=row.item.id
+        scope.launch{
+            try{
+                val original=runInterruptible(Dispatchers.IO){
+                    check(StandaloneRuntime.nexusVisualPageCurrent(row.page)){"Results changed · Retry"}
+                    verifiedVisualUri(app,row.item,NexusVisualSourceUse.Open).also{
+                        check(StandaloneRuntime.nexusVisualPageCurrent(row.page))
+                    }
+                }
+                ensureActive()
+                if(!activity.isFinishing&&!activity.isDestroyed)original.open(activity,row.item)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(failed:Exception){problem=failed.message?:"Original unavailable"}
+            finally{opening=null}
+        }
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            NexusFloatingAction("Back","Back to original artwork",onClose)
+            Text("Similar artwork",Modifier.weight(1f),fontSize=18.sp,color=NexusVisual.text)
+        }
+        LazyVerticalGrid(columns=GridCells.Fixed(NexusGalleryPreferences.density(app)),
+            modifier=Modifier.weight(1f).fillMaxWidth(),state=grid,
+            verticalArrangement=Arrangement.spacedBy(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+            items(rows,key={it.item.id}){row->
+                Box(Modifier.fillMaxWidth().aspectRatio(.84f).clickable(enabled=opening==null){open(row)}){
+                    VisualArt(row.item,Modifier.fillMaxSize())
+                    if(opening==row.item.id)Text("Opening…",Modifier.align(Alignment.BottomCenter),
+                        color=NexusVisual.text,fontSize=13.sp)
+                }
+            }
+            if(problem!=null||busy||(!more&&rows.isEmpty())){
+                item(span={androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan)}){
+                    Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                        Text(problem?:if(busy)"Finding artwork…" else "No similar artwork found",color=NexusVisual.muted,fontSize=14.sp)
+                        if(problem!=null)TextButton(onClick={
+                            // A changed visual index cannot be appended to the
+                            // old result order. The user explicitly refreshes.
+                            rows=emptyList();cursor=null;more=true;problem=null;retry++
+                        }){Text("Retry",color=NexusVisual.accent)}
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Saved state deliberately contains neither an original URI nor a cloud

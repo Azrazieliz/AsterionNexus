@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.flow.collect
@@ -109,3 +110,14 @@ internal fun NexusRestorePagerAnchor(state:PagerState,keys:List<String>,scope:St
             if(state.isScrollInProgress||state.layoutInfo.visiblePagesInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
             else Pair(i,0)
         },scrolling={state.isScrollInProgress},move={i,_->state.scrollToPage(i)})
+
+
+@Composable
+internal fun NexusRestoreStaggeredAnchor(state:LazyStaggeredGridState,keys:List<String>,scope:String,
+    complete:Boolean,canPage:Boolean,onMore:()->Unit):Boolean =
+    NexusRestorePagedAnchor(state,state.interactionSource,keys,scope,complete,canPage,onMore,
+        position={
+            val i=state.firstVisibleItemIndex
+            if(state.isScrollInProgress||state.layoutInfo.visibleItemsInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
+            else Pair(i,state.firstVisibleItemScrollOffset)
+        },scrolling={state.isScrollInProgress},move={i,o->state.scrollToItem(i,o)})
