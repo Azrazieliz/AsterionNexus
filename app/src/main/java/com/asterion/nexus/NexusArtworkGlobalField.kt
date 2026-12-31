@@ -12,6 +12,22 @@ import kotlin.math.roundToInt
  * all local windows of a candidate. Every original pixel contributes; no
  * point-sampling that would drop smaller objects or thin highlight energy. */
 internal object NexusArtworkGlobalField {
+    const val IDENTITY_COMPOSITION="asterion.artwork-identity-global-composition/1"
+    /** One exact preceding raster must authorize both local Character
+     * plans and the aspect-preserving whole parent. A wider unbound crop
+     * cannot stand in for the actual shared scene. */
+    fun sameIdentityParent(view:JSONObject,parent:String?):Boolean=
+        parent!=null&&NexusCorpusProtocol.sha.matches(parent)&&view.optString("schema")==SCHEMA&&view.optString("parentRasterSha256")==parent
+    fun verifyIdentityComposition(request:JSONObject,proof:JSONObject){
+        val view=request.getJSONObject("artworkOverview");val plans=request.getJSONArray("artworkIdentityReferencePlans")
+        require(sameIdentityParent(view,request.getString("artworkIdentityParent"))&&
+            proof.getString("schema")==IDENTITY_COMPOSITION&&proof.getString("parentRasterSha256")==request.getString("artworkIdentityParent")&&
+            proof.getString("projectionSha256")==view.getString("projectionSha256")&&
+            proof.getJSONArray("planDigests").toString()==JSONArray((0 until plans.length()).map{plans.getJSONObject(it).getString("digest")}).toString()&&
+            NexusCorpusProtocol.sha.matches(proof.getString("wholeParentLatentSha256"))&&
+            proof.getBoolean("localCharacterConditioningExecuted")&&proof.getBoolean("sameStateAndTime")&&proof.getBoolean("alignedGlobalFieldExecuted")&&
+            !proof.getBoolean("canonicalIdentityEstablished"))
+    }
     const val AXIS_LAYOUT="asterion.artwork-observed-scene-axis-layout/1"
     const val SCOPED_CONTEXT="asterion.artwork-local-appearance-pages/1"
     const val HYBRID_SUBJECT_CONTEXT="asterion.artwork-hybrid-subject-context/1"

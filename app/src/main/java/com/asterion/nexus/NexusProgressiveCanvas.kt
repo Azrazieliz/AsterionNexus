@@ -523,6 +523,8 @@ internal object NexusProgressiveCanvas {
                 record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
             subordinateStyle?.let{record.put("artworkSubordinateStyleDetail",it.attachment)}
             if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
+            if(artwork.identityGlobalComposition&&record.has("artworkGlobalFieldProtocol"))
+                record.put("artworkIdentityGlobalCompositionProtocol",NexusArtworkGlobalField.IDENTITY_COMPOSITION)
             if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
             if(artwork.relationalContext&&artwork.scopedAppearanceContext)record.put("artworkScopedContextProtocol",NexusArtworkGlobalField.SCOPED_CONTEXT)
             if(artwork.hybridSubjectContext&&artwork.relationalContext)record.put("artworkHybridSubjectContextProtocol",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
@@ -1092,6 +1094,7 @@ internal object NexusProgressiveCanvas {
                         NexusPhoneReview.save(checkNotNull(fineReferenceRoute),JSONObject().put("schema",NexusArtworkIdentityReference.FINE).put("work",workId).put("seed",layoutSeed)
                             .put("parentRasterSha256",identityParent).put("fallbacks",fineReferenceFallbacks))
                     }
+                    var identityGlobalWindows=0L
                     var identityWindows=0L;var identityRequests=0L;var identityCells=0L;var identityCodes=0L;var identityLocalCells=0L;var identityLocalCodes=0L;var identityOverlapCells=0L
                     fun identityUse():JSONObject?=identityPlans?.let{plans->JSONObject().put("schema",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                         .put("parentRasterSha256",identityParent).put("plans",plans).put("requestBoundWindows",identityRequests)
@@ -1099,6 +1102,7 @@ internal object NexusProgressiveCanvas {
                         .put("changedLatentCodesThisRun",identityCodes).put("localChangedLatentCellsThisRun",identityLocalCells).also{if((0 until plans.length()).any{plans.getJSONObject(it).has("overlapSupport")})it.put("observedOverlapChangedLatentCellsThisRun",identityOverlapCells)}
                         .put("localChangedLatentCodesThisRun",identityLocalCodes).put("namedPartEstablished",false).put("identityEstablished",false)
                         .put("currentParentLocalOnly",fineReference).put("actualFineFallbackWindows",fineReferenceFallbacks).put("referencePlanReopened",referencePlanReopened)
+                        .also{if(record.has("artworkIdentityGlobalCompositionProtocol"))it.put("coherentGlobalConditioningWindows",identityGlobalWindows)}
                         .also{row->referenceAcquisition?.let{row.put("referenceAcquisition",it)}}}
                     fun referencePlans(parent:Layer,parentSha:String):JSONArray?{
                         referenceAcquisition=null;referencePlanReopened=false
@@ -1386,8 +1390,16 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkTrainedTextureInput",NexusArtworkPhysicalReference.TRAINED_TEXTURE)
                         if(overview!=null){
                             val view=overview.wire()
-                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT)||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD||view.optString("styleRegistration")==NexusArtworkGlobalField.STYLE_FIELD)160 else 64)+(if(record.has("artworkGlobalBandProtocol"))96 else 0)<=JNI_REQUEST_BYTES){
+                            val withIdentity=q.has("artworkIdentityReferencePlans")
+                            val coherent=withIdentity&&record.has("artworkIdentityGlobalCompositionProtocol")&&
+                                spec.optString("artworkIdentityGlobalComposition")==NexusArtworkGlobalField.IDENTITY_COMPOSITION&&
+                                NexusArtworkGlobalField.sameIdentityParent(view,q.optString("artworkIdentityParent"))
+                            // Keep Character binding when the exact full frame
+                            // is unavailable. An unrelated local crop cannot
+                            // substitute for a shared whole-parent context.
+                            if((!withIdentity||coherent)&&q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT)||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD||view.optString("styleRegistration")==NexusArtworkGlobalField.STYLE_FIELD)160 else 64)+(if(record.has("artworkGlobalBandProtocol"))96 else 0)+(if(coherent)160 else 0)<=JNI_REQUEST_BYTES){
                                 q.put("artworkOverview",view)
+                                if(coherent)q.put("artworkIdentityGlobalComposition",NexusArtworkGlobalField.IDENTITY_COMPOSITION)
                                 if(record.has("artworkGlobalBandProtocol")&&view.optString("schema") in setOf("asterion.artwork-parent-overview/2",NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))
                                     q.put("artworkGlobalBand",NexusArtworkGlobalField.BAND)
                                 if(view.optString("lateGlobalRefinement")=="asterion.artwork-late-global-field/1")q.put("artworkLateGlobalRefinement","asterion.artwork-late-global-field/1")
@@ -1399,6 +1411,24 @@ internal object NexusProgressiveCanvas {
                         if(q.has("artworkTentativeSubjectSupport")&&p.utf8(q.toString()).size.toLong()>JNI_REQUEST_BYTES){
                             q.remove("artworkTentativeSubjectSupport");q.remove("artworkTentativeParentSha256")
                         }
+                        // Exact local/global composition can be deferred by the
+                        // real device's working grant. Pin a successful downgrade
+                        // to local conditioning at this request identity. Resume
+                        // must not repeatedly regenerate/truncate a committed
+                        // window suffix trying the previously failed wider path.
+                        fun removeOverview(){
+                            q.remove("artworkOverview");q.remove("artworkSceneRegistration");q.remove("artworkLightRegistration")
+                            q.remove("artworkStyleRegistration");q.remove("artworkLateGlobalRefinement");q.remove("artworkGlobalBand")
+                            q.remove("artworkIdentityGlobalComposition")
+                        }
+                        val compositionKey=if(q.has("artworkIdentityGlobalComposition"))p.digest(q)else null
+                        val compositionFallback=compositionKey?.let{AtomicFile(File(dir,"identity-global-local-$it.signed"))}
+                        compositionFallback?.let{file->NexusPhoneReview.load(file)?.let{prior->
+                            require(prior.getString("request")==compositionKey&&prior.getString("route")=="local")
+                            removeOverview()
+                        }}
+                        fun compositionProof():AtomicFile?=if(q.has("artworkIdentityGlobalComposition"))
+                            AtomicFile(File(dir,"identity-global-window-${p.digest(q)}.signed"))else null
                         fun ownerReferenceProof():AtomicFile?=if(q.has("artworkOwnerReferenceLayout")||q.has("artworkOwnerReferenceBank"))
                             AtomicFile(File(dir,"owner-reference-window-${p.digest(q)}.signed"))else null
                         fun observeOwnerReference(proof:JSONObject){
@@ -1556,6 +1586,12 @@ internal object NexusProgressiveCanvas {
                                 physicalDetailPreparationWork=Math.addExact(physicalDetailPreparationWork,actual.optLong("scenePreparationWork",0))
                                 physicalDetailPreparedPeak=maxOf(physicalDetailPreparedPeak,actual.optLong("preparedSceneBytes",0))
                             }
+                            compositionProof()?.let{sidecar->
+                                val proof=r.getJSONObject("artworkIdentityGlobalComposition")
+                                NexusArtworkGlobalField.verifyIdentityComposition(q,proof)
+                                require(proof.getString("wholeParentLatentSha256")==r.getJSONObject("artworkContextFusion").getJSONObject("wholeParent").getString("latentSha256"))
+                                NexusPhoneReview.save(sidecar,JSONObject().put("request",p.digest(q)).put("proof",proof))
+                            }
                             if(q.has("artworkOverview")){
                                 val actual=r.getJSONObject("artworkContextFusion")
                                 require(actual.getString("schema")=="asterion.artwork-local-global-field/1"&&actual.getBoolean("sameStateAndTime")&&actual.getBoolean("coordinateAligned"))
@@ -1707,18 +1743,28 @@ internal object NexusProgressiveCanvas {
                             }else if(q.has("artworkPhysicalDetail")&&(joint||!q.has("artworkFineReference"))){
                                 val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCOMPLETE","E_TYPE","E_SHAPE","E_RANGE","E_GEOMETRY","E_NUMERIC","E_UNSUPPORTED","E_INCONSISTENT","E_UNACCEPTED","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
                                 deferPhysicalDetail(physicalWindow,reason);q.remove("artworkPhysicalDetail");q.remove("artworkTrainedTextureInput")
+                            }else if(q.has("artworkIdentityGlobalComposition")&&listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE").any{message.contains(it)}){
+                                // Preserve the local Character plans first.
+                                NexusPhoneReview.save(checkNotNull(compositionFallback),JSONObject().put("request",checkNotNull(compositionKey)).put("route","local"))
+                                removeOverview()
                             }else if(q.has("artworkFineReference")){
                                 val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
-                                deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
+                                deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent");q.remove("artworkIdentityGlobalComposition")
                             }else{
                                 if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
-                                q.remove("artworkOverview");q.remove("artworkSceneRegistration");q.remove("artworkLightRegistration");q.remove("artworkStyleRegistration");q.remove("artworkLateGlobalRefinement");q.remove("artworkGlobalBand")
+                                removeOverview()
                             }
                         }}
                         if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))wholeRequests++}
                         if(q.has("artworkPhysicalDetail"))physicalDetailRequests++
                         if(q.has("artworkStyleRankFrame"))styleWindows++
                         if(q.has("artworkIdentityReferencePlans"))identityRequests++
+                        compositionProof()?.let{sidecar->
+                            val retained=checkNotNull(NexusPhoneReview.load(sidecar)){"Missing retained joint local/global conditioning proof"}
+                            require(retained.getString("request")==p.digest(q))
+                            NexusArtworkGlobalField.verifyIdentityComposition(q,retained.getJSONObject("proof"))
+                            identityGlobalWindows=Math.addExact(identityGlobalWindows,1L)
+                        }
                         ownerReferenceProof()?.let{sidecar->
                             val retained=checkNotNull(NexusPhoneReview.load(sidecar)){"Missing exact retained owner-reference flow proof"}
                             require(retained.getString("request")==p.digest(q))
@@ -2367,7 +2413,7 @@ internal object NexusProgressiveCanvas {
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+parentSha)
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label}")
-                                    contextWindows=0;styleWindows=0;resetStyleDetail();identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0;identityOverlapCells=0
+                                    contextWindows=0;styleWindows=0;resetStyleDetail();identityGlobalWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0;identityOverlapCells=0
                                     wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0;wholeRegistration=null;wholeLightRegistration=null;wholeStyleRegistration=null
                                     val detailAttempt=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==fineAttempt&&finePlans!=null
                                     identityPlans=if(detailAttempt)finePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
@@ -2388,7 +2434,9 @@ internal object NexusProgressiveCanvas {
                                         else{independentDetailActive=false;physicalPackedPhase}
                                     }else physicalPackedPhase
                                     beginPhysicalDetail(physicalFine)
-                                    val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&
+                                    val coherentIdentity=identityPlans!=null&&record.has("artworkIdentityGlobalCompositionProtocol")&&
+                                        spec.optString("artworkIdentityGlobalComposition")==NexusArtworkGlobalField.IDENTITY_COMPOSITION
+                                    val contextScale=if((identityPlans==null||coherentIdentity)&&artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))1.5 else null
                                     // Preserve the local/wider alternative. The third existing
                                     // candidate can see the same full-scene native representation
@@ -2404,7 +2452,7 @@ internal object NexusProgressiveCanvas {
                                     // Character or physical source hypotheses. The full parent is
                                     // encoded once, then the acquired field sees its coordinates
                                     // and the same integration state/time as every local window.
-                                    val lateGlobal=record.has("artworkLateGlobalProtocol")&&identityPlans==null&&physicalFine==null&&
+                                    val lateGlobal=record.has("artworkLateGlobalProtocol")&&(identityPlans==null||coherentIdentity)&&physicalFine==null&&
                                         phase in setOf(NexusArtworkPlan.Phase.FINE_CONSTRUCTION,NexusArtworkPlan.Phase.FINAL_COHERENCE)&&(width>tw||height>th)
                                     val whole=physical?:if((contextScale!=null||lateGlobal)&&(width>tw||height>th||registerScene||registerLight||registerStyle)&&parent.w==width&&parent.h==height){
                                         val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)

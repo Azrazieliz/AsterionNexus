@@ -17,6 +17,21 @@ use super::*;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
+const IDENTITY_GLOBAL_COMPOSITION:&str="asterion.artwork-identity-global-composition/1";
+/// This is explicitly versioned: historical requests retain their original
+/// local-only or global-only path. Only an exact full-parent observation
+/// may act as the second acquired context of a Character-conditioned window.
+fn identity_global_composition(q:&Value,global:bool)->Result<bool>{
+    let Some(protocol)=q.get("artworkIdentityGlobalComposition")else{return Ok(false)};
+    let parent=operative::field(q,"artworkIdentityParent")?;
+    if protocol!=IDENTITY_GLOBAL_COMPOSITION||!global||q["artworkOverview"]["schema"]!=global_reference::SCHEMA||
+        parent.len()!=64||!parent.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||
+        q["artworkOverview"]["parentRasterSha256"].as_str()!=Some(parent)||
+        !q["artworkIdentityReferencePlans"].as_array().is_some_and(|p|!p.is_empty()){
+        return Err("E_BINDING: actual same-parent Artwork local and global context".into());
+    }
+    Ok(true)
+}
 /// Learned context is reusable only within the exact pinned native session
 /// and exact construction digest, never across revisions or source changes.
 pub(super) struct ArtworkGlobalReferenceCache{
@@ -684,6 +699,7 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{
             config["artworkHead"]=json!(label);
+            config["artworkIdentityGlobalComposition"]=json!(IDENTITY_GLOBAL_COMPOSITION);
             if q["mode"]=="inspect"&&q["artworkSubjectLocalizer"]==true{
                 if let Ok(encoder)=self.canvas_program(&op("source-encode"),b){
                     if let Ok(codec)=crate::owned_artwork_corpus::subject_localizer::serving_codec(&encoder,b){
@@ -1458,9 +1474,10 @@ impl NativeSession{
         let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut owner_layout_receipt=None;let mut owner_bank_receipt=None;let mut _global_latent_copy=None;
         let mut physical_packed_input=None::<(Vec<u8>,Vec<f32>,Vec<[f64;4]>,memory::Reservation)>;
         let fine_reference=q["artworkFineReference"]==true;
+        let compose_identity_global=identity_global_composition(q,global_weight.is_some())?;
         let reference_phase=if fine_reference{ArtworkPhase::FineConstruction}else{ArtworkPhase::IdentityGeometry};
         if fine_reference&&q.get("artworkIdentityReferencePlans").is_none(){return Err("E_SCOPE: actual current-parent fine reference plans required".into());}
-        if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||texture_requested||global_weight.is_some()){
+        if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||texture_requested||(global_weight.is_some()&&!compose_identity_global)){
             return Err("E_SCOPE: actual K01 reference-conditioned identity or fine candidate".into());}
         let partitioned_physical=q["artworkPhysicalDetail"]["subjectPartition"]==physical_reference::PARTITION;
         if q["artworkPhysicalDetail"].get("subjectPartition").is_some()&&!partitioned_physical{return Err("E_SCOPE: actual physical Character partition protocol".into());}
@@ -1785,7 +1802,7 @@ impl NativeSession{
             args["source"]=encoded["outputs"]["latent"].take();
             if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: encoded parent".into())}
             if let Some(plans)=q.get("artworkIdentityReferencePlans"){
-                if !studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||global_weight.is_some(){return Err("E_SCOPE: actual K01 reference-conditioned candidate".into());}
+                if !studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||(global_weight.is_some()&&!compose_identity_global){return Err("E_SCOPE: actual K01 reference-conditioned candidate".into());}
                 let scene=&q["artworkConstruction"]["scene"];let mut boxes=Vec::new();
                 for row in q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: actual Artwork reference subjects")?{
                     let identity=operative::field(row,"id")?;let bounds=scene_review::subject_bounds(scene,identity,b)?.ok_or("E_INCONCLUSIVE: unbound Artwork competing subject")?;boxes.push((identity.to_owned(),bounds));
@@ -2404,6 +2421,23 @@ impl NativeSession{
             if late_global.is_some(){answer["artworkContextFusion"]["lateGlobalRefinement"]=json!("asterion.artwork-late-global-field/1");}
             if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}
             if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}
+        if compose_identity_global{
+            let local=&answer["artworkIdentityReference"];
+            let global=&answer["artworkContextFusion"]["wholeParent"];
+            if local["parentRasterSha256"]!=q["artworkIdentityParent"]||global["parentRasterSha256"]!=q["artworkIdentityParent"]||
+                global["latentSha256"].as_str().is_none()||answer["artworkContextFusion"]["sameStateAndTime"]!=true||
+                answer["artworkContextFusion"]["coordinateAligned"]!=true{
+                return Err("E_INTEGRITY: actual joint local/global Artwork conditioning missing".into());
+            }
+            // Both inputs reached the same signed flow above, and the same
+            // decoded raster. This is actual conditioning, not identity or
+            // artistic acceptance; those remain independently evaluated.
+            let proof=json!({"schema":IDENTITY_GLOBAL_COMPOSITION,"parentRasterSha256":q["artworkIdentityParent"],
+                "projectionSha256":global["projectionSha256"],"planDigests":local["planDigests"],
+                "wholeParentLatentSha256":global["latentSha256"],"localCharacterConditioningExecuted":true,
+                "alignedGlobalFieldExecuted":true,"sameStateAndTime":true,"canonicalIdentityEstablished":false});
+            answer["artworkIdentityGlobalComposition"]=proof;
+        }
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);if trained_texture{answer["artworkTrainedTextureInput"]=json!({"schema":crate::native_artwork_texture::SERVING,"scale":texture_scale,"trainingTargetsAllocated":false});}}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         if relational_context&&!relation_receipt.is_null(){answer["artworkRelationalContext"]=relation_receipt;}
@@ -2427,6 +2461,21 @@ impl NativeSession{
 
 #[cfg(test)]
 mod coverage_tests{
+    #[test]fn composition_requires_exact_current_whole_parent_and_local_plan_roster(){
+        use super::{identity_global_composition,IDENTITY_GLOBAL_COMPOSITION};
+        let parent="a".repeat(64);
+        let mut q=serde_json::json!({"artworkIdentityParent":parent,"artworkIdentityReferencePlans":[{"digest":"fixture"}],
+            "artworkOverview":{"schema":"asterion.artwork-parent-overview/3","parentRasterSha256":parent}});
+        assert!(!identity_global_composition(&q,true).unwrap());
+        q["artworkIdentityGlobalComposition"]=serde_json::json!(IDENTITY_GLOBAL_COMPOSITION);
+        assert!(identity_global_composition(&q,true).unwrap());
+        assert!(identity_global_composition(&q,false).is_err());
+        q["artworkOverview"]["parentRasterSha256"]=serde_json::json!("b".repeat(64));
+        assert!(identity_global_composition(&q,true).is_err());
+        q["artworkOverview"]["parentRasterSha256"]=serde_json::json!(parent);
+        q["artworkIdentityReferencePlans"]=serde_json::json!([]);
+        assert!(identity_global_composition(&q,true).is_err());
+    }
     #[test]fn late_global_context_is_explicit_and_retains_local_dominance(){
         use super::ArtworkPhase::*;
         assert_eq!(IdentityGeometry.global_context_weight(false),Some(0.30));
