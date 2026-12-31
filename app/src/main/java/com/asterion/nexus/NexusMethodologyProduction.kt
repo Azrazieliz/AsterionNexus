@@ -96,7 +96,8 @@ internal object NexusMethodologyProduction {
                 JSONObject().put("width",width).put("height",height).put("pixels",width.toLong()*height),native)
         }
         fun guidance()=p.copy(plan)
-        private fun hasBinding(anchor:JSONArray,step:String):Boolean{
+        fun completedCount()=completed.length()
+        fun hasBinding(anchor:JSONArray,step:String):Boolean{
             val procedures=source.getJSONObject("intent").optJSONArray("procedures")?:JSONArray()
             return (0 until procedures.length()).map(procedures::getJSONObject).any{procedure->
                 p.canonical(procedure.getJSONArray("procedureSourceSpan"))==p.canonical(anchor)&&
@@ -135,6 +136,9 @@ internal object NexusMethodologyProduction {
         fun advanceObserved(stage:String,evidence:JSONObject,actualFacts:JSONObject,native:(JSONObject)->JSONObject):JSONObject{
             val before=plan.getJSONArray("procedures")
             val observed=JSONArray()
+            val nextCompleted=JSONArray(completed.toString())
+            val nextFacts=p.copy(facts)
+            val nextRoles=p.copy(factRoles)
             for(i in 0 until before.length()){
                 val row=before.getJSONObject(i)
                 val ready=row.getJSONArray("readyUnderKnownFacts")
@@ -142,14 +146,15 @@ internal object NexusMethodologyProduction {
                     row.getJSONArray("cycleOrDependentSteps").length()==0&&
                     (row.optJSONArray("reportedCompletionConflicts")?.length()?:0)==0){
                     val match=JSONObject().put("procedureSourceSpan",row.getJSONArray("procedureSourceSpan")).put("step",stage)
-                    completed.put(match);observed.put(match)
+                    nextCompleted.put(match);observed.put(match)
                 }
             }
-            facts.put("completedPhase",stage);factRoles.remove("completedPhase")
-            actualFacts.keys().forEach{key->facts.put(key,actualFacts.get(key));factRoles.remove(key)}
-            val input=JSONObject().put("facts",p.copy(facts)).put("completed",JSONArray(completed.toString()))
+            nextFacts.put("completedPhase",stage);nextRoles.remove("completedPhase")
+            actualFacts.keys().forEach{key->nextFacts.put(key,actualFacts.get(key));nextRoles.remove(key)}
+            val input=JSONObject().put("facts",nextFacts).put("completed",nextCompleted)
             val actual=native(p.copy(source).apply{remove("authority");remove("input");put("facts",input.getJSONObject("facts"));put("completed",input.getJSONArray("completed"))})
-            plan=context(actual,source.getJSONObject("authority"),input,p.digest(source.getString("source")))
+            val nextPlan=context(actual,source.getJSONObject("authority"),input,p.digest(source.getString("source")))
+            facts=nextFacts;completed=nextCompleted;factRoles=nextRoles;plan=nextPlan
             rows.put(JSONObject().put("phase",stage).put("actualEvidence",p.copy(evidence)).put("observedCompletions",observed)
                 .put("reevaluatedPlan",p.copy(plan)).put("reportedCompletionConflicts",JSONArray().apply{
                     val procedures=actual.getJSONArray("procedures");for(i in 0 until procedures.length()){

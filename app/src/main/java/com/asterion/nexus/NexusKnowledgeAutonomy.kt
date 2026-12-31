@@ -559,6 +559,9 @@ internal object NexusKnowledgeAutonomy {
                                     for(i in 0 until proof.length())prior.put(proof.getJSONObject(i).put("study",id))
                                     needs.clearVariationProgress(need)
                                     needs.finish(need,"study-submitted",ns,prior.toString(),"File-owned study queued: $id",15L*60*1000)
+                                }else if(independent.waitingAlternatives){
+                                    needs.finish(need,"waiting-alternative-evidence",ns,history,
+                                        "Independent positive witnesses retained; waiting for distinct confirmed same-series controls",null)
                                 }else{
                                     needs.clearVariationProgress(need)
                                     needs.finish(need,"existing",ns,history,

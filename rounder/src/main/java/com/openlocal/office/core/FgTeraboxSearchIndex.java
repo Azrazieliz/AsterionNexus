@@ -2008,6 +2008,49 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final boolean complete;
         PreviewFrontier(int gen,long revision,boolean complete){this.generation=gen;this.revision=revision;this.complete=complete;}
     }
+    /** Offline metadata-only adoption of old, locally prepared derivatives.
+     * The retained catalogue is the source of the exact identity, never an
+     * inference from a hashed cache filename. This cursor is independent of
+     * cloud preparation and is restarted only when the catalogue is replaced. */
+    public static final class PreviewAdoptionPage {
+        public final String epoch;
+        public final java.util.List<PreviewItem> items;
+        PreviewAdoptionPage(String epoch,java.util.List<PreviewItem> items){
+            this.epoch=epoch;this.items=items;
+        }
+    }
+    public static PreviewAdoptionPage cachedPreviewAdoptionPage(Context context,String scope,
+            String epoch,long revision,String after,int limit)throws java.io.IOException {
+        if(!FgTeraboxClient.retainedScopeActive(context,scope))return null;
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return null;
+        ArrayList<PreviewItem> result=new ArrayList<>();
+        String current;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY)){
+            State snapshot=state(db,scope);
+            int generation=snapshot.active>0?snapshot.active:snapshot.building;
+            if(generation<=0)return null;
+            try(Cursor c=db.rawQuery("SELECT id FROM catalogue_identity",null)){
+                if(!c.moveToFirst())return null;
+                current=c.getString(0)+":"+generation;
+            }
+            if(!current.equals(epoch)){revision=-1;after="";}
+            // The partial corpus delta index covers every physical file.
+            // Classify supported preview producers in the bounded caller
+            // page: unsupported formats must not create holes in the cursor.
+            try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum "+
+                "FROM objects WHERE scope=? AND generation=? AND folder=0 AND (intake_revision,path)>(?,?) "+
+                "ORDER BY intake_revision,path LIMIT ?",new String[]{scope,Integer.toString(generation),
+                Long.toString(revision),after,Integer.toString(Math.max(1,Math.min(128,limit)))})){
+                while(rows.moveToNext())result.add(new PreviewItem(scope,rows));
+            }
+            State confirmed=state(db,scope);
+            if((confirmed.active>0?confirmed.active:confirmed.building)!=generation)return null;
+        }
+        if(!FgTeraboxClient.retainedScopeActive(context,scope))return null;
+        return new PreviewAdoptionPage(current,result);
+    }
+
     public void admitModelPreview(String model,String token,List<FgCloudRevision.Selection> pins)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         FgModelPreviewDependencies.admit(getWritableDatabase(),scope,model,token,pins);

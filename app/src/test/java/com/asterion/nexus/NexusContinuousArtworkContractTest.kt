@@ -51,4 +51,29 @@ class NexusContinuousArtworkContractTest {
         view.put("parentRasterSha256","e".repeat(64))
         assertTrue(runCatching{NexusArtworkGlobalField.verifyIdentityComposition(request,proof)}.isFailure)
     }
+    @Test fun physicalGlobalCompositionIsOptInForNewJobsAndOldIdentityIsPreserved(){
+        val old=NexusArtworkPlan().wire().apply{remove("physicalGlobalComposition")}
+        assertFalse(NexusArtworkJobs.plan(old).physicalGlobalComposition)
+        assertEquals(NexusCorpusProtocol.canonical(old),NexusCorpusProtocol.canonical(NexusArtworkJobs.plan(old).wire()))
+        assertTrue(NexusArtworkJobs.plan(NexusArtworkPlan().wire()).physicalGlobalComposition)
+    }
+    @Test fun physicalGlobalReceiptRequiresOneParentAndActuallyReportedPhysicalExecution(){
+        val parent="a".repeat(64);val projection="b".repeat(64)
+        val view=JSONObject().put("schema",NexusArtworkGlobalField.SCHEMA)
+            .put("parentRasterSha256",parent).put("projectionSha256",projection)
+        val detail=JSONObject().put("parentRasterSha256",parent)
+        val request=JSONObject().put("artworkOverview",view).put("artworkPhysicalDetail",detail)
+        val proof=JSONObject().put("schema",NexusArtworkGlobalField.PHYSICAL_COMPOSITION)
+            .put("parentRasterSha256",parent).put("projectionSha256",projection).put("wholeParentLatentSha256","c".repeat(64))
+            .put("sameStateAndTime",true).put("alignedGlobalFieldExecuted",true)
+            .put("physicalSourceEncoderExecuted",true).put("physicalChangedLatentCodes",5)
+        NexusArtworkGlobalField.verifyPhysicalComposition(request,proof)
+        assertTrue(runCatching{NexusArtworkGlobalField.verifyPhysicalComposition(request,JSONObject(proof.toString()).put("physicalSourceEncoderExecuted",false))}.isFailure)
+        // No visible physical aperture is a valid explicit abstention, not
+        // a claim of changed physical detail.
+        NexusArtworkGlobalField.verifyPhysicalComposition(request,JSONObject(proof.toString()).put("physicalSourceEncoderExecuted",false).put("physicalChangedLatentCodes",0))
+        detail.put("parentRasterSha256","d".repeat(64))
+        assertTrue(runCatching{NexusArtworkGlobalField.verifyPhysicalComposition(request,proof)}.isFailure)
+    }
+
 }

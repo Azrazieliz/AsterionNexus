@@ -142,14 +142,19 @@ internal object NexusDownloadV11ArchiveChapters {
         try{
             ZipFile(original).use{az->ZipFile(english).use{bz->
                 ZipOutputStream(temp.outputStream().buffered()).use{out->
-                    var ordinal=0L
+                    val volumes=slots.map{it.first.key.substringBefore(':')}.distinct()
+                    val chapterOrdinals=mutableMapOf<String,Int>()
                     for((source,donor) in slots){
                         val group=donor?:source;val zip=if(donor!=null)bz else az
-                        for(item in group.leaves){
+                        val volume=source.key.substringBefore(':')
+                        val chapter=Math.addExact(chapterOrdinals[volume]?:0,1)
+                        chapterOrdinals[volume]=chapter
+                        val prefix=(if(volumes.size>1)(volumes.indexOf(volume)+1).toString().padStart(6,'0')+"/"else "")+
+                            chapter.toString().padStart(6,'0')+"/"
+                        for((page,item) in group.leaves.withIndex()){
                             active(stop);require(NexusPhoneBudget.spendable(directory)>=item.bytes)
-                            ordinal=Math.addExact(ordinal,1L)
                             val ext=item.path.substringAfterLast('.').lowercase()
-                            val path=ordinal.toString().padStart(8,'0')+"."+ext
+                            val path=prefix+(page+1).toString().padStart(6,'0')+"."+ext
                             copy(zip,item,out,path,stop);emitted+=path to item
                         }
                     }

@@ -487,6 +487,164 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn signed_methodology_bound_operations_resume_after_exact_source_reopening()->Result<()>{
+        use neutral::{closure::Edge,identity::{DependencyClass,Export,Genesis,RevisionManifest}};
+        use ed25519_dalek::SigningKey;
+        use sha2::{Digest as HashDigest,Sha256};
+        use std::fs;
+        // Anonymous disposable fixture. The native operation returns its
+        // actual immutable argument buffer through Wasm; the authored
+        // procedure is not a musical/vocal production model or initial K02.
+        // The ABI passes a CBOR array of input handles, not the input
+        // itself. Read its one-element vector into Wasm memory and return
+        // the input handle decoded from the vector's second byte.
+        const ECHO:&[u8]=b"\0asm\x01\0\0\0\x01\x0e\x02\x60\x04\x7f\x7e\x7f\x7f\x01\x7f\x60\x01\x7f\x01\x7f\x02\x1a\x01\x11asterion.native/1\x04read\0\0\x03\x02\x01\x01\x05\x03\x01\0\x01\x07\x13\x02\x06invoke\0\x01\x06memory\x02\0\x0a\x14\x01\x12\0\x20\0\x42\0\x41\0\x41\x02\x10\0\x1a\x41\x01\x2d\0\0\x0b";
+        let directory=tempfile::tempdir()?;
+        let source_path=directory.path().join("anonymous-methodology.asterion");
+        let receiver_path=directory.path().join("anonymous-receiver.asterion");
+        let source_ns=NamespaceId::mint()?;
+        let receiver_ns=NamespaceId::mint()?;
+        let source_key=SigningKey::from_bytes(&[101;32]);
+        let receiver_key=SigningKey::from_bytes(&[102;32]);
+        let public=|k:&SigningKey|k.verifying_key().to_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let mut trust=TrustedKeys::default();
+        trust.keys.insert(source_ns,BTreeSet::from([source_key.verifying_key().to_bytes()]));
+        trust.keys.insert(receiver_ns,BTreeSet::from([receiver_key.verifying_key().to_bytes()]));
+        let signal=Arc::new(AtomicBool::new(false));
+        let raw="Method capture echo amplitude literal 42 observed /amplitude eq checkpoint proceed equals true consume fact transferred present";
+        let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        // Token witnesses must match the exact literal, not a keyword match
+        // in a longer source token. Offsets are actual UTF-8 byte positions.
+        let token=|word:&str| {
+            let start=raw.match_indices(word).find(|(i,_)|{
+                let z=*i+word.len();
+                (*i==0||raw.as_bytes()[*i-1]==b' ')&&(z==raw.len()||raw.as_bytes()[z]==b' ')
+            }).expect("fixture source token").0;
+            json!([start,start+word.len()])
+        };
+        let guard="proceed equals true";
+        let guard_start=raw.find(guard).unwrap();
+        let guard_span=json!([guard_start,guard_start+guard.len()]);
+        let guard_binding=json!({"field":"proceed","fieldSpan":token("proceed"),"operator":"equals","operatorSpan":token("equals"),
+            "value":"true","valueSpan":token("true")});
+        let edge=|before:&str,after:&str,conditional:bool|{
+            let mut witness=json!({"sourceRoot":root,"procedureSpan":token("Method"),"beforeSpan":token(before),"afterSpan":token(after)});
+            if conditional{witness["conditionSpan"]=guard_span.clone();witness["conditionBinding"]=guard_binding.clone();}
+            json!({"before":before,"after":after,"sourceWitness":witness})
+        };
+        let binding=|step:&str,from:&str,selector:&str,destination:&str,operator:&str,value:&str|{
+            json!({"step":step,"stepSpan":token(step),"operation":"echo","operationSpan":token("echo"),
+                "arguments":[{"port":"amplitude","portSpan":token("amplitude"),"from":from,"fromSpan":token(from),
+                    "selector":selector,"selectorSpan":token(selector)}],
+                "observations":[{"field":destination,"fieldSpan":token(destination),"resultPointer":"/amplitude","resultPointerSpan":token("/amplitude")}],
+                "completion":{"resultPointer":"/amplitude","resultPointerSpan":token("/amplitude"),"operator":operator,
+                    "operatorSpan":token(operator),"value":value,"valueSpan":token(value)}})
+        };
+        let intent=json!({"schema":"asterion.creator-authored-procedure-synthesis/3","sourceRoot":root,
+            "canonicalTruth":false,"independentlyAccepted":false,"procedures":[{"procedure":"Method","procedureSourceSpan":token("Method"),
+                "ordering":{"strictEdges":[edge("capture","checkpoint",false)]},
+                "conditionalOrdering":[{"condition":guard,"conditionSourceSpan":guard_span,"conditionBinding":guard_binding,
+                    "orderingIfApplicable":{"strictEdges":[edge("checkpoint","consume",true)]}}],
+                "operationBindings":[binding("capture","literal","42","observed","eq","42"),binding("consume","fact","observed","transferred","present","true")]}]});
+        // Independently sign and reopen the source. Its literal, exact
+        // source witnesses and dynamic procedure are supplied by the file.
+        let record_id=SemanticId::mint(source_ns)?;
+        let mut writer=Writer::create(&source_path,ReadLimits::default())?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(source_ns,"disposable authored procedure test",&source_key)?.bytes()?)?;
+        let mut manifest=RevisionManifest::new(source_ns,genesis,Some(Profile::Knowledge(2)))?;
+        let record=json!({"id":record_id.to_string(),"kind":"Object","type":"fixture:authored-methodology",
+            "payload":{"source":raw,"intent":intent}});
+        let data=neutral::cbor::encode(&native_value(&record)?,Default::default())?;
+        let object=writer.put(ChunkKind::OBJECT,&data)?;
+        let table=MerkleMap{root:None}.insert(&mut writer,&record_id.key(),object)?;
+        manifest.semantic_roots.insert("objects".into(),table.root.ok_or("fixture source index")?);
+        let source_revision=manifest.digest()?.to_string();
+        writer.commit(SignedManifest::sign(manifest,AuthorityScope::publication(source_ns,1),&source_key)?,|m|trust.authorize(m),&signal)?;
+        drop(writer);
+        // Independently signed receiver with one actual executable WASM
+        // export and transparent typed scalar contract. No fixture result
+        // value is written into the guest; it returns its exact input.
+        let mut writer=Writer::create(&receiver_path,ReadLimits::default())?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(receiver_ns,"disposable procedural receiver test",&receiver_key)?.bytes()?)?;
+        let mut manifest=RevisionManifest::new(receiver_ns,genesis,Some(Profile::Executable(6)))?;
+        let code=writer.put(ChunkKind::NATIVE,ECHO)?;
+        let role=json!({"semantic_id":"fixture:echo/amplitude","native_type":"native:number","schema_revision":"1",
+            "shape":[],"unit":null,"frame":null,"orientation":null,"range":{"lower":null,"upper":null},"statuses":["known"]});
+        let contract=json!({"id":"fixture.echo/1","version":1,"owner_revision":"self","inputs":{"amplitude":role},
+            "outputs":{"amplitude":role},"effects":[],"preconditions":[],"postconditions":[],"numeric_policy":"strict-reference-v1",
+            "fidelity":{},"reference_checks":[],"applicability":"fixture-echo"});
+        let mechanism_id=SemanticId::mint(receiver_ns)?;
+        let mechanism=json!({"id":mechanism_id.to_string(),"kind":"Mechanism","type":"fixture:echo",
+            "payload":{"abi":operative::sandbox::ABI,"body":{"chunk":code.to_string()},"entry":"invoke","imports":["read"],"contract":contract}});
+        let data=neutral::cbor::encode(&native_value(&mechanism)?,Default::default())?;
+        let mechanism_chunk=writer.put(ChunkKind::MECHANISM,&data)?;
+        let table=MerkleMap{root:None}.insert(&mut writer,&mechanism_id.key(),mechanism_chunk)?;
+        manifest.semantic_roots.insert("mechanisms".into(),table.root.ok_or("fixture mechanism index")?);
+        let encoded_contract=neutral::cbor::encode(&native_value(&contract)?,Default::default())?;
+        let contract_chunk=writer.put(ChunkKind::NATIVE,&encoded_contract)?;
+        let closure=writer.put(ChunkKind::CLOSURE,&neutral::closure::Closure{operation:"echo".into(),roots:vec![
+            Edge{target:ChunkRef{digest:mechanism_chunk,kind:ChunkKind::MECHANISM,raw_bytes:data.len()as u64},class:DependencyClass::Operative,scope:"echo".into()},
+            Edge{target:ChunkRef{digest:code,kind:ChunkKind::NATIVE,raw_bytes:ECHO.len()as u64},class:DependencyClass::Operative,scope:"echo".into()}
+        ]}.bytes()?)?;
+        manifest.exports.insert("echo".into(),Export{object:mechanism_id,contract:contract_chunk,closure,policy:native_value(&json!({}))?});
+        let receiver_revision=manifest.digest()?.to_string();
+        writer.commit(SignedManifest::sign(manifest,AuthorityScope::publication(receiver_ns,1),&receiver_key)?,|m|trust.authorize(m),&signal)?;
+        drop(writer);
+        let source_bytes=fs::read(&source_path)?;let receiver_bytes=fs::read(&receiver_path)?;
+        let source_options=json!({"trustedKeys":{source_ns.to_string():[public(&source_key)]},"compute":true,"edit":false,
+            "revision":source_revision,"preservedBaselineSha256":format!("{:x}",Sha256::digest(&source_bytes))});
+        let receiver_options=json!({"trustedKeys":{receiver_ns.to_string():[public(&receiver_key)]},"compute":true,"edit":false,
+            "revision":receiver_revision,"preservedBaselineSha256":format!("{:x}",Sha256::digest(&receiver_bytes))});
+        let open_source=||->Result<Value>{
+            let source=NativeSession::open(&source_path,&source_options)?;
+            let mut budget=Budget::new(Limits::default(),&signal);
+            Ok(source.source.record("objects",&record_id.to_string(),&mut budget)?.ok_or("reopened authored source")?["payload"].clone())
+        };
+        let payload=open_source()?;
+        let mut request=json!({"method":"nativeMethodologyTask","mode":"execute-bound-step","expected":receiver_revision,
+            "source":payload["source"],"intent":payload["intent"],"facts":{},"completed":[]});
+        let first={
+            let mut receiver=NativeSession::open(&receiver_path,&receiver_options)?;
+            receiver.request(&request,signal.clone())?
+        };
+        assert_eq!(first["facts"]["observed"],42);
+        assert!(first["facts"].get("transferred").is_none());
+        assert_eq!(first["steps"].as_array().unwrap().len(),1);
+        assert_eq!(first["steps"][0]["observedCompletion"],true);
+        assert!(first["steps"][0]["actualReceiptDigest"].as_str().is_some());
+        assert_eq!(first["completed"].as_array().unwrap().len(),1);
+        assert_eq!(first["plan"]["procedures"][0]["conditionStates"][0]["state"],"unknown-condition");
+        // Host interruption: actually write the operation checkpoint, drop
+        // the earlier session, reopen the exact source and its receiver.
+        let journal=directory.path().join("checkpoint.json");
+        fs::write(&journal,serde_json::to_vec(&first)?)?;
+        let reopened:Value=serde_json::from_slice(&fs::read(&journal)?)?;
+        assert_eq!(reopened,first);
+        let payload_again=open_source()?;
+        assert_eq!(payload,payload_again);
+        request["source"]=payload_again["source"].clone();request["intent"]=payload_again["intent"].clone();
+        request["facts"]=reopened["facts"].clone();
+        request["facts"]["proceed"]=json!(true);
+        request["factRoles"]=reopened["factRoles"].clone();
+        request["completed"]=reopened["completed"].clone();
+        request["completed"].as_array_mut().unwrap().push(json!({"procedureSourceSpan":token("Method"),"step":"checkpoint"}));
+        let mut receiver=NativeSession::open(&receiver_path,&receiver_options)?;
+        let next=receiver.request(&request,signal.clone())?;
+        assert_eq!(next["facts"]["transferred"],42);
+        assert_eq!(next["factRoles"]["transferred"],first["factRoles"]["observed"]);
+        assert_eq!(next["steps"].as_array().unwrap().len(),1);
+        assert_eq!(next["steps"][0]["step"],"consume");
+        assert_eq!(next["steps"][0]["observedCompletion"],true);
+        assert!(next["steps"][0]["actualReceiptDigest"].as_str().is_some());
+        assert_eq!(next["completed"].as_array().unwrap().len(),3);
+        assert_eq!(next["plan"]["procedures"][0]["readyUnderKnownFacts"],json!([]));
+        assert_eq!(next["plan"]["procedures"][0]["conditionStates"][0]["state"],"applicable-under-observed-facts");
+        assert_eq!(next["independentlyAccepted"],false);
+        assert_eq!(fs::read(&source_path)?,source_bytes);
+        assert_eq!(fs::read(&receiver_path)?,receiver_bytes);
+        Ok(())
+    }
     #[test]fn equivalent_implementations_select_real_unique_or_exact_same_consequences_not_conflicts(){
         let mut alternatives=Alternatives::default();alternatives.add(0,None);alternatives.add(1,Some((json!({"observed":8}),json!({"observed":null}))));
         assert_eq!(alternatives.take().unwrap().0,1);

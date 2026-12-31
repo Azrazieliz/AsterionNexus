@@ -12,6 +12,16 @@ import kotlin.math.roundToInt
  * all local windows of a candidate. Every original pixel contributes; no
  * point-sampling that would drop smaller objects or thin highlight energy. */
 internal object NexusArtworkGlobalField {
+    const val PHYSICAL_COMPOSITION="asterion.artwork-physical-global-composition/1"
+    fun verifyPhysicalComposition(request:JSONObject,proof:JSONObject){
+        val view=request.getJSONObject("artworkOverview");val detail=request.getJSONObject("artworkPhysicalDetail")
+        val parent=detail.getString("parentRasterSha256")
+        require(sameIdentityParent(view,parent)&&proof.getString("schema")==PHYSICAL_COMPOSITION&&
+            proof.getString("parentRasterSha256")==parent&&proof.getString("projectionSha256")==view.getString("projectionSha256")&&
+            NexusCorpusProtocol.sha.matches(proof.getString("wholeParentLatentSha256"))&&
+            proof.getBoolean("alignedGlobalFieldExecuted")&&proof.getBoolean("sameStateAndTime")&&
+            proof.getLong("physicalChangedLatentCodes")>=0&&proof.getBoolean("physicalSourceEncoderExecuted").let{it||proof.getLong("physicalChangedLatentCodes")==0L})
+    }
     const val IDENTITY_COMPOSITION="asterion.artwork-identity-global-composition/1"
     /** One exact preceding raster must authorize both local Character
      * plans and the aspect-preserving whole parent. A wider unbound crop

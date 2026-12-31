@@ -30,7 +30,7 @@ internal object NexusCharacterVariationStudy {
 
     sealed interface Progress {
         data object More:Progress
-        data class Complete(val selection:Selection?):Progress
+        data class Complete(val selection:Selection?,val waitingAlternatives:Boolean=false):Progress
     }
 
     /** Source windows are scheduling boundaries, not content ceilings.
@@ -121,7 +121,14 @@ internal object NexusCharacterVariationStudy {
                 if(alternatives.size>=2)break
             }
             if(alternatives.size<2){
-                if(batch.size<32)return exhausted()
+                if(batch.size<32){
+                    if(state.optLong("event")!=need.event)return save(0,0,need.event)
+                    // Preserve verified teaching and held-out positive
+                    // evidence while awaiting a distinct Character control.
+                    // A future same-series confirmed source wakes this task.
+                    save(afterNegative=0,event=need.event)
+                    return Progress.Complete(null,waitingAlternatives=true)
+                }
                 return save(afterNegative=batch.last().image)
             }
             return save(afterNegative=batch.lastOrNull()?.image?:state.optInt("negativeAfter"))

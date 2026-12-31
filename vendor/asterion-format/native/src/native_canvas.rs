@@ -17,6 +17,19 @@ use super::*;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
+const PHYSICAL_GLOBAL_COMPOSITION:&str="asterion.artwork-physical-global-composition/1";
+fn physical_global_composition(q:&Value,global:bool)->Result<bool>{
+    let Some(protocol)=q.get("artworkPhysicalGlobalComposition")else{return Ok(false)};
+    let parent=operative::field(&q["artworkPhysicalDetail"],"parentRasterSha256")?;
+    if protocol!=PHYSICAL_GLOBAL_COMPOSITION||!global||q["artworkPhase"]!="fine-construction"||
+        q["artworkPhysicalDetail"]["schema"]!=physical_reference::DETAIL||q["artworkPhysicalDetail"]["parentContext"]!=physical_reference::CONTEXT||
+        q["artworkLateGlobalRefinement"]!="asterion.artwork-late-global-field/1"||q["artworkOverview"]["schema"]!=global_reference::SCHEMA||
+        parent.len()!=64||!parent.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||
+        q["artworkOverview"]["parentRasterSha256"].as_str()!=Some(parent){
+        return Err("E_BINDING: same-parent authored physical and global Artwork context".into());
+    }
+    Ok(true)
+}
 const IDENTITY_GLOBAL_COMPOSITION:&str="asterion.artwork-identity-global-composition/1";
 /// This is explicitly versioned: historical requests retain their original
 /// local-only or global-only path. Only an exact full-parent observation
@@ -700,6 +713,7 @@ impl NativeSession{
         if studio{
             config["artworkHead"]=json!(label);
             config["artworkIdentityGlobalComposition"]=json!(IDENTITY_GLOBAL_COMPOSITION);
+            config["artworkPhysicalGlobalComposition"]=json!(PHYSICAL_GLOBAL_COMPOSITION);
             if q["mode"]=="inspect"&&q["artworkSubjectLocalizer"]==true{
                 if let Ok(encoder)=self.canvas_program(&op("source-encode"),b){
                     if let Ok(codec)=crate::owned_artwork_corpus::subject_localizer::serving_codec(&encoder,b){
@@ -1475,13 +1489,14 @@ impl NativeSession{
         let mut physical_packed_input=None::<(Vec<u8>,Vec<f32>,Vec<[f64;4]>,memory::Reservation)>;
         let fine_reference=q["artworkFineReference"]==true;
         let compose_identity_global=identity_global_composition(q,global_weight.is_some())?;
+        let compose_physical_global=physical_global_composition(q,global_weight.is_some())?;
         let reference_phase=if fine_reference{ArtworkPhase::FineConstruction}else{ArtworkPhase::IdentityGeometry};
         if fine_reference&&q.get("artworkIdentityReferencePlans").is_none(){return Err("E_SCOPE: actual current-parent fine reference plans required".into());}
         if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||texture_requested||(global_weight.is_some()&&!compose_identity_global)){
             return Err("E_SCOPE: actual K01 reference-conditioned identity or fine candidate".into());}
         let partitioned_physical=q["artworkPhysicalDetail"]["subjectPartition"]==physical_reference::PARTITION;
         if q["artworkPhysicalDetail"].get("subjectPartition").is_some()&&!partitioned_physical{return Err("E_SCOPE: actual physical Character partition protocol".into());}
-        if q.get("artworkPhysicalDetail").is_some()&&(!studio||!creative_coverage||correction||texture_requested||global_weight.is_some()||lattice_kind.is_some()||
+        if q.get("artworkPhysicalDetail").is_some()&&(!studio||!creative_coverage||correction||texture_requested||(global_weight.is_some()&&!compose_physical_global)||lattice_kind.is_some()||
             artwork!=Some(ArtworkPhase::FineConstruction)||stage!="refine"||(q.get("artworkIdentityReferencePlans").is_some()&&(!partitioned_physical||!fine_reference))){
             return Err("E_SCOPE: actual authored fine-construction local physical hypothesis".into());}
         let specialist_selection=q.get("artworkSpecialists");
@@ -2421,6 +2436,21 @@ impl NativeSession{
             if late_global.is_some(){answer["artworkContextFusion"]["lateGlobalRefinement"]=json!("asterion.artwork-late-global-field/1");}
             if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}
             if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}
+        if compose_physical_global{
+            let physical=&answer["artworkPhysicalDetail"];
+            let parent=&q["artworkPhysicalDetail"]["parentRasterSha256"];
+            let global=&answer["artworkContextFusion"]["wholeParent"];
+            if &global["parentRasterSha256"]!=parent||global["latentSha256"].as_str().is_none()||
+                physical["nativeSourceEncoderExecuted"].as_bool().is_none()||physical["changedLatentCodes"].as_u64().is_none()||
+                answer["artworkContextFusion"]["sameStateAndTime"]!=true||answer["artworkContextFusion"]["coordinateAligned"]!=true{
+                return Err("E_INTEGRITY: actual joint physical and global Artwork conditioning missing".into());
+            }
+            let proof=json!({"schema":PHYSICAL_GLOBAL_COMPOSITION,
+                "parentRasterSha256":parent,"projectionSha256":global["projectionSha256"],"wholeParentLatentSha256":global["latentSha256"],
+                "physicalSourceEncoderExecuted":physical["nativeSourceEncoderExecuted"],"physicalChangedLatentCodes":physical["changedLatentCodes"],
+                "alignedGlobalFieldExecuted":true,"sameStateAndTime":true});
+            answer["artworkPhysicalGlobalComposition"]=proof;
+        }
         if compose_identity_global{
             let local=&answer["artworkIdentityReference"];
             let global=&answer["artworkContextFusion"]["wholeParent"];
@@ -2475,6 +2505,22 @@ mod coverage_tests{
         q["artworkOverview"]["parentRasterSha256"]=serde_json::json!(parent);
         q["artworkIdentityReferencePlans"]=serde_json::json!([]);
         assert!(identity_global_composition(&q,true).is_err());
+    }
+    #[test]fn physical_and_whole_parent_conditioning_require_same_exact_parent_and_fine_stage(){
+        use super::{physical_global_composition,PHYSICAL_GLOBAL_COMPOSITION,physical_reference};
+        let parent="a".repeat(64);
+        let mut q=serde_json::json!({"artworkPhase":"fine-construction","artworkLateGlobalRefinement":"asterion.artwork-late-global-field/1",
+            "artworkPhysicalDetail":{"schema":physical_reference::DETAIL,"parentContext":physical_reference::CONTEXT,"parentRasterSha256":parent},
+            "artworkOverview":{"schema":"asterion.artwork-parent-overview/3","parentRasterSha256":parent}});
+        assert!(!physical_global_composition(&q,true).unwrap());
+        q["artworkPhysicalGlobalComposition"]=serde_json::json!(PHYSICAL_GLOBAL_COMPOSITION);
+        assert!(physical_global_composition(&q,true).unwrap());
+        assert!(physical_global_composition(&q,false).is_err());
+        q["artworkPhysicalDetail"]["parentRasterSha256"]=serde_json::json!("b".repeat(64));
+        assert!(physical_global_composition(&q,true).is_err());
+        q["artworkPhysicalDetail"]["parentRasterSha256"]=serde_json::json!(parent);
+        q["artworkPhase"]=serde_json::json!("material-light");
+        assert!(physical_global_composition(&q,true).is_err());
     }
     #[test]fn late_global_context_is_explicit_and_retains_local_dominance(){
         use super::ArtworkPhase::*;

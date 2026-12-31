@@ -250,6 +250,12 @@ internal object NexusCreatorLabFeedback {
     }
     /** Reopen just the actual newly verified revision. An auto-study offer
      * does not enumerate the existing Knowledge population to find itself. */
+    /** A construction receipt is only a discovery hint. Reopen its exact
+     * signed closure and actual attributed training pair before admission. */
+    fun retainedConstructionPresent(c:Context,sha:String):Boolean{
+        val file=construction(c,sha).baseFile
+        return file.isFile||File(file.path+".bak").isFile
+    }
     fun eligibleExactTeaching(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):Boolean{
         if(pin.kind!="knowledge"||pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return false
         return exactTeachingRow(c,pin,s)!=null

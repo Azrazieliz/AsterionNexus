@@ -37,6 +37,29 @@ class NexusDownloadV11SpecialistTest {
             NexusDownloadV11Specialist.assembleBook(incomplete,files,root){false}
         }
     }
+    @Test fun physicalComicVolumesKeepChapterBoundariesAndNaturalPageOrder(){
+        val png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5sAAAAASUVORK5CYII=")
+        val root=folder.newFolder()
+        fun volume(id:String,ordinal:Int,paths:List<String>):Pair<NexusDownloadV11Contract.Member,File>{
+            val file=File(root,id+".zip")
+            java.util.zip.ZipOutputStream(file.outputStream()).use{zip->
+                paths.forEach{path->zip.putNextEntry(java.util.zip.ZipEntry(path));zip.write(png);zip.closeEntry()}
+            }
+            return NexusDownloadV11Contract.Member(id,"https://example.invalid/"+id,file.name,"application/zip",
+                metadata=JSONObject().put("volumeOrdinal",ordinal).toString()) to file
+        }
+        val a=volume("one",1,listOf("Chapter 10/1.png","Chapter 2/10.png","Chapter 2/2.png"))
+        val b=volume("two",2,listOf("Chapter 12/1.png","Chapter 11/1.png"))
+        val work=NexusDownloadV11Contract.Work("work","source","Books","Original fixture","book-id","edition",
+            listOf(b.first,a.first),true,metadata=JSONObject().put("bookFormat","illustrated").toString())
+        val result=NexusDownloadV11Specialist.assembleBook(work,mapOf(a.first.id to a.second,b.first.id to b.second),root){false}.single()
+        ZipFile(result.file).use{archive->
+            assertEquals(listOf("000001/000001/000001.png","000001/000001/000002.png","000001/000002/000001.png",
+                "000002/000001/000001.png","000002/000002/000001.png"),archive.entries().toList().map{it.name})
+            archive.entries().toList().forEach{entry->assertArrayEquals(png,archive.getInputStream(entry).readBytes())}
+        }
+        assertTrue(a.second.isFile);assertTrue(b.second.isFile)
+    }
     @Test fun packagePathsCannotEscapeOrCollideWithParentSegments(){
         assertEquals("game/textures/a.png",NexusDownloadV11Specialist.path("game/textures/a.png"))
         for(path in listOf("../a","/a","game/../a","game//a","C:/secret","game\\a"))

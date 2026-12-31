@@ -1309,14 +1309,24 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             require(consumed==files.keys)
             facts.put("actualArchiveChapterComparison",JSONObject().put("schema","nexus.multi-volume-archive-comparison/1")
                 .put("completeOriginalVolumeRoster",true).put("volumeCount",selected.size).put("volumes",comparison))
-            if(selected.size==1)return listOf(Output(selected.single().second,filename,
+            if(selected.size==1&&(written||exactIllustratedLayout(selected.single().second,stop)))return listOf(Output(selected.single().second,filename,
                 if(written)"application/epub+zip" else "application/zip","Books",members.map{it.id},metadata=facts.toString()))
             val identity=assemblyIdentity?:key(work.id+"\n"+work.edition)
             val output=File(directory,"ordered-physical-book-"+identity+(if(written)".epub"else ".zip"))
             val partial=File(directory,"ordered-physical-book-"+identity+".part")
             require(output.canonicalFile.parentFile==directory.canonicalFile&&partial.canonicalFile.parentFile==directory.canonicalFile)
             try{
-                NexusBookJoiner(partial,work.title,written,stop,{NexusPhoneBudget.spendable(directory)},java.time.Instant.parse("1980-01-01T00:00:00Z")).use{join->
+                // The generic reader joiner flattens comic pages. Download
+                // instead keeps every ordered original volume and chapter.
+                if(!written){
+                    facts.remove("archiveMembers") // normalized bytes are not a whole-source archive
+                    ZipOutputStream(partial.outputStream().buffered()).use{out->
+                        out.setLevel(0)
+                        selected.forEachIndexed{v,(_,file)->
+                            appendIllustratedVolume(out,file,if(selected.size>1)number(v+1)+"/"else "",stop)
+                        }
+                    }
+                }else NexusBookJoiner(partial,work.title,true,stop,{NexusPhoneBudget.spendable(directory)},java.time.Instant.parse("1980-01-01T00:00:00Z")).use{join->
                     for((label,file) in selected){
                         active(stop)
                         val labels=if(written)com.openlocal.office.core.BookArchive(context,android.net.Uri.fromFile(file),true).use{reader->
@@ -1589,21 +1599,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 val volumes=ordered(members,"volumeOrdinal")
                 for((v,member) in volumes.withIndex()){
                     active(stop)
-                    ZipFile(files.getValue(member.id)).use{zip->
-                        val entries=zip.entries().toList().filterNot{it.isDirectory}
-                        val pictures=entries.filter{ext(it.name) in imageExtensions&&!it.name.startsWith("__MACOSX/")}
-                        require(pictures.isNotEmpty()&&pictures.map{it.name}.distinct().size==pictures.size)
-                        val byChapter=pictures.groupBy{path(it.name).substringBeforeLast('/',"")}
-                        for((chapterOrdinal,chapter) in byChapter.keys.sortedWith{a,b->BookArchive.compareNatural(a,b)}.withIndex()){
-                            val pages=byChapter.getValue(chapter).sortedWith{a,b->BookArchive.compareNatural(a.name,b.name)}
-                            for((pageOrdinal,page) in pages.withIndex()){
-                                val prefix=if(volumes.size>1)number(v+1)+"/" else ""
-                                zip.getInputStream(page).use{input->
-                                    writePage(out,prefix+number(chapterOrdinal+1)+"/"+number(pageOrdinal+1),input,ext(page.name),page.size,page.crc,stop)
-                                }
-                            }
-                        }
-                    }
+                    appendIllustratedVolume(out,files.getValue(member.id),if(volumes.size>1)number(v+1)+"/" else "",stop)
                 }
             }else{
                 val grouped=members.groupBy{metadata(it.metadata).optInt("volumeOrdinal",1)}
@@ -1641,6 +1637,23 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }
         }}finally{retainedArchives.values.forEach{it.close()}}
         return exact
+    }
+    private fun appendIllustratedVolume(out:ZipOutputStream,file:File,prefix:String,stop:()->Boolean){
+        ZipFile(file).use{zip->
+            val entries=zip.entries().toList().filterNot{it.isDirectory}
+            val pictures=entries.filter{ext(it.name) in imageExtensions&&!it.name.startsWith("__MACOSX/")}
+            require(pictures.isNotEmpty()&&pictures.map{it.name}.distinct().size==pictures.size)
+            val byChapter=pictures.groupBy{path(it.name).substringBeforeLast('/',"")}
+            for((chapterOrdinal,chapter) in byChapter.keys.sortedWith{a,b->BookArchive.compareNatural(a,b)}.withIndex()){
+                val pages=byChapter.getValue(chapter).sortedWith{a,b->BookArchive.compareNatural(a.name,b.name)}
+                for((pageOrdinal,page) in pages.withIndex()){
+                    active(stop)
+                    zip.getInputStream(page).use{input->
+                        writePage(out,prefix+number(chapterOrdinal+1)+"/"+number(pageOrdinal+1),input,ext(page.name),page.size,page.crc,stop)
+                    }
+                }
+            }
+        }
     }
     private fun number(i:Int)=i.toString().padStart(6,'0')
     private fun imageType(header:ByteArray):String?{

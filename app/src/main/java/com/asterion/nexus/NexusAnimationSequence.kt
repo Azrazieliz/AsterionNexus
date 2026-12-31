@@ -329,6 +329,7 @@ internal object NexusAnimationSequence {
 
         if(authoredMotion)require(selected.isNotEmpty()&&selected.all(NexusResponsiveMotion::accepts))
         val composedScreen=if(!authoredMotion&&take.studioBrief!=null&&take.shots.all{it.surface==null})selected.filter(NexusResponsiveMotion::accepts)else emptyList()
+        require(!take.studioScreenComposition||composedScreen.isNotEmpty()){"The retained exact screen Motion is unavailable"}
         val sceneKnowledge=selected.filterNot{it in composedScreen}
         val phaseSources=if(route==null&&!authoredMotion)selected.filter(NexusMotionPhaseCooperation::accepts).map{NexusMotionPhaseCooperation.source(c,it,signal)}else emptyList()
         val closure=JSONArray()
@@ -680,7 +681,9 @@ internal object NexusAnimationSequence {
                     if(before!=null)require(before.getString("id")==shot.id&&before.getInt("frames")==shot.frames)
                     val content=MessageDigest.getInstance("SHA-256")
                     val plates=MessageDigest.getInstance("SHA-256")
-                    val screenEvidence=MessageDigest.getInstance("SHA-256");var screenGaps=0L;var screenFrames=0
+                    val screenEvidence=MessageDigest.getInstance("SHA-256");var screenGaps=0L;var screenFrames=0;var screenAnchorsChecked=0
+                    val screenAnchors=if(take.studioScreenComposition)NexusScreenMotionComposition.anchors(shot,first,total,take.studioGeneratedClosure)else emptyList()
+                    val screenComposition=if(take.studioScreenComposition)NexusScreenMotionComposition.Cursor(screenFields,screenAnchors)else null
                     val detailDigest=MessageDigest.getInstance("SHA-256");var detailWindows=0
                     var detailSeams=0;var detailAccepted=0;var detailDeferred=0;var detailCells=0L;var detailBefore=0L;var detailAfter=0L
                     var gaps=0L
@@ -843,18 +846,24 @@ internal object NexusAnimationSequence {
                             repeat(count){j->
                                 val clock=Math.addExact(first,Math.addExact(offset,j))
                                 val rest=used.copyOfRange(j*stride,(j+1)*stride);val restSha=sha(rest)
-                                val displacements=JSONArray()
-                                for(k in 0 until 16){val values=screenFields.mapNotNull{it.positions[clock][k]}
-                                    displacements.put(if(values.isEmpty())JSONObject.NULL else JSONArray(listOf(values.sumOf{it[0]},values.sumOf{it[1]})))}
+                                val displacements=if(take.studioScreenComposition)
+                                    checkNotNull(screenComposition).displacements(clock)else JSONArray().apply{
+                                    for(k in 0 until 16){val values=screenFields.mapNotNull{it.positions[clock][k]}
+                                        put(if(values.isEmpty())JSONObject.NULL else JSONArray(listOf(values.sumOf{it[0]},values.sumOf{it[1]})))}}
                                 val response=invoke(JSONObject().put("mode","authored-screen-motion").put("outputWidth",width).put("outputHeight",height)
-                                    .put("restRgba",hex(rest)).put("restSha256",restSha).put("displacements",displacements).put("fieldFrame",clock))
+                                    .put("restRgba",hex(rest)).put("restSha256",restSha).put("displacements",displacements).put("fieldFrame",clock).apply{if(take.studioScreenComposition)put("learnedPlateFallback","geometric-coverage/1")})
                                 require(response.getString("projection")==E04Take.AUTHORED_SCREEN&&response.getInt("fieldFrame")==clock&&
                                     response.getString("restSha256")==restSha&&!response.getBoolean("inventedSourcePixels")&&p.canonical(response.getJSONArray("displacements"))==p.canonical(displacements))
                                 val warped=unpack(response.getString("orderedRgba"),stride);require(sha(warped)==response.getString("sha256"))
                                 val missing=response.getJSONArray("unobservedPixels").getLong(0);require(missing in 0..stride.toLong()/4)
-                                // Retain learned scene pixels where the explicit screen transform has no observed coverage.
-                                // This is compositing, not a proof of disoccluded geometry or semantic correspondence.
-                                for(at in 0 until stride step 4)if(warped[at+3].toInt()!=0)System.arraycopy(warped,at,composed,j*stride+at,4)
+                                if(take.studioScreenComposition){
+                                    require(response.getString("learnedPlateFallback")=="geometric-coverage/1"&&response.getLong("retainedUnobservedPlatePixels")==missing)
+                                    if(screenAnchors.binarySearch(clock)>=0){require(warped.contentEquals(rest)){"The exact authored animation key was displaced"};screenAnchorsChecked++}
+                                    warped.copyInto(composed,j*stride)
+                                }else{
+                                    // Historical admitted takes keep their exact older compositing semantics.
+                                    for(at in 0 until stride step 4)if(warped[at+3].toInt()!=0)System.arraycopy(warped,at,composed,j*stride+at,4)
+                                }
                                 screenGaps=Math.addExact(screenGaps,missing);screenFrames++;screenEvidence.update(p.utf8(restSha+response.getString("sha256")+p.canonical(displacements)))
                             }
                         }
@@ -931,7 +940,7 @@ internal object NexusAnimationSequence {
                                 .put("verifiedAdaptiveRegistrationCellUses",adaptiveVerifiedCells)
                                 .put("sourceWindowAlignmentOnly",true).put("semanticIdentityEstablished",false))}
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
-                        .apply{if(screenFrames>0)put("composedScreenMotion",JSONObject().put("schema","nexus.e04.learned-screen-composition/1").put("lawSources",JSONArray(composedScreen.map(NexusResponsiveMotion::pin))).put("frames",screenFrames).put("unobservedTransformPixels",screenGaps).put("digest",p.hex(screenEvidence.digest())).put("semanticCorrespondenceEstablished",false));semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest())).apply{if(take.studioDetailContinuity)put("boundary",JSONObject().put("schema",NexusAnimationDetail.Boundary.SCHEMA).put("comparedFrames",detailSeams).put("acceptedFrames",detailAccepted).put("resourceDeferred",detailDeferred).put("reciprocalCells",detailCells).put("residualLossBefore",detailBefore).put("residualLossEmitted",detailAfter).put("semanticIdentityEstablished",false))}) }))
+                        .apply{if(screenFrames>0)put("composedScreenMotion",JSONObject().put("schema","nexus.e04.learned-screen-composition/1").put("lawSources",JSONArray(composedScreen.map(NexusResponsiveMotion::pin))).put("frames",screenFrames).put("unobservedTransformPixels",screenGaps).put("digest",p.hex(screenEvidence.digest())).put("semanticCorrespondenceEstablished",false).apply{if(take.studioScreenComposition)put("composition",NexusScreenMotionComposition.SCHEMA).put("unobservedRaysUseCurrentLearnedPlate",true).put("exactAnchorFramesVerified",screenAnchorsChecked)});semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest())).apply{if(take.studioDetailContinuity)put("boundary",JSONObject().put("schema",NexusAnimationDetail.Boundary.SCHEMA).put("comparedFrames",detailSeams).put("acceptedFrames",detailAccepted).put("resourceDeferred",detailDeferred).put("reciprocalCells",detailCells).put("residualLossBefore",detailBefore).put("residualLossEmitted",detailAfter).put("semanticIdentityEstablished",false))}) }))
                     methodology?.let{state->
                         val evidence=shotEvidence.getJSONObject(shotEvidence.length()-1)
                         state.advanceObserved("render-shot-"+(i+1),JSONObject().put("shot",shot.id).put("rgbaSha256",evidence.getString("rgbaSha256")),

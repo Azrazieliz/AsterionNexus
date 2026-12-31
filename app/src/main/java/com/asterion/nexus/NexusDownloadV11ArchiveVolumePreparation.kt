@@ -30,7 +30,7 @@ internal object NexusDownloadV11ArchiveVolumePreparation{
         // A prior exact member can legitimately live in an earlier group directory.
         require(original.isFile&&english.isFile)
         val originalProof=evidence(original,stop);val englishProof=evidence(english,stop)
-        val binding=JSONObject().put("schema","nexus.archive-volume-preparation/1").put("identity",identity)
+        val binding=JSONObject().put("schema","nexus.archive-volume-preparation/2").put("identity",identity)
             .put("original",originalProof).put("english",englishProof).put("written",written).put("title",title)
         val marker=AtomicFile(File(root,"physical-volume-"+identity+".json"))
         val digest=NexusCorpusProtocol.digest(binding.toString())

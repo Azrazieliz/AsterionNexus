@@ -233,7 +233,8 @@ internal object NexusAnimationStudioPlan {
             studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion,
             studioPlateContinuations=if(!authoredMotion&&mode!=Mode.RIG)plateContinuations(shots)else emptyList(),
             studioAppearanceHistory=!authoredMotion&&mode!=Mode.RIG,studioDetailContinuity=!authoredMotion&&resolution!=null,
-            studioGeneratedClosure=loop&&!authoredMotion&&mode!=Mode.RIG&&references.isEmpty()&&total>=3)
+            studioGeneratedClosure=loop&&!authoredMotion&&mode!=Mode.RIG&&references.isEmpty()&&total>=3,
+            studioScreenComposition=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusResponsiveMotion::accepts))
         require(take.check()==total);return take
     }
 }

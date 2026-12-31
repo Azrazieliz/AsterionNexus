@@ -81,7 +81,7 @@ internal object NexusPreviewPreparation {
     private val visibleRequests=android.util.LruCache<String,Long>(512)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,14){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,15){
         init {setWriteAheadLoggingEnabled(true)}
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
@@ -94,6 +94,14 @@ internal object NexusPreviewPreparation {
             createCoverage(db,false)
             createBookCoverage(db,false)
             createQualityAgenda(db,false)
+            createBannerAdoption(db)
+        }
+        private fun createBannerAdoption(db:SQLiteDatabase){
+            // A positive hint from an actual durable cache hit. Separate
+            // from progress accounting: cache-only observation never
+            // closes a provider preparation retry.
+            db.execSQL("CREATE TABLE IF NOT EXISTS banner_adoptions(scope TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(scope,path))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS banner_adoption_frontier(scope TEXT PRIMARY KEY,epoch TEXT NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
         }
         private fun createQualityAgenda(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS preview_quality_gap(scope TEXT NOT NULL,folder TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,through_path TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
@@ -181,6 +189,7 @@ internal object NexusPreviewPreparation {
             if(old<12)createQualityAgenda(db,true)
             if(old<13)db.execSQL("ALTER TABLE jobs ADD COLUMN preview_lane INTEGER NOT NULL DEFAULT 0")
             if(old<14)db.execSQL("CREATE INDEX IF NOT EXISTS preview_banner_ready ON preview_results(scope,path) WHERE ready=1")
+            if(old<15)createBannerAdoption(db)
         }
     }
     /** Only previously verified durable results participate in the ordinary
@@ -189,11 +198,85 @@ internal object NexusPreviewPreparation {
     fun bannerReadyPaths(c:Context,scope:String,folder:String,after:String,limit:Int):List<String>{
         val prefix=folder.trimEnd('/')+"/"
         val upper=prefix.dropLast(1)+"0"
-        return Db(c).use{h->h.readableDatabase.rawQuery(
-            "SELECT DISTINCT path FROM preview_results WHERE scope=? AND ready=1 AND path>=? AND path<? AND path>? ORDER BY path LIMIT ?",
-            arrayOf(scope,prefix,upper,after,limit.toString())).use{rows->
-                buildList{while(rows.moveToNext())add(rows.getString(0))}
-            }}
+        return Db(c).use{h->
+            val args=arrayOf(scope,prefix,upper,after,limit.toString())
+            // The two independently bounded index pages are ordered using
+            // the catalogue's BINARY collation, not UTF-16 Kotlin ordering.
+            h.readableDatabase.rawQuery(
+                "SELECT path FROM (SELECT DISTINCT path FROM preview_results WHERE scope=? AND ready=1 AND path>=? AND path<? AND path>? ORDER BY path LIMIT ?) "+
+                    "UNION SELECT path FROM (SELECT path FROM banner_adoptions WHERE scope=? AND path>=? AND path<? AND path>? ORDER BY path LIMIT ?) ORDER BY path LIMIT ?",
+                args+args+limit.toString()).use{rows->buildList{while(rows.moveToNext())add(rows.getString(0))}}
+
+        }
+    }
+    private fun knownBanner(db:SQLiteDatabase,scope:String,path:String):Boolean{
+        val args=arrayOf(scope,path)
+        return db.rawQuery("SELECT 1 FROM preview_results WHERE scope=? AND path=? AND ready=1 LIMIT 1",args).use{it.moveToFirst()}||
+            db.rawQuery("SELECT 1 FROM banner_adoptions WHERE scope=? AND path=? LIMIT 1",args).use{it.moveToFirst()}
+    }
+    private fun adoptBanner(db:SQLiteDatabase,scope:String,path:String):Boolean =
+        db.compileStatement("INSERT OR IGNORE INTO banner_adoptions VALUES(?,?)").use{statement->
+            statement.bindString(1,scope);statement.bindString(2,path);statement.executeInsert()!=-1L
+        }
+    private val observedBanners=android.util.LruCache<String,Boolean>(2048)
+    /** A visible/virtual exact cache read may discover an older payload
+     * before its historical metadata cursor. Publish its path as an
+     * untrusted candidate, never as completion of an original transfer. */
+    fun observedDurableBanner(c:Context,scope:String,path:String){
+        if(!FgTeraboxClient.retainedScopeActive(c,scope))return
+        val hint="$scope\u0000$path"
+        synchronized(observedBanners){if(observedBanners.get(hint)==true)return}
+        val added=Db(c).use{h->
+            val db=h.writableDatabase
+            if(knownBanner(db,scope,path))false else adoptBanner(db,scope,path)
+        }
+        synchronized(observedBanners){observedBanners.put(hint,true)}
+        if(added)signalPreviewReady(scope,path)
+    }
+    /** Reconcile historical derivatives from exact retained metadata without
+     * creating an authenticated cloud client, opening originals, changing
+     * preparation outcomes, or moving the transfer frontier. Positive rows
+     * and the independent metadata cursor commit atomically. */
+    private fun adoptLegacyBannerSlice(c:Context,db:SQLiteDatabase,scope:String,stop:()->Boolean):Boolean{
+        if(!FgTeraboxClient.retainedScopeActive(c,scope))return false
+        val old=db.rawQuery("SELECT epoch,revision,path FROM banner_adoption_frontier WHERE scope=?",arrayOf(scope)).use{r->
+            if(r.moveToFirst())Triple(r.getString(0),r.getLong(1),r.getString(2))else Triple("",-1L,"")
+        }
+        val page=FgTeraboxSearchIndex.cachedPreviewAdoptionPage(c,scope,old.first,old.second,old.third,64)?:return false
+        if(page.epoch!=old.first)db.execSQL("INSERT OR REPLACE INTO banner_adoption_frontier VALUES(?,?,-1,'')",arrayOf(scope,page.epoch))
+        val deadline=SystemClock.elapsedRealtime()+2_000L
+        for(item in page.items){
+            if(stop()||Thread.currentThread().isInterrupted||!FgTeraboxClient.retainedScopeActive(c,scope))return false
+            if(SystemClock.elapsedRealtime()>=deadline)return true
+            val media=item.media
+            var available=false
+            if(!knownBanner(db,scope,media.path)){
+                val s=source(item)
+                if(s!=null&&media.size>0&&media.modified>0&&media.objectId.matches(Regex("[1-9][0-9]*"))){
+                    // Local integrity validation includes the retained exact
+                    // model dependencies and video frame validity. A miss
+                    // here is not a request to decode an original.
+                    available=try{s.hasDurable(c)}
+                        catch(e:InterruptedIOException){throw e}
+                        catch(e:InterruptedException){throw e}
+                        catch(_:Exception){false}
+                    if(available){
+                        val exact=FgTeraboxSearchIndex.cachedPreviewMetadata(c,scope,media.path,media.size)
+                        available=exact!=null&&exact.objectId==media.objectId&&exact.modified==media.modified&&exact.checksum==media.checksum
+                    }
+                }
+            }
+            if(!FgTeraboxClient.retainedScopeActive(c,scope))return false
+            var added=false
+            db.beginTransactionNonExclusive()
+            try{
+                if(available)added=adoptBanner(db,scope,media.path)
+                db.execSQL("INSERT OR REPLACE INTO banner_adoption_frontier VALUES(?,?,?,?)",arrayOf(scope,page.epoch,item.revision,media.path))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            if(added)signalPreviewReady(scope,media.path)
+        }
+        return page.items.size==64
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String,val catalogue:String){
         val epoch get()=catalogue+":"+generation
@@ -234,7 +317,12 @@ internal object NexusPreviewPreparation {
         val scheduler=c.getSystemService(JobScheduler::class.java)
         if(!enabled){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);scheduler.cancel(RETRY);return}
         val existing=scheduler.getPendingJob(PERIODIC)
-        if(existing!=null&&existing.networkType==JobInfo.NETWORK_TYPE_NONE)return
+        if(existing!=null&&existing.networkType==JobInfo.NETWORK_TYPE_NONE){
+            // Old installed periodic jobs survive an upgrade. Do not wait
+            // for their next 15-minute wake to begin the cache-only adoption.
+            if(scope!=null)request(c,1000L)
+            return
+        }
         scheduler.schedule(JobInfo.Builder(PERIODIC,ComponentName(c,NexusPreviewPreparationJob::class.java))
             .setPersisted(true)
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setPeriodic(15*60_000L).build())
@@ -598,7 +686,6 @@ internal object NexusPreviewPreparation {
             }
             if(!source.hasDurable(c))throw IOException("Durable original-quality preview not available yet")
             if(source.linked(c)!=null)linkedEpoch.value=linkedEpoch.value+1
-            signalPreviewReady(source.scope,source.path)
         }
         client.requireScope(j.scope)
         val confirmed=index.previewExact(j.generation,m.path)
@@ -793,8 +880,14 @@ internal object NexusPreviewPreparation {
         }
         val manager=c.getSystemService(android.net.ConnectivityManager::class.java)
         val online=manager?.activeNetwork!=null
-        val registryMore=registrySlice(c,db,stop,online)
         val owner=com.openlocal.office.core.FgPermanentStorage.current(c)
+        // Historical readiness adoption needs retained account authority,
+        // not an available network or usable cloud session.
+        val adoptionMore=try{owner?.browser?.let{scope->adoptLegacyBannerSlice(c,db,scope,stop)}?:false}
+            catch(e:InterruptedException){Thread.currentThread().interrupt();return@use false}
+            catch(e:InterruptedIOException){if(paused(stop))return@use false else false}
+            catch(_:Exception){false}
+        val registryMore=registrySlice(c,db,stop,online)||adoptionMore
         if(!online||owner==null||owner.expired){
             db.execSQL("UPDATE jobs SET state='waiting for source',next_at=? WHERE enabled=1 AND next_at<=?",
                 arrayOf(System.currentTimeMillis()+15*60_000L,System.currentTimeMillis()))

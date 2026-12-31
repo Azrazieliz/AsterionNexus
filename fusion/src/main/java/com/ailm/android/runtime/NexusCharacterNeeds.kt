@@ -13,7 +13,7 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
                       val fingerprint:String,val width:Int,val height:Int,val confirmed:Boolean)
     fun install(){
         val db=store.writableDatabase
-        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nexus_character_downstream_witness'",null).use{it.moveToFirst()}){ensureWitnessQueue();return}
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nexus_character_downstream_witness'",null).use{it.moveToFirst()}){ensureWitnessQueue();ensureAlternativeDependencies();return}
         db.beginTransactionNonExclusive()
         try{
             db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_need(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,6 +54,39 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         ensureWitnessQueue()
+        ensureAlternativeDependencies()
+    }
+
+    /** Independent negative controls may arrive under a different Character's
+     * identity. Wake only study tasks that can use those same-series controls;
+     * their private candidate checkpoints remain intact. The installation is
+     * an incremental schema migration, not a Gallery reanalysis. */
+    private fun ensureAlternativeDependencies(){
+        val db=store.writableDatabase
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='nx_chr_control_INSERT'",null).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_chr_control_wait ON nexus_character_knowledge_task(series,state,character)")
+            // Old releases discharged an exhausted negative search as an
+            // ordinary existing file. Reconsider them once under the actual
+            // source/Knowledge checks; future work is event-keyed.
+            db.execSQL("""INSERT OR IGNORE INTO nexus_character_need(series,character)
+                SELECT series,character FROM nexus_character_knowledge_task
+                WHERE state='existing' AND namespace IS NOT NULL""")
+            for(event in listOf("INSERT","UPDATE")){
+                val changed=if(event=="INSERT")"" else " AND (OLD.owner_confirmed<>NEW.owner_confirmed OR OLD.source_sha<>NEW.source_sha OR OLD.proof<>NEW.proof OR OLD.character_id<>NEW.character_id OR OLD.series_code<>NEW.series_code)"
+                // Compare exact canonical Character families, including forms.
+                val family="CASE WHEN instr(character,'-')>0 THEN substr(character,1,instr(character,'-')-1) ELSE character END"
+                val incoming="CASE WHEN instr(NEW.character_id,'-')>0 THEN substr(NEW.character_id,1,instr(NEW.character_id,'-')-1) ELSE NEW.character_id END"
+                val affected="series=NEW.series_code AND state IN ('waiting-alternative-evidence','study-searching') AND $family<>$incoming"
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_chr_control_$event AFTER $event ON fusion_native_series_membership
+                    WHEN NEW.owner_confirmed=1$changed BEGIN
+                    DELETE FROM nexus_character_need WHERE (series,character) IN(SELECT series,character FROM nexus_character_knowledge_task WHERE $affected);
+                    INSERT INTO nexus_character_need(series,character) SELECT series,character FROM nexus_character_knowledge_task WHERE $affected;
+                    UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE $affected; END""")
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     /** Actual recognition completions are independent of how many new
      * teaching views the Character worker needs. A separate image-keyed
@@ -138,9 +171,13 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
                 for((series,character) in entries){
                     require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
                     sql.bindString(1,series);sql.bindString(2,character);sql.bindString(3,series);sql.bindString(4,character)
-                    sql.executeInsert()
-                    if(changed)db.execSQL("""UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=? AND namespace IS NULL
-                        AND state IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization','waiting-roster-reference')""",arrayOf(series,character))
+                    if(changed){
+                        // A changed signed roster may repair or conflict with
+                        // an existing association, not just add a new file.
+                        db.delete("nexus_character_need","series=? AND character=?",arrayOf(series,character))
+                        db.execSQL("INSERT INTO nexus_character_need(series,character) VALUES(?,?)",arrayOf(series,character))
+                        db.execSQL("UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=?",arrayOf(series,character))
+                    }else sql.executeInsert()
                 }
             }
             db.setTransactionSuccessful()

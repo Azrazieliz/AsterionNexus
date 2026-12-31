@@ -124,7 +124,8 @@ internal data class E04Take(
     val studioPlateContinuations:List<String> = emptyList(),
     val studioAppearanceHistory:Boolean=false,
     val studioDetailContinuity:Boolean=false,
-    val studioGeneratedClosure:Boolean=false
+    val studioGeneratedClosure:Boolean=false,
+    val studioScreenComposition:Boolean=false
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
@@ -133,7 +134,7 @@ internal data class E04Take(
         .put("repair",repair?.json())
         .apply{if(shotMotion)put("motionClock",MOTION_CLOCK)}
         .put("signedTask",signedTask)
-        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)};studioResolution?.let{put("studioResolution",JSONArray(listOf(it.first,it.second)))};studioRigGuidance?.let{put("studioRigGuidance",it)};if(studioRigTimeline)put("studioRigTimeline","shared-clip-clock/1");if(studioMotionTimeline)put("studioMotionTimeline",FILM_MOTION_CLOCK);if(studioKeyContinuity)put("studioKeyContinuity",KEY_CONTINUITY);if(studioAuthoredMotion)put("studioAuthoredMotion",AUTHORED_SCREEN);if(studioPlateContinuations.isNotEmpty())put("studioPlateContinuations",JSONObject().put("schema",PLATE_CONTINUITY).put("incoming",JSONArray(studioPlateContinuations)));if(studioAppearanceHistory)put("studioAppearanceHistory",NexusAnimationAppearanceHistory.SCHEMA);if(studioDetailContinuity)put("studioDetailContinuity",NexusAnimationDetail.Boundary.SCHEMA);if(studioGeneratedClosure)put("studioGeneratedClosure","learned-opening-closure/1")}
+        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)};studioResolution?.let{put("studioResolution",JSONArray(listOf(it.first,it.second)))};studioRigGuidance?.let{put("studioRigGuidance",it)};if(studioRigTimeline)put("studioRigTimeline","shared-clip-clock/1");if(studioMotionTimeline)put("studioMotionTimeline",FILM_MOTION_CLOCK);if(studioKeyContinuity)put("studioKeyContinuity",KEY_CONTINUITY);if(studioAuthoredMotion)put("studioAuthoredMotion",AUTHORED_SCREEN);if(studioPlateContinuations.isNotEmpty())put("studioPlateContinuations",JSONObject().put("schema",PLATE_CONTINUITY).put("incoming",JSONArray(studioPlateContinuations)));if(studioAppearanceHistory)put("studioAppearanceHistory",NexusAnimationAppearanceHistory.SCHEMA);if(studioDetailContinuity)put("studioDetailContinuity",NexusAnimationDetail.Boundary.SCHEMA);if(studioGeneratedClosure)put("studioGeneratedClosure","learned-opening-closure/1");if(studioScreenComposition)put("studioScreenComposition",NexusScreenMotionComposition.SCHEMA)}
     val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
@@ -142,6 +143,7 @@ internal data class E04Take(
         require(shots.flatMap{it.surface?.phaseBindings.orEmpty()}.all{it.source.source in knowledge}&&
             (shots.all{it.surface?.phaseBindings.isNullOrEmpty()}||brief==null&&signedTask==null)){"Select the exact Motion Knowledge for each explicitly scheduled pivot action."}
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
+        if(studioScreenComposition)require(studioBrief!=null&&!studioAuthoredMotion&&!studioRigTimeline&&knowledge.isNotEmpty()&&shots.all{it.surface==null})
         if(studioAppearanceHistory)require(studioBrief!=null&&!studioAuthoredMotion)
         if(studioDetailContinuity)require(studioBrief!=null&&!studioAuthoredMotion&&studioResolution!=null)
         if(studioGeneratedClosure)require(studioLoop&&studioBrief!=null&&!studioAuthoredMotion&&shots.last().frames>=3&&shots.all{it.originalKeys.isEmpty()&&it.keyIn==null&&it.surface==null})
@@ -232,6 +234,7 @@ internal data class E04Take(
             require(!doc.has("studioAuthoredMotion")||doc.get("studioAuthoredMotion")==AUTHORED_SCREEN)
             require(!doc.has("studioAppearanceHistory")||doc.getString("studioAppearanceHistory")==NexusAnimationAppearanceHistory.SCHEMA)
             require(!doc.has("studioDetailContinuity")||doc.getString("studioDetailContinuity")==NexusAnimationDetail.Boundary.SCHEMA)
+            require(!doc.has("studioScreenComposition")||doc.getString("studioScreenComposition")==NexusScreenMotionComposition.SCHEMA)
             require(!doc.has("studioGeneratedClosure")||doc.getString("studioGeneratedClosure")=="learned-opening-closure/1")
             val continuity=doc.optJSONObject("studioPlateContinuations")?.let{wire->
                 require(wire.getString("schema")==PLATE_CONTINUITY&&wire.keys().asSequence().toSet()==setOf("schema","incoming"))
@@ -242,7 +245,7 @@ internal data class E04Take(
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
                 List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
                 List(cues.length()){E04Cue.read(cues.getJSONObject(it))},doc.optJSONObject("repair")?.let{E04Repair.read(it)},
-                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null,doc.optJSONArray("studioResolution")?.let{require(it.length()==2);it.getInt(0) to it.getInt(1)},value("studioRigGuidance"),doc.has("studioRigTimeline"),doc.has("studioMotionTimeline"),doc.has("studioKeyContinuity"),doc.has("studioAuthoredMotion"),continuity,doc.has("studioAppearanceHistory"),doc.has("studioDetailContinuity"),doc.has("studioGeneratedClosure")).also{it.check()}
+                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null,doc.optJSONArray("studioResolution")?.let{require(it.length()==2);it.getInt(0) to it.getInt(1)},value("studioRigGuidance"),doc.has("studioRigTimeline"),doc.has("studioMotionTimeline"),doc.has("studioKeyContinuity"),doc.has("studioAuthoredMotion"),continuity,doc.has("studioAppearanceHistory"),doc.has("studioDetailContinuity"),doc.has("studioGeneratedClosure"),doc.has("studioScreenComposition")).also{it.check()}
         }
     }
 }

@@ -7,6 +7,10 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -32,6 +36,43 @@ internal class PublicVideoConnection(private val client:OkHttpClient,url:URL,
         private val watchdog=java.util.concurrent.ScheduledThreadPoolExecutor(2){task->
             Thread(task,"nexus-public-route-guard").apply{isDaemon=true}
         }.apply{removeOnCancelPolicy=true}
+        /** Rendered publisher GETs use the same explicit network but return
+         * a native OkHttp response. Keep its exact call guarded for the entire
+         * body lifetime, including blocked reads inside the WebView adapter. */
+        internal fun guardedResource(call:Call,check:()->Unit):Response{
+            check()
+            val failure=java.util.concurrent.atomic.AtomicReference<Exception?>()
+            val ticket=java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<*>?>()
+            val watch=watchdog.scheduleWithFixedDelay({
+                try{check()}catch(problem:Exception){
+                    failure.compareAndSet(null,problem);call.cancel();ticket.get()?.cancel(false)
+                }
+            },1,1,TimeUnit.SECONDS)
+            ticket.set(watch)
+            fun current(){failure.get()?.let{throw it};check()}
+            val response=try{call.execute().also{
+                try{current()}catch(problem:Throwable){it.close();throw problem}
+            }}catch(problem:Throwable){watch.cancel(false);call.cancel();throw failure.get()?:problem}
+            val body=response.body
+            if(body==null){watch.cancel(false);return response}
+            val guarded=object:ResponseBody(){
+                override fun contentType()=body.contentType()
+                override fun contentLength()=body.contentLength()
+                private val guardedSource=object:ForwardingSource(body.source()){
+                    override fun read(sink:okio.Buffer,byteCount:Long):Long{
+                        try{
+                            current()
+                            return super.read(sink,byteCount).also{current();if(it<0)watch.cancel(false)}
+                        }catch(problem:Throwable){
+                            watch.cancel(false);call.cancel();throw failure.get()?:problem
+                        }
+                    }
+                    override fun close(){try{super.close()}finally{watch.cancel(false)}}
+                }.buffer()
+                override fun source():BufferedSource=guardedSource
+            }
+            return response.newBuilder().body(guarded).build()
+        }
         private val headers=setOf("accept","accept-encoding","user-agent","range","if-range")
         internal fun maySetHeader(name:String)=name.lowercase(java.util.Locale.ROOT) in headers
         internal fun samePublicOrigin(original:String,selected:String):Boolean{

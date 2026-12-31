@@ -115,6 +115,40 @@ class PublicVideoConnectionTest{
         }
     }
 
+    @Test fun renderedResourceRevocationInterruptsStalledBody(){
+        ServerSocket(0,8,java.net.InetAddress.getByName("127.0.0.1")).use{server->
+            val revoked=java.util.concurrent.atomic.AtomicBoolean(false)
+            val release=java.util.concurrent.CountDownLatch(1)
+            thread(isDaemon=true){
+                server.accept().use{socket->
+                    val input=socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    while(!input.readLine().isNullOrEmpty()){}
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\na".toByteArray())
+                    socket.getOutputStream().flush()
+                    release.await(10,TimeUnit.SECONDS)
+                }
+            }
+            val client=PublicVideoConnection.builder().readTimeout(20,TimeUnit.SECONDS).build()
+            val call=client.newCall(okhttp3.Request.Builder().url("http://127.0.0.1:"+server.localPort+"/resource").build())
+            try{
+                PublicVideoConnection.guardedResource(call){
+                    if(revoked.get())throw java.io.IOException("route revoked")
+                }.use{response->
+                    val source=checkNotNull(response.body).source()
+                    assertEquals('a'.code.toByte(),source.readByte())
+                    val started=java.util.concurrent.CountDownLatch(1)
+                    val read=java.util.concurrent.FutureTask<Throwable?>{
+                        started.countDown();runCatching{source.readByte()}.exceptionOrNull()
+                    }
+                    thread(isDaemon=true){read.run()}
+                    assertTrue(started.await(2,TimeUnit.SECONDS))
+                    revoked.set(true)
+                    assertEquals("route revoked",read.get(5,TimeUnit.SECONDS)?.message)
+                }
+            }finally{call.cancel();release.countDown()}
+        }
+    }
+
     @Test fun originMustStayOnTheExactSelectedPublicHttpsOrigin(){
         val original="https://media.example.org/approved.mp4?v=one"
         assertTrue(PublicVideoConnection.samePublicOrigin(original,"https://media.example.org/renewed.mp4?v=two"))

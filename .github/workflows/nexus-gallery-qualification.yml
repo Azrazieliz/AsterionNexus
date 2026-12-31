@@ -65,6 +65,8 @@ jobs:
           python3 scripts/test_admit_asterion_runtime.py
           python3 scripts/test_nexus_core_analysis_recovery_wiring.py
           python3 scripts/test_crop_publication_authority.py
+          python3 scripts/test_character_control_wake.py
+          python3 scripts/test_creator_teaching_intake.py
       - name: Keep source and physical qualification distinct
         if: always()
         run: |
@@ -115,6 +117,13 @@ jobs:
             authored_e03_local_keys_reopen_actual_skin_and_exact_samples \
             independently_verified_expression_scene_saves_and_reopens_native_pose_without_sidecar \
             exact_face_material_edit_survives_reopen_and_rejects_reassigned_indices \
+            retained_geometry_publication_extends_large_laboratory_under_grant_without_duplicate_or_truncation \
+            learned_screen_coverage_removes_transparent_actor_ghost_and_retains_only_uncovered_rays \
+            authored_methodology_conditions_actual_output_and_never_guesses_or_vetoes \
+            signed_methodology_bound_operations_resume_after_exact_source_reopening \
+            native_artwork_canvas_keeps_source_codes_alpha_and_fixed_extent \
+            physical_and_whole_parent_conditioning_require_same_exact_parent_and_fine_stage \
+            selected_knowledge_proves_actual_acquired_pitch_and_spectral_controller_chain \
             owned_geometry_expression_preserves_source_identity_without_a_domain_callback
           do
             log="$(mktemp)"

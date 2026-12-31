@@ -245,6 +245,17 @@ internal object NexusResultIndex {
         db.rawQuery("""SELECT ordinal,owner,sha FROM result_locators WHERE profile='K01' AND ordinal>? ORDER BY ordinal LIMIT ?""",
             arrayOf(after.toString(),limit.toString())).use{r->buildList{while(r.moveToNext())add(CharacterChange(r.getLong(0),r.getString(1),r.getString(2)))}}
     }
+    /** Independent Creator teaching intake uses the monotonic retained
+     * Knowledge publication frontier, not a repeatedly sorted Gallery page. */
+    internal data class TeachingChange(val ordinal:Long,val namespace:String,val sha:String,val profile:String)
+    internal fun teachingChanges(c:Context,after:Long,limit:Int,reconcileIndex:Boolean):List<TeachingChange> = open(c){db->
+        require(after>=0&&limit>0)
+        if(reconcileIndex)reconcile(c,db)
+        db.rawQuery("""SELECT ordinal,owner,sha,profile FROM result_locators
+            WHERE ordinal>? AND profile IN ('K01','K02','K03','K04','K05','K06') AND locator LIKE 'k:%'
+            ORDER BY ordinal LIMIT ?""",arrayOf(after.toString(),limit.toString())).use{r->
+            buildList{while(r.moveToNext())add(TeachingChange(r.getLong(0),r.getString(1),r.getString(2),r.getString(3)))}}
+    }
     fun page(c:Context,filter:Filter,after:Cursor?=null,limit:Int=16,readOnlyResults:Boolean=false):Page=open(c){db->
         require(limit in 1..64)
         var incomplete=!reconcile(c,db)

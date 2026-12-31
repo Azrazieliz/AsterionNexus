@@ -78,14 +78,21 @@ fn append_laboratory_result(content:&mut Value,id:&str,b:&mut Budget<'_>)->Resul
     if results.is_string(){let prior=results.take();*results=Value::Array(vec![prior]);}
     if results.is_null(){*results=Value::Array(Vec::new());}
     let list=results.as_array_mut().ok_or("E_TYPE: actual staged E03 Laboratory result list")?;
-    if list.len()>=100_000{return Err("E_LIMIT: signed E03 Laboratory result count".into());}
+    // The staged document and writer already reserve their exact memory
+    // and output extents. A historical result count is not a storage limit.
+    // Charge every existing identity before changing the retained list.
     for prior in list.iter(){
         b.charge(1,0)?;
         if prior.as_str().or_else(||prior["id"].as_str())==Some(id){
             return Err("E_CONFLICT: signed Laboratory already names this exact native result".into());
         }
     }
-    list.try_reserve(1)?;list.push(Value::String(id.to_owned()));Ok(())
+    b.charge(1,0)?;
+    if (std::mem::size_of::<Value>() as u64).checked_add(u64::try_from(id.len())?)
+        .is_none_or(|bytes|bytes>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: appended E03 Laboratory identity memory".into());
+    }
+    list.try_reserve_exact(1)?;list.push(Value::String(id.to_owned()));Ok(())
 }
 
 impl NativeSession{
@@ -757,4 +764,21 @@ mod conventional_save_authority_tests{
         assert!(conventional_glb_export(&changed).is_err());
         Ok(())
     }
+    #[test]
+    fn retained_geometry_publication_extends_large_laboratory_under_grant_without_duplicate_or_truncation()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut content=json!({"executable.results":(0..100_001).map(|i|format!("old-{i}")).collect::<Vec<_>>()});
+        let mut limited=Budget::new(operative::Limits{work:10,..operative::Limits::default()},&cancel);
+        assert!(append_laboratory_result(&mut content,"new",&mut limited).is_err());
+        assert_eq!(content["executable.results"].as_array().unwrap().len(),100_001);
+        let mut allowed=Budget::new(operative::Limits::default(),&cancel);
+        append_laboratory_result(&mut content,"new",&mut allowed)?;
+        assert_eq!(content["executable.results"].as_array().unwrap().len(),100_002);
+        assert_eq!(content["executable.results"][100_001],"new");
+        assert_eq!(content["executable.results"][100_000],"old-100000");
+        assert!(append_laboratory_result(&mut content,"old-42",&mut allowed).is_err());
+        assert_eq!(content["executable.results"].as_array().unwrap().len(),100_002);
+        Ok(())
+    }
+
 }

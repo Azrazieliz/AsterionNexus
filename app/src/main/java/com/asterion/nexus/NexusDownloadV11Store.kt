@@ -2623,6 +2623,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 WHERE w.id=? AND w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL""",
                 listOf(id,module,now.toString())){work(db,it) to it.s("revision")}.singleOrNull()?:return@tx null
             if(NexusDownloadPublisherAccess.blocks(w))return@tx null
+            // Explicit selection does not override package compatibility.
+            // Don't retrieve a patch/DLC after its selected exact base was
+            // removed, superseded or lost its current account receipt.
+            if(w.module=="Games"&&NexusDownloadV11Specialist.gameUpdate(w)&&!verifiedGameBase(db,w))return@tx null
             val referenceAllowed=referenceAdmissionCurrent(db,w,referenceWitnesses)
             val current=states(db,w.id)
             val src=query(db,"SELECT * FROM sources WHERE id=? AND module=?",listOf(w.sourceId,w.module),::source).single()
@@ -2684,6 +2688,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val current=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(claim.work.id)){work(db,it)}.singleOrNull()
             val referenceAllowed=current?.let{referenceAdmissionCurrent(db,it,references[claim.work.id].orEmpty())}==true
             fenceObjectiveClaims(db,claim.work.id,referenceAllowed)
+            if(claim.work.module=="Games"&&NexusDownloadV11Specialist.gameUpdate(claim.work)&&
+                (current==null||!verifiedGameBase(db,current)))
+                db.delete("claims","token=?",arrayOf(claim.token))
             if(claim.controlOnly&&!controlAuthorized(db,claim.work.id))db.delete("claims","token=?",arrayOf(claim.token))
             if(projection.isFailure&&isCurrent(db,claim)){
                 if(current==null)return@tx
@@ -3110,6 +3117,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun recordOutputs(claim:Claim,outputs:List<Published>){
         tx{db->
         require(isCurrent(db,claim)&&outputs.isNotEmpty())
+        if(claim.work.module=="Games"&&NexusDownloadV11Specialist.gameUpdate(claim.work))
+            require(verifiedGameBase(db,claim.work)){"Exact compatible selected base changed before admitting the update"}
         if(claim.controlOnly)require(controlAuthorized(db,claim.work.id)&&outputs.all{it.receipt.account==currentBrowser()}){"Control request authority or permanent account changed"}
         if(claim.referenceOnly){
             val expected=claim.work.members.single()

@@ -145,6 +145,11 @@ internal object NexusMediaPreviews {
             val image=try{source.durable(context,targetEdge)}
                 catch(interrupted:java.io.InterruptedIOException){throw interrupted}catch(_:Exception){null}
             val valid=image?.takeIf{FgTeraboxClient.retainedScopeActive(context,file.scope)}
+            // Physical, virtual, and standalone visible exact cache reads
+            // can discover a previously unobserved historical derivative.
+            // This local receipt makes it searchable for folder banners
+            // without treating the lookup as a new verified acquisition.
+            if(valid!=null&&queueMissing)runCatching{NexusPreviewPreparation.observedDurableBanner(context,file.scope,file.path)}
             // Do not repeatedly reopen the repair database for an offscreen
             // banner scan. Visible exact misses enter the durable priority lane.
             if(valid==null&&queueMissing) runCatching{NexusPreviewPreparation.visibleMissing(context,file.scope,file.path,

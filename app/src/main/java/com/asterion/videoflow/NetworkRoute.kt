@@ -339,8 +339,7 @@ internal object NetworkRoute {
             require(target.scheme.equals("https",true)&&target.host!=null&&target.rawUserInfo==null)
             val request=okhttp3.Request.Builder().url(address).get()
             for((name,value) in headers)request.header(name,value)
-            val response=anonymous.newCall(request.build()).execute()
-            try{checkCurrent();return response}catch(failure:Throwable){response.close();throw failure}
+            return PublicVideoConnection.guardedResource(anonymous.newCall(request.build())){checkCurrent()}
         }
         fun extractorProxy():String?{
             checkCurrent()

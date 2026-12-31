@@ -92,7 +92,7 @@ internal object NexusAudioMethodology {
                     (row.optJSONArray("reportedCompletionConflicts")?.length()?:0)!=0)continue
                 for(j in 0 until ready.length()){
                     val exact=ready.getString(j)
-                    if(exact in supported(step))return exact
+                    if(exact in supported(step)&&!tracker.hasBinding(row.getJSONArray("procedureSourceSpan"),exact))return exact
                 }
             }
             return null
@@ -108,20 +108,19 @@ internal object NexusAudioMethodology {
                     .put("channels",channels).put("durationSeconds",frames.toDouble()/rate))
             // Actual requested operations execute in readiness order. Never
             // complete a review of sound by its render receipt alone.
-            var measured=false;var verified=false
             while(true){
                 signal.throwIfCanceled()
+                val before=tracker.completedCount()
                 when{
-                    !measured&&ready("measure-audio")!=null->{
+                    ready("measure-audio")!=null->{
                         val sample=NexusResultSamples.fullWave(file,1,signal::throwIfCanceled)
                         require(sample.framesPerChannel==frames&&sample.wave.rate==rate&&sample.wave.channels==channels)
                         val facts=JSONObject().put("peakAmplitude",sample.wave.peaks.single().toDouble())
                             .put("rmsAmplitude",sample.rms.single().toDouble())
                             .put("fullScaleSamples",sample.fullScaleSamples).put("measuredAudio",true)
                         observe("measure-audio",p.copy(facts).put("waveSha256",waveSha),facts)
-                        measured=true
                     }
-                    !verified&&ready("verify-wave")!=null->{
+                    ready("verify-wave")!=null->{
                         val fmt=RandomAccessFile(file,"r").use(NexusPcmEdit::inspect)
                         require(fmt.frames==frames&&fmt.rate==rate&&fmt.channels==channels&&fmt.bits==24)
                         val digest=MessageDigest.getInstance("SHA-256")
@@ -132,10 +131,14 @@ internal object NexusAudioMethodology {
                         require(p.hex(digest.digest())==waveSha)
                         observe("verify-wave",JSONObject().put("waveSha256",waveSha).put("bytes",file.length()),
                             JSONObject().put("waveVerified",true).put("pcmBits",fmt.bits))
-                        verified=true
                     }
                     else->break
                 }
+                // A later authored observation may require another actual
+                // measurement or verification, after an intervening bound
+                // step. Do not globally suppress it just because the first
+                // physical operation already ran. Stop on no graph progress.
+                if(tracker.completedCount()<=before)break
             }
             return JSONObject().put("schema",POLICY).put("authority",authority)
                 .put("waveSha256",waveSha).put("procedureExecution",tracker.receipt())

@@ -29,10 +29,14 @@ fn sample(raw:&[u8],w:usize,h:usize,p:Point)->[u8;4]{
     for (dy,wy) in [(0,1.-fy),(1,fy)]{for(dx,wx)in [(0,1.-fx),(1,fx)]{let src=4*((iy+dy).min(h-1)*w+(ix+dx).min(w-1));let weight=wx*wy*raw[src+3]as f64;a+=weight;for i in 0..3{color[i]+=weight*raw[src+i]as f64;}}}
     if a<=1e-12{return [0;4]}[ (color[0]/a).round()as u8,(color[1]/a).round()as u8,(color[2]/a).round()as u8,a.round()as u8]
 }
-pub(super) fn project(raw:&[u8],w:usize,h:usize,field:&Value,b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
+fn project_with_coverage(raw:&[u8],w:usize,h:usize,field:&Value,retain_unobserved:bool,b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
     let target=deformation(field,b)?;let original=grid();let pixels=product(&[w,h])?;let stride=product(&[pixels,4])?;if raw.len()!=stride{return Err("E_SHAPE: actual original RGBA extent".into())}
     if original==target{return Ok((raw.to_vec(),0))}
-    let mut output=vec![0;stride];let mut covered=vec![false;pixels];let mut count=0;
+    // For a learned plate, retain its existing sample only at rays for
+    // which the signed transform has no geometric coverage. A transparent
+    // sample inside a covered triangle is a valid observation, not a hole.
+    // In particular do not leave a second copy of a moving transparent actor.
+    let mut output=if retain_unobserved{raw.to_vec()}else{vec![0;stride]};let mut covered=vec![false;pixels];let mut count=0;
     for ids in triangle_indices(){let [a,z,p]=ids.map(|i|target[i]);let area=cross(a,z,p);let [ra,rz,rp]=ids.map(|i|original[i]);
         let bound=|axis:usize,upper:bool,n:usize|{let v=[a[axis],z[axis],p[axis]];let v=if upper{v.into_iter().fold(f64::NEG_INFINITY,f64::max)}else{v.into_iter().fold(f64::INFINITY,f64::min)};((v*n as f64-0.5).clamp(-1.,n as f64).floor()as i64+if upper{1}else{0}).clamp(0,n as i64)as usize};
         for y in bound(1,false,h)..bound(1,true,h){b.check()?;for x in bound(0,false,w)..bound(0,true,w){b.charge(24,0)?;let pos=[(x as f64+0.5)/w as f64,(y as f64+0.5)/h as f64];let u=cross(z,p,pos)/area;let v=cross(p,a,pos)/area;let t=1.-u-v;
@@ -42,10 +46,19 @@ pub(super) fn project(raw:&[u8],w:usize,h:usize,field:&Value,b:&mut Budget<'_>)-
         }}
     }Ok((output,pixels-count))
 }
+#[cfg(test)]
+fn project(raw:&[u8],w:usize,h:usize,field:&Value,b:&mut Budget<'_>)->Result<(Vec<u8>,usize)>{
+    project_with_coverage(raw,w,h,field,false,b)
+}
 pub(super) fn page(q:&Value,w:usize,h:usize,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
     let stride=product(&[w,h,4])?;let raw=super::super::canvas::bytes(operative::field(q,"restRgba")?,stride)?;
     let source=format!("{:x}",Sha256::digest(&raw));if q["restSha256"]!=source{return Err("E_INTEGRITY: original screen source changed".into())}
-    let field=&q["displacements"];let (rgba,missing)=project(&raw,w,h,field,b)?;result["projection"]=json!("asterion.e04-authored-screen-motion/1");result["restSha256"]=json!(source);result["displacements"]=field.clone();result["sha256"]=json!(format!("{:x}",Sha256::digest(&rgba)));result["orderedRgba"]=json!(encode(&rgba));result["unobservedPixels"]=json!([missing]);result["inventedSourcePixels"]=json!(false);result["fieldFrame"]=q["fieldFrame"].clone();b.output(&result)?;Ok(result)
+    let field=&q["displacements"];
+    let retain_unobserved=match q.get("learnedPlateFallback"){None=>false,Some(v) if v=="geometric-coverage/1"=>true,
+        _=>return Err("E_TYPE: actual learned screen compositing policy".into())};
+    let (rgba,missing)=project_with_coverage(&raw,w,h,field,retain_unobserved,b)?;
+    if retain_unobserved{result["learnedPlateFallback"]=json!("geometric-coverage/1");result["retainedUnobservedPlatePixels"]=json!(missing);}
+    result["projection"]=json!("asterion.e04-authored-screen-motion/1");result["restSha256"]=json!(source);result["displacements"]=field.clone();result["sha256"]=json!(format!("{:x}",Sha256::digest(&rgba)));result["orderedRgba"]=json!(encode(&rgba));result["unobservedPixels"]=json!([missing]);result["inventedSourcePixels"]=json!(false);result["fieldFrame"]=q["fieldFrame"].clone();b.output(&result)?;Ok(result)
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn exact_rest_translation_transparency_and_fold(){let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let w=8;let h=4;let raw=(0..w*h).flat_map(|i|[i as u8,180,0,255]).collect::<Vec<_>>();let (rest,gap)=project(&raw,w,h,&json!(vec![Value::Null;16]),&mut b).unwrap();assert_eq!(rest,raw);assert_eq!(gap,0);
@@ -58,5 +71,26 @@ let mut folded=vec![[0.,0.];16];folded[0]=[0.8,0.];assert!(project(&raw,w,h,&jso
     let mut q=json!({"restRgba":encode(&raw),"restSha256":format!("{:x}",Sha256::digest(raw)),"fieldFrame":3,"displacements":d});
     let receipt=page(&q,2,1,json!({}),&mut b).unwrap();assert_eq!(receipt["sha256"],format!("{:x}",Sha256::digest(a)));assert_eq!(receipt["fieldFrame"],3);assert_eq!(receipt["inventedSourcePixels"],false);
     q["restSha256"]=json!("incorrect");assert!(page(&q,2,1,json!({}),&mut b).is_err());
-}}
+}
+#[test]fn learned_screen_coverage_removes_transparent_actor_ghost_and_retains_only_uncovered_rays(){
+    let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+    // Four-pixel learned plate: background at left, then an isolated
+    // opaque red actor on transparent material. Shift all by one pixel.
+    let raw=[0,20,40,255,255,0,0,255,0,0,0,0,0,0,0,0];
+    let d=json!(vec![[0.25,0.];16]);
+    let q=json!({"restRgba":encode(&raw),"restSha256":format!("{:x}",Sha256::digest(raw)),
+        "fieldFrame":1,"displacements":d,"learnedPlateFallback":"geometric-coverage/1"});
+    let out=page(&q,4,1,json!({}),&mut b).unwrap();
+    let expected=[0,20,40,255,0,20,40,255,255,0,0,255,0,0,0,0];
+    assert_eq!(out["orderedRgba"],encode(&expected));assert_eq!(out["retainedUnobservedPlatePixels"],1);
+    // Moving a transparent sample over a previously opaque location must
+    // actually clear it, rather than preserve a stale duplicate silhouette.
+    let raw=[0,0,0,0,255,0,0,255,0,0,0,0,0,0,0,0];
+    let q=json!({"restRgba":encode(&raw),"restSha256":format!("{:x}",Sha256::digest(raw)),
+        "fieldFrame":2,"displacements":d,"learnedPlateFallback":"geometric-coverage/1"});
+    let out=page(&q,4,1,json!({}),&mut b).unwrap();
+    assert_eq!(out["orderedRgba"],encode(&[0,0,0,0,0,0,0,0,255,0,0,255,0,0,0,0]));
+    assert_eq!(out["sha256"],format!("{:x}",Sha256::digest([0,0,0,0,0,0,0,0,255,0,0,255,0,0,0,0])));
+}
+}
 

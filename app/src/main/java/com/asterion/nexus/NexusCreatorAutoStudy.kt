@@ -13,14 +13,22 @@ import org.json.JSONObject
 internal object NexusCreatorAutoStudy {
     private val p=NexusCorpusProtocol
     private data class Entry(val sha:String,val namespace:String,val revision:String,val profile:String,val family:String?,val term:String?)
-    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,3){
+    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE evidence(sha TEXT PRIMARY KEY, namespace TEXT NOT NULL, revision TEXT NOT NULL, profile TEXT NOT NULL, offered INTEGER NOT NULL, attempted INTEGER NOT NULL DEFAULT 0, family TEXT, term TEXT, nextAt INTEGER NOT NULL DEFAULT 0, lastCourse TEXT, outcome TEXT NOT NULL DEFAULT 'pending')")
             db.execSQL("CREATE INDEX evidence_pending ON evidence(attempted,nextAt,offered,sha)")
             db.execSQL("CREATE TABLE rejected(source TEXT NOT NULL,parent TEXT NOT NULL,course TEXT NOT NULL,PRIMARY KEY(source,parent)) WITHOUT ROWID")
+            createIntake(db)
+        }
+        private fun createIntake(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS teaching_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),ordinal INTEGER NOT NULL)")
+            db.execSQL("INSERT OR IGNORE INTO teaching_frontier VALUES(1,0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS teaching_pending(sha TEXT PRIMARY KEY,namespace TEXT NOT NULL,profile TEXT NOT NULL,ordinal INTEGER NOT NULL,nextAt INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS teaching_pending_due ON teaching_pending(nextAt,ordinal)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..2&&newVersion==3)
+            require(oldVersion in 1..3&&newVersion==4)
+            if(oldVersion==3){createIntake(db);return}
             if(oldVersion==1){db.execSQL("ALTER TABLE evidence ADD COLUMN family TEXT");db.execSQL("ALTER TABLE evidence ADD COLUMN term TEXT")}
             db.execSQL("ALTER TABLE evidence ADD COLUMN nextAt INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE evidence ADD COLUMN lastCourse TEXT")
@@ -32,7 +40,23 @@ internal object NexusCreatorAutoStudy {
             db.execSQL("DROP INDEX evidence_pending")
             db.execSQL("CREATE INDEX evidence_pending ON evidence(attempted,nextAt,offered,sha)")
             db.execSQL("CREATE TABLE rejected(source TEXT NOT NULL,parent TEXT NOT NULL,course TEXT NOT NULL,PRIMARY KEY(source,parent)) WITHOUT ROWID")
+            createIntake(db)
         }
+        fun frontier():Long=readableDatabase.rawQuery("SELECT ordinal FROM teaching_frontier WHERE slot=1",null).use{q->check(q.moveToFirst());q.getLong(0)}
+        fun discover(rows:List<NexusResultIndex.TeachingChange>,eligible:Set<String>){
+            if(rows.isEmpty())return
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                for(row in rows)if(row.sha in eligible)db.execSQL("""INSERT OR IGNORE INTO teaching_pending(sha,namespace,profile,ordinal)
+                    SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM evidence WHERE sha=?)""",arrayOf(row.sha,row.namespace,row.profile,row.ordinal,row.sha))
+                db.execSQL("UPDATE teaching_frontier SET ordinal=max(ordinal,?) WHERE slot=1",arrayOf(rows.last().ordinal))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun pending():NexusResultIndex.TeachingChange?=readableDatabase.rawQuery("SELECT ordinal,namespace,sha,profile FROM teaching_pending WHERE nextAt<=? ORDER BY ordinal LIMIT 1",
+            arrayOf(System.currentTimeMillis().toString())).use{q->if(q.moveToFirst())NexusResultIndex.TeachingChange(q.getLong(0),q.getString(1),q.getString(2),q.getString(3))else null}
+        fun discharge(sha:String){writableDatabase.delete("teaching_pending","sha=?",arrayOf(sha))}
+        fun postpone(sha:String){writableDatabase.execSQL("UPDATE teaching_pending SET nextAt=? WHERE sha=?",arrayOf(System.currentTimeMillis()+86_400_000L,sha))}
         fun offer(pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,family:String?=null,term:String?=null){
             writableDatabase.insertWithOnConflict("evidence",null,ContentValues().apply{
                 put("sha",source);put("namespace",pin.namespace);put("revision",pin.revision);put("profile",pin.profile);put("offered",System.currentTimeMillis());put("family",family);put("term",term)
@@ -114,6 +138,41 @@ internal object NexusCreatorAutoStudy {
     }
     fun wake(c:Context,s:CancellationSignal){s.throwIfCanceled();NexusInitiativeWorker.nudge(c,"improvement")}
 
+    /** Recover old verified construction sources which predate enabling the
+     * existing Creator Train policy or whose feedback worker was interrupted.
+     * This bounded receipt slice never invents an attributed teaching pair. */
+    private fun recoverTeaching(c:Context,queue:Queue,s:CancellationSignal):Boolean{
+        s.throwIfCanceled()
+        val row=queue.pending()
+        if(row!=null){
+            try{
+                if(NexusSelfTraining.creatorAlreadyStudied(c,row.sha))queue.discharge(row.sha)
+                else {
+                    val current=NexusKnowledgeFiles.current(c,row.namespace)
+                    if(current==null)queue.postpone(row.sha)
+                    else {
+                        val pin=NexusKnowledgeFiles.binding(current)
+                        if(pin.sha!=row.sha||pin.profile!=row.profile)queue.discharge(row.sha)
+                        else if(NexusCreatorLabFeedback.eligibleExactTeaching(c,pin,s)){
+                            if(!NexusSelfTraining.creatorFutureAllowed(c))return false
+                            queue.offer(pin)
+                            queue.discharge(row.sha)
+                        }else queue.postpone(row.sha)
+                    }
+                }
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(pressure:NexusPhoneBudget.NotReady){throw pressure}
+            catch(failure:Exception){s.throwIfCanceled();queue.postpone(row.sha)}
+            return true
+        }
+        val after=queue.frontier()
+        val rows=NexusResultIndex.teachingChanges(c,after,32,true)
+        if(rows.isEmpty())return false
+        val eligible=rows.filter{row->s.throwIfCanceled();p.sha.matches(row.sha)&&NexusCreatorLabFeedback.retainedConstructionPresent(c,row.sha)}.mapTo(hashSetOf()){it.sha}
+        queue.discover(rows,eligible)
+        return true
+    }
+
     /** Ordinary idle continuation, not a second training authority. Only the
      * verified retained source and the already enabled Creator course are
      * eligible. A started course is not an accepted improvement. */
@@ -135,7 +194,7 @@ internal object NexusCreatorAutoStudy {
             if(status.optJSONObject("creatorDeferredEvidence")?.let{
                 it.optString("condition")=="constructor-incidence"&&it.optString("parentRequest")==parent
             }==true)return false
-            val row=queue.next(parent)?:return false
+            val row=queue.next(parent)?:return recoverTeaching(c,queue,s)
             if(NexusSelfTraining.creatorAlreadyStudied(c,row.sha)){queue.resolved(row.sha,"accepted");return true}
             if(row.profile=="K07"){
                 val family=checkNotNull(row.family);val term=checkNotNull(row.term)
