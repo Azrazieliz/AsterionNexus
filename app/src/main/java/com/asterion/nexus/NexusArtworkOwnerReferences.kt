@@ -51,13 +51,13 @@ internal object NexusArtworkOwnerReferences {
         var layout:JSONObject?=null
         for((index,item) in originals.withIndex()){
             signal.throwIfCanceled()
-            require(E04Original.reopenExact(c,item.sha,item.bytes,signal)==item){"The selected original reference changed"}
             val key=p.digest(JSONObject().put("schema",ENCODE).put("revision",revision).put("head",head)
                 .put("grid",JSONArray(listOf(w,h))).put("original",item.json()))
             val state=AtomicFile(File(dir,"owner-reference-$key.signed"))
             val retained=NexusPhoneReview.load(state)
             var raster:ByteArray?=null
             val observed=if(retained!=null){
+                if(index!=0||!useLayout)require(E04Original.reopenExact(c,item.sha,item.bytes,signal)==item){"The selected original reference changed"}
                 require(retained.getString("key")==key)
                 retained.getJSONObject("observation")
             }else{

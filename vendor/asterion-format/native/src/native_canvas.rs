@@ -1061,13 +1061,15 @@ impl NativeSession{
             let original=operative::field(q,"originalSha256")?;
             if original.len()!=64||!original.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){return Err("E_INTEGRITY: exact owner original identity".into());}
             let pixels=w.checked_mul(h).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: owner reference raster")?;
-            let _held=self.reserve_external((pixels as u64).checked_mul(12).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: reference encoder workspace")?)?;
+            let workspace=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(channels as u64*40+16)).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: reference encoder workspace")?;
+            if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: owner reference encoder working set".into());}
+            let _held=self.reserve_external(workspace)?;
             let raw=bytes(operative::field(q,"rgba")?,pixels)?;
             let projection=global_reference::sha(&raw);
             if q["projectionSha256"]!=projection{return Err("E_INTEGRITY: exact owner reference projection".into());}
             let values=(0..channels).flat_map(|k|raw.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
             let mut observed=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":{"shape":[1,channels,h,w],"values":values}}}),b,cancel.clone())?;
-            self.check_output_retention(&observed["dependencies"],"export",&cancel)?;
+            self.check_output_retention(&observed["dependencies"],"local",&cancel)?;
             if observed["namespace"]!=self.source.namespace()||observed["revision"]!=self.source.revision(){return Err("E_STALE: exact owner reference encoder".into());}
             let latent=observed["result"]["outputs"]["latent"].take();
             if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: owner reference latent".into());}

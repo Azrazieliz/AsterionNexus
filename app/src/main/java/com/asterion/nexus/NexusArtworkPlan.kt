@@ -4,9 +4,9 @@ import org.json.JSONObject
 import org.json.JSONArray
 import kotlin.math.abs
 
-/** The owner-approved Artwork protocol, independent of Originals and E02.
- * Candidate count and solver steps are genuine execution parameters. No score
- * here purports to be the owner's artistic rating. */
+/** The owner-approved continuous Artwork protocol. Solver steps describe
+ * internal numerical work. A legacy candidate field is retained for reading
+ * old Kotlin call sites and has no ordinary creation or wire authority. */
 internal const val SHARED_INDEPENDENT_DETAIL="asterion.artwork-shared-independent-detail/1"
 internal const val INDEPENDENT_DETAIL_FLOW="exact-original-independent-detail-flow/1"
 internal const val LATENT_DETAIL="exact-original-latent-subpixel-decoder/1"
