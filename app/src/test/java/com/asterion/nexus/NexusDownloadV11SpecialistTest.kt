@@ -158,6 +158,19 @@ class NexusDownloadV11SpecialistTest {
         assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(sourceId="other"),mapOf("base-slot" to digest)))
         assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base,emptyMap()))
     }
+    @Test fun selectedGameSequelIsTypedRecommendationNotCompatibleUpdate(){
+        val url="https://publisher.invalid/game/one"
+        val sequel="https://publisher.invalid/game/two"
+        val relation=JSONObject().put("relation","sequel").put("sourceWorkUrl",url)
+            .put("url",sequel).put("title","Fictional Title II").put("types",org.json.JSONArray(listOf("VideoGame")))
+        val base=NexusDownloadV11Contract.Work("game","publisher","Games","Fictional Title",url,"android",emptyList(),true,
+            JSONObject().put("workUrl",url).put("related",org.json.JSONArray(listOf(relation))).toString())
+        val result=NexusDownloadV11Specialist.relatedTargets(base).single()
+        assertEquals("Games",result.module)
+        assertEquals(sequel,result.address)
+        assertEquals("sequel",result.relation)
+        assertFalse(NexusDownloadV11Specialist.gameUpdate(base.copy(id="sequel",identity=sequel)))
+    }
     @Test fun crossSiteDlcRequiresGlobalIdentityExactVersionAndVerifiedBaseDependency(){
         val hash="a".repeat(64)
         val global="https://publisher.invalid/games/fictional-title"

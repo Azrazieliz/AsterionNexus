@@ -1661,6 +1661,29 @@ mod exact_restart_source_fixtures{
     use crate::neutral::identity::{Genesis,RevisionManifest};
 
     #[test]
+    fn signed_methodology_form_projects_its_own_controls_and_population()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Default::default(),&cancel);
+        let mut method=json!({"taxonomy":{"roots":["new-root"],"nodes":{"new-root":{"name":"Unique branch","leaves":["new-leaf"]}},
+            "entries":{"new-leaf":{"name":"Unique leaf"}}},
+            "controls":{"extent":{"title":"Signed extent","minimum":-2.5,"maximum":370.0,"default":245.125,"autonomous":false},
+                "scope":{"minimum":3.0,"maximum":4.0,"default":"X"}},
+            "selectionPolicy":{"minimumTerms":0,"maximumTerms":6,"fixedCount":3}});
+        let form=methodology_form(&method,true,&mut b)?;
+        assert_eq!(form["controls"]["extent"]["default"],245.125);
+        assert_eq!(form["controls"]["extent"]["minimum"],-2.5);
+        assert_eq!(form["controls"]["extent"]["maximum"],370.0);
+        assert_eq!(form["controls"]["extent"]["autonomous"],false);
+        assert_eq!(form["controls"]["scope"]["default"],"X");
+        assert_eq!(form["minimumTerms"],0);
+        assert_eq!(form["maximumTerms"],6);
+        assert_eq!(form["fixedCount"],3);
+        method["controls"]["extent"]["default"]=json!(371);
+        assert!(methodology_form(&method,true,&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn planar_correction_replay_keeps_actual_clip_scene_and_export_controls()->Result<()>{
         let request=json!({"namespace":"owner","revision":"exact","seed":"previous",
             "selection":{"object":"previous"},"task":{"id":"prior"},"instruction":"before",

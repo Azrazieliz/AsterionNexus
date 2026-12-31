@@ -1970,11 +1970,18 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     private fun deriveGameMaintenance(db:SQLiteDatabase,base:Work){
         if(!selectedGameBaseCurrent(db,base.id))return
         val id="game-maintenance:"+digest(base.id)
-        if(objective(db,id)!=null)return
         val title=json(base.metadata).optString("gameTitle").ifBlank{base.title}
-        if(title.isBlank())return
-        putObjective(db,Objective(id,"Games",title,emptyList(),"past+future",NexusDownloadV11WatchPolicy.ACTION,
-            JSONObject().put("gameMaintenanceBase",base.id).toString()))
+        if(title.isNotBlank()&&objective(db,id)==null)
+            putObjective(db,Objective(id,"Games",title,emptyList(),"past+future",NexusDownloadV11WatchPolicy.ACTION,
+                JSONObject().put("gameMaintenanceBase",base.id).toString()))
+        // A selected base confers a verified related-title recommendation,
+        // never a related-title selection or package acquisition grant.
+        for(target in NexusDownloadV11Specialist.relatedTargets(base)){
+            val related="game-related:"+digest(base.id,target.relation,target.address)
+            if(objective(db,related)==null)
+                putObjective(db,Objective(related,"Games",target.title,emptyList(),"past+future","recommend",
+                    JSONObject().put("relatedOrigin",base.id).put("relatedAddress",target.address).put("relation",target.relation).toString()))
+        }
     }
     fun seedSelectedGameMaintenance(after:Long,limit:Int=32):Long=tx{db->
         require(after>=0&&limit>0)

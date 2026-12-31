@@ -1654,7 +1654,7 @@ def compile_selection(methodology):
             Map(V("prior"), G(V("item"), "/identity")))
         possible = Call("methodology.selection.eligible", G(At(V("resolved"), C(0)), "/pool"),
             Filter(V("resolved"), Q("gt", V("index"), C(0))), C([]))
-        ready = Both(ready, Q("gt", Len(possible), C(0)))
+        ready = Both(ready, T(Q("eq", Len(V("resolved")), C(0)), C(True), Q("gt", Len(possible), C(0))) if policy.get("minimumTerms")==0 else Q("gt", Len(possible), C(0)))
     else:
         eligible = G(V("choice"), "/pool")
     binding = L([("slot", V("index")), ("eligible", eligible),
@@ -1675,13 +1675,31 @@ def compile_selection(methodology):
     if broad:
         main = Require(Both(Q("eq", I("/count"), C(15)), Q("ge", Len(I("/selections")), C(2))),
                        main, "source-phase-one-fifteen-candidates-two-or-more-explicit-primaries")
+    minimum = policy.get("minimumTerms", 2 if broad else 1)
+    if type(minimum) is not int or minimum < 0:
+        fail("invalid_selection_limit", "Signed minimum concept multiplicity must be nonnegative")
     if "maximumTerms" in policy:
-        if type(policy["maximumTerms"]) is not int or policy["maximumTerms"] < 1:
-            fail("invalid_selection_limit", "A declared local concept multiplicity must be a positive integer")
+        if type(policy["maximumTerms"]) is not int or policy["maximumTerms"] < minimum:
+            fail("invalid_selection_limit", "Signed maximum concept multiplicity must admit its minimum")
         main = Require(Q("le", Len(I("/selections")), C(policy["maximumTerms"])), main, "owned-methodology-concept-multiplicity")
-    main = Require(Both(Q("gt", I("/count"), C(0)), Q("gt", Len(I("/selections")), C(0))), main, "nonempty-population-and-concept-selection")
+    if "fixedCount" in policy:
+        fixed = policy["fixedCount"]
+        if type(fixed) is not int or fixed <= 0 or broad and fixed != 15:
+            fail("invalid_selection_limit", "Signed fixed population must be positive and preserve historical phase-one policy")
+        main = Require(Q("eq", I("/count"), C(fixed)), main, "owned-methodology-fixed-population")
+    if "minimumTerms" in policy:
+        main = Require(Both(Q("gt", I("/count"), C(0)), Q("ge", Len(I("/selections")), C(minimum))), main, "owned-methodology-minimum-concepts")
+    else:
+        main = Require(Both(Q("gt", I("/count"), C(0)), Q("gt", Len(I("/selections")), C(0))), main, "nonempty-population-and-concept-selection")
     from .knowledge_methodology_concepts import with_predecessors
     return Program(with_predecessors(methodology, main), functions)
+
+
+def methodology_control_domain(control):
+    lower, upper = finite(control.get("minimum", -100.0)), finite(control.get("maximum", 100.0))
+    if lower > upper or not math.isfinite(upper - lower):
+        fail("invalid_creative_domain", "Signed creative score interval is invalid")
+    return lower, upper
 
 
 def methodology_control_entries(methodology):
@@ -1693,8 +1711,10 @@ def methodology_control_entries(methodology):
     """
     defaults = {}
     for identity, control in keyed(methodology.get("controls", {})).items():
-        value = control.get("default", "X")
-        if value != "X" and not -100 <= finite(value) <= 100:
+        lower, upper = methodology_control_domain(control)
+        autonomous = control.get("autonomous", True) is not False
+        value = control.get("default", "X" if autonomous else max(lower, min(upper, 0.0)))
+        if (value == "X" and not autonomous) or (value != "X" and not lower <= finite(value) <= upper):
             fail("invalid_creative_default", "A signed creative default is X or its exact local score", control=identity)
         defaults[identity] = value
     return Entries(Merge(C(defaults), I("/controls")))
@@ -1706,12 +1726,14 @@ def control_calibration_rules(controls):
     for identity, control in keyed(controls).items():
         calibration = control.get("calibration", {})
         kind = calibration.get("kind", "signed-parabolic")
-        scores = [-100., -50., 0., 50., 100.]
+        lower, upper = methodology_control_domain(control)
+        scores = sorted(set([lower, lower + (upper-lower)*0.25, lower + (upper-lower)*0.5,
+            lower + (upper-lower)*0.75, upper] + ([0.] if lower <= 0 <= upper else [])))
         if kind == "signed-parabolic":
             # Keep the independent anchors explicit. Do not copy the portable
             # forward expression into the answer key used to check it.
-            tests = [{"score": s, "expected": y, "inverseScores": [s]}
-                     for s, y in zip(scores, (-100., -25., 0., 25., 100.))]
+            anchors = list(zip(scores, (-100., -25., 0., 25., 100.))) if (lower,upper)==(-100.,100.) else [(s,s*abs(s)/100.0) for s in scores]
+            tests = [{"score": s, "expected": y, "inverseScores": [s]} for s, y in anchors]
             law = {"kind": kind, "origin": "checkpoint19-symmetric-default",
                    "forward": "s*abs(s)/100", "inverse": "sign(y)*10*sqrt(abs(y))"}
         elif kind == "source-polynomial" and calibration.get("sourceRevision"):
@@ -1721,8 +1743,8 @@ def control_calibration_rules(controls):
             a, b, c = map(finite, coeff)
             law = {"kind": kind, "origin": "source-pinned", "sourceRevision": calibration["sourceRevision"],
                    "forward": "a*s*s+b*s+c", "coefficients": [a, b, c],
-                   "inverse": "all real solutions of a*s*s+b*s+c=y in [-100,100]"}
-            if a and -100. < -0.5 * b / a < 100.:
+                   "inverse": ("all real solutions of a*s*s+b*s+c=y in [-100,100]" if (lower,upper)==(-100.,100.) else f"all real solutions of a*s*s+b*s+c=y in [{lower},{upper}]")}
+            if a and lower < -0.5 * b / a < upper:
                 scores = sorted(set([*scores, -0.5 * b / a]))
             tests = []
             for score in scores:
@@ -1730,18 +1752,18 @@ def control_calibration_rules(controls):
                 # The second root follows independently from the sum of
                 # roots. A many-to-one calibration must not choose a score.
                 if not a and not b:
-                    row["inverseInterval"] = [-100., 100.]
+                    row["inverseInterval"] = [lower, upper]
                 else:
                     roots = {score}
                     if a:
                         other = -b / a - score
-                        if -100. <= other <= 100.:
+                        if lower <= other <= upper:
                             roots.add(other)
                     row["inverseScores"] = sorted(roots)
                 tests.append(row)
         else:
             fail("unrecovered_calibration", "Creative-control calibration has no recovered authority", control=identity)
-        rows[identity] = {**law, "units": control.get("units"), "domain": [-100., 100.],
+        rows[identity] = {**law, "units": control.get("units"), "domain": [lower, upper],
             "operation": "methodology.controls", "tests": tests, "autonomousInput": "X",
             "autonomousOutput": "X", "scope": "declared-checks-not-observations"}
     return rows
@@ -1766,10 +1788,11 @@ def compile_controls(controls):
         # the same owned constructor, never fed through the numeric curve.
         free = R(value=C("X"), input=C("X"), units=C(control.get("units")),
             calibrationOrigin=C("autonomous-native-construction"), historicalCalibrationRecovered=C(False))
-        numeric = Require(Both(Q("ge", A("add", V("score"), C(0.0)), C(-100.0)), Q("le", A("add", V("score"), C(0.0)), C(100.0))),
+        lower, upper = calibration["domain"]
+        numeric = Require(Both(Q("ge", A("add", V("score"), C(0.0)), C(lower)), Q("le", A("add", V("score"), C(0.0)), C(upper))),
             R(value=value, input=V("score"), units=C(control.get("units")), calibrationOrigin=C(origin),
               historicalCalibrationRecovered=C(origin == "source-pinned")), "signed-creative-control-domain")
-        functions[identity] = {"parameters": ["score"], "body": T(Q("eq", V("score"), C("X")), free, numeric)}
+        functions[identity] = {"parameters": ["score"], "body": T(Q("eq", V("score"), C("X")), free if control.get("autonomous",True) is not False else Require(C(False), C(None), "fixed-signed-creative-control"), numeric)}
     # Entry dispatch is compiled with exact own control names, never a dynamic
     # ambient function name or a silently shared calibration for all methods.
     body = Require(C(False), C(None), "unknown-methodology-control")
@@ -4780,14 +4803,35 @@ class KnowledgeProvider:
             "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {"Apply controls": "methodology.controls"}},
             role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
         assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], **cooperation, "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
-        assembly.object("methodology/laboratory", "methodology:laboratory", {**cooperation, "title": method["purpose"].get("title", "Construction"),
+        # The file owns the Laboratory controls, including parameters
+        # passed to the selected compatible native producer. Existing files
+        # that omit a declaration retain their original two controls.
+        laboratory = method.get("laboratory", {})
+        if not isinstance(laboratory, dict):
+            fail("invalid_methodology_laboratory", "The owned Laboratory declaration must be a record")
+        producer_role = laboratory.get("producerRole", "asterion:native/construction")
+        if not isinstance(producer_role, str) or not producer_role:
+            fail("invalid_methodology_laboratory", "A Laboratory must name a supported signed native producer role")
+        parameters = {row["id"]: row for row in [
+            {"id": "count", "label": "Candidates", "type": "integer", "minimum": 1, "default": method["selectionPolicy"]["defaultPopulation"]},
+            {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0, "default": method["selectionPolicy"]["maximumRepairs"]}]}
+        declared = laboratory.get("parameterControls", [])
+        if not isinstance(declared, list):
+            fail("invalid_methodology_laboratory", "Laboratory controls must be declared in order")
+        seen = set()
+        for row in declared:
+            identity = row.get("id") if isinstance(row, dict) else None
+            if (not isinstance(identity, str) or not identity or identity in seen or
+                    identity in {"producer", "seed", "revision", "namespace", "controls", "selections", "context", "nativeInputs"} or
+                    row.get("type") not in {"integer","number","choice","text","boolean"}):
+                fail("invalid_methodology_laboratory", "A Laboratory control must bind one distinct task or native producer input")
+            seen.add(identity)
+            parameters[identity] = deepcopy(row)
+        assembly.object("methodology/laboratory", "methodology:laboratory", {**cooperation, "title": laboratory.get("title",method["purpose"].get("title", "Construction")),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
-            "producerRole": "asterion:native/construction", "inputSlots": method["laboratoryInputs"],
-            "hideInstruction": True,
-            "parameterControls": [{"id": "count", "label": "Candidates", "type": "integer", "minimum": 1,
-                "default": method["selectionPolicy"]["defaultPopulation"]},
-                {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0,
-                 "default": method["selectionPolicy"]["maximumRepairs"]}],
+            "producerRole": producer_role, "inputSlots": method["laboratoryInputs"],
+            "hideInstruction": laboratory.get("hideInstruction", True),
+            "parameterControls": list(parameters.values()),
             "actions": {"Construct": {**task_action, "inputs": {"context": method["taskContext"]}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
             assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget, retained=assembly.retained), role="methodology.experiments")

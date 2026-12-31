@@ -64,6 +64,22 @@ public final class NativeMethodologyLockedInputsTest extends InstrumentationTest
         }catch(Exception error){throw new AssertionError(error);}
     });}
 
+    public void testFileOwnedScoreDomainAndPopulationSurviveUntouchedSubmission()throws Throwable{runTestOnUiThread(()->{
+        try{
+            JSONObject form=descriptor().put("minimumTerms",0).put("maximumTerms",0).put("fixedCount",3);
+            form.put("controls",new JSONObject().put("owned-score",new JSONObject()
+                .put("label","Owned numerical influence").put("minimum",100.25).put("maximum",900.75).put("default",345.6789)));
+            NativeMethodologyPane pane=new NativeMethodologyPane(getInstrumentation().getTargetContext(),form,new JSONObject(),null);
+            JSONObject actual=new JSONObject();pane.bind(actual);
+            assertEquals(345.6789,actual.getJSONObject("controls").getDouble("owned-score"),0.0);
+            assertEquals(0,actual.getJSONArray("selections").length());
+            assertEquals(3,actual.getInt("count"));
+            try{NativeMethodologyPane.initialScore(form.getJSONObject("controls").getJSONObject("owned-score"),
+                new JSONObject().put("owned-score",901.0),"owned-score");fail("Outside signed range");}
+            catch(java.io.IOException expected){assertTrue(expected.getMessage().contains("range"));}
+        }catch(Exception error){throw new AssertionError(error);}
+    });}
+
     public void testUnavailableRetainedEditableSelectionIsNotSilentlyDropped()throws Throwable{runTestOnUiThread(()->{
         try{
             JSONObject defaults=new JSONObject("{\"selections\":[{\"kind\":\"fixed\",\"value\":\"not-on-the-exact-file\"}]}");

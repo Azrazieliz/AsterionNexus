@@ -26,4 +26,16 @@ class NexusAnimationAppearanceHistoryTest {
         val noGrant=NexusAnimationAppearanceHistory(opening.size,0,8)
         noGrant.observe(blue,1);assertNull(noGrant.request(5,opening,red+red,0))
     }
+    @Test fun equalPaletteAndContrastDifferentSpatialDirectionRetainsPreviouslyVisibleDetail(){
+        fun stripe(horizontal:Boolean)=ByteArray(8*8*4){i->
+            val p=i/4;val axis=if(horizontal)p/8 else p%8
+            if(i%4==3)255.toByte()else if(axis%2==0)20.toByte()else 220.toByte()
+        }
+        val a=stripe(true);val b=stripe(false)
+        val bank=NexusAnimationAppearanceHistory(a.size,1L shl 20,8)
+        bank.observe(a,0);bank.observe(b,1);bank.observe(a+ a,2)
+        val rows=checkNotNull(bank.request(4,a,a+a,1L shl 20)).getJSONArray("frames")
+        assertEquals(1,rows.length());assertEquals(1,rows.getJSONObject(0).getInt("sourceFrame"))
+        assertNull(bank.request(4,a,b+a,1L shl 20))
+    }
 }

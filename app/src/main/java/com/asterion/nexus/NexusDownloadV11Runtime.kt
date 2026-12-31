@@ -1126,7 +1126,9 @@ internal object NexusDownloadV11Runtime {
         }
         val relatedOrigin=objectiveMeta.optString("relatedOrigin")
         if(relatedOrigin.isNotBlank()){
-            val origin=NexusDownloadV11Store(c).use{it.work(relatedOrigin)}?:return false
+            val origin=NexusDownloadV11Store(c).use{db->
+                db.work(relatedOrigin)?.takeIf{it.module!="Games"||db.selectedGameBaseCurrent(it.id)}
+            }?:return false
             val target=NexusDownloadV11Specialist.relatedTargets(origin).singleOrNull{
                 it.address==objectiveMeta.optString("relatedAddress")&&it.relation==objectiveMeta.optString("relation")&&it.module==module
             }?:objectiveMeta.optJSONObject("verifiedReverseTarget")?.takeIf{module=="Books"}?.let{proof->

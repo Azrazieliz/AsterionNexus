@@ -93,7 +93,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                              val title:String,val evidence:JSONObject)
     data class RelatedDiscovery(val source:Source,val page:Page)
     fun relatedTargets(work:Work):List<RelatedTarget>{
-        if(work.module!="Books")return emptyList()
+        if(work.module !in setOf("Books","Games"))return emptyList()
         val rows=metadata(work.metadata).optJSONArray("related")?:JSONArray()
         val parent=metadata(work.metadata).optString("workUrl")
         if(parent.isBlank())return emptyList()
@@ -116,6 +116,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             // Arbitrary/ambiguous video and recording relations remain linked
             // metadata only; they do not prove a receiving module.
             val module=modules.singleOrNull()?:return@mapNotNull null
+            if(work.module=="Games"&&module!="Games")return@mapNotNull null
             RelatedTarget(relation,target.toASCIIString(),module,row.optString("title").ifBlank{target.host},
                 JSONObject(row.toString()).put("sourceWorkIdentity",work.identity).put("sourceEdition",work.edition))
         }.distinctBy{it.module+"\n"+it.address}

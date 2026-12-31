@@ -11,7 +11,10 @@ import java.security.MessageDigest
 internal class NexusAnimationAppearanceHistory(private val stride:Int,private val allowance:Long,private val width:Int){
     companion object{
         const val SCHEMA="e04.observed-source-plane-appearance-history/1"
-        private const val BINS=2048
+        private const val MATERIAL_BINS=2048
+        private const val CELLS=4
+        private const val SPATIAL_BINS=CELLS*CELLS*64*4
+        private const val BINS=MATERIAL_BINS+SPATIAL_BINS
         internal fun signature(bytes:ByteArray,start:Int,length:Int,width:Int,check:()->Unit={}):LongArray{
             require(start>=0&&length>0&&length%4==0&&width>0&&length/4%width==0&&start<=bytes.size-length)
             val counts=LongArray(BINS)
@@ -23,15 +26,28 @@ internal class NexusAnimationAppearanceHistory(private val stride:Int,private va
                 val g=(bytes[i+1].toInt() and 255) ushr 5
                 val b=(bytes[i+2].toInt() and 255) ushr 5
                 val local=(i-start)/4
-                var contrast=0
-                fun compare(at:Int){
-                    if((bytes[at+3].toInt() and 255)==0)return
-                    for(k in 0..2)contrast=maxOf(contrast,kotlin.math.abs((bytes[i+k].toInt() and 255)-(bytes[at+k].toInt() and 255)))
+                fun difference(at:Int):Int{
+                    if((bytes[at+3].toInt() and 255)==0)return 0
+                    var d=0
+                    for(k in 0..2)d=maxOf(d,kotlin.math.abs((bytes[i+k].toInt() and 255)-(bytes[at+k].toInt() and 255)))
+                    return d
                 }
-                if(local%width+1<width)compare(i+4)
-                if(local+width<length/4)compare(i+width*4)
+                val dx=if(local%width+1<width)difference(i+4)else 0
+                val dy=if(local+width<length/4)difference(i+width*4)else 0
+                val contrast=maxOf(dx,dy)
                 val detail=when{contrast<12->0;contrast<48->1;contrast<96->2;else->3}
                 counts[((r*8+g)*8+b)*4+detail]+=a
+                // The same colours and aggregate contrast can describe different
+                // anatomy, orientation, occlusion boundaries or newly revealed
+                // surfaces. Index coarse position plus actual edge orientation
+                // separately; preserve the full exact frame for learned recall.
+                val x=(local%width).toLong()*CELLS/width
+                val height=length/4/width
+                val y=(local/width).toLong()*CELLS/height
+                val cell=(y*CELLS+x).toInt()
+                val orientation=when{contrast<12->0;dx>dy*2->1;dy>dx*2->2;else->3}
+                val material=((r/2)*4+(g/2))*4+b/2
+                counts[MATERIAL_BINS+(cell*64+material)*4+orientation]+=a
             }
             return counts
         }
@@ -48,7 +64,7 @@ internal class NexusAnimationAppearanceHistory(private val stride:Int,private va
     private var lastSupport:LongArray?=null;private var penultimateSupport:LongArray?=null
     private var lastPin:String?=null;private var penultimatePin:String?=null
     private var openingBytes:ByteArray?=null;private var openingSupport:LongArray?=null
-    fun clear(){pool.clear();last=-1;lastSupport=null;penultimateSupport=null;lastPin=null;penultimatePin=null}
+    fun clear(){pool.clear();last=-1;lastSupport=null;penultimateSupport=null;lastPin=null;penultimatePin=null;openingBytes=null;openingSupport=null}
     /** Bind only exact emitted pixels. Already seen appearances don't cause
      * repeated copies or extra learned-context evaluation. */
     fun observe(bytes:ByteArray,first:Int,check:()->Unit={}){
