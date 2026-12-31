@@ -55,24 +55,7 @@ internal object NexusVisualDuplicateDiscovery {
         if(one.remote.account!=two.remote.account||one.remote.fsId==two.remote.fsId||one.sha==two.sha)return true
         val (a,b)=if(one.remote.fsId<two.remote.fsId)one to two else two to one
         val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("algorithm","complete-raster-variant/2"))
-        fun cropAuthority():Boolean{
-            if(!current())return false
-            // A proved crop can have current independent publication
-            // correspondence even when the owner has renamed both files.
-            val samePublication=NexusDownloadV11Store(c).use{
-                b.remote.fsId in it.mediaDuplicatePeers(a.remote.account,a.remote.fsId,a.remote.bytes,a.remote.md5,b.remote.fsId-1L,1)
-            }
-            if(samePublication)return true
-            val sameName=a.remote.path.substringAfterLast('/').substringBeforeLast('.').equals(
-                b.remote.path.substringAfterLast('/').substringBeforeLast('.'),true)
-            if(sameName)return true
-            fun subjects(s:Source):Set<String>{
-                val bound=NexusCloudIdentity.boundArtwork(c,s.uri,s.remote)?:return emptySet()
-                return StandaloneRuntime.nexusGalleryFacts(c,bound.imageId,bound.uri)?.characters.orEmpty()
-            }
-            val sa=subjects(a);val sb=subjects(b)
-            return sa.isNotEmpty()&&sa==sb
-        }
+        fun cropAuthority():Boolean=current()&&NexusCropPublicationAuthority.proved(c,a.remote,a.sha,b.remote,b.sha)
         return Store(c).use{h->
             val db=h.writableDatabase
             val row=db.rawQuery("SELECT state,proof FROM pair WHERE key=?",arrayOf(key)).use{q->
@@ -93,7 +76,7 @@ internal object NexusVisualDuplicateDiscovery {
             // Exact containment alone may be an independently authored
             // emblem reused in a new composition. Preserve the actual pixel
             // witness while awaiting contextual corroboration. A retry or
-            // later K01 correction does not reopen either original.
+            // later publication reconciliation does not reopen either original.
             val crop=evidence.getString("method")=="exact-contained-crop"
             if(crop&&!cropAuthority()){
                 db.execSQL("UPDATE pair SET state='crop-authority' WHERE key=?",arrayOf(key))

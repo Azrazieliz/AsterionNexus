@@ -137,4 +137,42 @@ class NexusGeometryTrialObservationTest {
         val measured=NexusGeometryTrialObservation.inspect(sparse,{},metadataBytes=1L shl 20,assemblyReadback=true)
         assertTrue(runCatching{NexusGeometryRetained.checkEditableObservation(measured)}.isFailure)
     }
+    /** Match the portable native renderer's strip/fan expansion without
+     * replacing the original index stream. Both represent the same
+     * square as two individually indexed triangles. */
+    private fun surface(mode:Int,indexed:Boolean):ByteBuffer{
+        val doc=org.json.JSONObject("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":48}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48}],"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}""")
+        val primitive=doc.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives").getJSONObject(0)
+        primitive.put("mode",mode)
+        if(indexed){
+            doc.getJSONArray("buffers").getJSONObject(0).put("byteLength",64)
+            doc.getJSONArray("bufferViews").put(org.json.JSONObject("""{"buffer":0,"byteOffset":48,"byteLength":16}"""))
+            doc.getJSONArray("accessors").put(org.json.JSONObject("""{"bufferView":1,"componentType":5125,"count":4,"type":"SCALAR"}"""))
+            primitive.put("indices",1)
+        }
+        val payload=if(indexed)64 else 48
+        val json=doc.toString().toByteArray();val n=(json.size+3) and -4
+        val b=ByteBuffer.allocate(12+8+n+8+payload).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(0x46546c67).putInt(2).putInt(b.capacity()).putInt(n).putInt(0x4e4f534a).put(json)
+        repeat(n-json.size){b.put(32.toByte())};b.putInt(payload).putInt(0x004e4942)
+        val corners=if(mode==5)floatArrayOf(0f,0f,0f,1f,0f,0f,0f,1f,0f,1f,1f,0f)
+            else floatArrayOf(0f,0f,0f,1f,0f,0f,1f,1f,0f,0f,1f,0f)
+        for(v in corners)b.putFloat(v)
+        if(indexed)for(v in 0..3)b.putInt(v)
+        b.flip();return b
+    }
+    @Test fun ordinaryQualificationReopensIndexedAndImplicitTriangleStripsAndFans(){
+        for(mode in 5..6)for(indexed in listOf(false,true)){
+            val model=surface(mode,indexed)
+            val observation=NexusGeometryTrialObservation.inspect(model,{},metadataBytes=1L shl 20,assemblyReadback=true,shapeReadback=true)
+            assertEquals(2L,observation.getLong("triangles"))
+            assertEquals(2L,observation.getLong("measuredTriangles"))
+            assertEquals(0L,observation.getLong("unmeasuredPrimitives"))
+            assertEquals(1.0,observation.getDouble("localSurfaceArea"),1e-8)
+            assertEquals(1.0,observation.getJSONObject("assemblyReadback").getDouble("worldSurfaceArea"),1e-8)
+            assertEquals(2L,observation.getJSONObject("worldShapeEvidence").getLong("observedFaces"))
+            NexusGeometryRetained.checkEditableObservation(observation)
+        }
+    }
+
 }

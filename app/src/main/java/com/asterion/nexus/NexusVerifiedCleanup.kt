@@ -56,6 +56,10 @@ internal object NexusVerifiedCleanup {
             if(details.optString("donorSha")!=proof.donorSha||details.optString("survivorSha")!=proof.survivorSha||
                 (if(proof.reason=="visual-duplicate")!details.optString("witness").matches(Regex("[0-9a-f]{64}:[0-9a-f]{64}"))
                  else details.optString("schema")!="asterion.verified-media-duplicate/1"||!details.optString("witness").matches(Regex("[0-9a-f]{64}"))))return false
+            // The final custody gate also enforces publication correspondence;
+            // recovery or another caller cannot bypass the discovery gate.
+            if(proof.reason=="visual-duplicate"&&details.optString("method")=="exact-contained-crop"&&
+                !NexusCropPublicationAuthority.proved(c,old,proof.donorSha,survivor,checkNotNull(proof.survivorSha)))return false
             if(proof.reason=="media-duplicate"&&details.optString("method")=="same-member-selected-original-audio-and-all-captions/1"&&
                 !NexusDownloadV11Store(c).use{survivor.fsId in it.mediaDuplicatePeers(old.account,old.fsId,old.bytes,old.md5,survivor.fsId-1L,1)})
                 return false

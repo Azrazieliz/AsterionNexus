@@ -94,6 +94,55 @@ fn changed(path:&str,a:&[f64],z:&[f64])->bool{
     }
     else{a.iter().zip(z).any(|(x,y)|(x-y).abs()>1e-8)}
 }
+// Keep the actual serialized receiver event clocks, including subframe
+// keys. Restrict the union to the requested covering picture interval. A
+// frame-only resample can otherwise entirely erase a short authored gesture.
+fn composite_clock<'a>(frames:usize,fps:usize,curves:impl Iterator<Item=&'a Track>,b:&mut Numeric,c:&AtomicBool)->Result<Vec<f32>>{
+    if frames<2||fps==0{return Err("E_CLOCK: composed actual film clock".into());}
+    let mut keys=Vec::new();
+    b.reserve((frames as u64).checked_mul(4).ok_or("E_LIMIT: composite sample clock")?)?;
+    keys.try_reserve_exact(frames)?;
+    for frame in 0..frames{
+        b.charge(16,c)?;
+        let exact=frame as f64/fps as f64;let mut clock=exact as f32;
+        if f64::from(clock)>exact{clock=f32::from_bits(clock.to_bits()-1);}
+        if !clock.is_finite()||keys.last().is_some_and(|v|*v>=clock)||(exact-f64::from(clock))*fps as f64>=0.5{
+            return Err("E_CLOCK: composite picture samples cannot remain distinct".into());
+        }
+        keys.push(clock);
+    }
+    let end=*keys.last().unwrap();
+    for t in curves{
+        b.reserve((t.times.len()as u64).checked_mul(4).ok_or("E_LIMIT: source event clock")?)?;
+        keys.try_reserve(t.times.len())?;
+        for &clock in &t.times{b.charge(16,c)?;if clock<=end{keys.push(clock);}}
+    }
+    // Sorting finite nonnegative f32 values keeps source event identity exact.
+    b.charge((keys.len()as u64).checked_mul(1+u64::from(usize::BITS-keys.len().leading_zeros())).ok_or("E_LIMIT: composite event ordering")?,c)?;
+    keys.sort_unstable_by(f32::total_cmp);keys.dedup_by(|a,z|*a==*z);
+    Ok(keys)
+}
+fn compose_overlap(a:&Curve,z:&Curve,reference:&[f64],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<(Track,bool)>{
+    let width=a.track.width;let path=a.track.path;
+    let times=composite_clock(frames,fps,[&a.track,&z.track].into_iter(),b,c)?;
+    b.reserve((times.len()as u64).checked_mul((width as u64).checked_mul(4).ok_or("E_LIMIT: composed track extent")?).ok_or("E_LIMIT: composed event extent")?)?;
+    let mut track=Track{node:a.track.node,path,width,times,values:Vec::new()};
+    track.values.try_reserve_exact(track.times.len().checked_mul(width).ok_or("E_LIMIT: composed event extent")?)?;
+    let mut contribution=false;
+    for &clock in &track.times{
+        b.charge((width as u64)*64,c)?;
+        let t=f64::from(clock);let av=sample(a,t)?;let zv=sample(z,t)?;
+        let composed=combine(path,&av,&zv,reference)?;
+        contribution|=changed(path,&av,&composed);
+        let mut row=composed.into_iter().map(|v|v as f32).collect::<Vec<_>>();
+        if row.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: composed portable sample".into());}
+        if path=="rotation"&&track.values.chunks_exact(4).last().is_some_and(|p|p.iter().zip(&row).map(|(x,y)|x*y).sum::<f32>()<0.){
+            for x in &mut row{*x=-*x;}
+        }
+        track.values.extend(row);
+    }
+    Ok((track,contribution))
+}
 fn exact_readback(doc:&gltf::Document,bin:&[u8],expected:&[Track],linear:&BTreeSet<(usize,&'static str)>,source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<()>{
     let actual=doc.animations().last().ok_or("E_INTEGRITY: missing composed clip")?;
     if actual.channels().count()!=expected.len(){return Err("E_INTEGRITY: actual composed channel roster".into());}
@@ -127,20 +176,13 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
                 let width=a.track.width;
                 if width!=z.track.width{return Err("E_SHAPE: incompatible original and K06 receiver channels".into());}
                 let reference=rest(&doc,&rig,key.0,key.1,width)?;
-                b.reserve((frames as u64).checked_mul((width as u64).checked_mul(4).and_then(|n|n.checked_add(4)).ok_or("E_LIMIT: composed track extent")?).ok_or("E_LIMIT: composed frame extent")?)?;
-                let mut track=Track{node:key.0,path:key.1,width,times:Vec::new(),values:Vec::new()};
-                for frame in 0..frames{
-                    b.charge((width as u64)*64,c)?;
-                    let t=frame as f64/fps as f64;
-                    let av=sample(&a,t)?;let zv=sample(&z,t)?;
-                    let composed=combine(key.1,&av,&zv,&reference)?;
-                    contribution|=changed(key.1,&av,&composed);
-                    let mut row=composed.into_iter().map(|v|v as f32).collect::<Vec<_>>();
-                    if key.1=="rotation"&&track.values.chunks_exact(4).last().is_some_and(|p|p.iter().zip(&row).map(|(x,y)|x*y).sum::<f32>()<0.){
-                        for x in &mut row{*x=-*x;}
-                    }
-                    track.push(frame,fps,&row,true)?;
-                }
+                let (track,observed)=compose_overlap(&a,&z,&reference,frames,fps,b,c)?;
+                contribution|=observed;
+                // Two continuous source lanes stay continuous. Mixed
+                // LINEAR/STEP channels retain every discrete event and image
+                // sample using STEP because a single portable GLB sampler
+                // cannot encode both interpolation rules at once.
+                if a.linear&&z.linear{linear.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
                 if closed{
                     let a=track.values[..width].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
                     let z=track.values[track.values.len()-width..].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
@@ -169,7 +211,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     // and no collision or independent quality claim follows from this check.
     let morphs=tracks.iter().filter(|v|v.path=="weights").map(|v|v.node).collect::<BTreeSet<_>>();
     let skin=skin_quality::SkinQuality::read_with_static_morphs(&rig,&doc,bin,&morphs,b,c)?;
-    let mut skin_checked=0usize;
+    let mut skin_checked=0usize;let mut skin_event_checks=0usize;
     if let Some(skin)=skin.as_ref(){
         let base=read_last(donor,nodes,b,c)?;
         let copy_bytes=tracks.iter().try_fold(0u64,|sum,t|sum.checked_add((t.times.len()as u64+t.values.len()as u64)*4+128).ok_or("E_LIMIT: composite sample working set"))?;
@@ -186,13 +228,24 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
                 "scale"=>local.scale=value.as_slice().try_into()?,_=>{}}
             Ok(())
         }
-        for f in 0..frames{
-            let t=f as f64/fps as f64;
-            for curve in base.values(){set(&mut before,curve,t)?;}
-            for curve in &composed{set(&mut after,curve,t)?;}
-            if !skin.nonworse(&before,&pose,&after,&pose,b,c)?{return Err("E_EVIDENCE: combined original and K06 causes an unresolved sampled skin collapse".into());}
-            skin_checked+=1;
+        let clock=composite_clock(frames,fps,base.values().chain(composed.iter()).map(|v|&v.track),b,c)?;
+        let check_pose=|t:f64,b:&mut Numeric,before:&mut Rig,after:&mut Rig|->Result<()>{
+            for curve in base.values(){set(before,curve,t)?;}
+            for curve in &composed{set(after,curve,t)?;}
+            if !skin.nonworse(before,&pose,after,&pose,b,c)?{return Err("E_EVIDENCE: combined original and K06 causes an unresolved sampled skin collapse".into());}
+            Ok(())
+        };
+        for (i,&tick) in clock.iter().enumerate(){
+            check_pose(f64::from(tick),b,&mut before,&mut after)?;
+            skin_event_checks+=1;
+            // Guard representative between-key deformation as well as exact
+            // key poses. This is measured coverage, not an all-time proof.
+            if let Some(&next)=clock.get(i+1){
+                check_pose((f64::from(tick)+f64::from(next))*0.5,b,&mut before,&mut after)?;
+                skin_event_checks+=1;
+            }
         }
+        skin_checked=frames;
     }
     // append_tracks_named normalizes the derivative-only root ordinal before
     // applying sampler schemes. Readback uses the normalized map as well.
@@ -205,7 +258,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     Ok((result,json!({"schema":"asterion.e04-original-k06-composition/1","frames":frames,"fps":fps,"loop":closed,
         "originalTrackCount":donor_count,"knowledgeTrackCount":knowledge_count,"overlappingTracks":overlap,"distinctTracks":distinct,
         "finalTracks":expected.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
-        "actualCheckedStaticSkinSamples":skin_checked,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
+        "actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
 }
 
 #[cfg(test)]mod tests{
@@ -219,4 +272,17 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
         assert_eq!(combine("translation",&[2.,4.,8.],&[1.,3.,5.],&[1.,2.,3.])?,vec![2.,5.,10.]);
         Ok(())
     }
+    #[test]fn overlapping_motion_retains_subframe_authored_and_knowledge_events()->Result<()>{
+        let signal=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<28);
+        let curve=|times:Vec<f32>,x:Vec<f32>,linear|Curve{track:Track{node:0,path:"translation",width:3,
+            times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear};
+        let original=curve(vec![0.,0.125,0.25,1.],vec![0.,2.,0.,0.],true);
+        let knowledge=curve(vec![0.,0.375,0.5,1.],vec![0.,3.,0.,0.],false);
+        let (track,contribution)=compose_overlap(&original,&knowledge,&[0.;3],3,2,&mut b,&signal)?;
+        assert!(contribution);
+        assert_eq!(track.times,vec![0.,0.125,0.25,0.375,0.5,1.]);
+        assert_eq!(track.values.chunks_exact(3).map(|row|row[0]).collect::<Vec<_>>(),vec![0.,2.,0.,3.,0.,0.]);
+        Ok(())
+    }
+
 }

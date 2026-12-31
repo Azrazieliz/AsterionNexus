@@ -45,11 +45,18 @@ internal object NexusGeometryTrialObservation {
             val meshIndex=node.getInt("mesh")
             val mesh=meshes.getJSONObject(meshIndex)
             for((primitive,part) in rows(mesh.getJSONArray("primitives")).withIndex()){
-                check();if(part.optInt("mode",4)!=4){unknown++;continue};parts++
+                check();val mode=part.optInt("mode",4);if(mode !in 4..6){unknown++;continue};parts++
                 val attrs=part.getJSONObject("attributes");val pos=accessors.getJSONObject(attrs.getInt("POSITION"));val vertexCount=pos.getLong("count")
                 vertices=Math.addExact(vertices,vertexCount);if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
                 val indices=if(part.has("indices"))accessors.getJSONObject(part.getInt("indices"))else null
-                val amount=indices?.getLong("count")?:vertexCount;require(amount%3L==0L);triangles=Math.addExact(triangles,amount/3)
+                val amount=indices?.getLong("count")?:vertexCount
+                // Match the native editable renderer's glTF primitive expansion.
+                // Preserve the source indices: only the observation traverses
+                // the implied triangles, including strip winding parity.
+                require(amount>=3L)
+                val faces=if(mode==4){require(amount%3L==0L);amount/3L}else amount-2L
+                val corners=Math.multiplyExact(faces,3L)
+                triangles=Math.addExact(triangles,faces)
                 if(vertexCount>Int.MAX_VALUE||pos.getInt("componentType")!=5126||pos.getString("type")!="VEC3"||
                     part.optJSONObject("extensions")?.has("KHR_draco_mesh_compression")==true){unknown++;continue}
                 val count=Math.toIntExact(vertexCount)
@@ -76,13 +83,18 @@ internal object NexusGeometryTrialObservation {
                 // area/face observations even when actual memory grant
                 // cannot admit the optional complete incidence workset.
                 val usedBytes=(count.toLong()+7)/8
-                val edgeBytes=Math.multiplyExact(amount.toLong(),8L)
-                val incidence=if(amount<=Int.MAX_VALUE&&Math.addExact(usedBytes,edgeBytes)<=incidenceBytes)LongArray(amount.toInt())else null
+                val edgeBytes=Math.multiplyExact(corners,8L)
+                val incidence=if(corners<=Int.MAX_VALUE&&Math.addExact(usedBytes,edgeBytes)<=incidenceBytes)LongArray(corners.toInt())else null
                 val used=if(usedBytes<=incidenceBytes-(if(incidence==null)0L else edgeBytes))java.util.BitSet(count)else null
                 var localDegenerate=0L;var observedAssembly=0L;var collapsed=0L;var comparableFaces=0L
                 fun edge(a:Int,b:Int)=minOf(a,b).toLong().shl(32) or (maxOf(a,b).toLong() and 0xffffffffL)
                 for(i in 0 until count){if(i%2048==0)check();val v=point(i);for(k in 0..2){lo[k]=min(lo[k],v[k]);hi[k]=max(hi[k],v[k])}}
-                for(i in 0L until amount step 3L){if(i%2046L==0L)check();val ai=index(i);val bi=index(i+1);val ci=index(i+2);val a=point(ai);val b=point(bi);val c=point(ci)
+                for(face in 0L until faces){if(face%682L==0L)check()
+                    val i=face*3L
+                    val ai=index(when(mode){4->i;5->face+(face%2L);else->0L})
+                    val bi=index(when(mode){4->i+1L;5->face+1L-(face%2L);else->face+1L})
+                    val ci=index(if(mode==4)i+2L else face+2L)
+                    val a=point(ai);val b=point(bi);val c=point(ci)
                     used?.set(ai);used?.set(bi);used?.set(ci)
                     incidence?.let{val first=i.toInt();it[first]=edge(ai,bi);it[first+1]=edge(bi,ci);it[first+2]=edge(ci,ai)}
                     val x=DoubleArray(3){b[it]-a[it]};val y=DoubleArray(3){c[it]-a[it]}
@@ -100,9 +112,9 @@ internal object NexusGeometryTrialObservation {
                         }
                     }
                 }
-                defect(n,meshIndex,primitive,"zero-area-face","surface-construction",localDegenerate,amount.toLong()/3)
+                defect(n,meshIndex,primitive,"zero-area-face","surface-construction",localDegenerate,faces)
                 assemblyMeasured=Math.addExact(assemblyMeasured,observedAssembly)
-                if(observedAssembly==amount.toLong()/3){
+                if(observedAssembly==faces){
                     assemblyPrimitives++
                     if(actualAssembly?.skinned==true)deformedPrimitives++
                     if(actualAssembly?.activeMorph==true)measuredMorphPrimitives++
