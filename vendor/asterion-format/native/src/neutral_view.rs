@@ -1905,7 +1905,7 @@ mod presentation_clip_clock_contract {
 #[cfg(test)]
 mod gallery_atlas_tests {
     use super::*;
-    use crate::{native_session::native_value,neutral::{self,cbor,ChunkKind,
+    use crate::{native_session::native_value,neutral::{self,cbor,ChunkKind,ChunkWrite,
         container::{Writer,ReadLimits},identity::{NamespaceId,SemanticId,Profile,Genesis,
         RevisionManifest,Export,AuthorityScope,SignedManifest,TrustedKeys},merkle::MerkleMap,
         closure::{Closure,Edge}}};
