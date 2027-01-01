@@ -1532,11 +1532,11 @@ private fun NexusHome(
                 fun openEntry(item:NexusRegistry.Item){
                     if(category=="Books"){
                         val mode=anchorScope+if(localBookDeck)":covers" else ":books-grid"
-                        linkedBooks.choose(registeredIdentity(item),mode,NexusLinkedAnchorPolicy.offset(linkedBooks.point,registeredIdentity(item),mode))
+                        linkedBooks.choose(registeredIdentity(item),mode,NexusLinkedAnchorPolicy.offset(linkedBooks.point,registeredIdentity(item),mode),registeredVersion(item))
                     }
                     if(category=="Videos"){
                         val mode=anchorScope+if(localVideoFeed)":feed" else ":videos-grid"
-                        linkedVideos.choose(registeredIdentity(item),mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,registeredIdentity(item),mode))
+                        linkedVideos.choose(registeredIdentity(item),mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,registeredIdentity(item),mode),registeredVersion(item))
                     }
                     homeHandoff.cancel()
                     if(item.mime.startsWith("image/")){
@@ -1613,7 +1613,12 @@ private fun NexusHome(
                     }
                 }else if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled&&feedPlaybackRequested&&!selecting,selectionLookup,choose,
-                        {item,position->if(selecting)choose(item)else onOpenAt(item,position)},
+                        {item,position->if(selecting)choose(item)else {
+                            val identity=registeredIdentity(item)
+                            val mode=anchorScope+":feed"
+                            linkedVideos.choose(identity,mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,identity,mode),registeredVersion(item))
+                            onOpenAt(item,position)
+                        }},
                         hasMore&&!indexFailure,loading,onMore,anchorScope+":feed",indexComplete,linkedVideos)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusCoverDeck(visible,::registeredVersion,{it.displayName},{false},
@@ -1640,7 +1645,7 @@ private fun NexusHome(
                             onOpenAt={position->if(selecting)choose(item)else {
                                 val identity=registeredIdentity(item)
                                 val mode=anchorScope+":videos-grid"
-                                linkedVideos.choose(identity,mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,identity,mode))
+                                linkedVideos.choose(identity,mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,identity,mode),registeredVersion(item))
                                 onOpenAt(item,position)
                             }},
                             poster=NexusPosterControls(phase,state.retry),durationKey=NexusContentThumbnail.durationKey(item))

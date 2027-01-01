@@ -34,4 +34,26 @@ class NexusPagedAnchorPolicyTest {
         assertNotEquals(before,NexusLinkedAnchorPolicy.identity("a","43","replacement-file"))
         assertEquals("unverified-revision",NexusLinkedAnchorPolicy.identity("a","0","unverified-revision"))
     }
+    @Test fun exactRevisionWitnessWinsTransientDuplicateProviderIdentity(){
+        val point=NexusLinkedAnchorPolicy.transfer(null,"account:object:42","covers",0,"old-path:revision:42")
+        val ids=listOf("account:object:42","account:object:42")
+        assertEquals(1,NexusLinkedAnchorPolicy.resolve(point,listOf("shadow-path:revision:42","old-path:revision:42"),ids,true))
+        val mismatches=listOf("unknown-path:revision:42","new-path:revision:42")
+        assertEquals(NexusPagedAnchorPolicy.WAIT,NexusLinkedAnchorPolicy.resolve(point,mismatches,ids,false))
+        assertEquals(NexusPagedAnchorPolicy.MISSING,NexusLinkedAnchorPolicy.resolve(point,mismatches,ids,true))
+        // Same verified stable identity but only a newer revision: retain the
+        // original identity, never transfer an old item's pixel coordinates.
+        assertEquals(0,NexusLinkedAnchorPolicy.resolve(point,listOf("new-path:revision:42"),ids.take(1),true))
+    }
+    @Test fun changedVerifiedRevisionDropsOldLayoutOffsetsOnly(){
+        val identity="account:object:42"
+        val first=NexusLinkedAnchorPolicy.transfer(null,identity,"posters",78,"revision-v1")
+        val feed=NexusLinkedAnchorPolicy.transfer(first,identity,"feed",0,"revision-v1")
+        assertEquals(78,NexusLinkedAnchorPolicy.restoredOffset(feed,"revision-v1","posters"))
+        assertEquals(0,NexusLinkedAnchorPolicy.restoredOffset(feed,"revision-v2","posters"))
+        val changed=NexusLinkedAnchorPolicy.transfer(feed,identity,"feed",0,"revision-v2")
+        assertEquals(identity,changed.identity)
+        assertEquals("revision-v2",changed.witness)
+        assertEquals(0,NexusLinkedAnchorPolicy.offset(changed,identity,"posters"))
+    }
 }

@@ -66,10 +66,6 @@ import kotlinx.coroutines.launch
     }
     BackHandler(enabled=series!=null){up()}
     val path=folderPath?:return
-    // Rotation is settled at entry, not by repeated recompositions or by
-    // the background snapshot update. The first new local-day return
-    // settles a new rotation exactly like a physical folder.
-    val bannerDay=remember(navigationKey,seriesId,characterId){java.time.LocalDate.now().toEpochDay()}
     val rootChrome=LocalNexusGalleryRoot.current
     val entryChrome=LocalNexusRequestChrome.current
     LaunchedEffect(seriesId,characterId,path){entryChrome()}
@@ -80,6 +76,9 @@ import kotlinx.coroutines.launch
     var snapshotFailed by remember(account,path){mutableStateOf(false)}
     var snapshotBuilding by remember(account,path){mutableStateOf(true)}
     var selectedPhoto by rememberSaveable(account,path,seriesId,characterId){mutableStateOf<String?>(null)}
+    // Exactly the same legitimate return events as physical Gallery; neither
+    // changing the retained snapshot nor scrolling causes a rotation.
+    val bannerDay=rememberNexusBannerDay(org.json.JSONArray(listOf(navigationKey,seriesId,characterId)).toString(),selectedPhoto!=null)
     val selectionKey="series:"+org.json.JSONArray(listOf(navigationKey,seriesId,characterId)).toString()
     var selectedVersions by rememberSaveable(selectionKey){mutableStateOf(arrayListOf<String>())}
     var bulkRef by remember(selectionKey){mutableStateOf<NexusGalleryBulkSelection.Ref?>(null)}

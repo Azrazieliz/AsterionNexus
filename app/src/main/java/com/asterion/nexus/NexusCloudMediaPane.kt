@@ -300,7 +300,6 @@ internal fun NexusCloudMediaPane(
     val physical=if(browse.available)listOf(path)+selectedIds+listOfNotNull(folderId?.let{"id:$it"})
         else listOf("unavailable",path,activeAccount)
     val physicalKey=org.json.JSONArray(physical).toString()
-    val bannerDay=remember(physicalKey){java.time.LocalDate.now().toEpochDay()}
     // A draft belongs to this physical folder, including its selected
     // account and any verified replacement ID. Relayout is not a new edit.
     var filterDialog by key(physicalKey){rememberSaveable{mutableStateOf(false)}}
@@ -314,6 +313,7 @@ internal fun NexusCloudMediaPane(
     // verified preview identities belong to the folder, not to its ordering.
     var gallerySelection by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
     var gallerySnapshot by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
+    val bannerDay=rememberNexusBannerDay(physicalKey,gallerySelection!=null)
     var coverView by rememberSaveable(physicalKey){mutableStateOf<Boolean?>(null)}
     var videoFeed by rememberSaveable(physicalKey){mutableStateOf(NexusGalleryPreferences.videoFeed(context))}
     // Restoring a saved folder/view is not a request to stream originals.
@@ -1063,11 +1063,11 @@ internal fun NexusCloudMediaPane(
         }
         if(bookEligible&&NexusMediaPreviews.bookCover(item.path)){
             val mode=anchorContext+if(bookLayout)":book-shelf" else ":mixed-grid"
-            bookAnchor.choose(item.stableIdentity,mode,NexusLinkedAnchorPolicy.offset(bookAnchor.point,item.stableIdentity,mode))
+            bookAnchor.choose(item.stableIdentity,mode,NexusLinkedAnchorPolicy.offset(bookAnchor.point,item.stableIdentity,mode),item.version)
         }
         if(videoShelf&&item.mime.startsWith("video/")){
             val mode=anchorContext+if(videoFeed)":video-feed" else ":video-grid"
-            videoAnchor.choose(item.stableIdentity,mode,NexusLinkedAnchorPolicy.offset(videoAnchor.point,item.stableIdentity,mode))
+            videoAnchor.choose(item.stableIdentity,mode,NexusLinkedAnchorPolicy.offset(videoAnchor.point,item.stableIdentity,mode),item.version)
         }
         handoff.cancel()
         failedQueue=null
@@ -1595,7 +1595,35 @@ internal fun NexusCloudMediaPane(
     }
 }
 
-internal object NexusBannerRotation { val launchId=java.util.UUID.randomUUID().toString() }
+internal object NexusBannerRotation {
+    val launchId=java.util.UUID.randomUUID().toString()
+    fun returnedDay(previous:Long,localDay:Long,returned:Boolean,obscured:Boolean):Long =
+        if(returned&&!obscured)localDay else previous
+}
+
+/** Do not rotate while an owner is continuously browsing at midnight.
+ * A real directory entry, closing the in-place Gallery original or
+ * returning to the foreground is the next legitimate opportunity. */
+@Composable
+internal fun rememberNexusBannerDay(scope:String,obscured:Boolean):Long{
+    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var day by remember(scope){mutableLongStateOf(java.time.LocalDate.now().toEpochDay())}
+    val currentlyObscured by rememberUpdatedState(obscured)
+    fun returned(){
+        day=NexusBannerRotation.returnedDay(day,java.time.LocalDate.now().toEpochDay(),true,currentlyObscured)
+    }
+    LaunchedEffect(scope,obscured){
+        if(!obscured)returned()
+    }
+    DisposableEffect(owner,scope){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)returned()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose{owner.lifecycle.removeObserver(observer)}
+    }
+    return day
+}
 
 internal data class FolderBanner(val bitmap:Bitmap,val alignment:Alignment,val scale:ContentScale)
 
