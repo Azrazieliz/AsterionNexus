@@ -199,7 +199,6 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val current=frame()
         rememberPrimaryLibrary(current)
         if(routeHistory.lastOrNull()!=current)routeHistory.add(current)
-        if(routeHistory.size>40)routeHistory.removeAt(0)
     }
     private val homeHandoff=NexusHomeHandoff()
     private data class RegisteredOpen(val ticket:Any,val item:NexusRegistry.Item,val position:Long,
@@ -435,6 +434,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
+    private val trailStore by lazy { NexusNavigationSnapshotStore(java.io.File(noBackupFilesDir,"navigation-trails")) }
+    private var trailSlot=java.util.UUID.randomUUID().toString()
 
     private val localFile by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusLocalFile::class.java]}
     private val openDocument=registerForActivityResult(object:ActivityResultContracts.OpenDocument(){
@@ -473,12 +474,15 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val retiredCollection=NexusNavigationFrame.retiredGalleryRoute(restoredSection)
         retainLegacyAstraRoute(restoredSection)
         activeSection=NexusNavigationFrame.activeSection(restoredSection)
-        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
+        savedInstanceState?.getString("nexus_trail_slot")?.takeIf{NexusNavigationSnapshotStore.validSlot(it)}?.let{trailSlot=it}
+        val savedDigest=savedInstanceState?.getString("nexus_trail_digest")
+        val exactTrail=savedDigest?.let{trailStore.read(trailSlot,it)}
+        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")
             ?.mapNotNull(NexusNavigationFrame.Companion::decode)
             ?: NexusNavigationFrame.savedTrail(
                 savedInstanceState?.getString("nexus_trail_inline"),
-                savedInstanceState?.getString("nexus_trail_digest"),
-                navigation.getString("route_history","[]").orEmpty()))
+                savedDigest,
+                exactTrail?:navigation.getString("route_history","[]").orEmpty()))
         val previousCloud=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
         cloudMedia=true
         cloudAccountScope=if(previousCloud)
@@ -792,8 +796,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(trail.length<=NexusNavigationFrame.INLINE_TRAIL_CHARS){
             outState.putString("nexus_trail_inline",trail)
         }else{
-            persistNavigation(trail)
-            outState.putString("nexus_trail_digest",NexusCorpusProtocol.digest(trail))
+            val digest=trailStore.write(trailSlot,trail)
+            // Fall back to the legacy digest-bound preferences only if private
+            // disk storage genuinely failed. Never restore another task's trail.
+            if(digest==null)persistNavigation(trail)
+            outState.putString("nexus_trail_slot",trailSlot)
+            outState.putString("nexus_trail_digest",digest?:NexusCorpusProtocol.digest(trail))
         }
         outState.putBoolean("nexus_cloud",cloudMedia)
         outState.putString("nexus_account",cloudAccountScope)
@@ -961,6 +969,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         queryTask?.let(queryHandler::removeCallbacks)
         queryTask=null
         generation.incrementAndGet()
+        if(isFinishing&&!isChangingConfigurations)trailStore.remove(trailSlot)
         worker.shutdownNow();super.onDestroy()
     }
 }

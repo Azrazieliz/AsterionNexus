@@ -206,10 +206,10 @@ internal data class NexusNavigationFrame(
         }
 
         fun encodeTrail(frames:List<NexusNavigationFrame>):String=
-            org.json.JSONArray(frames.takeLast(40).map{it.encode()}).toString()
+            org.json.JSONArray(frames.map{it.encode()}).toString()
         fun decodeTrail(raw:String):List<NexusNavigationFrame> = runCatching{
             val rows=org.json.JSONArray(raw)
-            ((rows.length()-40).coerceAtLeast(0) until rows.length()).mapNotNull{decode(rows.optString(it))}
+            (0 until rows.length()).mapNotNull{decode(rows.optString(it))}
         }.getOrDefault(emptyList())
         fun decode(raw:String):NexusNavigationFrame?=runCatching{
             val row=JSONObject(raw)

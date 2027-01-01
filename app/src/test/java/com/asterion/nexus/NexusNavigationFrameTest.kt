@@ -238,9 +238,9 @@ class NexusNavigationFrameTest {
         }
     }
 
-    @Test fun boundedTrailAndMalformedStateDoNotBreakLaunch() {
+    @Test fun deepTrailAndMalformedStateDoNotBreakLaunch() {
         val frames = (0 until 70).map { NexusNavigationFrame("Library", "Images", "query-$it", true, "account", true) }
-        assertEquals(frames.takeLast(40), NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
+        assertEquals(frames, NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
         assertTrue(NexusNavigationFrame.decodeTrail("not json").isEmpty())
         val mixed = org.json.JSONArray().put("broken").put(frames.last().encode()).toString()
         assertEquals(listOf(frames.last()), NexusNavigationFrame.decodeTrail(mixed))
