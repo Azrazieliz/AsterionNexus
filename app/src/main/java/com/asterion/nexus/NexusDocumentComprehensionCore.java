@@ -1,0 +1,529 @@
+package com.asterion.nexus;
+
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.text.BreakIterator;
+import java.text.Normalizer;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Read-only, source-grounded discourse and quantity reducer. Unlike FTS, this
+ * consumes every selected source section, relates explicit propositions, and
+ * performs operations over witnessed values. Native E07 contextual rankings
+ * may inform retrieval, but never constitute a source fact. */
+final class NexusDocumentComprehensionCore {
+    enum Detail { BRIEF, DETAILED, COMPREHENSIVE;
+        static Detail parse(String value) {
+            if (value==null) return DETAILED;
+            return switch(value.toLowerCase(Locale.ROOT)) {case "brief" -> BRIEF;case "comprehensive" -> COMPREHENSIVE;default -> DETAILED;};
+        }
+    }
+    record Anchor(int section,String title,String source,long startCodePoint,long endCodePoint,String coverage) {
+        Anchor {Objects.requireNonNull(title);Objects.requireNonNull(source);Objects.requireNonNull(coverage);
+            if(section<0||startCodePoint<0||endCodePoint<startCodePoint||source.codePointCount(0,source.length())!=endCodePoint-startCodePoint)
+                throw new IllegalArgumentException("Unbound source anchor");}
+    }
+    record Cell(String table,long row,long column,String field,String header,String rowLabel,String unit,Anchor headerWitness,Anchor rowWitness) {
+        Cell(String table,long row,long column,String field,String header,String rowLabel,String unit){this(table,row,column,field,header,rowLabel,unit,null,null);}
+    }
+    record Evidence(Anchor anchor,Cell cell) {}
+    record Output(String text,List<Anchor> citations,int sections,long sourceCodePoints,long units,long uncoveredSections,boolean reduced,String method) {}
+    interface Scan {void scan(Consumer<Evidence> consumer) throws Exception;}
+    record NativeArgument(String role,String form,String value){
+        NativeArgument{if(role==null||role.isBlank()||!Set.of("entity","literal","claim").contains(form)||value==null)throw new IllegalArgumentException("Invalid acquired argument");}
+    }
+    record NativeClaim(Anchor anchor,String parser,String predicate,String scope,boolean negative,String commitment,String speaker,List<NativeArgument> arguments,boolean crossWindowUnknown){
+        NativeClaim{
+            Objects.requireNonNull(anchor);Objects.requireNonNull(arguments);arguments=List.copyOf(arguments);
+            if(!parser.matches("[0-9a-f]{64}")||predicate.isBlank()||scope.isBlank()||!Set.of("asserted","quoted","hypothetical").contains(commitment)||
+                (commitment.equals("quoted")&&(speaker==null||speaker.isBlank()))||(!commitment.equals("quoted")&&speaker!=null))throw new IllegalArgumentException("Invalid acquired claim witness");
+        }
+        Set<String> terms(){Set<String> out=NexusDocumentComprehensionCore.terms(anchor.source()+" "+predicate);for(NativeArgument arg:arguments)if(!arg.form().equals("claim"))out.addAll(NexusDocumentComprehensionCore.terms(arg.value()));return out;}
+    }
+    record ContextEvidence(Map<Anchor,Double> ranks,List<NativeClaim> claims){
+        ContextEvidence{ranks=Map.copyOf(ranks);claims=List.copyOf(claims);}
+        static ContextEvidence empty(){return new ContextEvidence(Map.of(),List.of());}
+    }
+    interface ContextRanking {ContextEvidence evidence(String question,List<Anchor> anchors) throws Exception;}
+    private static final Set<String> STOP=Set.of("a","an","the","and","or","of","to","in","is","are","was","were","be","been","being","do","does","did","can","could","would","should","will","have","has","had","i","you","it","that","this","these","those","they","their","its","for","by","from","at","on","with","as","what","which","who","whose","why","where","when","how","please","about","me","tell","explain","compare","between","more","less","most","many","much","total","sum","average","mean","difference","highest","lowest","minimum","maximum","count","calculate","change","increase","decrease","percent","percentage","overall","together","each","all","document","section","page","according","across","both","text","source","answer","summary","summarize","summarise","find","list","show");
+    private static final Pattern WORD=Pattern.compile("[\\p{L}\\p{N}\\p{M}]+(?:[-’'][\\p{L}\\p{N}\\p{M}]+)*");
+    private static final Pattern CONDITION=Pattern.compile("(?i)\\b(if|unless|except(?: when| for)?|provided that|only if|subject to|notwithstanding|although|however|but|may|might|could|planned|proposed|estimated|approximately|not|never|no longer|uncertain)\\b");
+    private static final Pattern CAUSE=Pattern.compile("(?i)^(.+?)\\s+(because|due to|as a result of|owing to|therefore|thus|consequently|resulted in|led to|caused)\\s+(.+)$");
+    private static final Pattern TIME=Pattern.compile("(?i)\\b(before|after|during|until|since|then|subsequently|previously|later|earlier|by \\d|on \\d|in (?:19|20)\\d{2})\\b");
+    private static final Pattern COPULA=Pattern.compile("(?i)^(.+?)\\s+(is|are|was|were|has|have|had|contains|contain|includes|include|equals|equal|requires|require|means|mean|depends on|consists of|belongs to|reports to|works for|works with|must|shall)\\s+(.+)$");
+    private static final Pattern DECLARATIVE=Pattern.compile("(?i)^(.+?)\\s+(increased|decreased|rose|fell|declined|grew|dropped|changed|recorded|reported|received|reached|began|ended|started|completed|approved|rejected|remained|became|occurred|failed|succeeded|requires|produces|supports|prevents|allows|allows for)\\s+(.+)$");
+    private static final Pattern VALUE=Pattern.compile("(?<![\\p{L}\\p{N}.])([+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?:\\s*(%|USD|EUR|GBP|JPY|€|\\$|£|kg|mg|g|km|cm|mm|m|ms|seconds?|minutes?|hours?|days?|years?|items?|units?|people|patients?|participants?|cases?|samples?|kWh|MWh|GB|MB|million|billion|thousand))?(?![\\p{L}\\p{N}.])",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    private static final Pattern SIMPLE_QUANTITY=Pattern.compile("(?i)^\\s*([$€£])?\\s*([+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(%|[\\p{L}]+)?\\s*$");
+    private static final Pattern LEADING_IF=Pattern.compile("(?i)^(if|unless|provided that|although|when|while)\\s+(.+?),\\s+(.+)$");
+    private static final Pattern COMPARISON=Pattern.compile("(?i)\\b(from)\\s+([+−-]?[\\d,.]+)(?:\\s+([\\p{L}%]+))?\\s+to\\s+([+−-]?[\\d,.]+)(?:\\s+([\\p{L}%]+))?\\b");
+    private enum Kind { DIRECT, RELATION, CAUSE, CONDITION, CHRONOLOGY, QUANTITY, TEXT }
+    private record Fact(Anchor anchor,String subject,String predicate,String value,String qualification,Kind kind,Set<String> words) {
+        String rendering(){
+            // Preserve explicit modals, negation, reported speech and all
+            // qualifiers. Do not recast an inferred conditional as a fact.
+            if(kind==Kind.CAUSE) return "Stated relationship: "+subject+" "+predicate+" "+value;
+            if(kind==Kind.CONDITION)return "Qualified statement: "+anchor.source().strip();
+            if(kind==Kind.CHRONOLOGY)return "Chronology: "+anchor.source().strip();
+            if(kind==Kind.RELATION||kind==Kind.DIRECT||kind==Kind.QUANTITY)return subject+" "+predicate+" "+value;
+            return anchor.source().strip();
+        }
+    }
+    private record Quantity(BigDecimal number,String unit,Anchor anchor,String label,String metric,boolean qualified,List<Anchor> context) {}
+    private record Candidate(Fact fact,double score) {}
+    private static String folded(String text){return Normalizer.normalize(text,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);}
+    private static Set<String> terms(String text){
+        LinkedHashSet<String> result=new LinkedHashSet<>();Matcher m=WORD.matcher(folded(text));
+        while(m.find()){String w=m.group();if(!STOP.contains(w)&&w.codePointCount(0,w.length())>1){result.add(w);
+            // Minimal grammatical correspondence, not an asserted synonym.
+            if(w.length()>4&&w.endsWith("ies"))result.add(w.substring(0,w.length()-3)+"y");
+            else if(w.length()>4&&w.endsWith("s")&&!w.endsWith("ss"))result.add(w.substring(0,w.length()-1));
+        }}return result;
+    }
+    private static String qualification(String literal){
+        if(literal.matches("(?is).*[\"“”].*")||literal.matches("(?is).*\\b(according to|claimed|said|supposed|hypothetical|assumed|alleged)\\b.*"))return "attributed or hypothetical";
+        Matcher m=CONDITION.matcher(literal);return m.find()?m.group():"";
+    }
+    private static Fact fact(Evidence item){
+        Anchor a=item.anchor();String literal=a.source().strip().replaceAll("\\s+"," ");Set<String> words=terms(literal);
+        if(item.cell()!=null){Cell c=item.cell();String label=(c.rowLabel().isBlank()?"Row "+c.row():c.rowLabel())+" · "+(c.header().isBlank()?"column "+c.column():c.header());
+            words.addAll(terms(label));words.addAll(terms(c.table()));
+            return new Fact(a,label,c.field().equals("formula")?"contains stored formula":"is recorded as",literal,"",Kind.DIRECT,words);}
+        String q=qualification(literal);Matcher lead=LEADING_IF.matcher(literal);if(lead.matches())return new Fact(a,lead.group(3),lead.group(1),lead.group(2),lead.group(1),Kind.CONDITION,words);
+        Matcher cause=CAUSE.matcher(literal);if(cause.matches())return new Fact(a,cause.group(1),cause.group(2),cause.group(3),q,Kind.CAUSE,words);
+        Matcher relation=COPULA.matcher(literal);if(!relation.matches()){relation=DECLARATIVE.matcher(literal);}
+        if(relation.matches())return new Fact(a,relation.group(1),relation.group(2),relation.group(3),q,
+            !q.isEmpty()?Kind.CONDITION:TIME.matcher(literal).find()?Kind.CHRONOLOGY:VALUE.matcher(literal).find()?Kind.QUANTITY:Kind.RELATION,words);
+        return new Fact(a,"","",literal,q,TIME.matcher(literal).find()?Kind.CHRONOLOGY:Kind.TEXT,words);
+    }
+    /** Split without losing a scalar even at a large, punctuation-free
+     * section boundary. The caller supplies codepoint-safe chunks and this
+     * assembler emits bounded source units for discourse observation. */
+    static final class Sentences {
+        private final int section;private final String title,coverage;private final Consumer<Evidence> out;
+        private final StringBuilder carry=new StringBuilder();private long start;
+        Sentences(int section,String title,String coverage,Consumer<Evidence> out){this.section=section;this.title=title;this.coverage=coverage;this.out=out;}
+        void accept(String value){
+            if(value==null)throw new IllegalArgumentException("Missing source chunk");
+            carry.append(value);if(carry.length()>=4096)flush(false);
+        }
+        private void emit(String value){
+            long extent=value.codePointCount(0,value.length());if(extent>0)out.accept(new Evidence(new Anchor(section,title,value,start,start+extent,coverage),null));start+=extent;
+        }
+        private void flush(boolean end){
+            String pending=carry.toString();BreakIterator it=BreakIterator.getSentenceInstance(Locale.ROOT);it.setText(pending);
+            int from=it.first(),until=it.next();
+            while(until!=BreakIterator.DONE&&(end||until<pending.length())){
+                String value=pending.substring(from,until);
+                // A section may contain a very long unpunctuated record.
+                // Bound each observation, not the amount of source scanned.
+                split(value);from=until;until=it.next();
+            }
+            String suffix=pending.substring(from);carry.setLength(0);
+            if(end){split(suffix);return;}
+            while(suffix.length()>8192){int boundary=4096;if(Character.isHighSurrogate(suffix.charAt(boundary-1)))boundary--;
+                emit(suffix.substring(0,boundary));suffix=suffix.substring(boundary);}
+            carry.append(suffix);
+        }
+        private void split(String value){
+            int at=0;while(at<value.length()){
+                int next=(int)Math.min((long)value.length(),(long)at+8192L);if(next<value.length()&&Character.isHighSurrogate(value.charAt(next-1)))next--;
+                // A visual PDF line-wrap is not a semantic boundary. Split
+                // paragraphs and retain every newline in the actual witness.
+                for(int line=at;line<next;){int nl=value.indexOf("\n\n",line);int limit=nl>=0&&nl+1<next?nl+2:next;emit(value.substring(line,limit));line=limit;}
+                at=next;
+            }
+        }
+        void finish(){flush(true);}
+    }
+    private static final Comparator<Candidate> LOWEST=Comparator.comparingDouble(Candidate::score)
+        .thenComparing((Candidate c)->c.fact().anchor().section(),Comparator.reverseOrder())
+        .thenComparing((Candidate c)->c.fact().anchor().startCodePoint(),Comparator.reverseOrder());
+    private static final Comparator<Fact> SOURCE_ORDER=Comparator.comparingInt((Fact f)->f.anchor().section()).thenComparingLong(f->f.anchor().startCodePoint());
+    /** The grant bounds response evidence retained in memory, not document
+     * input. All input is scanned; reduction only affects presentation and
+     * is explicitly reported. */
+    private static final class Retained {
+        final PriorityQueue<Candidate> queue=new PriorityQueue<>(LOWEST);final long maximum;long used,considered;
+        Retained(long maximum){this.maximum=Math.max(1024,maximum);}
+        long bytes(Fact f){return 512L+2L*(f.anchor().source().length()+f.subject().length()+f.predicate().length()+f.value().length()+f.anchor().title().length())+f.words().stream().mapToLong(w->64L+w.length()*2L).sum();}
+        void add(Fact fact,double score){
+            considered++;long cost=bytes(fact);if(cost>maximum)return;
+            Candidate row=new Candidate(fact,score);
+            if(used+cost>maximum&&!queue.isEmpty()&&LOWEST.compare(row,queue.peek())<=0)return;
+            while(used+cost>maximum&&!queue.isEmpty())used-=bytes(queue.remove().fact());
+            queue.add(row);used+=cost;
+        }
+        List<Candidate> rows(){ArrayList<Candidate> out=new ArrayList<>(queue);out.sort(LOWEST.reversed());return out;}
+    }
+    private static double relevance(Set<String> desired,Set<String> words){if(desired.isEmpty())return 0;int hits=0;for(String term:desired)if(words.contains(term))hits++;return (double)hits/desired.size();}
+    private static double importance(Fact fact){double value=switch(fact.kind()){case CAUSE,CONDITION -> 3.2;case QUANTITY,CHRONOLOGY -> 2.8;case RELATION,DIRECT -> 2;case TEXT -> 0.6;};
+        if(!fact.qualification().isEmpty())value+=0.7;
+        if(fact.anchor().coverage().startsWith("ocr_")||fact.anchor().coverage().equals("native_ocr"))value-=0.5;
+        if(fact.anchor().source().length()>768)value-=0.25;
+        return value;
+    }
+    private static String qmode(String query){String q=folded(query);
+        if(q.matches("(?s).*\\b(percent|percentage)\\b.*\\b(change|increase|decrease|difference|growth)\\b.*")||q.matches("(?s).*\\b(change|increase|decrease|difference|growth)\\b.*\\b(percent|percentage)\\b.*"))return "percent";
+        if(q.matches("(?s).*\\b(total|sum|add together)\\b.*")||q.matches("(?s).*\\bcombined\\b.*"))return "sum";
+        if(q.matches("(?s).*\\b(average|mean)\\b.*"))return "average";
+        if(q.matches("(?s).*\\b(highest|maximum|largest)\\b.*"))return "max";
+        if(q.matches("(?s).*\\b(lowest|minimum|smallest)\\b.*"))return "min";
+        if(q.matches("(?s).*\\b(difference|subtract|how much more|how much less|change|increase|decrease)\\b.*"))return "difference";
+        if(q.matches("(?s).*\\b(compare|comparison|versus)\\b.*"))return "compare";
+        if(q.matches("(?s).*\\b(why|cause|reason|led to)\\b.*"))return "why";
+        if(q.matches("(?s).*\\b(when|timeline|chronology|sequence)\\b.*"))return "when";
+        return "fact";
+    }
+    private static BigDecimal number(String literal){return new BigDecimal(literal.replace(",", "").replace('−','-'));}
+    private static String normalizedUnit(String unit){if(unit==null||unit.isBlank())return "";return switch(folded(unit)){case "$", "usd"->"USD";case "€", "eur"->"EUR";case "£", "gbp"->"GBP";case "jpy"->"JPY";case "seconds"->"second";case "minutes"->"minute";case "hours"->"hour";case "days"->"day";case "years"->"year";case "items"->"item";case "units"->"unit";case "cases"->"case";case "patients"->"patient";case "participants"->"participant";case "samples"->"sample";default->folded(unit);};}
+    private static List<Quantity> quantities(Evidence item,Fact fact,Set<String> desired){
+        if(!Set.of("native_text","certified_rendered_text").contains(item.anchor().coverage()))return List.of();
+        if(item.cell()!=null){Cell c=item.cell();if(!c.field().equals("value")||c.header().isBlank()||relevance(desired,terms(c.header()))==0)return List.of();
+            Matcher m=SIMPLE_QUANTITY.matcher(item.anchor().source());if(!m.matches())return List.of();
+            String explicit=m.group(1)!=null?m.group(1):m.group(3);String unit=normalizedUnit(explicit!=null?explicit:c.unit());
+            ArrayList<Anchor> context=new ArrayList<>();if(c.headerWitness()!=null)context.add(c.headerWitness());if(c.rowWitness()!=null)context.add(c.rowWitness());
+            return List.of(new Quantity(number(m.group(2)),unit,item.anchor(),c.table()+" / "+c.header()+" / "+c.row(),c.table()+" / "+c.column()+" / "+c.header(),false,List.copyOf(context)));}
+        if(desired.isEmpty()||relevance(desired,fact.words())<0.6)return List.of();
+        // Date years, measurement labels and negated/estimated amounts must
+        // not be silently treated as a measured value. Bare numeric prose is
+        // only eligible when the whole value slot is a number, not a date.
+        String value=fact.value();if(fact.subject().isBlank()||value.isBlank())return List.of();
+        Matcher change=COMPARISON.matcher(value);if(change.find()){
+            String first=normalizedUnit(change.group(3)),second=normalizedUnit(change.group(5));if(first.isEmpty())first=second;if(second.isEmpty())second=first;
+            if(!first.equals(second))return List.of();return List.of(new Quantity(number(change.group(2)),first,item.anchor(),fact.subject()+" (before)","",!fact.qualification().isEmpty(),List.of()),new Quantity(number(change.group(4)),second,item.anchor(),fact.subject()+" (after)","",!fact.qualification().isEmpty(),List.of()));}
+        Matcher exact=SIMPLE_QUANTITY.matcher(value.replaceFirst("[.!?]$", ""));if(exact.matches()){
+            String which=exact.group(1)!=null?exact.group(1):exact.group(3);String unit=normalizedUnit(which);
+            if(unit.isEmpty()&&number(exact.group(2)).scale()==0&&number(exact.group(2)).compareTo(BigDecimal.valueOf(1900))>=0&&number(exact.group(2)).compareTo(BigDecimal.valueOf(2100))<=0)return List.of();
+            return List.of(new Quantity(number(exact.group(2)),unit,item.anchor(),fact.subject(),"",!fact.qualification().isEmpty(),List.of()));}
+        return List.of();
+    }
+    private static final class Amounts {
+        long count;BigDecimal sum=BigDecimal.ZERO;String unit,tableMetric;boolean conflict,qualified,duplicates;
+        Quantity first,last,min,max;final LinkedHashMap<String,Quantity> proofs=new LinkedHashMap<>();final long limit;long retained;
+        Amounts(long grant){limit=Math.max(4096,grant);}
+        void add(Quantity value){
+            if(value.qualified()){qualified=true;return;}
+            if(!value.metric().isBlank()){
+                if(tableMetric==null)tableMetric=value.metric();else if(!tableMetric.equals(value.metric())){conflict=true;return;}
+            }
+            // Distinct repeated statements of the same subject and quantity
+            // are not distinct addends. Spreadsheet rows retain their label.
+            String key=folded(value.label());if(proofs.containsKey(key)){Quantity prior=proofs.get(key);duplicates=true;
+                if(prior.number().compareTo(value.number())!=0||!prior.unit().equals(value.unit()))conflict=true;return;}
+            long cost=512L+2L*(key.length()+value.label().length()+value.anchor().source().length()+value.anchor().title().length())+value.context().stream().mapToLong(a->256L+2L*(a.source().length()+a.title().length())).sum();
+            if(cost<=limit-retained){proofs.put(key,value);retained+=cost;}else if(value.metric().isBlank()){conflict=true;return;}
+            if(unit==null)unit=value.unit();else if(!unit.equals(value.unit()))conflict=true;
+            if(first==null)first=value;last=value;count++;sum=sum.add(value.number());if(min==null||value.number().compareTo(min.number())<0)min=value;if(max==null||value.number().compareTo(max.number())>0)max=value;
+        }
+        String fmt(BigDecimal n){String shown=n.stripTrailingZeros().toPlainString();return shown+(unit==null||unit.isEmpty()?"":unit.equals("%")?"%":" "+unit);}
+        List<Anchor> cite(){LinkedHashSet<Anchor> out=new LinkedHashSet<>();for(Quantity row:proofs.values()){out.addAll(row.context());out.add(row.anchor());}if(last!=null){out.addAll(last.context());out.add(last.anchor());}return List.copyOf(out);}
+    }
+    private static final class Reading {
+        final String question,mode;final Set<String> wanted;final Retained relevant,bestBySection,relations;final Amounts amounts;
+        long points,units,uncertain;int sections,previousSection=-1;Fact champion;boolean sectionUncertain;
+        Reading(String query,String prior,long grant){question=query==null?"":query.strip();mode=qmode(question);
+            Set<String> words=terms(question);String lowered=folded(question);
+            if(!question.isBlank()&&prior!=null&&(words.isEmpty()||lowered.matches("(?s).*\\b(it|they|them|that|those|this|these|their|its|then|also)\\b.*")))words.addAll(terms(prior));
+            wanted=words;relevant=new Retained(grant/2);bestBySection=new Retained(grant/8);relations=new Retained(grant/8);amounts=new Amounts(grant/8);}
+        void closeSection(){if(previousSection>=0){sections++;if(sectionUncertain)uncertain++;if(champion!=null)bestBySection.add(champion,importance(champion));}champion=null;sectionUncertain=false;}
+        void consume(Evidence row){Anchor a=row.anchor();if(a.section()!=previousSection){closeSection();previousSection=a.section();}
+            points=Math.addExact(points,a.endCodePoint()-a.startCodePoint());
+            if(!Set.of("native_text","certified_rendered_text","empty").contains(a.coverage()))sectionUncertain=true;
+            if(a.source().isBlank())return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=relevance(wanted,fact.words());
+            if(champion==null||w>importance(champion))champion=fact;
+            if(fact.kind()!=Kind.TEXT&&fact.kind()!=Kind.CONDITION)relations.add(fact,w+evidence);
+            if(question.isBlank())relevant.add(fact,w);
+            else if(evidence>0||wanted.isEmpty()){
+                double boost=mode.equals("why")&&fact.kind()==Kind.CAUSE?3.5:mode.equals("when")&&fact.kind()==Kind.CHRONOLOGY?2.5:0.0;
+                relevant.add(fact,evidence*15+Math.min(w,4)+boost);
+                if(Set.of("sum","average","min","max","difference","percent","compare").contains(mode))for(Quantity q:quantities(row,fact,wanted))amounts.add(q);
+            }
+        }
+    }
+    private static boolean directCoverage(Fact fact,Set<String> wanted,String mode){
+        if(wanted.isEmpty())return false;
+        // At least the principal term and most explicit requested terms must
+        // occur in the proposition before it can support an answer. Missing
+        // relations/polarity can never be inferred from mere word overlap.
+        double score=relevance(wanted,fact.words());if(score<0.6)return false;
+        if(mode.equals("why"))return fact.kind()==Kind.CAUSE;
+        if(mode.equals("when"))return fact.kind()==Kind.CHRONOLOGY||TIME.matcher(fact.anchor().source()).find();
+        return fact.kind()!=Kind.TEXT;
+    }
+    private static void anchor(StringBuilder out,LinkedHashMap<Anchor,Integer> citations,Anchor value){
+        int number=citations.computeIfAbsent(value,ignored->citations.size()+1);out.append(" [").append(number).append(']');
+    }
+    private static String phrase(String value){String v=value.strip();if(v.isEmpty())return v;return v.replaceAll("\\s+", " ");}
+    private static void statement(StringBuilder out,LinkedHashMap<Anchor,Integer> citations,Fact f){
+        if(!Set.of("native_text","certified_rendered_text","empty").contains(f.anchor().coverage()))out.append("OCR/unconfirmed: ");
+        out.append(phrase(f.rendering()));anchor(out,citations,f.anchor());
+    }
+    private static boolean arithmetic(Reading r,StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
+        Amounts a=r.amounts;String m=r.mode;
+        if(!Set.of("sum","average","min","max","difference","percent","compare").contains(m)||a.count==0)return false;
+        if(a.conflict){out.append("Calculation not established: matching figures do not share an unambiguous unit or distinct measure.\n");return false;}
+        if(a.qualified){out.append("Conditional or approximate figures were withheld from arithmetic.\n");}
+        if(Set.of("difference","percent","compare").contains(m)){
+            if(a.count!=2){out.append("A two-value comparison requires two uniquely identified figures; ").append(a.count).append(" are compatible with the request.\n");return false;}
+            Quantity first=a.first,last=a.last;BigDecimal diff=last.number().subtract(first.number());
+            out.append("Calculated from source figures:\n").append(first.label()).append(": ").append(a.fmt(first.number()));for(Anchor context:first.context())anchor(out,refs,context);anchor(out,refs,first.anchor());
+            out.append("\n").append(last.label()).append(": ").append(a.fmt(last.number()));for(Anchor context:last.context())anchor(out,refs,context);anchor(out,refs,last.anchor());
+            out.append("\nDifference (second minus first): ").append(a.fmt(diff)).append('.');
+            if(m.equals("percent")){
+                if(first.number().signum()==0)out.append(" Relative percentage change is undefined because the first value is zero.");
+                else out.append(" Relative change: ").append(diff.multiply(BigDecimal.valueOf(100)).divide(first.number(),MathContext.DECIMAL128).stripTrailingZeros().toPlainString()).append("% (rounded only if division is nonterminating).");
+            }
+            return true;
+        }
+        if(a.count<2&&Set.of("sum","average").contains(m)){out.append("Only one clearly identified figure matches; no multi-value total or average is established.\n");return false;}
+        if(a.unit!=null&&a.unit.equals("%")&&m.equals("sum")){out.append("Percentages cannot be added without an established common denominator.\n");return false;}
+        String result=switch(m){case "sum"->"Sum: "+a.fmt(a.sum);case "average"->"Arithmetic mean: "+a.fmt(a.sum.divide(BigDecimal.valueOf(a.count),MathContext.DECIMAL128));case "min"->"Minimum: "+a.fmt(a.min.number());default->"Maximum: "+a.fmt(a.max.number());};
+        out.append("Calculated from ").append(a.count).append(" matching distinct source values. ").append(result).append('.');
+        if(a.tableMetric!=null)out.append(" This is arithmetic over recorded cells under the inferred matching column header, not a verified accounting total.");
+        if(m.equals("average"))out.append(" Division is rounded only when nonterminating.");
+        if(m.equals("min")||m.equals("max")){Quantity value=m.equals("min")?a.min:a.max;out.append(" Source: ").append(value.label());for(Anchor context:value.context())anchor(out,refs,context);anchor(out,refs,value.anchor());}
+        else{
+            for(Anchor witness:a.cite())anchor(out,refs,witness);
+            if(a.proofs.size()<a.count)out.append(" Source rows were scanned completely; reference list is condensed to fit the response memory grant.");
+        }
+        if(a.duplicates)out.append(" Repeated descriptions of the same measure were not counted twice.");return true;
+    }
+    private static List<Fact> chooseSummary(Reading r,Detail detail,long grant){
+        int goal=switch(detail){case BRIEF->5;case DETAILED->12;case COMPREHENSIVE->Integer.MAX_VALUE;};
+        LinkedHashMap<Anchor,Fact> chosen=new LinkedHashMap<>();HashSet<String> subjects=new HashSet<>(),statements=new HashSet<>();
+        List<Candidate> global=r.relevant.rows(),sections=r.bestBySection.rows();
+        long used=0;long allowance=Math.max(8192L,grant/4);
+        if(detail==Detail.COMPREHENSIVE){sections.sort(Comparator.comparingInt(c->c.fact().anchor().section()));for(Candidate candidate:sections){Fact f=candidate.fact();long n=512L+2L*f.anchor().source().length();if(used+n>allowance)break;chosen.put(f.anchor(),f);used+=n;subjects.add(folded(f.subject()));statements.add(folded(phrase(f.anchor().source())));}}
+        for(int pass=0;pass<2&&chosen.size()<goal;pass++)for(Candidate candidate:global){Fact f=candidate.fact();if(chosen.containsKey(f.anchor())||statements.contains(folded(phrase(f.anchor().source()))))continue;
+            String subject=folded(f.subject());if(pass==0&&(subject.isBlank()||subjects.contains(subject)))continue;
+            long n=512L+2L*f.anchor().source().length();if(used+n>allowance)continue;
+            chosen.put(f.anchor(),f);used+=n;subjects.add(subject);statements.add(folded(phrase(f.anchor().source())));if(chosen.size()>=goal)break;
+        }
+        ArrayList<Fact> result=new ArrayList<>(chosen.values());result.sort(SOURCE_ORDER);return result;
+    }
+    private record Causal(Fact fact,String cause,String effect) {}
+    private static String proposition(String value){
+        return folded(phrase(value)).replaceFirst("^(the|a|an)\\s+","").replaceAll("[.!?,;:]+$","").strip();
+    }
+    private static Causal causal(Fact fact){
+        String connector=folded(fact.predicate());boolean reverse=Set.of("therefore","thus","consequently","resulted in","led to","caused").contains(connector);
+        return new Causal(fact,proposition(reverse?fact.subject():fact.value()),proposition(reverse?fact.value():fact.subject()));
+    }
+    /** Follow explicit whole-proposition links. Equal words in unrelated
+     * clauses do not imply this relation. A contradictory, quoted or modal
+     * link is not promoted, and cycles/branches remain explicit uncertainty. */
+    private static void causalSynthesis(List<Fact> supported,Reading reading,StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
+        Map<String,List<Causal>> byEffect=new HashMap<>();
+        for(Candidate row:reading.relations.rows()){
+            Fact f=row.fact();if(f.kind()!=Kind.CAUSE||!f.qualification().isEmpty()||!Set.of("native_text","certified_rendered_text").contains(f.anchor().coverage())||f.anchor().source().matches("(?s).*[\"“”].*"))continue;
+            Causal c=causal(f);if(c.cause().isEmpty()||c.effect().isEmpty())continue;
+            byEffect.computeIfAbsent(c.effect(),ignored->new ArrayList<>()).add(c);
+        }
+        Set<Anchor> used=new HashSet<>();boolean heading=false;
+        for(Fact seed:supported){if(seed.kind()!=Kind.CAUSE||!seed.qualification().isEmpty())continue;Causal linked=causal(seed);
+            Set<String> visited=new HashSet<>();visited.add(linked.effect());
+            // Every hop preserves its witness; a branch with independent
+            // explanations is not arbitrarily selected as a causal chain.
+            while(visited.add(linked.cause())){
+                List<Causal> options=byEffect.getOrDefault(linked.cause(),List.of());
+                Set<String> causes=new HashSet<>();for(Causal alternative:options)causes.add(alternative.cause());
+                if(causes.size()!=1)break;Causal next=options.get(0);
+                if(!used.add(next.fact().anchor()))break;
+                if(!heading){out.append("\nExplicit source-linked explanation (inference from matching stated events):\n");heading=true;}
+                out.append("• ").append(phrase(linked.fact().rendering()));anchor(out,refs,linked.fact().anchor());
+                out.append("; the source also states ").append(phrase(next.fact().rendering()));anchor(out,refs,next.fact().anchor());out.append('\n');linked=next;
+                // The selected response grant already bounds retained graph
+                // vertices and exact anchors, so this traversal is finite.
+            }
+        }
+    }
+    /** Exact nominal relationship traversal on literal propositions. This
+     * is a conservative compositional inference: an object phrase repeated
+     * as the subject of another stated relation connects evidence; mere term
+     * overlap cannot establish a relationship or resolve an alias. */
+    private static boolean relationalSynthesis(Reading reading,StringBuilder out,LinkedHashMap<Anchor,Integer> refs,long grant){
+        if(reading.wanted.isEmpty())return false;
+        Map<String,List<Fact>> subjects=new HashMap<>();List<Fact> rows=new ArrayList<>();
+        for(Candidate c:reading.relations.rows()){
+            Fact f=c.fact();if(!Set.of(Kind.RELATION,Kind.DIRECT,Kind.QUANTITY,Kind.CHRONOLOGY).contains(f.kind())||!f.qualification().isEmpty()||
+                !Set.of("native_text","certified_rendered_text").contains(f.anchor().coverage()))continue;
+            String key=proposition(f.subject());if(key.isBlank())continue;
+            subjects.computeIfAbsent(key,ignored->new ArrayList<>()).add(f);rows.add(f);
+        }
+        record Chain(List<Fact> facts,Set<String> concepts,Set<String> visited,long cost){}
+        Comparator<Chain> score=Comparator.<Chain>comparingDouble(c->relevance(reading.wanted,c.concepts())).reversed().thenComparingLong(Chain::cost);
+        PriorityQueue<Chain> work=new PriorityQueue<>(score);Set<String> paths=new HashSet<>();long retained=0L;
+        for(Fact f:rows){if(relevance(reading.wanted,f.words())<=0)continue;String subject=proposition(f.subject()),object=proposition(f.value());
+            if(object.isBlank()||object.equals(subject)||!subjects.containsKey(object))continue;
+            long cost=512L+f.words().stream().mapToLong(w->64L+2L*w.length()).sum();if(cost>grant-retained)continue;
+            work.add(new Chain(List.of(f),new HashSet<>(f.words()),new HashSet<>(Set.of(subject)),cost));retained+=cost;
+        }
+        boolean answer=false;long emitted=0L;HashSet<Anchor> proven=new HashSet<>();
+        while(!work.isEmpty()){
+            Chain chain=work.remove();Fact last=chain.facts().get(chain.facts().size()-1);String object=proposition(last.value());
+            if(chain.visited().contains(object))continue;
+            for(Fact next:subjects.getOrDefault(object,List.of())){
+                if(next.anchor().equals(last.anchor()))continue;
+                ArrayList<Fact> facts=new ArrayList<>(chain.facts());facts.add(next);HashSet<String> words=new HashSet<>(chain.concepts());words.addAll(next.words());
+                HashSet<String> visited=new HashSet<>(chain.visited());visited.add(object);
+                String path=facts.stream().map(f->f.anchor().section()+":"+f.anchor().startCodePoint()).collect(java.util.stream.Collectors.joining("/"));
+                long cost=512L+path.length()*2L+words.stream().mapToLong(w->64L+2L*w.length()).sum();
+                if(cost>grant-retained||!paths.add(path))continue;retained+=cost;
+                double coverage=relevance(reading.wanted,words),previous=relevance(reading.wanted,chain.concepts());
+                if(coverage>=0.6&&coverage>previous){
+                    long size=facts.stream().mapToLong(f->4L*f.anchor().source().length()+512).sum();
+                    if(size<=grant-emitted&&facts.stream().anyMatch(f->!proven.contains(f.anchor()))){
+                        if(!answer){out.append("Linked source evidence (inference from matching explicit noun phrases):\n");answer=true;}
+                        for(Fact fact:facts){if(proven.add(fact.anchor())){out.append("• ");statement(out,refs,fact);out.append('\n');}}emitted+=size;
+                    }
+                }
+                String target=proposition(next.value());if(!visited.contains(target)&&subjects.containsKey(target))work.add(new Chain(List.copyOf(facts),words,visited,cost));
+            }
+        }
+        if(answer)out.append("The link is conditional on the repeated phrase denoting the same subject; no unstated identity or cause has been assumed.\n");return answer;
+    }
+    private static String claimText(NativeClaim claim){
+        StringBuilder text=new StringBuilder();
+        if(claim.negative())text.append("negative ");text.append(claim.predicate()).append('(');
+        for(int i=0;i<claim.arguments().size();i++){
+            NativeArgument arg=claim.arguments().get(i);if(i>0)text.append(", ");text.append(arg.role()).append(": ");
+            // Opaque proposition references are not displayed as invented
+            // names; preserve their role without exposing an opaque digest.
+            text.append(arg.form().equals("claim")?"referenced proposition":arg.value());
+        }
+        text.append(") · ").append(claim.commitment());if(claim.speaker()!=null)text.append(" by ").append(claim.speaker());
+        return text.toString();
+    }
+    private static boolean witnessedEntity(NativeClaim claim,NativeArgument arg){
+        if(!arg.form().equals("entity")||arg.value().isBlank())return false;
+        String source=folded(claim.anchor().source()), entity=folded(arg.value());
+        return Pattern.compile("(?<![\\p{L}\\p{N}])"+Pattern.quote(entity)+"(?![\\p{L}\\p{N}])").matcher(source).find();
+    }
+    /** Preserve native, source-bound predicates and roles separately from
+     * literal attribution. This does not make the acquired parser's
+     * interpretation true; explicit polarity/commitment and unresolved
+     * cross-window reading remain visible. Exact witnessed operand edges
+     * permit conditional compositional question evidence. */
+    private static void nativeObservations(ContextEvidence evidence,Reading r,StringBuilder out,LinkedHashMap<Anchor,Integer> refs,long grant){
+        if(evidence==null||evidence.claims().isEmpty())return;
+        List<NativeClaim> claims=new ArrayList<>(new LinkedHashSet<>(evidence.claims()));
+        claims.sort(Comparator.<NativeClaim>comparingDouble(c->relevance(r.wanted,c.terms())).reversed().thenComparingInt(c->c.anchor().section()).thenComparingLong(c->c.anchor().startCodePoint()));
+        long emitted=0L;boolean printed=false;Set<NativeClaim> seen=new HashSet<>();
+        for(NativeClaim claim:claims){
+            if(!r.question.isBlank()&&relevance(r.wanted,claim.terms())==0)continue;
+            String representation=claimText(claim);long size=512L+4L*(representation.length()+claim.anchor().source().length());if(size>grant-emitted)continue;
+            if(!printed){out.append("\nAcquired E07 semantic readings of retained source passages (machine interpretations, not confirmed source facts):\n");printed=true;}
+            out.append("• ");if(!Set.of("native_text","certified_rendered_text").contains(claim.anchor().coverage()))out.append("[OCR/unconfirmed] ");out.append(representation);if(claim.crossWindowUnknown())out.append(" · cross-window continuity unresolved");anchor(out,refs,claim.anchor());out.append('\n');
+            emitted+=size;seen.add(claim);
+        }
+        if(r.question.isBlank())return;
+        Map<String,List<NativeClaim>> joined=new HashMap<>();long retained=0L;
+        for(NativeClaim claim:claims){
+            if(claim.negative()||!claim.commitment().equals("asserted")||claim.crossWindowUnknown()||!Set.of("native_text","certified_rendered_text").contains(claim.anchor().coverage()))continue;
+            for(NativeArgument arg:claim.arguments())if(witnessedEntity(claim,arg)){
+                String key=claim.parser()+"\u0000"+claim.scope()+"\u0000"+arg.role()+"\u0000"+folded(arg.value());
+                long n=256L+key.length()*2L;if(n>grant-retained)continue;retained+=n;joined.computeIfAbsent(key,ignored->new ArrayList<>()).add(claim);
+            }
+        }
+        boolean heading=false;Set<NativeClaim> linked=new HashSet<>();long compared=0;
+        links: for(List<NativeClaim> peers:joined.values())for(int i=0;i<peers.size();i++)for(int j=i+1;j<peers.size();j++){
+            if(++compared>grant/64){out.append("\nAcquired relationship expansion reduced to the response work grant.");break links;}
+            NativeClaim a=peers.get(i),z=peers.get(j);if(a.anchor().equals(z.anchor())||linked.contains(a)&&linked.contains(z))continue;
+            Set<String> words=a.terms();words.addAll(z.terms());double joint=relevance(r.wanted,words);
+            if(joint<0.6||joint<=Math.max(relevance(r.wanted,a.terms()),relevance(r.wanted,z.terms())))continue;
+            String first=claimText(a),next=claimText(z);long size=1024L+4L*(first.length()+next.length()+a.anchor().source().length()+z.anchor().source().length());if(size>grant-emitted)continue;
+            if(!heading){out.append("\nConditional E07 relationship evidence (shared literal-backed typed operand; identity not independently established):\n");heading=true;}
+            out.append("• ").append(first);anchor(out,refs,a.anchor());out.append(" ↔ ").append(next);anchor(out,refs,z.anchor());out.append('\n');
+            emitted+=size;linked.add(a);linked.add(z);
+        }
+    }
+    private static String title(Detail detail){return switch(detail){case BRIEF->"Brief summary";case DETAILED->"Detailed summary";case COMPREHENSIVE->"Comprehensive structured overview";};}
+    private static void synthesizeSummary(Reading r,Detail detail,long grant,StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
+        List<Fact> selected=chooseSummary(r,detail,grant);out.append(title(detail)).append('\n');
+        if(selected.isEmpty()){out.append("No readable statements were available in the selected material.");return;}
+        // Exact-subject relation groups combine propositions. Unlike a raw
+        // excerpt list they organize stated attributes by subject, explicitly
+        // separating conditions/causes and preserving contradictory values.
+        LinkedHashMap<String,List<Fact>> groups=new LinkedHashMap<>();ArrayList<Fact> relationships=new ArrayList<>(),timeline=new ArrayList<>(),unparsed=new ArrayList<>();
+        for(Fact f:selected){switch(f.kind()){
+            case CAUSE,CONDITION -> relationships.add(f);
+            case CHRONOLOGY -> timeline.add(f);
+            case TEXT -> unparsed.add(f);
+            default -> groups.computeIfAbsent(folded(f.subject()),ignored->new ArrayList<>()).add(f);
+        }}
+        if(!groups.isEmpty()){
+            out.append("\nKey stated information\n");for(List<Fact> group:groups.values()){
+                Fact first=group.get(0);out.append("• ").append(phrase(first.subject())).append(": ");
+                HashMap<String,String> values=new HashMap<>();boolean differing=false;
+                for(int i=0;i<group.size();i++){Fact f=group.get(i);if(i>0)out.append("; ");String old=values.putIfAbsent(folded(f.predicate()),folded(f.value()));if(old!=null&&!old.equals(folded(f.value())))differing=true;
+                    if(!Set.of("native_text","certified_rendered_text","empty").contains(f.anchor().coverage()))out.append("[OCR/unconfirmed] ");out.append(phrase(f.predicate())).append(' ').append(phrase(f.value()));anchor(out,refs,f.anchor());}
+                if(differing)out.append(" (different values are stated; their context must not be conflated)");out.append('\n');
+            }
+        }
+        if(!relationships.isEmpty()){out.append("\nRelationships, exceptions and conditions\n");for(Fact f:relationships){out.append("• ");statement(out,refs,f);out.append('\n');}}
+        if(!timeline.isEmpty()){out.append("\nChronology in source order\n");for(Fact f:timeline){out.append("• ");statement(out,refs,f);out.append('\n');}}
+        if(!unparsed.isEmpty()){out.append("\nOther source statements (interpretation unresolved)\n");for(Fact f:unparsed){out.append("• ");statement(out,refs,f);out.append('\n');}}
+        int mentioned=selected.stream().map(Fact::anchor).map(Anchor::section).collect(java.util.stream.Collectors.toSet()).size();
+        out.append("\nSource sections represented in this overview: ").append(mentioned).append(" of ").append(r.sections).append("; ").append(selected.size()).append(" selected source units of ").append(r.units).append(" scanned.");
+    }
+    static Output analyze(Scan scan,String question,String prior,Detail detail,long memory,ContextRanking context,Runnable cancellation)throws Exception{
+        Reading r=new Reading(question,prior,Math.max(16384L,memory));scan.scan(row->{cancellation.run();r.consume(row);});r.closeSection();cancellation.run();
+        LinkedHashMap<Anchor,Integer> citations=new LinkedHashMap<>();StringBuilder out=new StringBuilder();String method="source-bound discourse and quantity analysis";
+        ContextEvidence acquisition=ContextEvidence.empty();
+        if(r.question.isBlank()){
+            synthesizeSummary(r,detail,memory,out,citations);
+            if(context!=null&&!citations.isEmpty())try{
+                int candidates=detail==Detail.BRIEF?8:detail==Detail.DETAILED?16:32;
+                acquisition=context.evidence("",citations.keySet().stream().limit(candidates).toList());cancellation.run();
+                if(acquisition!=null&&!acquisition.claims().isEmpty())method+="; acquired E07 source-bound claims";
+            }catch(Exception unavailable){cancellation.run();method+="; acquired E07 source reading unavailable";}
+        }
+        else if(!arithmetic(r,out,citations)){
+            List<Candidate> ordered=r.relevant.rows();int responseLimit=detail==Detail.BRIEF?4:detail==Detail.DETAILED?8:Integer.MAX_VALUE;
+            long responseBytes=0, responseGrant=Math.max(8192L,memory/4);
+            int contextCandidates=detail==Detail.BRIEF?8:detail==Detail.DETAILED?16:32;
+            if(context!=null){
+                try{
+                    LinkedHashMap<Anchor,Candidate> pool=new LinkedHashMap<>();
+                    // Section representatives introduce evidence without a
+                    // lexical hit. The response shortlist bounds native
+                    // ranking work, not the source extent scanned above.
+                    for(Candidate c:ordered.stream().limit(contextCandidates).toList())pool.put(c.fact().anchor(),c);
+                    for(Candidate c:r.bestBySection.rows().stream().limit(contextCandidates).toList())pool.putIfAbsent(c.fact().anchor(),new Candidate(c.fact(),0.0));
+                    List<Anchor> candidates=new ArrayList<>(pool.keySet());
+                    acquisition=context.evidence(r.question,candidates);Map<Anchor,Double> ranks=acquisition==null?Map.of():acquisition.ranks();cancellation.run();
+                    if(acquisition!=null&&!acquisition.claims().isEmpty())method+="; acquired E07 source-bound claims";
+                    if(ranks!=null&&!ranks.isEmpty()){
+                        Set<Anchor> held=new HashSet<>();for(Candidate c:ordered)held.add(c.fact().anchor());
+                        for(Candidate c:pool.values())if(!held.contains(c.fact().anchor())&&ranks.getOrDefault(c.fact().anchor(),0.0)>0)ordered.add(c);
+                        ordered.sort(Comparator.<Candidate>comparingDouble(c->c.score()+Math.max(0,Math.min(1,ranks.getOrDefault(c.fact().anchor(),0.0)))*2).reversed());
+                        method+="; acquired E07 contextual ranking of retained candidates";
+                    }
+                }catch(Exception unavailable){cancellation.run();method+="; acquired E07 ranking unavailable";}
+            }
+            final List<Fact> supported=ordered.stream().map(Candidate::fact).filter(f->directCoverage(f,r.wanted,r.mode)).toList();
+            boolean connected=supported.isEmpty()&&!Set.of("why","sum","average","min","max","difference","percent","compare").contains(r.mode)&&relationalSynthesis(r,out,citations,Math.max(4096L,memory/8));
+            if(supported.isEmpty()&&!connected)out.append("A directly supported answer to this question is not established by the readable source.\n");
+            else if(r.mode.equals("why"))out.append("The source explicitly connects the following statements; this is its explanation, not independently established causation.\n");
+            else if(!connected)out.append("Relevant stated information:\n");
+            HashSet<String> fingerprints=new HashSet<>();int n=0;
+            for(Fact f:supported){String key=folded(f.anchor().source().strip());if(!fingerprints.add(key))continue;
+                long cost=512L+4L*f.anchor().source().length();if(cost>responseGrant-responseBytes)continue;responseBytes+=cost;
+                out.append("• ");statement(out,citations,f);out.append('\n');if(++n>=responseLimit)break;}
+            if(n==0&&!connected){int k=0;out.append("Related source passages (not an inferred answer):\n");for(Candidate row:ordered){Fact f=row.fact();if(!fingerprints.add(folded(f.anchor().source().strip())))continue;
+                long cost=512L+4L*f.anchor().source().length();if(cost>responseGrant-responseBytes)continue;responseBytes+=cost;
+                out.append("• ").append(phrase(f.anchor().source()));anchor(out,citations,f.anchor());out.append('\n');if(++k>=responseLimit)break;}}
+            if(r.mode.equals("why")&&n>0)causalSynthesis(supported,r,out,citations);
+            if(n>0&&supported.size()>n)out.append("Additional candidate statements occur in the selected source.\n");
+        }
+        nativeObservations(acquisition,r,out,citations,Math.max(4096L,memory/8));
+        boolean reduced=r.relevant.considered>r.relevant.queue.size()||r.bestBySection.considered>r.bestBySection.queue.size()||r.relations.considered>r.relations.queue.size();
+        if(r.uncertain>0)out.append("\nCoverage warning: ").append(r.uncertain).append(" section(s) contain OCR or otherwise incomplete textual evidence. Visual diagrams or text not present in the projection may remain unread.");
+        out.append("\n\nProcessed ").append(r.sections).append(" section(s), ").append(r.points).append(" Unicode source points.");
+        if(reduced)out.append(" The document was scanned across the selected extent; retained evidence was reduced to the response memory grant.");
+        if(!r.question.isBlank())out.append(" No source statement is independently verified merely by this analysis.");
+        return new Output(out.toString(),List.copyOf(citations.keySet()),r.sections,r.points,r.units,r.uncertain,reduced,method);
+    }
+}

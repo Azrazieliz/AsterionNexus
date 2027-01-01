@@ -1,0 +1,502 @@
+package com.asterion.nexus;
+
+import java.io.*;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
+import javax.xml.parsers.SAXParserFactory;
+import org.xml.sax.*;
+import org.xml.sax.ext.DefaultHandler2;
+
+/**
+ * Read-only, forward-only projection of an original. Values are not inferred
+ * from field names: a presentation can interpret structure, but the original
+ * spelling, ordering, coordinates, null and empty-value distinctions remain.
+ * Chunks are presentation units, never limits on the admitted source.
+ */
+final class NexusStructuredProjection {
+    enum Format { JSON, JSONL, XML, YAML, TOML, INI, CSV, TSV, TEXT, SQLITE }
+    enum Kind { OBJECT, ARRAY, END, FIELD, STRING, NUMBER, BOOLEAN, NULL, EMPTY, TEXT, ATTRIBUTE,
+        COMMENT, EXPRESSION, ROW, SCHEMA, BINARY, NOTICE }
+    record Position(long offset, long line, long column) {
+        String display(){return line>0?"Line "+line+", column "+Math.max(1,column):offset>=0?"Character "+offset:"Logical location";}
+    }
+    record Fact(String path,String label,Kind kind,String value,Position source,int part,boolean last) {
+        boolean structural(){return kind==Kind.OBJECT||kind==Kind.ARRAY||kind==Kind.ROW||kind==Kind.END;}
+        String displayLabel(){return humanLabel(label);}
+    }
+    @FunctionalInterface interface Sink { void accept(Fact fact) throws IOException; }
+    static final int CHUNK=8192;
+    private static final Pattern NUMBER=Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+    private static final Pattern DECIMAL=Pattern.compile("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?");
+    private NexusStructuredProjection(){}
+
+    static Format resolve(String mime,String name){
+        String n=name==null?"":name.toLowerCase(Locale.ROOT);
+        String ext=n.substring(n.lastIndexOf('.')+1);
+        Format format=switch(ext){
+            case "json" -> Format.JSON;
+            case "jsonl","ndjson" -> Format.JSONL;
+            case "xml" -> Format.XML;
+            case "yaml","yml" -> Format.YAML;
+            case "toml" -> Format.TOML;
+            case "ini","properties","cfg","conf" -> Format.INI;
+            case "csv" -> Format.CSV;
+            case "tsv","tab" -> Format.TSV;
+            case "log" -> Format.TEXT;
+            case "db","db3","sqlite","sqlite3" -> Format.SQLITE;
+            default -> null;
+        };
+        String normalized=mime==null?"":mime.toLowerCase(Locale.ROOT).split(";",2)[0].trim();
+        Format typed=switch(normalized){
+            case "application/json","text/json" -> Format.JSON;
+            case "application/x-ndjson","application/jsonl" -> Format.JSONL;
+            case "application/xml","text/xml" -> Format.XML;
+            case "application/yaml","application/x-yaml","text/yaml","text/x-yaml" -> Format.YAML;
+            case "application/toml","text/toml","text/x-toml" -> Format.TOML;
+            case "text/x-log" -> Format.TEXT;
+            case "text/x-ini","application/x-ini" -> Format.INI;
+            case "text/csv" -> Format.CSV;
+            case "text/tab-separated-values" -> Format.TSV;
+            case "application/vnd.sqlite3","application/x-sqlite3" -> Format.SQLITE;
+            default -> null;
+        };
+        if(typed!=null)return typed;
+        // A filename alone must not replace a concrete contradictory media
+        // handler. Generic SAF and plain-text MIME may defer to the suffix.
+        return normalized.isEmpty()||normalized.equals("text/plain")||normalized.equals("application/octet-stream")||
+            normalized.equals("*/*")||
+            normalized.equals("text/*")||normalized.equals("application/*")||
+            normalized.equals("application/vnd.ms-excel")&&format==Format.CSV?format:null;
+    }
+
+    /** Source positions count original decoded UTF-16 code units; line/column
+     * numbers preserve CR, LF and CRLF without normalizing source text. */
+    private static final class SyntaxException extends IOException { private static final long serialVersionUID=1L; SyntaxException(String message){super(message);} }
+    private static final class Input {
+        final Reader reader;
+        final BooleanSupplier cancelled;
+        int next=-2;
+        long offset,line=1,column=1;
+        boolean cr;
+        Input(Reader reader,BooleanSupplier cancelled){this.reader=reader;this.cancelled=cancelled;}
+        Position position(){return new Position(offset,line,column);}
+        int peek() throws IOException {if(next==-2)next=reader.read();return next;}
+        int read() throws IOException {
+            if((offset&1023)==0&&(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted()))throw new InterruptedIOException("Structured inspection cancelled");
+            int c=peek();next=-2;
+            if(c<0)return c;
+            offset++;
+            if(c=='\r'){line++;column=1;cr=true;}
+            else if(c=='\n'){if(!cr)line++;column=1;cr=false;}
+            else{column++;cr=false;}
+            return c;
+        }
+        void expect(int c)throws IOException{if(read()!=c)throw error("Expected "+(char)c);}
+        SyntaxException error(String message){return new SyntaxException(message+" at "+position().display());}
+        void whitespace()throws IOException{while(peek()==' '||peek()=='\r'||peek()=='\n'||peek()=='\t')read();}
+    }
+    static String humanLabel(String label){
+        if(label==null||label.isEmpty())return "(empty key)";
+        String s=label.replaceAll("([a-z0-9])([A-Z])","$1 $2").replace('_',' ').replace('-',' ').trim();
+        if(s.isEmpty())return label;
+        return Character.toUpperCase(s.charAt(0))+s.substring(1);
+    }
+    private static String child(String parent,String name){
+        return parent+"/"+name.replace("~","~0").replace("/","~1");
+    }
+    private static void one(Sink out,String path,String label,Kind k,String value,Position pos)throws IOException{
+        parts(out,path,label,k,value,pos);
+    }
+    private static void parts(Sink out,String path,String label,Kind k,String value,Position pos)throws IOException{
+        if(value.isEmpty()){out.accept(new Fact(path,label,k,"",pos,1,true));return;}
+        int part=1;
+        for(int at=0;at<value.length();){
+            int end=Math.min(value.length(),at+CHUNK);
+            if(end<value.length()&&Character.isHighSurrogate(value.charAt(end-1)))end++;
+            out.accept(new Fact(path,label,k,value.substring(at,end),pos,part++,end==value.length()));
+            at=end;
+        }
+    }
+    static void parse(Format format,Reader source,Sink out,BooleanSupplier cancelled)throws Exception{
+        Reader buffered=source instanceof BufferedReader?source:new BufferedReader(source,32*1024);
+        if(format==Format.XML){xml(buffered,out,cancelled);return;}
+        Input in=new Input(buffered,cancelled);
+        if(in.peek()==0xfeff)in.read();
+        switch(format){
+            case JSON -> json(in,out,"","Document");
+            case JSONL -> jsonLines(in,out);
+            case CSV,TSV -> delimited(in,out,format==Format.CSV?',':'\t');
+            case YAML,TOML,INI,TEXT -> lines(in,out,format);
+            default -> throw new IOException("SQLite requires the read-only database source adapter");
+        }
+    }
+
+    private static final class Frame {
+        final String path,label;
+        final boolean object;
+        long index;
+        int state=0; // 0 first; 1 after value; 2 value required after comma
+        Frame(String path,String label,boolean object){this.path=path;this.label=label;this.object=object;}
+    }
+    private static void jsonLines(Input parent,Sink out)throws IOException{
+        long entry=0;
+        while(parent.peek()>=0){
+            Position start=parent.position();
+            // The child cannot consume a subsequent record, including on an
+            // unfinished string/object. Failures are scoped to this record.
+            Reader line=new Reader(){
+                @Override public int read(char[] chars,int off,int len)throws IOException{
+                    if(len==0)return 0;
+                    int n=0;
+                    while(n<len){int c=parent.peek();if(c<0||c=='\r'||c=='\n')break;chars[off+n++]=(char)parent.read();}
+                    return n==0?-1:n;
+                }
+                @Override public void close(){}
+            };
+            Input in=new Input(new BufferedReader(line,4096),parent.cancelled);
+            in.offset=start.offset();in.line=start.line();in.column=start.column();
+            String path="/"+entry,label="Record "+(entry+1);
+            in.whitespace();
+            one(out,path,label,Kind.ROW,"",start);
+            if(in.peek()<0)one(out,path,label,Kind.NOTICE,"Blank JSONL record; no JSON value.",start);
+            else try{json(in,out,path,label);}
+            catch(SyntaxException malformed){
+                one(out,path,label,Kind.NOTICE,"Malformed JSONL record: "+malformed.getMessage()+". Later records continue independently.",start);
+            }
+            // Any bytes already read into the child are already captured by
+            // the parent. Drain the unconsumed portion of this one record.
+            while(parent.peek()>=0&&parent.peek()!='\r'&&parent.peek()!='\n')parent.read();
+            if(parent.peek()=='\r'){parent.read();if(parent.peek()=='\n')parent.read();}
+            else if(parent.peek()=='\n')parent.read();
+            entry++;
+        }
+    }
+    private static void json(Input in,Sink out,String root,String rootLabel)throws IOException{
+        Deque<Frame> stack=new ArrayDeque<>();
+        in.whitespace();
+        if(in.peek()<0)throw in.error("No JSON value");
+        value(in,out,stack,root,rootLabel);
+        while(!stack.isEmpty()){
+            Frame f=stack.peek();
+            in.whitespace();
+            int c=in.peek(),end=f.object?'}':']';
+            if(f.state==1){
+                if(c==end){Position p=in.position();in.read();one(out,f.path,f.label,Kind.END,"",p);stack.pop();continue;}
+                in.expect(',');f.state=2;in.whitespace();c=in.peek();
+            }
+            if(c==end&&f.state==0){Position p=in.position();in.read();one(out,f.path,f.label,Kind.END,"",p);stack.pop();continue;}
+            String label,path;
+            if(f.object){
+                Position keyPos=in.position();
+                if(c!='"')throw in.error("Object key must be quoted");
+                label=key(in);
+                path=child(f.path,label);
+                one(out,path,label,Kind.FIELD,label,keyPos);
+                in.whitespace();in.expect(':');in.whitespace();
+            }else{label="Item "+(f.index+1);path=child(f.path,Long.toString(f.index));f.index++;}
+            f.state=1;
+            value(in,out,stack,path,label);
+        }
+        in.whitespace();
+        if(in.peek()>=0)throw in.error("Unexpected content after JSON document");
+    }
+    private static void value(Input in,Sink out,Deque<Frame> stack,String path,String label)throws IOException{
+        Position p=in.position();int c=in.peek();
+        if(c=='{'||c=='['){
+            in.read();boolean map=c=='{';
+            one(out,path,label,map?Kind.OBJECT:Kind.ARRAY,"",p);
+            stack.push(new Frame(path,label,map));
+        }else if(c=='"'){
+            in.read();StringBuilder b=new StringBuilder(CHUNK+2);int part=1;
+            Position chunk=p;
+            while(in.peek()!='"'){
+                if(in.peek()<0)throw in.error("Unterminated string");
+                appendStringChar(in,b);
+                if(b.length()>=CHUNK&&!Character.isHighSurrogate(b.charAt(b.length()-1))){
+                    if(in.peek()=='"')break;
+                    out.accept(new Fact(path,label,Kind.STRING,b.toString(),chunk,part++,false));b.setLength(0);chunk=in.position();
+                }
+            }
+            in.expect('"');
+            out.accept(new Fact(path,label,Kind.STRING,b.toString(),chunk,part,true));
+        }else if(c=='t'||c=='f'||c=='n'){
+            String expected=c=='t'?"true":c=='f'?"false":"null";
+            for(int i=0;i<expected.length();i++)in.expect(expected.charAt(i));
+            one(out,path,label,c=='n'?Kind.NULL:Kind.BOOLEAN,expected,p);
+        }else if(c=='-'||c>='0'&&c<='9'){
+            // Validate number syntax incrementally while retaining exact
+            // decimal/exponent spelling; never convert it to floating point.
+            StringBuilder b=new StringBuilder(CHUNK);
+            int state=0,part=1;
+            Position chunk=p;
+            while((c=in.peek())>=0){
+                int ns=numberState(state,c);
+                if(ns<0)break;
+                state=ns;b.append((char)in.read());
+                if(b.length()>=CHUNK){
+                    if(numberState(state,in.peek())<0)break;
+                    out.accept(new Fact(path,label,Kind.NUMBER,b.toString(),chunk,part++,false));b.setLength(0);chunk=in.position();
+                }
+            }
+            if(!(state==2||state==3||state==5||state==8))throw in.error("Invalid number");
+            out.accept(new Fact(path,label,Kind.NUMBER,b.toString(),chunk,part,true));
+        }else throw in.error("Expected JSON value");
+    }
+    private static int numberState(int s,int c){
+        boolean digit=c>='0'&&c<='9';
+        return switch(s){
+            case 0 -> c=='-'?1:c=='0'?2:c>='1'&&c<='9'?3:-1;
+            case 1 -> c=='0'?2:c>='1'&&c<='9'?3:-1;
+            case 2 -> c=='.'?4:c=='e'||c=='E'?6:-1;
+            case 3 -> digit?3:c=='.'?4:c=='e'||c=='E'?6:-1;
+            case 4 -> digit?5:-1;
+            case 5 -> digit?5:c=='e'||c=='E'?6:-1;
+            case 6 -> c=='+'||c=='-'?7:digit?8:-1;
+            case 7,8 -> digit?8:-1;
+            default -> -1;
+        };
+    }
+    private static String key(Input in)throws IOException{
+        in.expect('"');StringBuilder b=new StringBuilder();
+        while(in.peek()!='"'){if(in.peek()<0)throw in.error("Unterminated key");appendStringChar(in,b);}
+        in.expect('"');return b.toString();
+    }
+    private static void appendStringChar(Input in,StringBuilder b)throws IOException{
+        int c=in.read();
+        if(c=='\\'){
+            c=in.read();
+            switch(c){
+                case '"','\\','/' -> b.append((char)c);
+                case 'b' -> b.append('\b');
+                case 'f' -> b.append('\f');
+                case 'n' -> b.append('\n');
+                case 'r' -> b.append('\r');
+                case 't' -> b.append('\t');
+                case 'u' -> {
+                    int n=0;
+                    for(int i=0;i<4;i++){int x=Character.digit(in.read(),16);if(x<0)throw in.error("Invalid Unicode escape");n=n*16+x;}
+                    b.append((char)n);
+                }
+                default -> throw in.error("Invalid escape");
+            }
+        }else{
+            if(c>=0&&c<32)throw in.error("Unescaped control character");
+            b.append((char)c);
+        }
+    }
+
+    private static void delimited(Input in,Sink out,char separator)throws IOException{
+        long row=0;
+        while(in.peek()>=0){
+            String parent="/"+row;
+            one(out,parent,"Row "+(row+1),Kind.ROW,"",in.position());
+            long col=0;
+            while(true){
+                Position p=in.position(),chunk=p;
+                String label="Column "+(++col),path=child(parent,Long.toString(col-1));
+                boolean quoted=in.peek()=='"';
+                if(quoted)in.read();
+                StringBuilder b=new StringBuilder(CHUNK+2);int part=1;
+                boolean closed=!quoted;
+                while(in.peek()>=0){
+                    int c=in.peek();
+                    if(quoted){
+                        if(c=='"'){
+                            in.read();
+                            if(in.peek()=='"'){in.read();b.append('"');}
+                            else{closed=true;break;}
+                        }else b.append((char)in.read());
+                    }else{
+                        if(c==separator||c=='\r'||c=='\n')break;
+                        if(c=='"')throw in.error("Unquoted quote in cell");
+                        b.append((char)in.read());
+                    }
+                    if(b.length()>=CHUNK&&!Character.isHighSurrogate(b.charAt(b.length()-1))){
+                        int after=in.peek();
+                        if(after<0||(!quoted&&(after==separator||after=='\r'||after=='\n')))continue;
+                        out.accept(new Fact(path,label,Kind.STRING,b.toString(),chunk,part++,false));b.setLength(0);chunk=in.position();
+                    }
+                }
+                if(!closed)throw in.error("Unterminated quoted cell");
+                out.accept(new Fact(path,label,part==1&&b.isEmpty()?Kind.EMPTY:Kind.STRING,b.toString(),chunk,part,true));
+                int c=in.peek();
+                if(c==separator){in.read();continue;}
+                if(c=='\r'||c=='\n'){in.read();if(c=='\r'&&in.peek()=='\n')in.read();break;}
+                if(c<0)break;
+                throw in.error("Unexpected characters after quoted cell");
+            }
+            row++;
+        }
+    }
+
+    private record Level(int indent,String path){}
+    private static void lines(Input in,Sink out,Format format)throws IOException{
+        Deque<Level> levels=new ArrayDeque<>();
+        String section="";
+        // Non-JSON syntaxes are not assigned types unless their source form
+        // is unambiguous. Tags, references, multiline/flow expressions and
+        // unknown grammar remain exact source expressions, not fabricated values.
+        if(format==Format.YAML||format==Format.TOML||format==Format.INI)
+            one(out,"","Interpretation",Kind.NOTICE,"Source expressions are retained literally; advanced syntax is not evaluated.",new Position(-1,-1,-1));
+        while(in.peek()>=0){
+            Position pos=in.position();
+            StringBuilder b=new StringBuilder();
+            boolean longLine=false;
+            int part=1;
+            while(in.peek()>=0&&in.peek()!='\r'&&in.peek()!='\n'){
+                b.append((char)in.read());
+                if(b.length()>=CHUNK&&!Character.isHighSurrogate(b.charAt(b.length()-1))&&in.peek()>=0&&in.peek()!='\r'&&in.peek()!='\n'){
+                    longLine=true;out.accept(new Fact("/line/"+pos.line(),"Line "+pos.line(),Kind.EXPRESSION,b.toString(),pos,part++,false));b.setLength(0);
+                }
+            }
+            if(in.peek()=='\r'){in.read();if(in.peek()=='\n')in.read();}else if(in.peek()=='\n')in.read();
+            String raw=b.toString(),trim=raw.trim();
+            if(longLine){out.accept(new Fact("/line/"+pos.line(),"Line "+pos.line(),Kind.EXPRESSION,raw,pos,part,true));continue;}
+            if(trim.isEmpty()){one(out,"/line/"+pos.line(),"Blank line",Kind.EMPTY,raw,pos);continue;}
+            if(format==Format.TEXT){
+                one(out,"/line/"+pos.line(),"Line "+pos.line(),Kind.TEXT,raw,pos);continue;
+            }
+            if(trim.startsWith("#")||format==Format.INI&&trim.startsWith(";")){
+                one(out,"/line/"+pos.line(),"Comment",Kind.COMMENT,raw,pos);continue;
+            }
+            if(format!=Format.YAML&&trim.startsWith("[")&&trim.endsWith("]")){
+                section=child("",trim);
+                one(out,section,trim,trim.startsWith("[[")?Kind.ARRAY:Kind.OBJECT,raw,pos);continue;
+            }
+            int indent=raw.length()-raw.stripLeading().length();
+            String parent=section;
+            boolean sequence=false;
+            if(format==Format.YAML){
+                while(!levels.isEmpty()&&indent<=levels.peek().indent())levels.pop();
+                parent=levels.isEmpty()?"":levels.peek().path();
+                if(trim.equals("-")||trim.startsWith("- ")){
+                    parent=child(parent,"item@"+pos.line());sequence=true;
+                    one(out,parent,"Item at line "+pos.line(),Kind.ROW,"",pos);
+                    trim=trim.length()>1?trim.substring(1).stripLeading():"";
+                    levels.push(new Level(indent,parent));
+                }
+            }
+            int sep=separator(trim,format==Format.YAML?':':'=');
+            if(sep<0&&format==Format.INI)sep=separator(trim,':');
+            // Block scalars, advanced YAML tags, flow syntax and unknown
+            // config syntax are shown literally, without a false evaluation.
+            if(sep>0){
+                String label=trim.substring(0,sep).trim(),value=trim.substring(sep+1).stripLeading();
+                String path=child(parent,label);
+                if(format==Format.YAML&&value.isEmpty()){
+                    one(out,path,label,Kind.EXPRESSION,"",pos);levels.push(new Level(sequence?indent+2:indent,path));
+                }else{
+                    Kind kind=scalarKind(format,value);
+                    one(out,path,label,kind,value,pos);
+                }
+            }else if(sequence&&!trim.isEmpty())one(out,parent,"Value",Kind.EXPRESSION,trim,pos);
+            else one(out,child(parent,"line@"+pos.line()),"Line "+pos.line(),Kind.EXPRESSION,raw,pos);
+        }
+    }
+    private static Kind scalarKind(Format format,String value){
+        if(value.isEmpty())return Kind.EMPTY;
+        if(format==Format.INI)return Kind.EXPRESSION;
+        // Exact lexical types only; compound YAML/TOML expressions stay
+        // visible without being evaluated or silently coerced.
+        if(format==Format.YAML&&(value.equals("null")||value.equals("Null")||value.equals("NULL")||value.equals("~")))return Kind.NULL;
+        if(value.equals("true")||value.equals("false")||format==Format.YAML&&(value.equals("True")||value.equals("False")||value.equals("TRUE")||value.equals("FALSE")))return Kind.BOOLEAN;
+        if(NUMBER.matcher(value).matches()||(format==Format.YAML&&DECIMAL.matcher(value).matches()))return Kind.NUMBER;
+        return Kind.EXPRESSION;
+    }
+    private static int separator(String value,char wanted){
+        char quote=0;boolean escape=false;int nesting=0;
+        for(int i=0;i<value.length();i++){
+            char c=value.charAt(i);
+            if(escape){escape=false;continue;}
+            if(c=='\\'&&quote=='"'){escape=true;continue;}
+            if(quote!=0){if(c==quote)quote=0;continue;}
+            if(c=='"'||c=='\''){quote=c;continue;}
+            if(c=='['||c=='{'||c=='(')nesting++;
+            if(c==']'||c=='}'||c==')')nesting--;
+            if(c==wanted&&nesting==0&&(wanted!=':'||i+1==value.length()||Character.isWhitespace(value.charAt(i+1))))return i;
+        }
+        return -1;
+    }
+
+    private static void xml(Reader source,Sink out,BooleanSupplier cancelled)throws Exception{
+        SAXParserFactory factory=SAXParserFactory.newInstance();
+        factory.setNamespaceAware(true);
+        XMLReader reader=factory.newSAXParser().getXMLReader();
+        // Fail closed on parsers that cannot prohibit external entities.
+        reader.setFeature("http://xml.org/sax/features/external-general-entities",false);
+        reader.setFeature("http://xml.org/sax/features/external-parameter-entities",false);
+        try{reader.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd",false);}catch(SAXException ignored){}
+        class Handler extends DefaultHandler2{
+            Locator locator;
+            final Deque<String> paths=new ArrayDeque<>();
+            final Deque<Long> orders=new ArrayDeque<>();
+            final List<String[]> namespaces=new ArrayList<>();
+            long rootOrder;
+            private Position pos(){return new Position(-1,locator==null?-1:locator.getLineNumber(),locator==null?-1:locator.getColumnNumber());}
+            private void ensure()throws SAXException{if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new SAXException("XML inspection cancelled");}
+            private String current(){return paths.isEmpty()?"":paths.peek();}
+            private void emit(String path,String label,Kind k,String value)throws SAXException{
+                ensure();try{one(out,path,label,k,value,pos());}catch(IOException e){throw new SAXException(e);}
+            }
+            @Override public void setDocumentLocator(Locator l){locator=l;}
+            @Override public void startPrefixMapping(String prefix,String uri){namespaces.add(new String[]{prefix,uri});}
+            @Override public void startElement(String uri,String local,String q,Attributes attrs)throws SAXException{
+                String label=q.isEmpty()?local:q;
+                long order;
+                if(orders.isEmpty())order=++rootOrder;else{order=orders.pop()+1;orders.push(order);}
+                String path=child(current(),label+"["+order+"]");
+                emit(path,label,Kind.OBJECT,"");
+                paths.push(path);orders.push(0L);
+                for(String[] pair:namespaces)emit(child(path,"@xmlns:"+pair[0]),"xmlns:"+pair[0],Kind.ATTRIBUTE,pair[1]);
+                namespaces.clear();
+                for(int i=0;i<attrs.getLength();i++){
+                    String a=attrs.getQName(i);if(a.isEmpty())a=attrs.getLocalName(i);
+                    emit(child(path,"@"+a),a,Kind.ATTRIBUTE,attrs.getValue(i));
+                }
+            }
+            @Override public void endElement(String uri,String local,String q)throws SAXException{
+                emit(current(),q.isEmpty()?local:q,Kind.END,"");
+                paths.pop();orders.pop();
+            }
+            @Override public void characters(char[] ch,int start,int length)throws SAXException{
+                if(length>0)emit(child(current(),"#text"),"Text",Kind.TEXT,new String(ch,start,length));
+            }
+            @Override public void processingInstruction(String target,String data)throws SAXException{emit(child(current(),"?"+target),target,Kind.EXPRESSION,data);}
+            @Override public void comment(char[] ch,int start,int length)throws SAXException{emit(child(current(),"#comment"),"Comment",Kind.COMMENT,new String(ch,start,length));}
+            @Override public void startDTD(String name,String publicId,String systemId)throws SAXException{throw new SAXException("DTD not imported; original remains available");}
+            @Override public InputSource resolveEntity(String name,String publicId,String baseURI,String systemId)throws SAXException{throw new SAXException("External entity blocked");}
+            @Override public InputSource resolveEntity(String publicId,String systemId)throws SAXException{throw new SAXException("External entity blocked");}
+            @Override public void error(SAXParseException e)throws SAXException{throw e;}
+            @Override public void fatalError(SAXParseException e)throws SAXException{throw e;}
+        }
+        Handler h=new Handler();
+        reader.setEntityResolver(h);reader.setContentHandler(h);reader.setErrorHandler(h);
+        // Lexical handler forbids DTD before internal expansion.
+        reader.setProperty("http://xml.org/sax/properties/lexical-handler",h);
+        reader.parse(new InputSource(source));
+    }
+
+    /** A layout hint is explicitly interpretive. The source order remains
+     * available regardless of the choice; nothing is dropped or auto-reordered. */
+    enum Layout { DOCUMENT, TABLE, CHRONOLOGICAL, RECORDS }
+    record Interpretation(Layout layout,String evidence){}
+    static Interpretation interpret(List<Fact> window,Format format){
+        if(format==Format.CSV||format==Format.TSV||format==Format.SQLITE)return new Interpretation(Layout.TABLE,"Source contains tabular rows.");
+        int repeated=0,timestamps=0,leaves=0;
+        Set<String> paths=new HashSet<>();
+        for(Fact f:window){
+            if(f.kind==Kind.ROW)repeated++;
+            if(f.structural()||f.kind==Kind.FIELD||f.kind==Kind.COMMENT)continue;
+            leaves++;
+            String shape=f.path.replaceAll("/[0-9]+(?=/|$)","/*");
+            if(!paths.add(shape))repeated++;
+            // A date is interpreted only from the actual unambiguous shape of
+            // a value, not from an assumed domain or a label alone.
+            if(f.value.matches("\\d{4}-\\d{2}-\\d{2}(?:[T ][0-9:.+-]+Z?)?"))timestamps++;
+        }
+        if(timestamps>=2&&repeated>=2)return new Interpretation(Layout.CHRONOLOGICAL,"Repeated structures contain several date-like values; displayed in source order.");
+        if(repeated>=2&&leaves>0)return new Interpretation(Layout.RECORDS,"Repeated record structure found in this part of the source.");
+        return new Interpretation(Layout.DOCUMENT,"Hierarchical fields and source order retained.");
+    }
+}

@@ -61,7 +61,43 @@ class NexusFirstFilesActivity:ComponentActivity(){
     private fun label(profile:String)=profile+" · "+roles[NexusFirstPlan.profiles.indexOf(profile)]
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        // Old Android task restoration may still carry an ordinary creation
+        // intent from before the benchmark/production routes were separated.
+        // Never put that action back behind the ordered benchmark roster.
+        if(intent.getBooleanExtra(FIRST_CHARACTER,false)){
+            startActivity(NexusKnowledgeCreationActivity.directAuthor(this,"K01","","character"));finish();return
+        }
+        if(intent.getBooleanExtra(CREATIVE,false)){
+            val profile=intent.getStringExtra(ROLE)?.takeIf{it in NexusAstraCreatorChoices.executables}
+            if(profile==null){finish();return}
+            setContent{NexusSkin{OrdinaryRestoration(profile)}};return
+        }
         setContent{NexusSkin{Editions()}}
+    }
+    @Composable private fun OrdinaryRestoration(profile:String){
+        var generation by remember{mutableIntStateOf(0)}
+        var problem by remember{mutableStateOf("")}
+        var waiting by remember{mutableStateOf(true)}
+        LaunchedEffect(profile,generation){
+            val signal=CancellationSignal();running=signal;waiting=true;problem=""
+            try{
+                val ready=withContext(Dispatchers.IO){NexusExecutableInitialReadiness.prepare(applicationContext,profile,signal)}
+                val revision=ready.revision
+                val target=if(revision==null)NexusExecutableLearningActivity.training(this@NexusFirstFilesActivity,profile,null)
+                    else Intent(this@NexusFirstFilesActivity,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(this@NexusFirstFilesActivity,revision.binding))
+                startActivity(target);finish()
+            }catch(cancel:CancellationException){signal.cancel();throw cancel}
+            catch(e:Exception){problem=e.message?:"Unable to reopen the exact learned edition."}
+            catch(_:LinkageError){problem="The matching native runtime is not available."}
+            finally{if(running===signal)running=null;waiting=false}
+        }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={running?.cancel();finish()}){Text("‹  Back")}
+            Text("Open $profile",style=MaterialTheme.typography.titleLarge)
+            if(waiting)LinearProgressIndicator(Modifier.fillMaxWidth())else{
+                Text(problem);TextButton(onClick={generation++}){Text("Retry")}
+            }
+        }
     }
     override fun onStop(){running?.cancel();super.onStop()}
     override fun onDestroy(){running?.cancel();super.onDestroy()}

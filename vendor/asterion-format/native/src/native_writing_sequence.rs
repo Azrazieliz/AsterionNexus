@@ -385,6 +385,30 @@ fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)
         "independentAcceptance":false,"canonicalWrite":false})))
 }
 
+/// Attach only the compact observation produced by this exact completed
+/// parser invocation. The ordinary literary distribution wire stays byte
+/// compatible when no explicit document claim request was made.
+fn retain_document_literal_observation(result:&mut Value,compact:Option<Value>,retain:bool)->Result<()>{
+    if !retain{return Ok(())}
+    if result["schema"]!="asterion.personal-literary-observation/1"||
+        result["independentAcceptance"]!=false||result["canonicalWrite"]!=false{
+        return Err("E_SCOPE: read-only document observation".into());
+    }
+    if let Some(value)=compact.as_ref(){
+        if result["state"]!="observed"||value["schema"]!="asterion.writing-narrative-observation/1"||
+            value["literalSha256"]!=result["literalSha256"]||value["parserProgramDigest"]!=result["parserProgramDigest"]||
+            value["independentAcceptance"]!=false||value["canonicalWrite"]!=false||
+            value["claims"].as_array().is_none_or(|rows|rows.is_empty()||Some(rows.len()as u64)!=result["claimCount"].as_u64()){
+            return Err("E_INTEGRITY: compact document claim did not match acquired observation".into());
+        }
+    }else if result["state"]!="unresolved"||result["claimCount"].as_u64()!=Some(0){
+        return Err("E_INCOMPLETE: unresolved document observation count".into());
+    }
+    result["literalObservation"]=compact.unwrap_or(Value::Null);
+    result["literalObservationPolicy"]=json!("source-bound-acquired-consensus/1");
+    Ok(())
+}
+
 /// Rebind carried observations to exact previous, opening or retrieved
 /// section text. This is manuscript-local context, not a canonical fact
 /// store, and a retained readback is not a new independent observation.
@@ -1281,6 +1305,10 @@ Complete draft:
         b.output(&value)?;Ok(value)
     }
 
+    /// Optional source-bound document claims are not a personal rating or
+    /// canonical assertion. Keep the existing literary-profile response
+    /// unchanged unless the authorized caller explicitly requests literal
+    /// claims; the same completed/consensus parser path serves both routes.
     /// Personal reading uses the acquired E07 parser on exact indexed
     /// source bytes. It neither generates a passage nor admits a Knowledge
     /// revision. Only agreed literal-backed predicate/role distributions
@@ -1293,6 +1321,9 @@ Complete draft:
             manifest.profile!=Some(Profile::Executable(7)){
             return Err("E_PERMISSION: current self-contained Writing edition required".into())
         }
+        let retain_literal=match q.get("retainLiteralClaims"){
+            None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: explicit literal-claim retention flag")?,
+        };
         let literal=q["literal"].as_str().ok_or("E_TYPE: exact literary source")?;
         if literal.is_empty()||q["literalSha256"]!=sha_text(literal){
             return Err("E_INTEGRITY: literary source literal changed".into())
@@ -1343,6 +1374,10 @@ Complete draft:
             result["relationships"]=json!(relationships);
             result["relationshipSemantics"]=json!("exact-opaque-entity-recurrence/1");
         }
+        // The acquired parser's Unicode spans and complete consensus were
+        // independently rechecked above. No claim identity, truth, or
+        // cross-window semantics is established by this opt-in readback.
+        retain_document_literal_observation(&mut result,compact,retain_literal)?;
         b.output(&result)?;Ok(result)
     }
 
@@ -1795,6 +1830,28 @@ mod tests{
         let carry=narrative_carriage(&q,&mut b)?.unwrap();assert_eq!(carry["sources"][0]["claims"][0]["commitment"],"asserted");
         let mut changed=q;changed["previous"]=json!("The key was never found.");assert!(narrative_carriage(&changed,&mut b).is_err());
         let mut truncated=readback;truncated["boundedSearch"]["truncated"]=json!(true);assert!(compact_narrative_observation(literal,&truncated,&mut b)?.is_none());Ok(())
+    }
+    #[test]
+    fn document_literal_readback_is_opt_in_and_bound_to_exact_acquired_observation()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let literal="雪。The instrument remains closed.";let parser="d".repeat(64);let start=2;let end=literal.chars().count();
+        let span=literal.chars().skip(start).take(end-start).collect::<String>();
+        let row=json!({"observerExecuted":true,"boundedSearch":{"truncated":false},"literalSha256":sha_text(literal),"parserProgramDigest":parser,
+            "readings":[{"check":{"completeLiteralCoverage":true,"claims":[{"claim":{"predicate":"open","scope":"scene","negative":true,
+                "arguments":[{"entity":"instrument","type":"object"}]},"literal":{"commitment":"asserted","speaker":null,"span":{"start":start,"end":end,"text":span}}}]}}]});
+        let compact=compact_narrative_observation(literal,&row,&mut b)?.unwrap();
+        let base=json!({"schema":"asterion.personal-literary-observation/1","literalSha256":sha_text(literal),"parserProgramDigest":parser,
+            "state":"observed","claimCount":1,"independentAcceptance":false,"canonicalWrite":false});
+        let mut unchanged=base.clone();retain_document_literal_observation(&mut unchanged,Some(compact.clone()),false)?;
+        assert_eq!(unchanged,base);
+        let mut observed=base.clone();retain_document_literal_observation(&mut observed,Some(compact.clone()),true)?;
+        assert_eq!(observed["literalObservation"],compact);assert_eq!(observed["literalObservationPolicy"],"source-bound-acquired-consensus/1");
+        assert_eq!(observed["literalObservation"]["claims"][0]["span"],json!([start,end]));
+        let mut stale=base.clone();stale["literalSha256"]=json!(sha_text("Changed original"));
+        assert!(retain_document_literal_observation(&mut stale,Some(compact.clone()),true).is_err());
+        let mut wrong_count=base.clone();wrong_count["claimCount"]=json!(2);assert!(retain_document_literal_observation(&mut wrong_count,Some(compact),true).is_err());
+        let mut unknown=base;unknown["state"]=json!("unresolved");unknown["claimCount"]=json!(0);retain_document_literal_observation(&mut unknown,None,true)?;
+        assert!(unknown["literalObservation"].is_null());Ok(())
     }
 
 }

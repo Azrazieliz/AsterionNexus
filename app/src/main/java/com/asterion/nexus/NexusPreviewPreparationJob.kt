@@ -79,6 +79,13 @@ internal object NexusPreviewPreparation {
     // request. Limit this process-local hint by size and time; the actual
     // retry/priority record remains durable and independent of the viewport.
     private val visibleRequests=android.util.LruCache<String,Long>(512)
+    private data class VisibleHint(val scope:String,val path:String,val size:Long,val modified:Long,val id:String,val checksum:String?) {
+        val key get()="$scope\u0000$path\u0000$id\u0000$size\u0000$modified\u0000$checksum"
+    }
+    private val visibleHints=NexusDeferredPreviewHints<VisibleHint>()
+    private val visibleHintExecutor=Executors.newSingleThreadExecutor{task->
+        Thread(task,"nexus-gallery-visible-hints").apply{isDaemon=true}
+    }
     private var running=false
     private var followup=false
     private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,18){
@@ -422,13 +429,29 @@ internal object NexusPreviewPreparation {
     fun visibleMissing(c:Context,scope:String,path:String,size:Long,modified:Long,id:String,checksum:String?){
         if(size<=0||modified<=0||!id.matches(Regex("[1-9][0-9]*"))||
             !FgTeraboxClient.retainedScopeActive(c,scope))return
-        val hint="$scope\u0000$path\u0000$id\u0000$size\u0000$modified\u0000$checksum"
+        val hint=VisibleHint(scope,path,size,modified,id,checksum)
         val now=SystemClock.elapsedRealtime()
-        synchronized(visibleRequests){
-            val prior=visibleRequests.get(hint)
+        val admission=synchronized(visibleRequests){
+            val prior=visibleRequests.get(hint.key)
             if(prior!=null&&now>=prior&&now-prior<20_000L)return
-            visibleRequests.put(hint,now)
+            visibleHints.offer(hint).also{if(it!=NexusDeferredPreviewHints.Admission.SKIPPED)visibleRequests.put(hint.key,now)}
         }
+        if(admission!=NexusDeferredPreviewHints.Admission.SCHEDULE)return
+        val context=c.applicationContext
+        visibleHintExecutor.execute{
+            while(true){
+                val batch=visibleHints.take();if(batch.isEmpty())return@execute
+                for(row in batch){
+                    try{commitVisibleMissing(context,row)}catch(_:Exception){
+                        synchronized(visibleRequests){visibleRequests.remove(row.key)}
+                    }
+                }
+            }
+        }
+    }
+    private fun commitVisibleMissing(c:Context,hint:VisibleHint){
+        val (scope,path,size,modified,id,checksum)=hint
+        if(!FgTeraboxClient.retainedScopeActive(c,scope))return
         val queued=Db(c).use database@{h->
             val db=h.writableDatabase
             val job=db.rawQuery("SELECT generation,revision,path,catalogue FROM jobs WHERE scope=? AND folder='/' AND enabled=1",

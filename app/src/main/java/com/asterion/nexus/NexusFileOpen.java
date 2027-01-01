@@ -97,6 +97,8 @@ public final class NexusFileOpen {
     }
     private static Class<? extends Activity> nativeHandler(String resolved,String title){
         if(NexusAsterionPackage.supports(title,resolved))return NexusAsterionPackageActivity.class;
+        if(NexusOfflineHtmlActivity.supports(resolved,title))return NexusOfflineHtmlActivity.class;
+        if(NexusStructuredFileActivity.supports(resolved,title))return NexusStructuredFileActivity.class;
         if(NexusGltfActivity.supports(resolved,title))return NexusGltfActivity.class;
         if(NexusMesh.supported(resolved,title))return NexusMeshActivity.class;
         if("image/png".equals(resolved))return NexusCardOpenActivity.class;
@@ -168,6 +170,7 @@ public final class NexusFileOpen {
         Class<? extends Activity> handler=nativeHandler(resolved,name);
         if(handler==NexusCardOpenActivity.class)return NexusImageViewerActivity.class;
         if(handler==NexusImageViewerActivity.class||handler==NexusRounderPlaybackActivity.class)return handler;
+        if(handler==NexusOfflineHtmlActivity.class||handler==NexusStructuredFileActivity.class)return handler;
         if(handler==NexusReaderActivity.class&&!gamePackage(resolved,name)&&!zipReader(resolved)&&!NexusRarBook.supported(resolved))
             return handler;
         return null;
@@ -206,7 +209,9 @@ public final class NexusFileOpen {
     public static void resumeReading(Activity activity,NexusRegistry.Continuation entry){
         if(entry==null||entry.position()<0||entry.position()>Integer.MAX_VALUE)
             throw new IllegalArgumentException("Invalid reading continuation");
-        Intent intent=new Intent(activity,NexusReaderActivity.class).setDataAndType(entry.uri(),entry.mime())
+        Class<? extends Activity> selected=nativeHandler(resolveMime(entry.mime(),entry.name()),entry.name());
+        if(selected!=NexusOfflineHtmlActivity.class&&selected!=NexusStructuredFileActivity.class)selected=NexusReaderActivity.class;
+        Intent intent=new Intent(activity,selected).setDataAndType(entry.uri(),entry.mime())
             .putExtra("title",entry.name()).putExtra("chapter",(int)entry.position())
             .putExtra("reader_selected_identity",entry.identity())
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

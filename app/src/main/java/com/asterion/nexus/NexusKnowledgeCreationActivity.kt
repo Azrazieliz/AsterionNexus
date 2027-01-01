@@ -136,8 +136,9 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             // Older callers may still pass a type. An ordinary route must
             // never turn that hint into a study, a lesson, or authoring.
             if(requested=="K01"){
-                startActivity(NexusFirstFilesActivity.firstCharacter(this))
-                finish()
+                // Direct ordinary K01 authoring/research is independent of
+                // the historical first-file benchmark and its roster.
+                setContent{NexusSkin{NexusDirectCharacterScreen(this@NexusKnowledgeCreationActivity,incoming,project.orEmpty()){finish()}}}
                 return
             }
             setContent{NexusSkin{

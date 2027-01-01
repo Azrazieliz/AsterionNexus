@@ -40,14 +40,16 @@ final class NexusPdfSession implements AutoCloseable {
     private PDDocument protectedDocument;
     private PDFRenderer protectedRenderer;
     final int count;
-    static boolean supportsPages(int count){return count>0&&count<=100000;}
+    // PDF page admission follows the platform count; viewport caches and per-page
+    // decoding already bound resources independently of the complete document.
+    static boolean supportsPages(int count){return count>0;}
     private NexusPdfSession(PdfRenderer renderer)throws IOException{
         this.renderer=renderer;count=renderer.getPageCount();
-        if(!supportsPages(count))throw new IOException("PDF page count is outside the reader's supported range");
+        if(!supportsPages(count))throw new IOException("PDF contains no readable pages");
     }
     private NexusPdfSession(PDDocument document)throws IOException{
         protectedDocument=document;protectedRenderer=new PDFRenderer(document);count=document.getNumberOfPages();
-        if(!supportsPages(count))throw new IOException("PDF page count is outside the reader's supported range");
+        if(!supportsPages(count))throw new IOException("PDF contains no readable pages");
     }
     static NexusPdfSession open(Context context,Uri uri)throws IOException{
         return open(context,uri,null);
@@ -145,6 +147,44 @@ final class NexusPdfSession implements AutoCloseable {
             // releasing access so neither side misses the final close.
             if(closed.get())close();
         }
+    }
+    /** Exact page text or native OCR against the same held original. No
+     * password, derived raster or decrypted document is persisted here. */
+    record TextEvidence(String text,String coverage){}
+    TextEvidence readText(Context context,int index)throws Exception{
+        access.lockInterruptibly();
+        try{
+            checkOpen();if(index<0||index>=count)throw new IOException("PDF page out of bounds");
+            if(protectedDocument!=null){
+                com.tom_roush.pdfbox.text.PDFTextStripper stripper=new com.tom_roush.pdfbox.text.PDFTextStripper();
+                stripper.setStartPage(index+1);stripper.setEndPage(index+1);stripper.setSortByPosition(true);
+                String body=stripper.getText(protectedDocument);
+                if(!body.isBlank())return new TextEvidence(body,"native_text");
+                // The password-opened legacy PDF may contain scans, too.
+                Bitmap bitmap=render(index,2048,false).bitmap;
+                java.io.File staging=java.io.File.createTempFile("pdf-ocr-",".png",context.getCacheDir());
+                try{
+                    try(java.io.OutputStream out=new java.io.FileOutputStream(staging)){
+                        if(!bitmap.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PDF OCR staging failed");
+                    }
+                    try(java.io.InputStream in=new java.io.FileInputStream(staging)){
+                        return ocrEvidence(NexusBookOcr.recognize(context,in,null));
+                    }
+                }finally{bitmap.recycle();staging.delete();}
+            }
+            try(PdfRenderer.Page page=renderer.openPage(index)){
+                StringBuilder body=new StringBuilder();
+                if(Build.VERSION.SDK_INT>=35)for(android.graphics.pdf.content.PdfPageTextContent part:page.getTextContents()){
+                    checkOpen();body.append(part.getText()).append('\n');
+                }
+                if(!body.toString().isBlank())return new TextEvidence(body.toString(),"native_text");
+                return ocrEvidence(NexusPdfTextEdition.scan(context,page,null,()->closed.get()||Thread.currentThread().isInterrupted()));
+            }
+        }finally{access.unlock();if(closed.get())close();}
+    }
+    private static TextEvidence ocrEvidence(NexusBookOcr.Result result){
+        return new TextEvidence(result.getText(),result.getText().isBlank()?"ocr_no_text":
+            result.getLinesRecognized()<result.getBoxesDetected()?"ocr_partial_regions":"ocr_unvalidated");
     }
     private void closeRenderer(){
         PdfRenderer old=renderer;renderer=null;

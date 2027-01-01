@@ -1,0 +1,125 @@
+package com.asterion.nexus;
+
+import org.junit.Test;
+import java.io.*;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import static org.junit.Assert.*;
+
+public class NexusOfflineHtmlTest {
+    private static final String HOST="project.invalid";
+    @Test public void actualMimeAndGenericInferenceOnly(){
+        assertTrue(NexusOfflineHtmlPolicy.supports("text/html; charset=UTF-8","report"));
+        assertTrue(NexusOfflineHtmlPolicy.supports("application/xhtml+xml","report"));
+        assertTrue(NexusOfflineHtmlPolicy.supports("application/octet-stream","report.mhtml"));
+        assertTrue(NexusOfflineHtmlPolicy.supports("message/rfc822","report.mht"));
+        assertFalse(NexusOfflineHtmlPolicy.supports("video/mp4","report.html"));
+        assertFalse(NexusOfflineHtmlPolicy.supports("message/rfc822","letter.eml"));
+    }
+    @Test public void virtualPathNeverCrossesTheMount()throws Exception{
+        String expected="reports/表 A+ B%20.html";
+        assertEquals(expected,NexusOfflineHtmlPolicy.relative(URI.create(NexusOfflineHtmlPolicy.localUrl(HOST,expected)),HOST));
+        for(String url:List.of("https://other.invalid/reports/a.html","file:///data/data/secret","content://a/private",
+                "https://project.invalid:443/report.html","https://user@project.invalid/report.html",
+                "https://project.invalid/%2e%2e/token.json","https://project.invalid/a/%2e/b",
+                "https://project.invalid/a%2fb","https://project.invalid/a%5cb",
+                "https://project.invalid/.secret","https://project.invalid/a//b",
+                "https://project.invalid/a%00.html","https://project.invalid/%ff.html")){
+            try{NexusOfflineHtmlPolicy.relative(URI.create(url),HOST);fail("Admitted "+url);}catch(IOException expectedFailure){}
+        }
+        // Percent escapes are decoded exactly once, never reinterpreted
+        // as a filesystem traversal through a second decode.
+        assertEquals("a/%2e%2e/b",NexusOfflineHtmlPolicy.relative(URI.create("https://project.invalid/a/%252e%252e/b"),HOST));
+        assertNull(NexusOfflineHtmlPolicy.mime("private.asterion"));
+        assertNull(NexusOfflineHtmlPolicy.mime("private.db"));
+        assertEquals("font/woff2",NexusOfflineHtmlPolicy.mime("fonts/text.woff2"));
+        assertEquals("video/mp4",NexusOfflineHtmlPolicy.mime("clip.mp4"));
+    }
+    @Test public void accurateByteRangesAndUntrustedRangeRejection()throws Exception{
+        assertNull(NexusOfflineHtmlPolicy.range(null,100));
+        assertEquals(new NexusOfflineHtmlPolicy.Range(10,19),NexusOfflineHtmlPolicy.range("bytes=10-19",100));
+        assertEquals(new NexusOfflineHtmlPolicy.Range(95,99),NexusOfflineHtmlPolicy.range("bytes=95-120",100));
+        assertEquals(new NexusOfflineHtmlPolicy.Range(75,99),NexusOfflineHtmlPolicy.range("bytes=-25",100));
+        assertEquals(new NexusOfflineHtmlPolicy.Range(0,99),NexusOfflineHtmlPolicy.range("bytes=-1000",100));
+        assertEquals(85,NexusOfflineHtmlPolicy.range("bytes=15-",100).length());
+        for(String bad:List.of("bytes=100-","bytes=4-2","bytes=-0","bytes=0-5,10-20","bytes=9223372036854775808-","foo")){
+            try{NexusOfflineHtmlPolicy.range(bad,100);fail(bad);}catch(IOException expected){}
+        }
+    }
+    @Test public void resumedMediaSeeksFetchOnlyMissingIntervals()throws Exception{
+        List<NexusOfflineHtmlPolicy.Range> segments=List.of(new NexusOfflineHtmlPolicy.Range(0,249),
+            new NexusOfflineHtmlPolicy.Range(100,300),new NexusOfflineHtmlPolicy.Range(500,700),
+            new NexusOfflineHtmlPolicy.Range(650,799));
+        assertEquals(new NexusOfflineHtmlPolicy.Slice(200,300,1),NexusOfflineHtmlPolicy.nextSlice(200,850,segments));
+        assertEquals(new NexusOfflineHtmlPolicy.Slice(301,499,-1),NexusOfflineHtmlPolicy.nextSlice(301,850,segments));
+        assertEquals(new NexusOfflineHtmlPolicy.Slice(500,700,2),NexusOfflineHtmlPolicy.nextSlice(500,850,segments));
+        assertEquals(new NexusOfflineHtmlPolicy.Slice(701,799,3),NexusOfflineHtmlPolicy.nextSlice(701,850,segments));
+        assertEquals(new NexusOfflineHtmlPolicy.Slice(800,850,-1),NexusOfflineHtmlPolicy.nextSlice(800,850,segments));
+        assertEquals(new NexusOfflineHtmlPolicy.Slice(40,70,0),NexusOfflineHtmlPolicy.nextSlice(40,70,segments));
+    }
+    private static void write(ByteArrayOutputStream out,String text)throws IOException{out.write(text.getBytes(StandardCharsets.UTF_8));}
+    private static byte[] savedReport(boolean corrupt,boolean duplicate)throws IOException{
+        ByteArrayOutputStream out=new ByteArrayOutputStream();String b="----SavedBoundaryEW";
+        write(out,"MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n boundary=\""+b+"\"; start=\"<main@report>\"\r\n\r\nSaved report\r\n");
+        write(out,"--"+b+"\r\nContent-Type: text/html; charset=UTF-8\r\nContent-ID: <main@report>\r\nContent-Location: https://reports.example/facts/index.html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n");
+        write(out,"<!doctype html><link rel=3Dstylesheet href=3D'../css/style.css'><main><h1>Quarter =\r\nReport</h1><svg><rect width=3D'16'/></svg><script src=3D'script.js'></script><img src=3D'cid:chart@report'><a href=3D'extra.html#data'>Data</a></main>");
+        write(out,"\r\n--"+b+"\r\nContent-Type: text/css\r\nContent-Location: https://reports.example/css/style.css\r\nContent-Transfer-Encoding: 8bit\r\n\r\nmain{display:grid;color:#123456}\n/* \n--"+b+"suffix\n */");
+        write(out,"\r\n--"+b+"\r\nContent-Type: text/javascript\r\nContent-Location: script.js\r\n\r\ndocument.querySelector('h1').dataset.ready='yes';");
+        write(out,"\r\n--"+b+"\r\nContent-Type: image/png\r\nContent-ID: <chart@report>\r\nContent-Location: https://assets.example/chart.png?v=2\r\nContent-Transfer-Encoding: base64\r\n\r\nAAECA/7/");
+        write(out,"\r\n--"+b+"\r\nContent-Type: text/html\r\nContent-Location: extra.html\r\n\r\n<p id=data>48.5 t</p>");
+        if(duplicate)write(out,"\r\n--"+b+"\r\nContent-Type: text/plain\r\nContent-Location: extra.html\r\n\r\nconflicting resource");
+        if(!corrupt)write(out,"\r\n--"+b+"--\r\n");
+        return out.toByteArray();
+    }
+    private static final class Scratch implements AutoCloseable{
+        final Path folder=Files.createTempDirectory("offline-html-fixture");
+        Scratch()throws IOException{}
+        File store(InputStream in)throws IOException{
+            Path output=Files.createTempFile(folder,"part-",".bin");
+            try(OutputStream out=Files.newOutputStream(output)){in.transferTo(out);}return output.toFile();
+        }
+        public void close()throws IOException{
+            try(var names=Files.list(folder)){for(Path p:names.toList())Files.deleteIfExists(p);}Files.delete(folder);
+        }
+    }
+    @Test public void streamMimeArchiveWithRealStyledReportAndRelativeDependencies()throws Exception{
+        try(Scratch scratch=new Scratch()){
+            var archive=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(savedReport(false,false)),scratch::store);
+            assertEquals("https://project.invalid/facts/index.html",archive.entryUrl(HOST));
+            String html=Files.readString(archive.entry().file().toPath());assertTrue(html.contains("Quarter Report"));
+            assertTrue(html.contains("href='../css/style.css'"));
+            var css=archive.resolve(URI.create("https://project.invalid/css/style.css"),HOST);
+            assertTrue(Files.readString(css.file().toPath()).contains("----SavedBoundaryEWsuffix"));
+            var js=archive.resolve(URI.create("https://project.invalid/facts/script.js"),HOST);
+            assertTrue(Files.readString(js.file().toPath()).contains("dataset.ready"));
+            var cid=archive.resolve(URI.create("cid:chart@report"),HOST);
+            assertArrayEquals(new byte[]{0,1,2,3,(byte)254,(byte)255},Files.readAllBytes(cid.file().toPath()));
+            assertSame(cid,archive.resolve(URI.create("https://assets.example/chart.png?v=2"),HOST));
+            assertNull(archive.resolve(URI.create("https://assets.example/chart.png?v=3"),HOST));
+            assertNull(archive.resolve(URI.create("https://example.net/not-saved.png"),HOST));
+            assertEquals("https://project.invalid/facts/extra.html#data",
+                archive.localNavigation(URI.create("https://reports.example/facts/extra.html#data"),HOST));
+            assertNull(archive.localNavigation(URI.create("https://example.net/not-saved.html"),HOST));
+            assertTrue(archive.origins().contains("https://assets.example"));
+            String csp=NexusOfflineHtmlPolicy.csp(archive.origins());
+            assertTrue(csp.contains("frame-src 'none'"));assertTrue(csp.contains("worker-src 'none'"));
+            assertTrue(csp.contains("https://assets.example"));assertFalse(csp.contains("https://example.net"));
+        }
+    }
+    @Test public void refusesIncompleteAndDuplicateMhtmlMembersRatherThanInventingBytes()throws Exception{
+        for(byte[] input:new byte[][]{savedReport(true,false),savedReport(false,true)}){
+            try(Scratch scratch=new Scratch()){
+                try{NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(input),scratch::store);fail("Accepted ambiguous or incomplete MHTML");}
+                catch(IOException expected){}
+            }
+        }
+    }
+    @Test public void passiveProjectionKeepsAuthoredTextWithoutScriptsOrCss()throws Exception{
+        String source="<html><head><style>.x{color:red}</style></head><body><h1>Report</h1><svg><text>Diagram internals</text></svg><p>Total 48.5 t</p><script>window.fake='malicious'</script></body></html>";
+        StringBuilder text=new StringBuilder();NexusHtmlTextStream.project(new StringReader(source),text::append);
+        assertTrue(text.toString().contains("Total 48.5 t"));assertFalse(text.toString().contains("window.fake"));
+        assertFalse(text.toString().contains("color:red"));assertTrue(text.toString().contains("Diagram internals"));
+    }
+}

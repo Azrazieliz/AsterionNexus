@@ -22,9 +22,6 @@
          on Android 11+. Unknown apps still fail the UID/approval check. -->
     <queries>
         <intent>
-            <action android:name="android.intent.action.TTS_SERVICE"/>
-        </intent>
-        <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
@@ -290,6 +287,8 @@
         <activity android:name="com.asterion.nexus.NexusNativeAsterionActivity" android:exported="false" android:theme="@style/NexusDocumentTheme" />
         <activity android:name="com.asterion.nexus.NexusAsterionWorkspaceActivity" android:exported="false" android:theme="@style/NexusDocumentTheme" />
         <activity android:name="com.asterion.nexus.NexusMeshActivity" android:exported="false" android:configChanges="orientation|screenSize" />
+        <activity android:name="com.asterion.nexus.NexusOfflineHtmlActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name="com.asterion.nexus.NexusStructuredFileActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name="com.asterion.nexus.NexusReaderActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name="com.asterion.nexus.NexusRounderPlaybackActivity"
