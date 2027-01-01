@@ -54,6 +54,28 @@ class NexusSpeechShapeTest{
         val retry=study.copy(cue=cue.copy(id=java.util.UUID.randomUUID().toString()))
         assertEquals(NexusCorpusProtocol.digest(clock),NexusCorpusProtocol.digest(checkNotNull(NexusAvatarSpeechClock.clock(retry,"Actor",6,4,8000){})))
     }
+    @Test fun exactDisjointCutsOfOnePerformanceRetainSpeechAndQuietGaps(){
+        val n=8000
+        val sound=E04Sound("E06","00000000-0000-0000-0000-000000000001","output-0.wav","a".repeat(64),44+3L*n,
+            "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),8000,1,n)
+        val cue=E04Cue(sound,0,start=0,end=4000,gain=1.0)
+        val wave=folder.newFile().also{it.writeBytes(NexusArrangement.header(n,8000,1)+ByteArray(n*3){i->if(i%3==2)32 else 0})}
+        val inventory=listOf(E04PhoneWeight(1,"x","ɑ",0.0),E04PhoneWeight(2,"x","u",0.0))
+        val study=NexusSpeechShape.Study(cue,wave,"d".repeat(64),inventory,listOf(NexusSpeechShape.Span("Actor",1,0,4000),NexusSpeechShape.Span("Actor",2,4000,8000)))
+        val second=study.copy(cue=cue.copy(frame=3,start=4000,end=8000,id=java.util.UUID.randomUUID().toString()))
+        val combined=checkNotNull(NexusAvatarSpeechClock.cutClock(listOf(second,study),6,4,8000){})
+        val runs=combined.getJSONArray("runs")
+        assertEquals(4,runs.length());assertEquals(2,combined.getInt("observedPhoneIntervals"))
+        val actual=List(6){frame->
+            val row=(0 until runs.length()).map(runs::getJSONObject).single{frame in it.getInt("first") until it.getInt("end")}
+            List(5){row.getJSONArray("weights").getDouble(it)}
+        }
+        assertEquals(listOf(1.0,0.0,0.0,0.0,0.0),actual[0]);assertEquals(actual[0],actual[1])
+        assertEquals(List(5){0.0},actual[2]);assertEquals(listOf(0.0,0.0,1.0,0.0,0.0),actual[3])
+        assertEquals(actual[3],actual[4]);assertEquals(actual[2],actual[5])
+        assertNull(NexusAvatarSpeechClock.cutClock(listOf(study,second.copy(cue=second.cue.copy(frame=1))),6,4,8000){})
+        assertNull(NexusAvatarSpeechClock.cutClock(listOf(study,second.copy(spans=listOf(NexusSpeechShape.Span("Other",2,4000,8000)))),6,4,8000){})
+    }
     @Test fun exactPhoneWeightsFollowSamplesAndActorRatherThanLoudness(){
         val sound=E04Sound("E06","00000000-0000-0000-0000-000000000001","output-0.wav","a".repeat(64),44+3L*8000,
             "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),8000,1,8000)
