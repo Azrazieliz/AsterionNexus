@@ -14,6 +14,7 @@ import tempfile
 import subprocess
 import sys
 import os
+import shutil
 from compile_owner_k02 import ASSETS, NAMESPACES, authored_method, compile_method
 
 
@@ -50,8 +51,27 @@ def sign_reopen(library, which, literal):
         private=bytes.fromhex("302e020100300506032b657004220420")+seed
         public=subprocess.check_output(["openssl","pkey","-inform","DER","-pubout","-outform","DER"],input=private)[-32:].hex()
         trust={literal["namespace"]:[public]}
-        budget={"work":2_000_000_000,"read_bytes":8<<30,"output_bytes":1<<30,"memory_bytes":4<<30,"depth":128,"branches":2_000_000_000}
-        provider.construct({**literal,"construct":True,"edit":True,"path":str(path),"signingKeyFile":str(key),"trustedKeys":trust,"budget":budget})
+        # Mirror Android's real resource admission: reserve storage and
+        # at least three quarters of machine memory for other work. No
+        # concept-count-derived cap or tiny fixture-only query budget.
+        usable=shutil.disk_usage(d).free
+        storage=max(0,usable-max(64<<20,usable//20))
+        total=os.sysconf("SC_PHYS_PAGES")*os.sysconf("SC_PAGE_SIZE")
+        available=os.sysconf("SC_AVPHYS_PAGES")*os.sysconf("SC_PAGE_SIZE")
+        memory=min(total//4,available)
+        budget={"work":storage*256,"read_bytes":storage*4,"output_bytes":min(storage,memory),
+            "memory_bytes":memory,"depth":128,"branches":storage*256}
+        # Android uses the private staging writer and verifies the retained
+        # exact carrier before admission. Its parser is sized from the actual
+        # envelope and host lease rather than the tiny ordinary query default.
+        receipt=provider.stage_candidate({**literal,"construct":True,"edit":True,
+            "path":str(Path(d)/"unpublished.asterion"),"stagingPath":str(path),
+            "signingKeyFile":str(key),"trustedKeys":trust,"budget":budget,
+            "maximumCandidateBytes":budget["output_bytes"]})
+        assert receipt["nativeProfileValid"] and receipt["closureVerified"] and not receipt["published"]
+        assert receipt["candidateFile"]==str(path) and receipt["candidateBytes"]==path.stat().st_size
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==receipt["candidateSha256"]
+        print(which,"native staging resource receipt",json.dumps(receipt["budget"],sort_keys=True),flush=True)
         last=None
         for _ in range(2):
             with provider.open(path,trustedKeys=trust,compute=True,budget=budget) as session:
@@ -68,6 +88,16 @@ def sign_reopen(library, which, literal):
                     inputs={"selections":[],"count":5,"seed":"owner-source-reopen-test"}
                 selected=session.request({"method":"nativeInvoke","operation":"methodology.select","inputs":inputs})["result"]
                 assert len(selected["candidates"])==5
+                observed=[]
+                for index,row in enumerate(selected["candidates"]):
+                    assert row["index"]==index and row["frozen"]
+                    ids=[binding["identity"] for binding in row["bindings"]]
+                    if which=="character":
+                        assert ids==[choice["value"] for choice in selections]
+                    else:
+                        assert 6<=len(ids)<=15 and len(set(ids))==len(ids)
+                    observed.append(ids)
+                if which=="theme":assert len({tuple(ids) for ids in observed})==5
                 if last is not None:assert last==selected
                 last=selected
         print(which,"native signed structure and selection reopen",path.stat().st_size,flush=True)
