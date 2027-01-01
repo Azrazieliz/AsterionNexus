@@ -28,6 +28,7 @@ internal class NexusDownloadSelectedArchive(
 ):HttpClient(app){
     private val route=NetworkRoute.bindSystemAcquisition(app,publisher,landing)
     private val cookies=mutableListOf<Cookie>()
+    private val connectedOrigins=HashMap<String,Boolean>()
     private fun active(){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Archive resolution paused")
         route.checkCurrent()
@@ -44,7 +45,11 @@ internal class NexusDownloadSelectedArchive(
         val now=System.currentTimeMillis()
         cookies.removeAll{it.expiresAt<=now}
         val own=cookies.filter{it.matches(url)}.map{it.name+"="+it.value}
-        val connected=if(SiteSession.bound(app,url.toString()))SiteSession.cookie(app,url.toString()) else null
+        val connectedNow=SiteSession.bound(app,url.toString())
+        val previous=connectedOrigins.putIfAbsent(url.host,connectedNow)
+        if(previous!=null&&previous!=connectedNow||SiteSession.explicitlyDisconnected(app,url.toString()))
+            throw NexusDownloadBlocked(NexusDownloadRequirement.ACCOUNT)
+        val connected=if(connectedNow)SiteSession.cookie(app,url.toString()) else null
         // New cookies set during this exact resolution override stale copied
         // browser values of the same name without changing the saved account.
         val inherited=connected.orEmpty().split(';').map(String::trim).filter{it.contains('=')}
