@@ -108,7 +108,7 @@ internal object NexusWritingCreativePlanning {
                         }
                         val eligible=candidates.mapTo(hashSetOf()){it.section}
                         val typed=if(semantic)NexusWritingSemanticRecall.evidence(query,source(number-1),source(1),
-                            (2 until number-1).map(::source),free()/16,trajectoryAware=true,perspectiveAware=perspective,relationalAware=relational).filterKeys{it in eligible}else emptyMap()
+                            (2 until number-1).asSequence().map(::source).asIterable(),free()/16,trajectoryAware=true,perspectiveAware=perspective,relationalAware=relational).filterKeys{it in eligible}else emptyMap()
                         requested=NexusWritingMemory.select(query,candidates,allowance,typed).map{it.section}
                         if(requested.isNotEmpty()){
                             input.put("earlierContinuity",JSONArray(requested.map{section->val earlier=outline[section-1]

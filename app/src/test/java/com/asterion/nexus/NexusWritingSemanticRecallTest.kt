@@ -76,4 +76,16 @@ class NexusWritingSemanticRecallTest {
         assertTrue(evidence.getValue(4).values.single()>evidence.getValue(2).values.single())
     }
 
+    @Test fun largeManuscriptRetainsExactDirectEvidenceWhenWholeGraphCannotFit(){
+        val a=entity("A","person");val key=entity("key","object")
+        val prior=source(501,claim("seeks",a,key))
+        val earlier=(2..500).asSequence().map{section->
+            if(section==500)source(section,claim("owns",a,entity("elusive-relic","object")))
+            else source(section,claim("unrelated",entity("person-$section","person"),entity("object-$section","object")))
+        }.asIterable()
+        val result=NexusWritingSemanticRecall.evidence(NexusWritingMemory.profile("return"),prior,null,earlier,
+            12_288L,trajectoryAware=true,perspectiveAware=true,relationalAware=true)
+        assertEquals(setOf(500),result.keys)
+        assertEquals(1,result.getValue(500).size)
+    }
 }

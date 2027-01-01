@@ -617,7 +617,7 @@ internal object NexusWritingSequence {
                         // mistaking it for a complete narrative source.
                         val eligible=passages.mapTo(hashSetOf()){it.section}
                         NexusWritingSemanticRecall.evidence(query,source(index,resolved(index)),source(1,resolved(1)),
-                            candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7").filterKeys{it in eligible}
+                            candidates.asSequence().map{(number,row)->source(number,row)}.asIterable(),free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7").filterKeys{it in eligible}
                     }else emptyMap()
                     val learned=if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY||rangePolicy){
                         val reader:((NexusWritingMemory.Passage,Int,Int)->NexusWritingLearnedRecall.Companion.Region)?=if(rangePolicy)
@@ -778,7 +778,7 @@ internal object NexusWritingSequence {
                             NexusWritingMemory.matching(memoryProfiles.acquire(row.digest){row.literal},query))
                     }
                     val typed=NexusWritingSemanticRecall.evidence(query,source(index+1),source(1),
-                        eligible.map(::source),free/16,trajectoryAware=true,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7")
+                        eligible.asSequence().map(::source).asIterable(),free/16,trajectoryAware=true,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7")
                     val ranked=NexusWritingMemory.select(query,candidates,allowance,typed).map{it.section}
                     val selected=mutableSetOf<Int>()
                     val bySection=candidates.associateBy{it.section}

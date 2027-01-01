@@ -148,12 +148,73 @@ internal object NexusWritingSemanticRecall {
         }
         return result
     }
+    /** When a complete incidence graph cannot fit, keep the strongest
+     * directly supported candidates from every source rather than discarding
+     * all semantic evidence or treating a partial graph as transitive closure.
+     * Each source is read independently; the retained result is determined by
+     * available bytes, not a document/section limit. */
+    private fun directEvidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,
+        earlier:Iterable<Source>,available:Long,trajectoryAware:Boolean,perspectiveAware:Boolean,
+        relationalAware:Boolean):Map<Int,Map<String,Double>>{
+        val portion=available/3
+        if(portion<=0)return emptyMap()
+        val prior=try{
+            val grant=Grant(portion)
+            read(preceding,grant,trajectoryAware,perspectiveAware,relationalAware)?:
+                opening?.let{read(it,grant,trajectoryAware,perspectiveAware,relationalAware)}
+        }catch(_:NoMemory){null}?:return emptyMap()
+        val known=prior.claims.mapTo(hashSetOf()){it.key}
+        fun links(claim:Claim):Set<String> = if(relationalAware)claim.scopedLinks
+            else (if(trajectoryAware)claim.entities+claim.trajectory else claim.entities)+claim.perspective+claim.accessMatters
+        val anchors=prior.claims.flatMapTo(hashSetOf(),::links)
+        val activeScopes=prior.claims.mapTo(hashSetOf()){it.scope}
+        val tracks=prior.claims.mapTo(hashSetOf()){it.trajectory}
+        val access=prior.claims.flatMapTo(hashSetOf()){it.accessMatters}
+        val speakers=prior.claims.flatMapTo(hashSetOf()){it.perspective}
+        data class Candidate(val section:Int,val key:String,val score:Double,val bytes:Long)
+        val order=compareBy<Candidate>{it.score}.thenBy{it.section}.thenBy{it.key}
+        val retained=java.util.PriorityQueue(order)
+        val current=hashMapOf<Pair<Int,String>,Candidate>();var bytes=0L
+        for(source in earlier){
+            val observation=try{read(source,Grant(portion),trajectoryAware,perspectiveAware,relationalAware)}
+                catch(_:NoMemory){null}?:continue
+            if(observation.parser!=prior.parser)continue
+            for(claim in observation.claims){
+                if(claim.key in known)continue
+                val direct=links(claim).any{it in anchors}
+                val lexical=claim.labels.any{it in query.frequencies}&&(!relationalAware||claim.scope in activeScopes)
+                if(!direct&&!lexical)continue
+                val score=if(relationalAware){if(direct)1.0 else .125}
+                    else 1.0+(if(trajectoryAware&&claim.trajectory in tracks)1.0 else 0.0)+
+                        (if(perspectiveAware&&claim.accessMatters.any{it in access})2.0
+                        else if(perspectiveAware&&claim.perspective.any{it in speakers})0.5 else 0.0)
+                val entry=Candidate(source.section,claim.key,score,256L+claim.key.length*2L)
+                val id=entry.section to entry.key
+                val existing=current[id]
+                if(existing!=null){
+                    if(order.compare(entry,existing)<=0)continue
+                    current.remove(id);retained.remove(existing);bytes-=existing.bytes
+                }
+                if(entry.bytes>portion)continue
+                // Do not evict already better evidence for a weaker item.
+                if(bytes+entry.bytes>portion&&retained.peek()?.let{order.compare(entry,it)<=0}==true)continue
+                while(bytes+entry.bytes>portion&&retained.isNotEmpty()){
+                    val old=retained.remove();current.remove(old.section to old.key);bytes-=old.bytes
+                }
+                retained.add(entry);current[id]=entry;bytes+=entry.bytes
+            }
+        }
+        val result=linkedMapOf<Int,MutableMap<String,Double>>()
+        for(item in retained.sortedWith(compareBy<Candidate>{it.section}.thenBy{it.key}))
+            result.getOrPut(item.section){linkedMapOf()}[item.key]=item.score
+        return result
+    }
     private class NoMemory:RuntimeException()
     /** Returns each reachable section's novel typed proposition evidence.
      * Exact prior parser ID and source digest are checked before using it.
      * The selected raw passages are independently rechecked natively later. */
-    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:List<Source>,available:Long,trajectoryAware:Boolean=false,perspectiveAware:Boolean=false,relationalAware:Boolean=false):Map<Int,Map<String,Double>>{
-        if(earlier.isEmpty()||available<=0)return emptyMap()
+    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:Iterable<Source>,available:Long,trajectoryAware:Boolean=false,perspectiveAware:Boolean=false,relationalAware:Boolean=false):Map<Int,Map<String,Double>>{
+        if(available<=0||!earlier.iterator().hasNext())return emptyMap()
         return try{
             val grant=Grant(available)
             val prior=read(preceding,grant,trajectoryAware,perspectiveAware,relationalAware)?:opening?.let{read(it,grant,trajectoryAware,perspectiveAware,relationalAware)}?:return emptyMap()
@@ -203,6 +264,6 @@ internal object NexusWritingSemanticRecall {
                 if(claims.isNotEmpty())result[section]=claims
             }
             result
-        }catch(_:NoMemory){emptyMap()}
+        }catch(_:NoMemory){directEvidence(query,preceding,opening,earlier,available,trajectoryAware,perspectiveAware,relationalAware)}
     }
 }
