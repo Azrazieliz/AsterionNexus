@@ -1047,6 +1047,21 @@ mod stage_visibility_tests{
         let store=1u64<<30;let mut limits=operative::Limits::signed_construction();
         limits.work=store*256;limits.read_bytes=store*4;limits.output_bytes=64<<20;limits
     }
+    fn full_source_fixture_limits(prepared:&Value,retains_previous:bool)->Result<operative::Limits>{
+        // The small source-planning request is not the materialized record
+        // table. Native construction reserves eight resident request copies
+        // plus eight times the retained record extent; an enrollment
+        // successor also reopens the prior signed snapshot. Size these
+        // fixtures from their actual decoded graph, not the old generic
+        // 256 MiB query budget. No production cap or checker is bypassed.
+        let mut limits=source_seed_limits();
+        let extent=crate::native_program::value_bytes(prepared,u64::MAX,0)?;
+        let copies=if retains_previous{24}else{16};
+        let needed=extent.checked_mul(copies).and_then(|n|n.checked_add(64<<20))
+            .ok_or("E_LIMIT: actual signed source fixture memory")?;
+        limits.memory_bytes=limits.memory_bytes.max(needed);
+        Ok(limits)
+    }
     #[test]
     fn original_naming_never_replaces_identity_or_appearance()->Result<()>{
         let key="a".repeat(64);let identity=format!("original-project:{key}");
@@ -1106,21 +1121,23 @@ mod stage_visibility_tests{
         let program=prepared["records"]["mechanisms"][&mechanism]["payload"]["program"].as_str().unwrap().to_owned();
         prepared["records"]["objects"][program]["payload"]["architectureLimits"]=json!({"maximum_nodes":15000,"maximum_parameters":12000,
             "maximum_tensor_elements":64u64<<20,"maximum_total_elements":512u64<<20});
-        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let grant=full_source_fixture_limits(&prepared,true)?;
+        prepared["budget"]=serde_json::to_value(&grant)?;
+        let mut budget=operative::Budget::new(grant.clone(),&cancel);
         let old=stage_candidate_owned_metered(&prepared,&cancel,&key,&mut budget)?;
         let previous_bytes=std::fs::read(&old_path)?;
         let next_path=directory.path().join("successor-source.asterion");
         let successor=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E01","standaloneImageEnrollmentSuccessor":true,
-            "baseFile":old_path,"expectedRevision":old["revision"],"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
+            "baseFile":old_path,"expectedRevision":old["revision"],"maximumCandidateBytes":64u64<<20,"budget":grant,
             "trustedKeys":q["trustedKeys"],"path":directory.path().join("unused-successor.asterion"),"stagingPath":next_path});
-        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let mut budget=operative::Budget::new(grant.clone(),&cancel);
         let next=stage_candidate_owned_metered(&successor,&cancel,&key,&mut budget)?;
         assert_eq!(next["published"],false);
         assert_eq!(next["imageEnrollmentSuccessor"]["parentRevision"],old["revision"]);
         assert_eq!(next["imageEnrollmentSuccessor"]["checkpointTransferred"],false);
         assert_eq!(std::fs::read(&old_path)?,previous_bytes);
         let trust=trust(&successor)?;
-        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let mut budget=operative::Budget::new(grant,&cancel);
         let old_reader=crate::native_open::reader(&next_path,ReadLimits::default(),Some(old["revision"].as_str().unwrap().parse()?),Some(&trust),&mut budget)?;
         let new_reader=crate::native_open::reader(&next_path,ReadLimits::default(),Some(next["revision"].as_str().unwrap().parse()?),Some(&trust),&mut budget)?;
         assert_eq!(crate::owned_artwork_corpus::enrollment::validate(&old_reader,&new_reader,&mut budget)?,next["imageEnrollmentSuccessor"]);
@@ -1184,7 +1201,7 @@ mod stage_visibility_tests{
         let namespace="12345678-1234-4234-8234-123456789abc";
         let key=SigningKey::from_bytes(&[17u8;32]);
         let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
-        let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E05",
+        let mut q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E05",
             "standaloneSoundTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
             "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
             "stagingPath":directory.path().join("private.asterion")});
@@ -1194,7 +1211,9 @@ mod stage_visibility_tests{
         assert!(prepared["exports"].get("construct/architecture/E05/main/sound-corpus").is_some());
         assert!(prepared["exports"].get("acquire/prepare/observe/audio/main/sound-corpus").is_some());
         assert!(prepared["exports"].get("produce/sound").is_none());
-        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let grant=full_source_fixture_limits(&prepared,false)?;
+        q["budget"]=serde_json::to_value(&grant)?;
+        let mut budget=operative::Budget::new(grant,&cancel);
         let result=stage_candidate_owned_metered(&q,&cancel,&key,&mut budget)?;
         assert_eq!(result["profile"],"E05");assert_eq!(result["nativeProfileValid"],true);
         assert_eq!(result["published"],false);assert_eq!(result["closureVerified"],true);
