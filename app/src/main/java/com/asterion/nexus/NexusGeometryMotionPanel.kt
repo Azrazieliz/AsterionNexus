@@ -368,7 +368,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             OutlinedButton(enabled=idle,onClick={
             export.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(NexusGeometryRetained.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                .putExtra(Intent.EXTRA_TITLE,"model-motion-"+it.getString("sha256").take(8)+".glb"))
+                .putExtra(Intent.EXTRA_TITLE,"model-motion-"+row.getString("sha256").take(8)+".glb"))
         }){Text("Export and inspect retained GLB")}}
         if(busy!=null)TextButton(onClick={busy?.cancel()}){Text("Stop")}
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)

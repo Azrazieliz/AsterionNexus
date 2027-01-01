@@ -62,6 +62,9 @@ internal fun NexusAstraCreator(host:Activity,project:String="",onTraining:()->Un
     var running by remember{mutableStateOf<CancellationSignal?>(null)}
     val active by rememberUpdatedState(running)
     DisposableEffect(Unit){onDispose{active?.cancel()}}
+    val contextualChrome=LocalNexusContextualChrome.current
+    val contextual=choose||output||evidence||improve||(profile=="K01"&&operation=="Create"&&original&&editName)
+    DisposableEffect(contextual){contextualChrome(contextual);onDispose{contextualChrome(false)}}
     val idle=running==null&&workId==null
     fun reset(){notice="";requestId=null;workId=null;workPhase="";resultWire=null;result=null;importUri=null;trustUri=null}
     fun direct(type:String,mode:String){
@@ -192,7 +195,7 @@ internal fun NexusAstraCreator(host:Activity,project:String="",onTraining:()->Un
             Spacer(Modifier.height(32.dp))
             if(choose){
                 for(type in NexusAstraCreatorChoices.choices(family))AstraPlainAction(type+"  "+NexusAstraCreatorChoices.label(type),primary=profile==type){
-                    if(family=="Knowledge")knowledge=type else executable=type;reset();choose=false
+                    if(family=="Knowledge")knowledge=type else executable=type;editName=false;reset();choose=false
                 }
             }else{
                 AstraQuietLabel(family);Spacer(Modifier.height(10.dp));Text(profile+" "+NexusAstraCreatorChoices.label(profile),style=MaterialTheme.typography.headlineSmall)
@@ -204,19 +207,23 @@ internal fun NexusAstraCreator(host:Activity,project:String="",onTraining:()->Un
             }
         };return
     }
+    BackHandler(enabled=editName){editName=false}
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=10.dp)){
-        AstraLocalTabs(listOf("Create","Acquire","Improve"),operation,idle){operation=it;reset()}
+        AstraLocalTabs(listOf("Create","Acquire","Improve"),operation,idle){operation=it;editName=false;reset()}
         Spacer(Modifier.height(35.dp));AstraQuietLabel("File family");Spacer(Modifier.height(10.dp))
-        AstraLocalTabs(listOf("Knowledge","Executable"),family,idle){family=it;reset()}
+        AstraLocalTabs(listOf("Knowledge","Executable"),family,idle){family=it;editName=false;reset()}
         Spacer(Modifier.height(35.dp));AstraQuietLabel("Derivative")
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text(profile+" "+NexusAstraCreatorChoices.label(profile),Modifier.weight(1f).padding(vertical=10.dp),style=MaterialTheme.typography.headlineSmall,color=NexusVisual.text)
             AstraPlainAction("Change",idle){choose=true}
         }
         if(profile=="K01"&&operation=="Create"){
-            AstraLocalTabs(listOf("Original","Existing identity"),if(original)"Original" else "Existing identity",idle){original=it=="Original";reset()}
+            AstraLocalTabs(listOf("Original","Existing identity"),if(original)"Original" else "Existing identity",idle){original=it=="Original";editName=false;reset()}
             if(original){
-                if(editName)AstraPlainField(name,{name=it;reset()},"Name (optional)")
+                if(editName){
+                    AstraPlainField(name,{name=it;reset()},"Name (optional)")
+                    AstraPlainAction("Done",idle){editName=false}
+                }
                 else AstraPlainAction(name.ifBlank{"Name optional"},idle){editName=true}
             }
         }
@@ -243,7 +250,7 @@ internal fun NexusAstraCreator(host:Activity,project:String="",onTraining:()->Un
                     }else if(workPhase in setOf("unfinished","withdrawn"))AstraPlainAction("New file"){reset()}
                     else if(workPhase!="finished")AstraPlainAction("Pause"){
                         scope.launch{withContext(Dispatchers.IO){NexusOriginalInitiative.pauseObjective(app,id)};workPhase="paused"}
-                    }else AstraPlainAction("Constructing",false)
+                    }else Text("Constructing",color=NexusVisual.muted)
                 }
                 result!=null->AstraPlainAction("New file",primary=true){reset()}
                 else->AstraPlainAction("$operation  →",idle,true,onClick=::launchProfile)

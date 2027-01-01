@@ -146,6 +146,9 @@ internal fun NexusAstraWriting(host:Activity,project:String="",onTraining:()->Un
     val busy=running!=null
     val active by rememberUpdatedState(running)
     DisposableEffect(Unit){onDispose{active?.cancel()}}
+    val contextualChrome=LocalNexusContextualChrome.current
+    val contextual=picker!=null||revisionPicker||output||(tab=="Genres"&&addingGenre)
+    DisposableEffect(contextual){contextualChrome(contextual);onDispose{contextualChrome(false)}}
     fun clearDraft(){draftWire=null;resultWire=null;delivered=null;status=""}
     fun switchForm(next:String){
         if(next==wire)return
