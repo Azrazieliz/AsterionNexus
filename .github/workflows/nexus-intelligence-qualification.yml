@@ -1,7 +1,7 @@
 name: Nexus nine methodologies and changed intelligence qualification
 on:
   push:
-    branches: [dot/nexus-e03-autonomous-20261224]
+    branches: [dot/nexus-e03-autonomous-20261224, dot/nexus-final-consolidation-20270101]
   workflow_dispatch:
 permissions:
   contents: read

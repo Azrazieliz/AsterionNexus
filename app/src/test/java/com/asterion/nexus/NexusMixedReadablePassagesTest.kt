@@ -74,4 +74,20 @@ class NexusMixedReadablePassagesTest {
         assertNull(NexusMixedReadablePassages.plan(text+"東京서울을 비교한다。東京서울은 두 도시다。",null,"mul",emptyMap()))
         assertNull(NexusMixedReadablePassages.plan(text,null,"mul",mapOf("東京서울" to "preserved term")))
     }
+    @Test fun independentlyLearnedHanRunsComposeUnseenMixedPhrasesWithoutForcingSharedTerms(){
+        val history="学校へ行く。新しい学校だ。図書館で読む。静かな図書館です。오늘은 市場에 간다。큰 市場을 보았다。"
+        // Neither the complete held phrase nor either complete anchored
+        // phrase occurred in calibration. The two left components form a
+        // novel combination with a separately supported right component.
+        val held="あ学校図書館市場을 찾았다。"
+        val text=history+held
+        val spans=checkNotNull(NexusMixedReadablePassages.plan(text,null,"mul",emptyMap()))
+        assertEquals(text,spans.joinToString(""){text.substring(it.start,it.end)})
+        assertEquals("あ学校図書館",text.substring(spans[spans.size-2].start,spans[spans.size-2].end))
+        assertEquals("市場을 찾았다。",text.substring(spans.last().start,spans.last().end))
+        // The same word in a contrary independent language ceases to be
+        // a unique support. Do not repair by redrawing the source boundary.
+        assertNull(NexusMixedReadablePassages.plan(history+"학교 도서관과 図書館을 봤다。"+held,null,"mul",emptyMap()))
+        assertNull(NexusMixedReadablePassages.plan(history+held,null,"mul",mapOf("図書館市場" to "locked")))
+    }
 }

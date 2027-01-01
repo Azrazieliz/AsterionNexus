@@ -120,6 +120,10 @@ internal object NexusMixedReadablePassages {
      * The vocabulary is derived from the current source, not a token list. */
     private class BoundaryEvidence(text:String){
         private val clauses=linkedMapOf<String,MutableSet<String>>()
+        // Phrase custody from distinct, unmixed source clauses. These are
+        // actual contiguous Han runs bracketed by independently decisive
+        // script or separators, not a generic list of Chinese/Japanese words.
+        private val runSupport=linkedMapOf<String,MutableMap<String,Int>>()
         init{
             for(clause in text.split(Regex("[。！？!?；;\\r\\n]+"))){
                 if(Thread.currentThread().isInterrupted)throw InterruptedException()
@@ -129,7 +133,18 @@ internal object NexusMixedReadablePassages {
                 if(scripts.size==1){
                     val script=scripts.single()
                     val literal=clause.trim()
-                    if(literal.isNotEmpty())clauses.getOrPut(script){linkedSetOf()}.add(literal)
+                    if(literal.isNotEmpty()&&clauses.getOrPut(script){linkedSetOf()}.add(literal)){
+                        val runs=linkedSetOf<String>();var at=0;var beginning=-1
+                        while(at<literal.length){
+                            val cp=literal.codePointAt(at);val han=Character.UnicodeScript.of(cp)==Character.UnicodeScript.HAN
+                            if(han&&beginning<0)beginning=at
+                            if(!han&&beginning>=0){runs.add(literal.substring(beginning,at));beginning=-1}
+                            at+=Character.charCount(cp)
+                        }
+                        if(beginning>=0)runs.add(literal.substring(beginning))
+                        val support=runSupport.getOrPut(script){linkedMapOf()}
+                        for(run in runs)if(run.codePointCount(0,run.length)>=2)support[run]=(support[run]?:0)+1
+                    }
                 }
             }
         }
@@ -154,6 +169,35 @@ internal object NexusMixedReadablePassages {
             }
             return false
         }
+        /** Independently witnessed multi-character runs can compose an
+         * unfamiliar shared-Han phrase. Use dynamic reachability instead of
+         * greedy segmentation: every admitted run needs two distinct source
+         * clauses and NONE in the competing script. Every readable glyph
+         * must be covered, and cut() still rejects competing ownership. */
+        private fun reachable(text:String,start:Int,end:Int,language:String,forward:Boolean):BitSet{
+            val competing=runSupport.filterKeys{it!=language}.values
+            val vocabulary=runSupport[language].orEmpty().filter{(run,count)->count>=2&&competing.none{it.containsKey(run)}}.keys
+                .groupBy{run->if(forward)run.codePointAt(0)else run.codePointBefore(run.length)}
+            val reached=BitSet(end-start+1);reached.set(if(forward)0 else end-start)
+            var at=if(forward)start else end
+            while(if(forward)at<end else at>start){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                val cp=if(forward)text.codePointAt(at)else text.codePointBefore(at)
+                val advance=if(forward)Character.charCount(cp)else -Character.charCount(cp)
+                if(reached.get(at-start)){
+                    if(!Character.isLetterOrDigit(cp)&&!extension(cp))reached.set(at+advance-start)
+                    else if(Character.UnicodeScript.of(cp)==Character.UnicodeScript.HAN){
+                        for(run in vocabulary[cp].orEmpty()){
+                            val from=if(forward)at else at-run.length;val to=from+run.length
+                            if(from>=start&&to<=end&&text.regionMatches(from,run,0,run.length))
+                                reached.set((if(forward)to else from)-start)
+                        }
+                    }
+                }
+                at+=advance
+            }
+            return reached
+        }
         fun cut(text:String,leftAnchor:Int,afterLeft:Int,rightAnchor:Int,leftLanguage:String,rightLanguage:String,protected:BitSet):Int?{
             if(leftAnchor<0||afterLeft>rightAnchor)return null
             val afterRight=rightAnchor+Character.charCount(text.codePointAt(rightAnchor))
@@ -162,6 +206,8 @@ internal object NexusMixedReadablePassages {
             // names, ASCII numbers and other foreign words require a
             // different source authority.
             if(shared.codePoints().anyMatch{cp->Character.isLetterOrDigit(cp)&&Character.UnicodeScript.of(cp)!=Character.UnicodeScript.HAN})return null
+            val leftReach=reachable(text,afterLeft,rightAnchor,leftLanguage,true)
+            val rightReach=reachable(text,afterLeft,rightAnchor,rightLanguage,false)
             var selected:Int?=null
             var candidate=afterLeft
             while(candidate<=rightAnchor){
@@ -170,8 +216,8 @@ internal object NexusMixedReadablePassages {
                     val left=text.substring(afterLeft,candidate);val right=text.substring(candidate,rightAnchor)
                     val leftHas=left.codePoints().anyMatch{Character.UnicodeScript.of(it)==Character.UnicodeScript.HAN}
                     val rightHas=right.codePoints().anyMatch{Character.UnicodeScript.of(it)==Character.UnicodeScript.HAN}
-                    val leftOK=!leftHas||supports(leftLanguage,text.substring(leftAnchor,candidate),true)
-                    val rightOK=!rightHas||supports(rightLanguage,text.substring(candidate,afterRight),false)
+                    val leftOK=!leftHas||supports(leftLanguage,text.substring(leftAnchor,candidate),true)||leftReach.get(candidate-afterLeft)
+                    val rightOK=!rightHas||supports(rightLanguage,text.substring(candidate,afterRight),false)||rightReach.get(candidate-afterLeft)
                     if(leftOK&&rightOK){
                         // Ignore a mere movement of punctuation/space;
                         // different ownership of readable glyphs is a real
