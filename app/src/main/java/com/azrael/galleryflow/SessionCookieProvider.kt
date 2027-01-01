@@ -93,6 +93,9 @@ class SessionCookieProvider:ContentProvider() {
                     exactAdaptivePage=extras?.getBoolean("exact_adaptive_page",false)==true)
             }
             if(browser.isFailure)return Bundle().apply{
+                browser.exceptionOrNull()?.let{failure->
+                    com.asterion.nexus.NexusDownloadRecovery.requirement(failure)?.let{putString("route_requirement",it.name)}
+                }
                 putString("error",browser.exceptionOrNull()?.message
                     ?.take(450) ?: "Owner-process browser retrieval failed")
             }

@@ -81,6 +81,9 @@ object BrowserPageFetch {
         check(Looper.myLooper()!=Looper.getMainLooper()) {
             "WebView retrieval must run on a background thread."
         }
+        val route=com.asterion.videoflow.NetworkRoute.bindSystemAcquisition(context,playerReferer?:url,url)
+        val network=route.systemNetwork()
+        com.asterion.nexus.NexusControlRouteObservation.requireLockedWebView(context,network)
         // VideoFlow's two isolated services cannot see the WebView login
         // stored in the main process. Ask our non-exported provider to perform
         // the authorized DOM read in the actual owner process.
@@ -99,6 +102,12 @@ object BrowserPageFetch {
                             com.azrael.galleryflow.SiteSession.bound(context,it)
                     }?.let{putString("referer",it)}
                 })
+            route.checkCurrent()
+            response?.getString("route_requirement")?.let{name->
+                com.asterion.nexus.NexusDownloadRequirement.entries.firstOrNull{it.name==name}?.let{
+                    throw com.asterion.nexus.NexusDownloadBlocked(it)
+                }
+            }
             val html=response?.getString("html")
                 ?:response?.getString("html_gzip")?.let{
                     com.azrael.galleryflow.SessionHtmlEnvelope.expand(it)
@@ -144,6 +153,8 @@ object BrowserPageFetch {
         // Observe *only* attributable requests while reading that exact
         // publisher-attested iframe. The request is still unverified media;
         // the transfer engine must prove full bytes and duration later.
+        val webGuard=com.asterion.nexus.NexusDownloadLockedWebGuard(context,route)
+        val routeFailure=AtomicReference<Throwable?>()
         val selectedRecordingFrame=playerReferer?.let{outer ->
             com.asterion.videoflow.SelectedRecordingNetworkOriginal
                 .isAttestedPlayer(outer,url)
@@ -228,6 +239,8 @@ object BrowserPageFetch {
             browserStage.set("main_thread_started")
             if(latch.count==0L)return@post
             try{
+            webGuard.check()
+            com.asterion.nexus.NexusDownloadWorkerTraffic.install()
             val web=WebView(context)
             browserStage.set("webview_created")
             instance.set(web)
@@ -272,6 +285,7 @@ object BrowserPageFetch {
                 override fun shouldInterceptRequest(
                     v:WebView,request:WebResourceRequest
                 ):android.webkit.WebResourceResponse? {
+                    if(!webGuard.current())return com.asterion.nexus.NexusDownloadLockedWebGuard.blocked()
                     if (observedJson != null && !request.isForMainFrame && request.method == "GET") {
                         val address = request.url.toString()
                         val acceptsJson = request.requestHeaders.entries.any {
@@ -307,6 +321,7 @@ object BrowserPageFetch {
                     // the exact player already attested by the selected post.
                     // Keep main-frame navigation on the publisher, but admit
                     // only approved selected player subframes (not ad popups).
+                    if(!webGuard.current())return true
                     val allowed=SelectedVideoIframePolicy.allow(
                         url,request.url.toString(),request.isForMainFrame)
                     if(!allowed && request.isForMainFrame && latch.count>0L){
@@ -330,7 +345,7 @@ object BrowserPageFetch {
                     if(approvedMp4Mirror && mirrorSelectedClickAttempts<7){
                         mirrorSelectedClickAttempts++
                         main.postDelayed({
-                            if(latch.count==0L)return@postDelayed
+                            if(latch.count==0L||!webGuard.current())return@postDelayed
                             v.evaluateJavascript("""(function(){
                                 if(!['mirrored.to','www.mirrored.to']
                                     .includes(location.hostname.toLowerCase()) ||
@@ -367,7 +382,7 @@ object BrowserPageFetch {
                         !archivebateContinued){
                         archivebateContinued=true
                         main.postDelayed({
-                            if(latch.count==0L)return@postDelayed
+                            if(latch.count==0L||!webGuard.current())return@postDelayed
                             v.evaluateJavascript("""(function(){
                                 if(!['archivebate.com','www.archivebate.com']
                                     .includes(location.hostname.toLowerCase()) ||
@@ -392,7 +407,7 @@ object BrowserPageFetch {
                         return
                     }
                     main.postDelayed({
-                        if(latch.count==0L)return@postDelayed
+                        if(latch.count==0L||!webGuard.current())return@postDelayed
                         try{
                         browserStage.set("evaluating_selected_page_dom")
                         v.evaluateJavascript("""(function(){
@@ -1576,20 +1591,31 @@ object BrowserPageFetch {
                         selectedPlayerPage,selectedPlayerWaits))
                 }
             }
+            webGuard.watch{
+                routeFailure.compareAndSet(null,com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.WEBVIEW_ROUTE))
+                latch.countDown()
+                main.post{instance.get()?.let{v->runCatching{v.settings.blockNetworkLoads=true;v.stopLoading()}}}
+            }
+            webGuard.check()
             browserStage.set("navigation_submitted")
             if(playerReferer==null)web.loadUrl(url)
             else web.loadUrl(url,mapOf("Referer" to playerReferer))
             }catch(t:Throwable){
+                if(com.asterion.nexus.NexusDownloadRecovery.requirement(t)!=null)routeFailure.compareAndSet(null,t)
                 error.set("WebView initialization failed: "+t.javaClass.simpleName)
                 latch.countDown()
             }
         }
         val completed=try {
-            latch.await(45,TimeUnit.SECONDS)
+            latch.await(45,TimeUnit.SECONDS).also{
+                routeFailure.get()?.let{failure->throw failure}
+                webGuard.check()
+            }
         }finally{
+            webGuard.close()
             latch.countDown()
             main.post{runCatching{
-                instance.getAndSet(null)?.apply{stopLoading();destroy()}
+                instance.getAndSet(null)?.apply{settings.blockNetworkLoads=true;stopLoading();destroy()}
             }}
         }
         if(!completed)throw IllegalStateException(

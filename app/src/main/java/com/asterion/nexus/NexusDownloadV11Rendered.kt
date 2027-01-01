@@ -340,6 +340,7 @@ internal object NexusDownloadV11Rendered {
                 if(!connected){
                     // Must precede even settings and WebViewClient assignment.
                     WebViewCompat.setProfile(browser,"nexus-download-public")
+                    NexusDownloadWorkerTraffic.blockIsolated(WebViewCompat.getProfile(browser).serviceWorkerController)
                 }
                 // The WebView must never perform its own network loads.
                 // All admitted HTTP resources are served by the bound

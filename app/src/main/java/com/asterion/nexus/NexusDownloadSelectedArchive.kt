@@ -123,7 +123,14 @@ internal class NexusDownloadSelectedArchive(
         val document=NexusDownloadV11Rendered.page(app,url,url,{stop()||Thread.currentThread().isInterrupted||runCatching{route.checkCurrent();false}.getOrDefault(true)}){
             if(SelectedAlbumScope.is4khdBridge(url))selectedBridgeTarget(it.outerHtml(),url)!=null
             else it.select("a[download][href], a#downloadButton[href], a#download[href], [data-download-url], [data-original-url]").isNotEmpty()
-        }?:throw IOException("Protected selected archive rendering did not expose publisher metadata")
-        active();return document.outerHtml()
+        }
+        active()
+        if(document!=null)return document.outerHtml()
+        // A selected publisher may require a genuine same-page POST or
+        // dynamic account action that the GET-only renderer cannot represent.
+        // The retained browser fallback has its own verified-lockdown route
+        // guard and never runs on the ordinary path.
+        val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(app,url,referer)
+        active();return html
     }
 }

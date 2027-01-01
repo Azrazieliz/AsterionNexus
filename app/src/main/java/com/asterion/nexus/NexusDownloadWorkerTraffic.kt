@@ -6,14 +6,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.io.Closeable
-import java.util.concurrent.ConcurrentHashMap
 
 /** Chromium service workers outlive their WebView. They must never keep
  * downloading after a protected session ends or the Control lease is lost.
  * No global proxy or ordinary network fallback is installed. This is lazily
  * configured before the first external browser, not during Gallery startup. */
 internal object NexusDownloadWorkerTraffic {
-    private val leases=ConcurrentHashMap<Any,()->Boolean>()
+    private val leases=NexusProtectedWebLeaseSet()
     @Volatile private var installed=false
     private fun blocked()=WebResourceResponse("text/plain","UTF-8",503,"Protected route unavailable",
         mapOf("Cache-Control" to "no-store"),ByteArrayInputStream(ByteArray(0)))
@@ -28,16 +27,24 @@ internal object NexusDownloadWorkerTraffic {
         controller.setServiceWorkerClient(object:ServiceWorkerClient(){
             override fun shouldInterceptRequest(request:WebResourceRequest):WebResourceResponse?{
                 if(request.url.scheme!="https")return blocked()
-                return if(leases.values.any{runCatching{it()}.getOrDefault(false)})null else blocked()
+                return if(leases.permits())null else blocked()
             }
         })
         installed=true
     }
+    /** The isolated public catalogue profile never needs its own network
+     * stack. A previously retained service worker must not be a back door
+     * around the read-only renderer's individually bound GET path. */
+    fun blockIsolated(controller:ServiceWorkerController){
+        controller.serviceWorkerWebSettings.allowFileAccess=false
+        controller.serviceWorkerWebSettings.allowContentAccess=false
+        controller.serviceWorkerWebSettings.blockNetworkLoads=true
+        controller.setServiceWorkerClient(object:ServiceWorkerClient(){
+            override fun shouldInterceptRequest(request:WebResourceRequest)=blocked()
+        })
+    }
     fun acquire(permits:()->Boolean):Closeable{
         install()
-        val key=Any()
-        check(permits()){"Protected service-worker route unavailable"}
-        leases[key]=permits
-        return Closeable{leases.remove(key)}
+        return leases.acquire(permits)
     }
 }

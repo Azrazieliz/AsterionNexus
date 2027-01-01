@@ -307,6 +307,7 @@ object ChapterArchives {
                         return ""
                     }catch(browserError:Exception){
                         partial.delete()
+                        if(com.asterion.nexus.NexusDownloadRecovery.requirement(browserError)!=null)throw browserError
                         throw IllegalStateException(
                             "Browser image retrieval failed: "+browserError.message,browserError)
                     }
