@@ -93,7 +93,10 @@ internal object NexusCreativeSurface {
                 maximum:Long=NexusControlSources.MAX_BYTES,check:()->Unit):Projection{
         check()
         val length=file.length()
-        require(maximum in 64L..0xffff_ffffL&&length in 64L..maximum&&file.canonicalFile==file&&file.isFile)
+        // The authorized stream may span any positive Android file offset.
+        // GLB itself stores its total extent in an unsigned 32-bit field;
+        // constrain the actual object, not the broader caller's grant.
+        require(maximum>=64L&&length in 64L..minOf(maximum,0xffff_ffffL)&&file.canonicalFile==file&&file.isFile)
         val physical=MessageDigest.getInstance("SHA-256")
         return DataInputStream(DigestInputStream(file.inputStream(),physical).buffered(131072)).use{inside->
             with(inside){

@@ -45,6 +45,8 @@ class NexusCreativeSurfaceTest {
         val file=source()
         val raw=file.readBytes()
         val checked=view.inspect(file,digest(file),record){}
+        assertEquals(checked.digest(file){},view.inspect(file,digest(file),record,Long.MAX_VALUE){}.digest(file){})
+        assertTrue(runCatching{view.inspect(file,digest(file),record,file.length()-1){}}.isFailure)
         val pin=NexusControlSources.Pin(p.digest("r"),"asset.E03",file.length(),checked.digest(file){},
             "model/gltf-binary","Surface",p.digest("slot"),p.digest("receipt"))
         assertTrue(runCatching{NexusControlSources.Session.open(file.inputStream(),pin,{}){}}.isFailure)
