@@ -75,7 +75,7 @@ internal object NexusSelfTraining {
         }
     }
     private fun name(id:String)="nexus-self-training-$id"
-    private fun schedule(c:Context,row:JSONObject){
+    private fun schedule(c:Context,row:JSONObject,replace:Boolean=false){
         val id=row.getString("id")
         val background=automatic(row)
         val builder=OneTimeWorkRequestBuilder<NexusSelfTrainingWorker>()
@@ -84,24 +84,29 @@ internal object NexusSelfTraining {
                 .setRequiresCharging(background).setRequiresDeviceIdle(background).build())
         if(!background)builder.setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS)
         val request=builder.build()
-        WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id),if(replace)ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun begin(c:Context,profile:String,future:Boolean=true,scheduled:Boolean=false):String{
         require(profile in profiles)
         val prior=status(c,profile)
         if(prior!=null&&prior.optString("phase") in active){
+            val foreground=!scheduled&&automatic(prior)
+            if(foreground)prior.put("ownerForegroundResume",true)
             if(profile=="E09")prior.put("creatorFutureEnabled",future)
             if(profile in deficitProfiles)prior.put("localFutureEnabled",future)
             save(c,profile,prior)
-            schedule(c,prior);return prior.getString("id")
+            // User Train can continue an exact idle-scheduled course now;
+            // cancel only its own WorkManager activation, never its journal.
+            schedule(c,prior,replace=foreground);return prior.getString("id")
         }
         if(prior!=null&&prior.optString("phase") in setOf("paused","blocked")){
             // Re-entry after a temporary failure must not create another
             // population or discard a signed numerical cursor.
-            prior.put("phase","queued").put("message","Resuming the exact retained laboratory.")
+            if(scheduled)return prior.getString("id") // never revive an owner-paused course on a timer
+            prior.put("phase","queued").put("message","Resuming the exact retained laboratory.").put("ownerForegroundResume",true)
             if(profile=="E09")prior.put("creatorFutureEnabled",future)
             if(profile in deficitProfiles)prior.put("localFutureEnabled",future)
-            save(c,profile,prior);schedule(c,prior);return prior.getString("id")
+            save(c,profile,prior);schedule(c,prior,replace=true);return prior.getString("id")
         }
         if(profile=="E09"&&prior?.optString("phase")=="complete")NexusCreatorAutoStudy.noteCompletion(c,prior)
         prior?.let{archiveCourse(c,it)}
