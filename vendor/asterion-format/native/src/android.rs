@@ -313,7 +313,7 @@ pub extern "system" fn Java_com_asterion_nexus_NexusOwnerKnowledgeNative_request
         let result=crate::native_owner_knowledge::request(std::path::Path::new(&path),key,public.0,&q,memory-input_value)?;
         crate::native_program::value_bytes(&result,memory/4,0)?;
         let encoded=serde_json::to_string(&result)?;
-        if encoded.len()as u64>memory/8{return Err("E_RESOURCE_EXHAUSTED: personal Knowledge response") .into();}
+        if encoded.len()as u64>memory/8{return Err("E_RESOURCE_EXHAUSTED: personal Knowledge response".into());}
         Ok(e.new_string(encoded)?.into_raw())
     })
 }
