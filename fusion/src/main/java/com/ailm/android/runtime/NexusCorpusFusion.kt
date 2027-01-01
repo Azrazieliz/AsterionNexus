@@ -23,16 +23,18 @@ class NexusCorpusFusion(private val db:SQLiteDatabase,private val reviewedRegion
         Domain("fusion_weapons","weapon_id","weapon"),
         Domain("fusion_artists","artist_id","artist")
     )
-    internal fun canonical(v:Any?):String=when(v){
-        null,JSONObject.NULL->"null"
-        is JSONObject->v.keys().asSequence().toList().sorted().joinToString(",","{","}"){
-            JSONObject.quote(it)+":"+canonical(v.get(it))
+    companion object {
+        internal fun canonical(v:Any?):String=when(v){
+            null,JSONObject.NULL->"null"
+            is JSONObject->v.keys().asSequence().toList().sorted().joinToString(",","{","}"){
+                JSONObject.quote(it)+":"+canonical(v.get(it))
+            }
+            is JSONArray->(0 until v.length()).joinToString(",","[","]"){canonical(v.get(it))}
+            is String->JSONObject.quote(v)
+            is Number->JSONObject.numberToString(v)
+            is Boolean->v.toString()
+            else->error("Unsupported canonical JSON")
         }
-        is JSONArray->(0 until v.length()).joinToString(",","[","]"){canonical(v.get(it))}
-        is String->JSONObject.quote(v)
-        is Number->JSONObject.numberToString(v)
-        is Boolean->v.toString()
-        else->error("Unsupported canonical JSON")
     }
     private fun revision(v:JSONObject):String=MessageDigest.getInstance("SHA-256")
         .digest(canonical(v).toByteArray(StandardCharsets.UTF_8))
