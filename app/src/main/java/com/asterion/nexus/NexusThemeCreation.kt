@@ -217,7 +217,7 @@ internal object NexusThemeCreation {
                 p.same(saved.getJSONObject("selection"),selected.getJSONObject("selection"))&&
                 saved.optString("scorePolicy")==plan.optString("scorePolicy")&&
                 p.same(saved.getJSONObject("scores"),plan.getJSONObject("scores"))&&
-                p.same(saved.getJSONArray("keywords"),plan.getJSONArray("keywords"))&&
+                p.canonical(saved.getJSONArray("keywords"))==p.canonical(plan.getJSONArray("keywords"))&&
                 p.same(saved.getJSONObject("constraints"),plan.getJSONObject("constraints"))&&
                 p.same(saved.getJSONObject("interpretation"),selected.getJSONObject("interpretation")))
             return creator to p.copy(saved)
