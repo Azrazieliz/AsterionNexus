@@ -212,7 +212,11 @@ jobs:
             ordinary_semantic_learns_contextual_discrimination_from_arrangement \
             ordinary_semantic_late_duplicate_bridge_merges_votes_and_retains_all_custody \
             automatic_theme_draw_owns_variable_extent_and_ignores_external_direction \
-            conditioned_shared_lyrics_require_independent_overlapping_pitch
+            conditioned_shared_lyrics_require_independent_overlapping_pitch \
+            separate_visual_and_motion_rows_fit_jointly_and_replay_unseen_keys_and_cardinalities \
+            ordinary_reference_plan_produces_local_direction_for_curved_cross_source_pose \
+            native_independent_detail_field_is_exactly_new_and_recoverable \
+            independent_original_contour_grammar_controls_new_detail_without_using_hidden_rgb
           do
             log="$(mktemp)"
             if "$NEXUS_NATIVE_TEST_BINARY" "$test" --test-threads=1 2>&1 | tee "$log" &&
