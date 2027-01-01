@@ -131,17 +131,22 @@ jobs:
       - name: Install pinned host Rust toolchain for source qualification
         run: rustup toolchain install 1.101.0 --profile minimal
       - name: Typecheck actual native library with its locked dependencies
+        id: native_typecheck
         working-directory: vendor/asterion-format/native
         run: cargo +1.101.0 check --locked --lib -j1
-      - name: Execute focused native production and preservation regressions
+      - name: Compile the actual native test harness once
+        id: native_test_binary
         if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-qualify]')
+        working-directory: vendor/asterion-format/native
+        run: cargo +1.101.0 test --locked --lib -j1 --no-run
+      - name: Execute focused native production and preservation regressions
+        if: steps.native_test_binary.outcome == 'success'
         working-directory: vendor/asterion-format/native
         shell: bash
         run: |
           set -euo pipefail
           export NEXUS_GALLERY_NATIVE_VISUALS="$RUNNER_TEMP/gallery-native-visuals"
           mkdir -p "$NEXUS_GALLERY_NATIVE_VISUALS"
-          cargo +1.101.0 test --locked --lib -j1 --no-run
           status=0
           for test in \
             ordinary_original_plus_signed_motion_emits_one_reopenable_combined_clip \
@@ -204,16 +209,20 @@ jobs:
           done
           exit "$status"
       - name: Pin the precise native FFI build tree
+        if: ${{ !cancelled() && steps.native_typecheck.outcome == 'success' }}
         id: ffi_tree
         shell: bash
         run: echo "tree=$(git rev-parse HEAD:vendor/asterion-format/native)" >> "$GITHUB_OUTPUT"
       - name: Restore only the exact previously compiled host FFI library
+        if: ${{ !cancelled() && steps.ffi_tree.outcome == 'success' }}
         id: ffi_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/nexus-native-ffi
           key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
       - name: Build and verify the actual native FFI library
+        id: ffi_build
+        if: ${{ !cancelled() && steps.ffi_tree.outcome == 'success' }}
         working-directory: vendor/asterion-format
         shell: bash
         run: |
@@ -239,12 +248,13 @@ jobs:
           fi
           echo "ASTERION_NATIVE_LIBRARY=$target/libasterion_store.so" >> "$GITHUB_ENV"
       - name: Retain the exact compiled source library before exercising it
-        if: steps.ffi_cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && steps.ffi_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/nexus-native-ffi
           key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
       - name: Exercise authored K02 compiler and signed native task recovery with actual FFI
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' }}
         id: ffi_execution
         working-directory: vendor/asterion-format
         shell: bash
@@ -382,7 +392,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Execute full native host regression suite once on the integrated revision
-        if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-full-qualify]')) }}
+        if: ${{ !cancelled() && steps.native_test_binary.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-full-qualify]')) }}
         working-directory: vendor/asterion-format/native
         shell: bash
         run: |
