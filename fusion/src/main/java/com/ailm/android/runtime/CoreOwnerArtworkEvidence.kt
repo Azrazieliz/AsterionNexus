@@ -725,9 +725,9 @@ internal object CoreOwnerArtworkEvidence {
                 it.opt("semanticLabelEstablished")==false&&it.opt("subjectEstablished")==false
         }
         val geometryFrame=if(geometry?.optBoolean("coordinateFrameVerified")==true)"original" else "oriented image"
-        val proposals=geometry?.optJSONArray("subjectProposals")
-        for(i in 0 until (proposals?.length()?:0)){
-            val candidate=proposals!!.optJSONObject(i)?:continue
+        val geometryProposals=geometry?.optJSONArray("subjectProposals")
+        for(i in 0 until (geometryProposals?.length()?:0)){
+            val candidate=geometryProposals!!.optJSONObject(i)?:continue
             val bounds=candidate.optJSONArray("sourceBounds")?:continue
             if(bounds.length()!=4||candidate.opt("subjectEstablished")!=false||candidate.opt("localizedRegionGroundTruth")!=false||
                 candidate.opt("canonicalWrite")!=false)continue

@@ -139,30 +139,80 @@ internal object NexusSpeechShape{
         return result
     }
     fun apply(study:Study,mesh:E04Surface,target:E04Sculpt,speaker:String,mapping:List<E04PhoneWeight>,
-              first:Int,frames:Int,total:Int,fps:Int,rate:Int,signal:CancellationSignal):E04Sculpt{
+              first:Int,frames:Int,total:Int,fps:Int,rate:Int,signal:CancellationSignal):E04Sculpt=
+        applyRetained(study,mesh,target,speaker,mapping,first,frames,total,fps,rate,signal::throwIfCanceled)
+    internal fun applyRetained(study:Study,mesh:E04Surface,target:E04Sculpt,speaker:String,mapping:List<E04PhoneWeight>,
+              first:Int,frames:Int,total:Int,fps:Int,rate:Int,check:()->Unit):E04Sculpt{
         require(mapping.map{it.copy(weight=0.0)}==study.inventory&&study.spans.any{it.speaker==speaker})
+        val keys=speechKeys(study,speaker,mapping,first,frames,total,fps,rate,check)
+        val proof=E04SpeechShape(study.cue.id,study.cue.sound.sha,study.digest,geometry(mesh,target),first,frames,fps,rate,speaker,mapping,keyDigest(keys))
+        return target.copy(keys=keys,response=null,speech=proof)
+    }
+    internal fun speechKeys(study:Study,speaker:String,mapping:List<E04PhoneWeight>,first:Int,frames:Int,total:Int,
+                            fps:Int,rate:Int,check:()->Unit):List<E04ShapeKey>{
+        require(first>=0&&frames>0&&first<=total-frames)
         val item=study.cue.place(total,fps,rate);val byId=mapping.associate{it.id to it.weight}
         val keys=mutableListOf<E04ShapeKey>()
-        var last:Double?=null;var changed=false;var at=0
+        require(study.spans.any{it.speaker==speaker&&it.first<study.cue.end&&it.end>study.cue.start&&
+            (byId[it.phone]?:0.0)>0.0}){"Map at least one actually pronounced phone of this speaker to the mouth deformation."}
+        var last:Double?=null;var at=0
         while(at<frames){
-            signal.throwIfCanceled()
+            check()
             val n=minOf(4096,frames-at)
             val values=weights(study.spans,item,speaker,byId,first+at,n,fps,rate)
-            val heard=E04Pulse.power(item,study.file,first+at,n,fps,rate,signal::throwIfCanceled)
+            val heard=E04Pulse.power(item,study.file,first+at,n,fps,rate,check)
             for(i in 0 until n){
                 val weight=if(heard[i]==0L)0.0 else values[i].coerceIn(0.0,1.0).toFloat().toDouble()
                 val frame=at+i
                 if(last!=weight){
-                    if(last!=null){changed=true;if(keys.last().frame<frame-1)keys.add(E04ShapeKey(frame-1,last))}
+                    if(last!=null&&keys.last().frame<frame-1)keys.add(E04ShapeKey(frame-1,last))
                     keys.add(E04ShapeKey(frame,weight));last=weight
                 }
             }
             at+=n
         }
-        require(changed&&keys.any{it.value>0.0}){"Select a mouth deformation and different weights for actually pronounced phones."}
+        // A speaker may be silent during a cut or hold the same phone for
+        // its complete duration. Keep the actual all-zero or constant
+        // articulation as a legitimate time-bound observation, rather than
+        // inventing motion just to satisfy a varying-key requirement.
         if(keys.last().frame<frames-1)keys.add(E04ShapeKey(frames-1,checkNotNull(last)))
-        val proof=E04SpeechShape(study.cue.id,study.cue.sound.sha,study.digest,geometry(mesh,target),first,frames,fps,rate,speaker,mapping,keyDigest(keys))
-        return target.copy(keys=keys,response=null,speech=proof)
+        return keys
+    }
+    /** Carry the previously authored, exact speaker-to-mouth association to a
+     * later shot of the same model. Keep its geometry and actual phone weights;
+     * recompute keys against the new cut from retained E06 samples. This is not
+     * a detector for an unfamiliar face, nor a guess from an actor's name. */
+    fun carry(c:Context,take:E04Take,selected:Int,previous:E04Surface,signal:CancellationSignal):E04Surface=
+        carryRetained(take,selected,previous,signal::throwIfCanceled){cue->study(c,take.project,cue,signal)}
+    internal fun carryRetained(take:E04Take,selected:Int,previous:E04Surface,check:()->Unit,open:(E04Cue)->Study):E04Surface{
+        require(selected in take.shots.indices)
+        val shot=take.shots[selected]
+        val carried=previous.copy(from=previous.to,keys=emptyList(),skin=previous.skin?.carry(),
+            followVertex=previous.followVertex.takeIf{shot.focus==null},phaseBindings=emptyList())
+        val prior=previous.skin?:return carried
+        val next=checkNotNull(carried.skin)
+        if(prior.shapes.none{it.speech!=null})return carried
+        val total=take.shots.fold(0){n,it->Math.addExact(n,it.frames)}
+        val first=take.shots.take(selected).fold(0){n,it->Math.addExact(n,it.frames)}
+        require(shot.frames>0&&take.fps>0)
+        val studies=mutableMapOf<String,Study>()
+        val shapes=prior.shapes.zip(next.shapes).map{(source,target)->
+            check()
+            val exact=source.speech?:return@map target
+            require(exact.geometry==geometry(previous,source)&&exact.geometry==geometry(carried,target)){
+                "The prior mouth binding belongs to a different geometry."
+            }
+            val cue=take.cues.singleOrNull{it.id==exact.cue&&it.sound.sha==exact.source}
+                ?:error("The retained speaking actor's exact Voice cue is missing. Restore it before carrying this articulation.")
+            val current=studies.getOrPut(cue.id){open(cue)}
+            require(current.cue==cue)
+            require(exact.mapping.map{it.copy(weight=0.0)}==current.inventory){
+                "The retained phone inventory changed; the prior mapping cannot identify the new pronunciation."
+            }
+            applyRetained(current,carried,target,exact.speaker,exact.mapping,first,shot.frames,total,take.fps,take.mixRate,check)
+        }
+        val primary=if(prior.morph!=null)shapes.first() else null
+        return carried.copy(skin=next.copy(morph=primary,additionalMorphs=shapes.drop(if(primary!=null)1 else 0)))
     }
     fun verify(c:Context,take:E04Take,shot:E04Shot,first:Int,total:Int,signal:CancellationSignal){
         val mesh=shot.surface?:return

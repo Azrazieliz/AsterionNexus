@@ -2,8 +2,40 @@ package com.asterion.nexus
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class NexusSpeechShapeTest{
+    @get:Rule val folder=TemporaryFolder()
+    @Test fun exactActorRetainsConstantArticulationAndClosesDuringOtherSpeakerCut(){
+        val n=8000
+        val sound=E04Sound("E06","00000000-0000-0000-0000-000000000001","output-0.wav","a".repeat(64),44+3L*n,
+            "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),8000,1,n)
+        val cue=E04Cue(sound,0,gain=1.0)
+        val wave=folder.newFile().also{it.writeBytes(NexusArrangement.header(n,8000,1)+ByteArray(n*3){i->if(i%3==2)32 else 0})}
+        val inventory=listOf(E04PhoneWeight(1,"x","phone",0.0))
+        val study=NexusSpeechShape.Study(cue,wave,"d".repeat(64),inventory,listOf(
+            NexusSpeechShape.Span("A",1,0,4000),NexusSpeechShape.Span("B",1,4000,8000)))
+        val mapping=inventory.map{it.copy(weight=0.75)}
+        assertEquals(listOf(E04ShapeKey(0,0.75),E04ShapeKey(1,0.75)),NexusSpeechShape.speechKeys(study,"A",mapping,0,2,4,4,8000){})
+        assertEquals(listOf(E04ShapeKey(0,0.0),E04ShapeKey(1,0.0)),NexusSpeechShape.speechKeys(study,"A",mapping,2,2,4,4,8000){})
+        assertEquals(listOf(E04ShapeKey(0,0.75)),NexusSpeechShape.speechKeys(study,"B",mapping,3,1,4,4,8000){})
+        assertThrows(IllegalArgumentException::class.java){NexusSpeechShape.speechKeys(study,"unknown",mapping,0,2,4,4,8000){}}
+        val rig=E04Rig(1,"f".repeat(64),morph=E04Sculpt(2,0.125,listOf(0.0,0.05,0.0),listOf(E04ShapeKey(0,0.0))))
+        val mesh=E04Surface(sound.result,"output-0.glb",1024,"e".repeat(64),sound.namespace,sound.producer,sound.revision,skin=rig)
+        val established=NexusSpeechShape.applyRetained(study,mesh,checkNotNull(rig.morph),"A",mapping,0,2,4,4,48000){}
+        val previous=mesh.copy(skin=rig.copy(morph=established))
+        val take=E04Take("project",name="Scene",fps=4,shots=listOf(
+            E04Shot(instruction="A speaks",frames=2,surface=previous),E04Shot(instruction="B speaks",frames=2)),cues=listOf(cue))
+        val carried=NexusSpeechShape.carryRetained(take,1,previous,{}){study}
+        val next=checkNotNull(checkNotNull(carried.skin).morph)
+        assertEquals(established.speech?.geometry,next.speech?.geometry)
+        assertEquals("A",next.speech?.speaker);assertEquals(2,next.speech?.first)
+        assertEquals(2,next.speech?.frames);assertEquals(List(2){E04ShapeKey(it,0.0)},next.keys)
+        assertEquals(carried,E04Surface.read(carried.json()))
+        assertEquals(next,NexusSpeechShape.applyRetained(study,carried,next,"A",mapping,2,2,4,4,48000) {})
+        assertThrows(IllegalStateException::class.java){NexusSpeechShape.carryRetained(take.copy(cues=emptyList()),1,previous,{}){study}}
+    }
     @Test fun exactPhoneWeightsFollowSamplesAndActorRatherThanLoudness(){
         val sound=E04Sound("E06","00000000-0000-0000-0000-000000000001","output-0.wav","a".repeat(64),44+3L*8000,
             "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),8000,1,8000)

@@ -40,14 +40,26 @@ import kotlinx.coroutines.*
     Text("One model per shot. A Stereo observation stays open at the back. A prepared Geometry rig keeps its pivot order and all skin weights. Inspect the cut before use; camera review does not qualify these poses.")
     if(mesh==null){
         val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.filterNot{it.planted}.distinctBy{it.id}
-        for(previous in earlier)TextButton(enabled=enabled,onClick={
-            update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList(),skin=previous.skin?.carry(),
-                followVertex=previous.followVertex.takeIf{shot.focus==null},phaseBindings=emptyList())))
-        }){Text("Keep ending pose · "+previous.id.take(6))}
-        Text("Choose a Stereo surface or a rig prepared in Geometry for this project.",style=MaterialTheme.typography.labelLarge)
         val app=LocalContext.current.applicationContext
+        var carrying by remember(shot,take){mutableStateOf<E04Surface?>(null)}
+        for(previous in earlier)TextButton(enabled=enabled&&carrying==null,onClick={carrying=previous}){
+            Text("Keep ending pose · "+previous.id.take(6))
+        }
+        carrying?.let{previous->
+            val signal=remember(previous,take,selected){CancellationSignal()}
+            DisposableEffect(signal){onDispose{signal.cancel()}}
+            LaunchedEffect(signal){
+                try{
+                    val carried=withContext(Dispatchers.IO){NexusSpeechShape.carry(app,take,selected,previous,signal)}
+                    carrying=null;update(shot.copy(surface=carried))
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){error=e.message?:"The retained model articulation could not be carried.";carrying=null}
+            }
+            TextButton(onClick={signal.cancel();carrying=null}){Text("Cancel")}
+        }
+        Text("Choose a Stereo surface or a rig prepared in Geometry for this project.",style=MaterialTheme.typography.labelLarge)
         var choice by remember(shot,take.project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled&&choice==null,take.project,personalRelevance=true){source->
+        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled&&choice==null&&carrying==null,take.project,personalRelevance=true){source->
             error=null;choice=source
         }
         choice?.let{source->

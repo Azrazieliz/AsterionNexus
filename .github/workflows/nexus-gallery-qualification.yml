@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: nexus-gallery-qualification-${{ github.ref }}
+  group: nexus-gallery-qualification-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-qualify]')) && 'native' || 'android' }}
   cancel-in-progress: false
 jobs:
   source-verification:
