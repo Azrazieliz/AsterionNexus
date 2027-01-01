@@ -283,7 +283,12 @@ internal object TorrentV11Transport {
                             .put("path",member.path).put("nativePath",member.path).put("bep52Root",member.piecesRoot?:JSONObject.NULL).put("bytes",member.size).put("sha256",digest)
                             .put("pieceVerified",true).put("seedingStopped",true).put("transport","https-web-seed").put("review",review).put("malwareCleared",false))
                         val verifiedFile=verified(c,manifest,index,member,stop)?:throw IOException("HTTPS web seed member proof unavailable")
-                        witness.delete()
+                        // A recovered exact target may have left its older
+                        // staging file or an interrupted witness temporary.
+                        // Retire only these disposable private files after
+                        // the verified survivor receipt has committed.
+                        stage.delete();witness.delete()
+                        File(witness.parentFile,witness.name+".tmp").delete()
                         verifiedFile
                     }
                 }
