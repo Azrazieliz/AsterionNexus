@@ -14,16 +14,16 @@ import kotlinx.coroutines.*
  * Source preparation is not numerical acquisition; only an independently
  * approved, prepared full E03 run can enter the actual optimizer. */
 internal object NexusGeometryTraining {
-    data class Status(val account:String?,val message:String,val job:String?=null,val needsChoice:Boolean=false,val pending:Boolean=false,val local:Boolean=false)
-    private fun localExhausted(c:Context,account:String,reason:String):Status{
+    data class Status(val account:String?,val message:String,val job:String?=null,val needsChoice:Boolean=false,val pending:Boolean=false,val local:Boolean=false,val settled:Boolean=false)
+    private fun localExhausted(c:Context,account:String,reason:String,scheduled:Boolean):Status{
         // This is the same explicit Train operation, not a new Library
         // acquisition grant. Use the existing independently evaluated
         // local exercises and exact verified outputs without requiring an
         // impossible full remote curriculum before any Geometry learning.
-        NexusSelfTraining.begin(c,"E03")
+        if(!scheduled||NexusSelfTraining.status(c,"E03")==null)NexusSelfTraining.begin(c,"E03",scheduled=scheduled)
         return Status(account,"$reason Continuing independent local Geometry learning.",local=true)
     }
-    fun advance(c:Context,selectedAccount:String,signal:CancellationSignal,expectedEpoch:String?=null):Status{
+    fun advance(c:Context,selectedAccount:String,signal:CancellationSignal,expectedEpoch:String?=null,scheduled:Boolean=false):Status{
         signal.throwIfCanceled()
         val source=NexusLibraryNativeTraining.exactSource(selectedAccount,
             NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
@@ -31,12 +31,27 @@ internal object NexusGeometryTraining {
         require(expectedEpoch==null||source.connectionEpoch.toString()==expectedEpoch){"The approved Library connection changed"}
         val available=NexusLibraryNativeTraining.available(c,source.account,signal,"E03")
         val prepared=available.prepared
-        if(prepared.size==1&&available.choices.isEmpty()&&available.started.isEmpty()&&available.saved.isEmpty()){
+        val review=NexusNativePreparation.review(c,source)
+        val capture=review.observation?.let{NexusLibraryPreparedTraining.capture(source,it).capturePin}
+        // Retained terminal work belongs to its frozen inventory. A later
+        // inventory must not be blocked by an unrelated completed course.
+        val active=available.started.filter{run->
+            val row=NexusNativeAcquisitionJobs.read(c,run.id)
+            capture==null||row==null||row.optString("state")!="boundary"||
+                row.optJSONObject("receipt")?.optString("phase")!="complete"||
+                row.optJSONObject("preparedLibrary")?.optString("capturePin")==capture
+        }
+        if(prepared.size==1&&available.choices.isEmpty()&&active.isEmpty()&&available.saved.isEmpty()){
             val job=NexusLibraryPreparedTraining.dispatch(c,prepared.single(),signal)
             return Status(source.account,"Full Geometry training queued",job)
         }
-        if(available.started.isNotEmpty()){
-            return Status(source.account,"A retained Geometry training run is available.",needsChoice=true)
+        if(active.isNotEmpty()){
+            val sameComplete=active.all{run->
+                NexusNativeAcquisitionJobs.read(c,run.id)?.let{row->capture!=null&&row.optString("state")=="boundary"&&
+                    row.optJSONObject("receipt")?.optString("phase")=="complete"&&
+                    row.optJSONObject("preparedLibrary")?.optString("capturePin")==capture}==true
+            }
+            return Status(source.account,"A retained Geometry training run is available.",needsChoice=true,settled=sameComplete)
         }
         if(prepared.isNotEmpty()||available.choices.isNotEmpty()||available.saved.isNotEmpty()){
             return Status(source.account,"Choose the retained full Geometry training run.",needsChoice=true)
@@ -46,7 +61,6 @@ internal object NexusGeometryTraining {
             NexusLibraryNativeTraining.prepare(c,preparation)
             return Status(source.account,"Preparing the retained Library catalogue",pending=true)
         }
-        val review=NexusNativePreparation.review(c,source)
         val prior=NexusNativePreparation.records(c).firstOrNull{row->
             row.optBoolean("geometryOriginalPreparation")&&!row.has("artworkPartitionRole")&&row.optString("collection")==source.id&&
                 row.optString("inventoryKey")==review.observation?.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")
@@ -60,7 +74,7 @@ internal object NexusGeometryTraining {
                     // Local learning is only a fallback after the exact
                     // remote source census is exhausted, never on a storage,
                     // authentication, or transient retrieval error.
-                    return localExhausted(c,source.account,insufficient.message?:"Independent model roles are incomplete.")
+                    return localExhausted(c,source.account,insufficient.message?:"Independent model roles are incomplete.",scheduled)
                 }
                 val bindings=result.bindings?:return Status(source.account,result.message,pending=true)
                 val catalogue=checkNotNull(review.observation)
@@ -79,7 +93,7 @@ internal object NexusGeometryTraining {
         }
         val job=NexusNativePreparation.startGeometry(c,review)
         return if(job!=null)Status(source.account,"Preparing genuine Library model originals",pending=true)
-            else if(review.observation?.capture!=null)localExhausted(c,source.account,"No supported original GLB models were found in this verified catalogue.")
+            else if(review.observation?.capture!=null)localExhausted(c,source.account,"No supported original GLB models were found in this verified catalogue.",scheduled)
             else Status(source.account,"Waiting for the verified Library catalogue",pending=true)
     }
 }
@@ -92,22 +106,28 @@ internal object NexusGeometryTrainingContinuation {
     private const val work="nexus-e03-training-"
     private fun prefs(c:Context)=c.getSharedPreferences(preference,Context.MODE_PRIVATE)
     private fun key(account:String,name:String)=account+":"+name
-    @Synchronized fun begin(c:Context,requested:String):String?{
+    @Synchronized fun begin(c:Context,requested:String,scheduled:Boolean=false,requiredEpoch:String?=null,captureMarker:String?=null):String?{
         val source=NexusLibraryNativeTraining.exactSource(requested,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
         val account=source.account;val state=status(c,account)
         val epoch=source.connectionEpoch.toString()
+        if(requiredEpoch!=null&&epoch!=requiredEpoch)return null
         if(state?.local==true&&state.pending)return account
-        NexusArtworkTrainingSetup.request(c,account,"E03")
+        if(scheduled){
+            if(!NexusScheduledSourceTraining.enabled(c,"E03",account)||!NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,"E03"))return null
+        }else NexusArtworkTrainingSetup.request(c,account,"E03")
         if(state?.pending!=true||prefs(c).getString(key(account,"connection"),null)!=epoch){
             check(prefs(c).edit().putString(key(account,"connection"),source.connectionEpoch.toString())
                 .putString(key(account,"message"),"Checking your Library for genuine 3D model originals…")
                 .putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false)
                 .putBoolean(key(account,"local"),false).remove(key(account,"job")).commit())
         }
-        val request=OneTimeWorkRequestBuilder<NexusGeometryTrainingWorker>()
-            .setInputData(workDataOf("account" to account,"connection" to source.connectionEpoch.toString()))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
+        val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+            .setRequiredNetworkType(NetworkType.CONNECTED).setRequiresCharging(scheduled).setRequiresDeviceIdle(scheduled)
+        val builder=OneTimeWorkRequestBuilder<NexusGeometryTrainingWorker>()
+            .setInputData(workDataOf("account" to account,"connection" to epoch,"scheduled" to scheduled,"captureMarker" to captureMarker))
+            .setConstraints(constraints.build())
+        if(!scheduled)builder.setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS)
+        val request=builder.build()
         WorkManager.getInstance(c).enqueueUniqueWork(work+account+"-"+epoch,ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
         return account
@@ -148,6 +168,7 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
         val c=applicationContext
         val account=inputData.getString("account")?:return Result.failure()
         val epoch=inputData.getString("connection")?:return Result.failure()
+        val scheduled=inputData.getBoolean("scheduled",false)
         if(NexusGeometryTrainingContinuation.status(c,account)?.let{it.pending&&!it.local}!=true)return Result.success()
         if(!NexusGeometryTrainingContinuation.current(c,account,epoch)){
             NexusGeometryTrainingContinuation.record(c,account,epoch,NexusGeometryTraining.Status(account,
@@ -159,7 +180,7 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
             signal.throwIfCanceled()
             learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"geometry-$account","E03"))}
             val deadline=android.os.SystemClock.elapsedRealtime()+7*60_000L
-            var actual=NexusGeometryTraining.advance(c,account,signal,epoch)
+            var actual=NexusGeometryTraining.advance(c,account,signal,epoch,scheduled)
             while(true){
                 signal.throwIfCanceled();NexusGeometryTrainingContinuation.record(c,account,epoch,actual)
                 if(!actual.pending||android.os.SystemClock.elapsedRealtime()>=deadline)break
@@ -167,9 +188,14 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
                 // Let external inventory/preparation jobs progress, but keep
                 // local curriculum census and source setup moving in one run.
                 if(actual.message.startsWith("Preparing retained")||actual.message.startsWith("Preparing genuine"))Thread.sleep(1500)
-                actual=NexusGeometryTraining.advance(c,account,signal,epoch)
+                actual=NexusGeometryTraining.advance(c,account,signal,epoch,scheduled)
             }
-            if(actual.pending)Result.retry()else Result.success()
+            if(actual.pending)Result.retry()else{
+                if(scheduled&&(actual.job!=null||actual.local||actual.settled))inputData.getString("captureMarker")?.let{
+                    NexusScheduledSourceTraining.finish(c,"E03",account,it)
+                }
+                Result.success()
+            }
         }catch(e:OperationCanceledException){Result.retry()}
         catch(e:Exception){
             if(signal.isCanceled)return if(isStopped)Result.success()else Result.retry()

@@ -29,21 +29,27 @@ internal object NexusVoiceTraining {
         val db=prefs(c)
         return db.getString(key(account,"message"),null)?.let{Status(it,db.getBoolean(key(account,"pending"),false),db.getBoolean(key(account,"review"),false))}
     }
-    @Synchronized fun begin(c:Context,requested:String):String?{
+    @Synchronized fun begin(c:Context,requested:String,scheduled:Boolean=false,requiredEpoch:String?=null,captureMarker:String?=null):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
-        NexusArtworkTrainingSetup.request(c,account,"E06")
+        if(requiredEpoch!=null&&epoch!=requiredEpoch)return null
+        if(scheduled){
+            if(!NexusScheduledSourceTraining.enabled(c,"E06",account)||!NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,"E06"))return null
+        }else NexusArtworkTrainingSetup.request(c,account,"E06")
         if(!current(c,account,epoch)){
             val editor=prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for retained Voice training…")
                 .putBoolean(key(account,"pending"),true).putBoolean(key(account,"review"),false)
             // Every new explicit Train command rechecks the full retained
             // journal once. The marker only avoids redundant readback after
             // each raw acoustic batch in this same continuation.
-            prefs(c).all.keys.filter{it.startsWith("reviewed-full:")}.forEach(editor::remove)
+            if(!scheduled)prefs(c).all.keys.filter{it.startsWith("reviewed-full:")}.forEach(editor::remove)
             check(editor.commit())
         }
-        val work=OneTimeWorkRequestBuilder<NexusVoiceTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
+        val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+            .setRequiredNetworkType(NetworkType.CONNECTED).setRequiresCharging(scheduled).setRequiresDeviceIdle(scheduled)
+        val builder=OneTimeWorkRequestBuilder<NexusVoiceTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch,"captureMarker" to captureMarker))
+            .setConstraints(constraints.build())
+        if(!scheduled)builder.setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS)
+        val work=builder.build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e06-training-$account-$epoch",ExistingWorkPolicy.KEEP,work).result.get(30,TimeUnit.SECONDS)
         return account
     }
@@ -234,7 +240,10 @@ class NexusVoiceTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"voice-$account","E06"))}
 
             val result=NexusVoiceTraining.advance(c,account,epoch,signal);NexusVoiceTraining.record(c,account,epoch,result)
-            if(result.pending)Result.retry()else Result.success()
+            if(result.pending)Result.retry()else{
+                if(!result.review)inputData.getString("captureMarker")?.let{NexusScheduledSourceTraining.finish(c,"E06",account,it)}
+                Result.success()
+            }
         }catch(e:OperationCanceledException){Result.retry()}
         catch(e:Exception){if(signal.isCanceled)return if(isStopped)Result.success()else Result.retry();val message=e.message?:"Voice training unavailable"
             if(message.startsWith("E_PENDING:")||message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned"))Result.retry()

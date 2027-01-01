@@ -92,12 +92,13 @@ internal object NexusAstraTrainingState {
     fun automatic(c:Context,profile:String,account:String,local:Boolean):Boolean=when{
         local->NexusSelfTraining.future(c,profile)
         profile in setOf("E01","E02")->NexusArtworkLearning.automaticEnabled(c,profile)
+        profile in setOf("E03","E06")->NexusScheduledSourceTraining.enabled(c,profile,account)
         profile=="E04"->NexusAnimationTraining.automatic(c,account)
         profile=="E05"->NexusSoundTraining.automatic(c,account)
         profile=="E07"->NexusWritingTraining.automatic(c,account)
         else->false
     }
-    fun supportsAutomatic(profile:String,local:Boolean)=local||profile in setOf("E01","E02","E04","E05","E07")
+    fun supportsAutomatic(profile:String,local:Boolean)=local||profile in setOf("E01","E02","E03","E04","E05","E06","E07")
     fun read(c:Context,profile:String,requested:String,local:Boolean):State{
         val account=account(c,requested)
         val lab=if(local)NexusSelfTraining.status(c,profile)else null
@@ -134,6 +135,7 @@ internal object NexusAstraTrainingState {
         when{
             local->NexusSelfTraining.setFuture(c,profile,on)
             profile in setOf("E01","E02")->NexusArtworkLearning.automaticOnly(c,on,account.takeIf{it.isNotBlank()},profile)
+            profile in setOf("E03","E06")->NexusScheduledSourceTraining.set(c,profile,account,on)
             profile=="E04"->if(on)checkNotNull(NexusAnimationTraining.begin(c,account,manual=false,automatic=true)){"Connect the training Library"}else NexusAnimationTraining.stopFuture(c,account)
             profile=="E05"->if(on)checkNotNull(NexusSoundTraining.begin(c,account,manual=false,automatic=true)){"Connect the training Library"}else NexusSoundTraining.stopFuture(c,account)
             profile=="E07"->if(on)checkNotNull(NexusWritingTraining.begin(c,account,manual=false,automatic=true)){"Connect the training Library"}else NexusWritingTraining.stopFuture(c,account)
@@ -168,8 +170,8 @@ internal object NexusAstraTrainingState {
         // child, otherwise a source continuation could immediately requeue it.
         when(profile){
             "E01","E02"->NexusArtworkLearning.set(c,false,profile=profile)
-            "E03"->NexusGeometryTrainingContinuation.pauseCurrent(c,state.account)
-            "E06"->NexusVoiceTraining.pauseCurrent(c,state.account)
+            "E03"->{NexusScheduledSourceTraining.set(c,profile,state.account,false);NexusGeometryTrainingContinuation.pauseCurrent(c,state.account)}
+            "E06"->{NexusScheduledSourceTraining.set(c,profile,state.account,false);NexusVoiceTraining.pauseCurrent(c,state.account)}
             "E04"->{NexusAnimationTraining.stopFuture(c,state.account);NexusAnimationTraining.pauseCurrent(c,state.account)}
             "E05"->{NexusSoundTraining.stopFuture(c,state.account);NexusSoundTraining.pauseCurrent(c,state.account)}
             "E07"->{NexusWritingTraining.stopFuture(c,state.account);NexusWritingTraining.pauseCurrent(c,state.account)}
