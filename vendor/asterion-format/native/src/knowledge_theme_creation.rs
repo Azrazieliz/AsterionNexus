@@ -189,8 +189,8 @@ fn check_signed_scores(scores:&Value,method:&Value,b:&mut Budget<'_>)->Result<()
 }
 
 /// Validate an explicit compositional version without manufacturing missing
-/// evidence for an observational Theme. Heavy atoms are exactly the original
-/// selected atoms grouped in one to three members; a molecule must account
+/// evidence for an observational Theme. Heavy atoms refer to the original
+/// frozen selected atoms; a molecule must account
 /// for every atom, with exact component relationship endpoints.
 pub(crate) fn validate(value:&Value,b:&mut Budget<'_>)->Result<()>{
     if value.is_null(){return Ok(());}
@@ -210,7 +210,7 @@ pub(crate) fn validate(value:&Value,b:&mut Budget<'_>)->Result<()>{
         if atoms.contains_key(id)||!row.is_object()||row.get("id").is_some_and(|v|v.as_str()!=Some(*id)){
             return Err("E_IDENTITY: distinct heavy atom".into());
         }
-        let members=row["members"].as_array().filter(|v|(1..=3).contains(&v.len())).ok_or("E_INCOMPLETE: heavy atom member roster")?;
+        let members=row["members"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: heavy atom member roster")?;
         let mut unique=BTreeSet::new();
         for member in members{
             let member=member.as_str().ok_or("E_TYPE: heavy atom member")?;
@@ -345,7 +345,7 @@ fn materialize_molecule_policy(value:&Value,selection:&Value,scores:&Value,expec
                 owners.insert(id.to_owned(),group.clone());
             }
         }
-        let external=out["molecule"]["relations"].as_array_mut().ok_or("E_TYPE: actual outer relations")?;
+        let shared=out["molecule"]["hierarchySchema"]==heavy::SHARED_SCHEMA;
         for (index,row) in actual.iter().enumerate(){
             if chosen.contains(&index){continue}
             b.branch()?;
@@ -353,15 +353,22 @@ fn materialize_molecule_policy(value:&Value,selection:&Value,scores:&Value,expec
             if row.get("atomPorts").is_some_and(|v|v!=&row["ports"]){return Ok(None)}
             let mut mapped=Map::new();
             for(role,atom)in ports{
-                let Some(owner)=atom.as_str().and_then(|id|owners.get(id))else{return Ok(None)};
-                mapped.insert(role.clone(),json!(owner));
+                let Some(id)=atom.as_str()else{return Ok(None)};
+                let Some(owner)=owners.get(id)else{return Ok(None)};
+                if shared{
+                    // Flat learned relations identify atoms, not a particular
+                    // heavy occurrence. Preserve the ordinary endpoint.
+                    let components=out["molecule"]["components"].as_array_mut().ok_or("E_TYPE: shared molecule components")?;
+                    if !components.contains(atom){components.push(atom.clone());}
+                    mapped.insert(role.clone(),atom.clone());
+                }else{mapped.insert(role.clone(),json!(owner));}
             }
             // An additional wholly internal relation would change the
             // exact authored heavy component definition; never invent a
             // new group or silently drop that learned meaning.
             if mapped.values().map(Value::to_string).collect::<BTreeSet<_>>().len()<2{return Ok(None)}
             let mut added=row.clone();added["atomPorts"]=row["ports"].clone();added["ports"]=Value::Object(mapped);
-            external.push(added);
+            out["molecule"]["relations"].as_array_mut().ok_or("E_TYPE: actual outer relations")?.push(added);
         }
     }
     validate_frozen(&out,selection,scores,b)?;

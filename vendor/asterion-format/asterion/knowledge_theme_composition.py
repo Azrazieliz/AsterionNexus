@@ -35,7 +35,7 @@ def authored_composition(value):
             _fault("An atom has no exact retained identity", atom=identity)
     for identity, row in heavy.items():
         members = row.get("members")
-        if not isinstance(members, list) or not 1 <= len(members) <= 3 or not all(isinstance(m, str) and m in atoms for m in members) or len(set(members)) != len(members):
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) and m in atoms for m in members) or len(set(members)) != len(members):
             _fault("A heavy atom must refer only to its frozen selected atoms", heavyAtom=identity)
     components = molecule.get("components")
     available=set(atoms)|set(heavy)

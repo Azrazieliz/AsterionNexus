@@ -5,6 +5,7 @@ use super::{Budget,Result,Value,json,operative,map};
 use std::collections::{BTreeMap,BTreeSet};
 
 pub(super) const SCHEMA:&str="asterion.theme-molecular-construction/1";
+pub(super) const SHARED_SCHEMA:&str="asterion.theme-molecular-construction/2";
 fn ports(row:&Value)->Result<BTreeMap<String,String>>{
     row["ports"].as_object().filter(|v|v.len()>=2).ok_or("E_TYPE: molecular relationship ports")?.iter()
         .map(|(role,value)|Ok((role.clone(),value.as_str().filter(|v|!v.is_empty()).ok_or("E_REFERENT: exact atom port")?.to_owned()))).collect()
@@ -45,12 +46,12 @@ fn group_signature(kind:&str,atoms:&BTreeSet<String>,rows:&[Value],b:&mut Budget
 /// edges within the resulting constituent set become internal relationships;
 /// there is no grouping when the selected relations do not connect it.
 fn enumerate(kind:&str,options:&[Vec<usize>],relations:&[Value],at:usize,chosen:&mut Vec<usize>,
-    groups:&mut BTreeMap<String,Group>,held:&mut u64,b:&mut Budget<'_>)->Result<()>{
+    groups:&mut BTreeMap<String,Group>,held:&mut u64,shared:bool,b:&mut Budget<'_>)->Result<()>{
     b.branch()?;
     if at==options.len(){
         let mut atoms=BTreeSet::new();
         for &i in chosen.iter(){atoms.extend(members(&relations[i])?);}
-        if !(2..=3).contains(&atoms.len()){return Ok(());}
+        if atoms.len()<2||!shared&&atoms.len()>3{return Ok(());}
         let mut inside=Vec::new();
         for row in relations{
             b.branch()?;
@@ -67,17 +68,24 @@ fn enumerate(kind:&str,options:&[Vec<usize>],relations:&[Value],at:usize,chosen:
     }
     for &i in &options[at]{
         b.branch()?;chosen.push(i);
-        // The owner-defined heavy atom is 1–3 selected atoms. Avoid
-        // exploring prefixes that already exceed its constituent extent.
-        let mut members_seen=BTreeSet::new();
-        for &index in chosen.iter(){members_seen.extend(members(&relations[index])?);}
-        if members_seen.len()<=3{enumerate(kind,options,relations,at+1,chosen,groups,held,b)?;}
+        // Legacy signed studies preserve their historical bound. Shared
+        // membership studies are bounded by actual work/retention instead.
+        let admissible=if shared{true}else{
+            let mut members_seen=BTreeSet::new();
+            for &index in chosen.iter(){members_seen.extend(members(&relations[index])?);}
+            members_seen.len()<=3
+        };
+        if admissible{enumerate(kind,options,relations,at+1,chosen,groups,held,shared,b)?;}
         chosen.pop();
     }
     Ok(())
 }
 pub(super) fn plan(authority:&Value,atoms:&[&str],relations:&[Value],b:&mut Budget<'_>)->Result<Option<Value>>{
     let definitions=&authority["heavyAtomRules"];if definitions.is_null(){return Ok(None);}
+    let shared=match authority.get("componentMembership").and_then(Value::as_str){
+        Some("shared")=>true,None|Some("exclusive")=>false,
+        _=>return Err("E_TYPE: authored molecular component membership policy".into())
+    };
     let definitions=map(definitions,b)?;
     let actual=atoms.iter().map(|s|(*s).to_owned()).collect::<BTreeSet<_>>();
     let mut groups=BTreeMap::<String,Group>::new();let mut held=0u64;
@@ -96,20 +104,20 @@ pub(super) fn plan(authority:&Value,atoms:&[&str],relations:&[Value],b:&mut Budg
         if options.iter().any(Vec::is_empty){continue;}
         if options.len()as u32>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: heavy atom relation binding depth".into());}
         options.sort_by_key(Vec::len);
-        enumerate(kind,&options,relations,0,&mut Vec::new(),&mut groups,&mut held,b)?;
+        enumerate(kind,&options,relations,0,&mut Vec::new(),&mut groups,&mut held,shared,b)?;
     }
     if groups.is_empty(){return Ok(None);}
     let eligible=groups.len();
     let mut ordered=groups.into_values().collect::<Vec<_>>();
-    // Deterministic disjoint realization. Grouping presentation does not
-    // produce a new Theme interpretation by itself and is not reported as
-    // a globally optimal partition.
+    // Retain every distinct admissible authored shared group; last-writer
+    // ownership would silently conflate two different entity occurrences.
+    // Legacy files without the policy keep their disjoint interpretation.
     ordered.sort_by(|a,z|z.atoms.len().cmp(&a.atoms.len()).then_with(||z.relations.len().cmp(&a.relations.len())).then_with(||a.digest.cmp(&z.digest)));
     let mut owner=BTreeMap::<String,String>::new();
     let mut heavy=serde_json::Map::new();
     for group in ordered{
         b.branch()?;
-        if group.atoms.iter().any(|atom|owner.contains_key(atom)){continue;}
+        if !shared&&group.atoms.iter().any(|atom|owner.contains_key(atom)){continue;}
         if !group.atoms.is_subset(&actual){return Err("E_INTEGRITY: heavy atom outside frozen selection".into());}
         let id=format!("heavy/{}",group.digest);
         if actual.contains(&id){return Err("E_IDENTITY: heavy atom identity collision".into());}
@@ -122,13 +130,24 @@ pub(super) fn plan(authority:&Value,atoms:&[&str],relations:&[Value],b:&mut Budg
     let mut outer=Vec::new();
     for row in relations{
         b.branch()?;let atomic=ports(row)?;
-        let mapped=atomic.iter().map(|(role,atom)|(role.clone(),owner.get(atom).unwrap_or(atom).clone())).collect::<BTreeMap<_,_>>();
+        let mapped=if shared{
+            // Exact internal relations were already retained in their entity.
+            // Otherwise a signed atomic relation relates ordinary atoms;
+            // it cannot select one shared component occurrence by guessing.
+            if heavy.values().any(|group|group["internalRelations"].as_array().is_some_and(|rows|rows.contains(row))){continue;}
+            for atom in atomic.values(){if !components.contains(atom){components.push(atom.clone());}}
+            atomic.clone()
+        }else{
+            atomic.iter().map(|(role,atom)|(role.clone(),owner.get(atom).unwrap_or(atom).clone())).collect::<BTreeMap<_,_>>()
+        };
         if mapped.values().collect::<BTreeSet<_>>().len()==1&&mapped!=atomic{continue;}
         let mut external=row.clone();external["ports"]=json!(mapped);external["atomPorts"]=json!(atomic);
         outer.push(external);
     }
-    Ok(Some(json!({"schema":SCHEMA,"heavyAtoms":heavy,"molecule":{"hierarchySchema":SCHEMA,"components":components,"relations":outer},
-        "eligibleHeavyAtoms":eligible,"partitionPolicy":"deterministic-disjoint-semantic-groups","optimalPartitionProven":false,
+    components.sort();components.dedup();
+    let schema=if shared{SHARED_SCHEMA}else{SCHEMA};
+    Ok(Some(json!({"schema":schema,"heavyAtoms":heavy,"molecule":{"hierarchySchema":schema,"components":components,"relations":outer},
+        "eligibleHeavyAtoms":eligible,"partitionPolicy":if shared{"nonexclusive-source-bound-semantic-groups"}else{"deterministic-disjoint-semantic-groups"},"optimalPartitionProven":false,
         "distinctInterpretationEvidence":false})))
 }
 pub(super) struct Expanded{pub rows:Vec<Value>,pub groups:BTreeSet<String>}
@@ -137,7 +156,8 @@ pub(super) struct Expanded{pub rows:Vec<Value>,pub groups:BTreeSet<String>}
 pub(super) fn expanded(value:&Value,b:&mut Budget<'_>)->Result<Option<Expanded>>{
     let marker=&value["molecule"]["hierarchySchema"];
     if marker.is_null(){return Ok(None);}
-    if marker!=SCHEMA{return Err("E_TYPE: native Theme molecule hierarchy".into());}
+    let shared=marker==SHARED_SCHEMA;
+    if marker!=SCHEMA&&!shared{return Err("E_TYPE: native Theme molecule hierarchy".into());}
     let actual=map(&value["atoms"],b)?.keys().map(|s|(*s).to_owned()).collect::<BTreeSet<_>>();
     let heavy=map(&value["heavyAtoms"],b)?;
     let mut members_by_component=BTreeMap::<String,BTreeSet<String>>::new();
@@ -151,7 +171,7 @@ pub(super) fn expanded(value:&Value,b:&mut Budget<'_>)->Result<Option<Expanded>>
             let kind=operative::field(row,"type")?;
             let roster=row["members"].as_array().ok_or("E_TYPE: actual heavy atom constituents")?.iter().map(|v|
                 v.as_str().map(str::to_owned).ok_or_else(||"E_REFERENT: heavy atom constituent".into())).collect::<Result<BTreeSet<_>>>()?;
-            if !(2..=3).contains(&roster.len())||row["members"].as_array().unwrap().len()!=roster.len()||!roster.is_subset(&actual){
+            if roster.len()<2||!shared&&roster.len()>3||row["members"].as_array().unwrap().len()!=roster.len()||!roster.is_subset(&actual){
                 return Err("E_INTEGRITY: distinct frozen heavy atom constituents".into());}
             let internal=row["internalRelations"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: actual heavy atom relations")?;
             if !connected(&roster,internal,b)?{return Err("E_INCOMPLETE: actual connected heavy atom".into());}
@@ -159,7 +179,7 @@ pub(super) fn expanded(value:&Value,b:&mut Budget<'_>)->Result<Option<Expanded>>
             if row["meaningDigest"]!=digest||!groups.insert(digest){return Err("E_INTEGRITY: exact heavy atom meaning".into());}
             rows.extend(internal.iter().cloned());roster
         };
-        for atom in &roster{if !seen.insert(atom.clone()){return Err("E_CONFLICT: atom belongs to more than one molecular component".into());}}
+        for atom in &roster{if !seen.insert(atom.clone())&&!shared{return Err("E_CONFLICT: atom belongs to more than one molecular component".into());}}
         if members_by_component.insert(id.to_owned(),roster).is_some(){return Err("E_CONFLICT: repeated molecular component".into());}
     }
     if seen!=actual||heavy.keys().any(|id|!members_by_component.contains_key(*id)){return Err("E_INCOMPLETE: hierarchical molecule does not account for its frozen atoms".into());}
@@ -191,6 +211,33 @@ mod tests{
         json!({"semantic":if axis=="time"{"causal"}else{"spatial"},"type":kind,
             "ports":{"source":{"requires":{"/fragment/role":a}},"target":{"requires":{"/fragment/role":z}}},
             "orders":[{"axis":axis,"before":"source","after":"target"}],"sceneEffect":scene})
+    }
+    #[test]fn nonexclusive_heavy_groups_preserve_large_and_shared_rosters_and_atomic_relations()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let edge=|id:&str,a:&str,z:&str|json!({"declaration":id,"type":id,"ports":{"source":a,"target":z}});
+        let relations=vec![edge("ab","a","b"),edge("bc","b","c"),edge("cd","c","d"),
+            edge("ce","c","e"),edge("de","d","e")];
+        let policy=json!({"componentMembership":"shared","relations":{"ab":{},"bc":{},"cd":{},"ce":{},"de":{}},
+            "heavyAtomRules":{"wide":{"type":"connected-frame","requiresRelations":["ab","bc","cd"]},
+            "another":{"type":"attached-panel","requiresRelations":["ce"]}}});
+        let hierarchy=plan(&policy,&["a","b","c","d","e"],&relations,&mut b)?.unwrap();
+        assert_eq!(hierarchy["schema"],SHARED_SCHEMA);
+        let heavy=hierarchy["heavyAtoms"].as_object().unwrap();
+        assert_eq!(heavy.len(),2);
+        assert!(heavy.values().any(|g|g["members"]==json!(["a","b","c","d"])));
+        assert_eq!(heavy.values().filter(|g|g["members"].as_array().unwrap().contains(&json!("c"))).count(),2);
+        assert!(hierarchy["molecule"]["relations"].as_array().unwrap().iter().any(|r|r["ports"]==json!({"source":"d","target":"e"})));
+        let atoms=json!({"a":{"id":"a"},"b":{"id":"b"},"c":{"id":"c"},"d":{"id":"d"},"e":{"id":"e"}});
+        let value=json!({"atoms":atoms,"heavyAtoms":hierarchy["heavyAtoms"],"molecule":hierarchy["molecule"]});
+        super::super::validate(&value,&mut b)?;
+        let reopened:Value=serde_json::from_slice(&serde_json::to_vec(&value)?)?;
+        let original=expanded(&value,&mut b)?.unwrap();let restored=expanded(&reopened,&mut b)?.unwrap();
+        assert_eq!(original.groups,restored.groups);assert_eq!(original.rows,restored.rows);
+        assert!(restored.rows.iter().any(|r|r["type"]=="de"&&r["ports"]==json!({"source":"d","target":"e"})));
+        let mut bad=reopened;let id=bad["heavyAtoms"].as_object().unwrap().keys().next().unwrap().clone();
+        bad["heavyAtoms"][id]["members"].as_array_mut().unwrap().push(json!("undrawn"));
+        assert!(super::super::validate(&bad,&mut b).is_err());
+        Ok(())
     }
     #[test]fn same_frozen_authored_molecule_can_enact_two_learned_spatial_interpretations()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
