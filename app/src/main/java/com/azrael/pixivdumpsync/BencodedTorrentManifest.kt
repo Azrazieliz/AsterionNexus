@@ -113,22 +113,40 @@ internal object BencodedTorrentManifest {
     }
     /** Exact BEP19 HTTPS locator candidates and cryptographic member-piece
      * authority from a complete retained descriptor. URLs are only locators;
-     * neither outer metadata nor an HTTP response certifies any bytes. A V1
-     * file crossing another selected file's pieces cannot be independently
-     * verified here, so leave that selection for the native IP transport. */
+     * neither outer metadata nor an HTTP response certifies any bytes.
+     * Unaligned v1 members require just the neighbouring boundary fragments;
+     * a selected member and these private witnesses are verified together. */
+    data class BoundaryFragment(val urls:List<String>,val offset:Long,val extent:Long,
+                                val fileSize:Long,val witnessOffset:Long,val padding:Boolean)
     data class WebSeedAuthority(val member:Entry,val urls:List<String>,val pieceLength:Long,
-                                val expected:ByteArray,val v2:Boolean,val fullPieceLeaves:Boolean){
+                                val expected:ByteArray,val v2:Boolean,val fullPieceLeaves:Boolean,
+                                val leading:Long=0,val trailing:Long=0,
+                                val boundaries:List<BoundaryFragment> = emptyList()){
+        val witnessExtent get()=Math.addExact(leading,trailing)
+        fun pieceStart(index:Int)=maxOf(0L,Math.subtractExact(Math.multiplyExact(index.toLong(),pieceLength),leading))
+        fun pieceEnd(index:Int)=minOf(member.size,Math.subtractExact(Math.multiplyExact(index.toLong()+1L,pieceLength),leading))
+        fun nextIndex(verified:Long)=if(verified==member.size)pieces else Math.toIntExact(Math.addExact(verified,leading)/pieceLength)
+
         val digestBytes get()=if(v2)32 else 20
         val pieces get()=expected.size/digestBytes
-        fun verifyPiece(file:java.io.RandomAccessFile,index:Int,active:()->Unit){
+        fun verifyPiece(file:java.io.RandomAccessFile,index:Int,witness:java.io.RandomAccessFile?=null,active:()->Unit){
             require(index in 0 until pieces)
-            val start=Math.multiplyExact(index.toLong(),pieceLength)
-            val extent=minOf(pieceLength,member.size-start)
+            val start=pieceStart(index)
+            val extent=pieceEnd(index)-start
             require(extent>0L&&file.length()>=start+extent)
             file.seek(start)
             val digest=java.security.MessageDigest.getInstance(if(v2)"SHA-256" else "SHA-1")
             val tree=if(v2)Merkle(ByteArray(32))else null
             val buffer=ByteArray(16384);var left=extent
+            fun boundary(offset:Long,size:Long){
+                if(size==0L)return
+                val side=requireNotNull(witness){"Missing exact neighbour-piece witness"}
+                require(side.length()==witnessExtent)
+                side.seek(offset)
+                var remaining=size
+                while(remaining>0){active();val n=minOf(remaining,buffer.size.toLong()).toInt();side.readFully(buffer,0,n);digest.update(buffer,0,n);remaining-=n}
+            }
+            if(index==0)boundary(0,leading)
             while(left>0){
                 active();val n=minOf(left,buffer.size.toLong()).toInt()
                 file.readFully(buffer,0,n)
@@ -136,20 +154,25 @@ internal object BencodedTorrentManifest {
                 if(tree!=null)tree.add(digest.digest())
                 left-=n
             }
+            if(index==pieces-1)boundary(leading,trailing)
             val actual=if(tree==null)digest.digest()else tree.finish(if(fullPieceLeaves)pieceLength/16384L else 1L)
             require(java.security.MessageDigest.isEqual(actual,expected.copyOfRange(index*digestBytes,(index+1)*digestBytes))){"Web seed piece hash differs from the exact selected torrent"}
         }
-        fun complete(file:java.io.File,active:()->Unit):Boolean{
+        fun complete(file:java.io.File,witnessFile:java.io.File?=null,active:()->Unit):Boolean{
             if(!file.isFile||file.length()!=member.size)return false
-            return try{java.io.RandomAccessFile(file,"r").use{input->for(i in 0 until pieces)verifyPiece(input,i,active)};true}
-            catch(_:IllegalArgumentException){false}
+            if(witnessExtent>0L&&(witnessFile?.isFile!=true||witnessFile.length()!=witnessExtent))return false
+            return try{
+                witnessFile?.takeIf{witnessExtent>0L}?.let{java.io.RandomAccessFile(it,"r")}.use{witness->
+                    java.io.RandomAccessFile(file,"r").use{input->for(i in 0 until pieces)verifyPiece(input,i,witness,active)}
+                };true
+            }catch(_:IllegalArgumentException){false}
         }
-        fun verifiedPrefix(file:java.io.RandomAccessFile,active:()->Unit):Long{
+        fun verifiedPrefix(file:java.io.RandomAccessFile,witness:java.io.RandomAccessFile?=null,active:()->Unit):Long{
             var end=0L
             for(i in 0 until pieces){
-                val next=minOf(member.size,Math.addExact(end,pieceLength))
+                val next=pieceEnd(i)
                 if(file.length()<next)break
-                try{verifyPiece(file,i,active)}catch(failure:IllegalArgumentException){break}
+                try{verifyPiece(file,i,witness,active)}catch(failure:IllegalArgumentException){break}
                 end=next
             }
             if(file.length()!=end){file.setLength(end);file.fd.sync()}
@@ -167,8 +190,9 @@ internal object BencodedTorrentManifest {
         val rawUrls=when(val value=root["url-list"]){is ByteArray->listOf(value);is List<*>->value.filterIsInstance<ByteArray>();else->emptyList()}
         if(rawUrls.isEmpty())return null
         val multi=manifest.files.count{!it.padding}>1||info["files"]!=null
-        val path=if(manifest.v1!=null)member.path else if(member.path==manifest.name||member.path.startsWith(manifest.name+"/"))member.path else manifest.name+"/"+member.path
-        val urls=rawUrls.mapNotNull{raw->runCatching{
+        fun memberUrls(entry:Entry):List<String>{
+            val path=if(manifest.v1!=null)entry.path else if(entry.path==manifest.name||entry.path.startsWith(manifest.name+"/"))entry.path else manifest.name+"/"+entry.path
+            return rawUrls.mapNotNull{raw->runCatching{
             val base=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString()
             val uri=java.net.URI(base)
             require(uri.scheme.equals("https",true)&&uri.host!=null&&uri.rawUserInfo==null&&uri.rawFragment==null&&uri.port in setOf(-1,443))
@@ -178,7 +202,9 @@ internal object BencodedTorrentManifest {
                 val encoded=path.split('/').joinToString("/"){component->java.net.URI(null,null,"/"+component,null).rawPath.substring(1)}
                 base.substringBefore('?')+encoded+(uri.rawQuery?.let{"?$it"}?:"")
             }
-        }.getOrNull()}.distinct()
+            }.getOrNull()}.distinct()
+        }
+        val urls=memberUrls(member)
         if(urls.isEmpty())return null
         val piece=info["piece length"] as? Long?:return null
         if(piece<=0)return null
@@ -198,10 +224,32 @@ internal object BencodedTorrentManifest {
         val start=manifest.files.take(index).fold(0L){sum,row->Math.addExact(sum,row.size)}
         val end=Math.addExact(start,member.size)
         require(pieces.size%20==0&&pieces.size/20L==total/piece+(if(total%piece!=0L)1L else 0L))
-        if(start%piece!=0L||end<total&&end%piece!=0L)return null
-        val first=Math.toIntExact(Math.multiplyExact(start/piece,20L))
-        val stop=Math.toIntExact(Math.addExact(first.toLong(),Math.multiplyExact(count,20L)))
-        return WebSeedAuthority(member,urls,piece,pieces.copyOfRange(first,stop),false,false)
+        val firstPiece=start/piece
+        val lastPiece=(end-1L)/piece
+        val first=Math.toIntExact(Math.multiplyExact(firstPiece,20L))
+        val stop=Math.toIntExact(Math.multiplyExact(lastPiece+1L,20L))
+        val begin=Math.multiplyExact(firstPiece,piece)
+        val finish=if(lastPiece==((total-1L)/piece))total else Math.multiplyExact(lastPiece+1L,piece)
+        val lead=start-begin;val tail=finish-end
+        val fragments=ArrayList<BoundaryFragment>()
+        var cursor=0L
+        var witnessOffset=0L
+        for(entry in manifest.files){
+            val next=Math.addExact(cursor,entry.size)
+            for((low,high) in listOf(begin to start,end to finish)){
+                val a=maxOf(low,cursor);val z=minOf(high,next)
+                if(z>a){
+                    val candidate=if(entry.padding)emptyList() else memberUrls(entry)
+                    if(!entry.padding&&candidate.isEmpty())return null
+                    fragments.add(BoundaryFragment(candidate,a-cursor,z-a,entry.size,witnessOffset,entry.padding))
+                    witnessOffset=Math.addExact(witnessOffset,z-a)
+                }
+            }
+            cursor=next
+            if(cursor>=finish)break
+        }
+        require(witnessOffset==lead+tail)
+        return WebSeedAuthority(member,urls,piece,pieces.copyOfRange(first,stop),false,false,lead,tail,fragments)
     }
     private fun hashPair(left:ByteArray,right:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").let{it.update(left);it.digest(right)}
     /** O(log n) retained digests, including BEP52 zero leaf padding. */

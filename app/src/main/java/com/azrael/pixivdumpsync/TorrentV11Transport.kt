@@ -268,7 +268,8 @@ internal object TorrentV11Transport {
                         val target=File(folder,member.path);require(target.canonicalFile==target&&target.path.startsWith(folder.path+File.separator))
                         val parent=checkNotNull(target.parentFile);require(parent.isDirectory||parent.mkdirs()||parent.isDirectory)
                         val stage=File(root(c),"web-seed/"+manifest.infoSha256+"-$index.part")
-                        if(!authority.complete(target){active(stop)}){
+                        val witness=TorrentWebSeedTransfer.witnessFile(stage)
+                        if(!authority.complete(target,witness){active(stop)}){
                             TorrentHttpsWebSeed.retrieve(c,authority,stage,stop)
                             active(stop)
                             java.nio.file.Files.move(stage.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
@@ -281,7 +282,9 @@ internal object TorrentV11Transport {
                         write(proof(c,manifest.infoSha256,index),JSONObject().put("infohash",info).put("infoDigest",manifest.infoSha256).put("descriptor",sha).put("index",index)
                             .put("path",member.path).put("nativePath",member.path).put("bep52Root",member.piecesRoot?:JSONObject.NULL).put("bytes",member.size).put("sha256",digest)
                             .put("pieceVerified",true).put("seedingStopped",true).put("transport","https-web-seed").put("review",review).put("malwareCleared",false))
-                        verified(c,manifest,index,member,stop)?:throw IOException("HTTPS web seed member proof unavailable")
+                        val verifiedFile=verified(c,manifest,index,member,stop)?:throw IOException("HTTPS web seed member proof unavailable")
+                        witness.delete()
+                        verifiedFile
                     }
                 }
             }

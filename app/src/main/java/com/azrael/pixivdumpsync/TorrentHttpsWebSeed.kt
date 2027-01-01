@@ -15,8 +15,10 @@ internal object TorrentHttpsWebSeed {
             val route=NetworkRoute.bindSystemAcquisition(c,url,url)
             object:TorrentWebSeedTransfer.Route{
                 override fun checkCurrent()=route.checkCurrent()
-                override fun open(address:String,offset:Long):TorrentWebSeedTransfer.Response{
-                    val headers=mapOf("Accept-Encoding" to "identity","Accept" to "application/octet-stream,*/*;q=0.8","Range" to "bytes=$offset-")
+                override fun open(address:String,offset:Long)=response(address,"bytes=$offset-")
+                override fun openBounded(address:String,offset:Long,endInclusive:Long)=response(address,"bytes=$offset-$endInclusive")
+                private fun response(address:String,range:String):TorrentWebSeedTransfer.Response{
+                    val headers=mapOf("Accept-Encoding" to "identity","Accept" to "application/octet-stream,*/*;q=0.8","Range" to range)
                     val response=route.renderedResource(address,headers)
                     return object:TorrentWebSeedTransfer.Response{
                         override val code=response.code
