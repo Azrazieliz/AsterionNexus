@@ -88,12 +88,12 @@ public class NexusOfflineHtmlTest {
         try(Scratch scratch=new Scratch()){
             var archive=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(savedReport(false,false)),scratch::store);
             assertEquals("https://project.invalid/facts/index.html",archive.entryUrl(HOST));
-            String html=Files.readString(archive.entry().file().toPath());assertTrue(html.contains("Quarter Report"));
+            String html=new String(Files.readAllBytes(archive.entry().file().toPath()),StandardCharsets.UTF_8);assertTrue(html.contains("Quarter Report"));
             assertTrue(html.contains("href='../css/style.css'"));
             var css=archive.resolve(URI.create("https://project.invalid/css/style.css"),HOST);
-            assertTrue(Files.readString(css.file().toPath()).contains("----SavedBoundaryEWsuffix"));
+            assertTrue(new String(Files.readAllBytes(css.file().toPath()),StandardCharsets.UTF_8).contains("----SavedBoundaryEWsuffix"));
             var js=archive.resolve(URI.create("https://project.invalid/facts/script.js"),HOST);
-            assertTrue(Files.readString(js.file().toPath()).contains("dataset.ready"));
+            assertTrue(new String(Files.readAllBytes(js.file().toPath()),StandardCharsets.UTF_8).contains("dataset.ready"));
             var cid=archive.resolve(URI.create("cid:chart@report"),HOST);
             assertArrayEquals(new byte[]{0,1,2,3,(byte)254,(byte)255},Files.readAllBytes(cid.file().toPath()));
             assertSame(cid,archive.resolve(URI.create("https://assets.example/chart.png?v=2"),HOST));
