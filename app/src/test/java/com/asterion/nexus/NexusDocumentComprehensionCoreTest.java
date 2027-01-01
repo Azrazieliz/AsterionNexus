@@ -42,6 +42,20 @@ public class NexusDocumentComprehensionCoreTest {
         var answer=read(List.of("North district revenue is 125.75 USD.","South district revenue is 74.25 EUR."),"Total district revenue?",null,"detailed",1<<20);
         assertTrue(answer.text(),answer.text().contains("Calculation not established"));assertFalse(answer.text(),answer.text().contains("Sum: 200"));
     }
+    @Test public void exactDimensionalArithmeticPreservesOriginalUnitsAndWitnesses()throws Exception{
+        var mass=read(List.of("North district shipment mass is 1.25 kg.","South district shipment mass is 750 g."),"Total district shipment mass?",null,"detailed",1<<20);
+        assertTrue(mass.text(),mass.text().contains("Sum: 2000 g"));assertTrue(mass.text().contains("converted exactly"));assertEquals(2,mass.citations().size());
+        var time=read(List.of("North operation duration is 1 minute.","South operation duration is 95 seconds."),"Difference in operation duration?",null,"detailed",1<<20);
+        assertTrue(time.text(),time.text().contains("1 minute"));assertTrue(time.text(),time.text().contains("95 second"));assertTrue(time.text(),time.text().contains("35 second"));
+        var conflict=read(List.of("North district measurement is 1 kg.","South district measurement is 700 m."),"Total district measurement?",null,"detailed",1<<20);
+        assertTrue(conflict.text(),conflict.text().contains("Calculation not established"));
+        var duplicate=read(List.of("North district shipment mass is 1 kg.","North district shipment mass is 1000 g.","South district shipment mass is 2 kg."),"Total district shipment mass?",null,"detailed",1<<20);
+        assertTrue(duplicate.text(),duplicate.text().contains("Sum: 3 kg"));assertTrue(duplicate.text(),duplicate.text().contains("not counted twice"));
+    }
+    @Test public void terminatingArithmeticRetainsMoreThanThirtyFourDigits()throws Exception{
+        var answer=read(List.of("North district mass is 123456789012345678901234567890123456789.5 kg.","South district mass is 0.5 kg."),"Average district mass?",null,"detailed",1<<20);
+        assertTrue(answer.text(),answer.text().contains("61728394506172839450617283945061728395 kg"));
+    }
     @Test public void exactGridArithmeticKeepsCellReferencesAndIgnoresFormula()throws Exception{
         var answer=NexusDocumentComprehensionCore.analyze(target->{
             var a=new NexusDocumentComprehensionCore.Anchor(0,"Accounts · B2","53.20",0,5,"native_text");
