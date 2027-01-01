@@ -14,7 +14,7 @@ internal object NexusCanvasCapacity {
         init { require(w in 8..4096&&h in 8..4096&&if(artworkHead==null)w*h<=65536 else w.toLong()*h*8+65536<=4L*1024*1024) }
 
     }
-    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,artwork:Boolean=false,preferredArtworkHead:String?=null,artworkTarget:Pair<Int,Int>?=null,onTextureAvailability:((Boolean)->Unit)?=null,onLatticeAvailability:((Boolean)->Unit)?=null,onAnalyticAvailability:((Boolean)->Unit)?=null,privateReview:NexusArtworkPrivateReview.Opening?=null):Grid=
+    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,artwork:Boolean=false,preferredArtworkHead:String?=null,artworkTarget:Pair<Int,Int>?=null,onTextureAvailability:((Boolean)->Unit)?=null,onLatticeAvailability:((Boolean)->Unit)?=null,onAnalyticAvailability:((Boolean)->Unit)?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,onArtworkSteps:((Int,Int)->Unit)?=null):Grid=
         NexusVisualKnowledge.readArtwork(c,pin,signal,privateReview){native->
             val q=JSONObject().put("method","nativeCanvas").put("mode","inspect").put("expected",pin.revision)
             if(artwork)q.put("artworkStudio",true).put("maximumWireBytes",4L*1024*1024).also{preferredArtworkHead?.let{head->q.put("artworkHead",head)}
@@ -24,6 +24,7 @@ internal object NexusCanvasCapacity {
             onTextureAvailability?.invoke(artwork&&spec.optBoolean("artworkTextureCodec"))
             onLatticeAvailability?.invoke(artwork&&spec.optJSONObject("artworkLattice")?.optString("schema")=="asterion.artwork-shared-heun/1")
             onAnalyticAvailability?.invoke(artwork&&spec.optBoolean("artworkAnalyticFoundation"))
+            if(artwork&&onArtworkSteps!=null)onArtworkSteps(spec.getInt("artworkDefaultSteps"),spec.getInt("artworkMaximumSteps"))
             Grid(pin.revision,spec.getInt("width"),spec.getInt("height"),if(artwork)spec.getString("artworkHead") else null,
                 artwork&&spec.optBoolean("artworkPackedTextureDetail"))
         }

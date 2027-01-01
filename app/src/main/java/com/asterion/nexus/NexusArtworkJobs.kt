@@ -97,7 +97,7 @@ internal object NexusArtworkJobs {
         require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
         require((originalInitiative==null)==(originalBrief==null))
         require(originalInitiative==null||authoredDirection==null)
-        require(!unconditionedCreation||originalInitiative==null&&authoredDirection==null&&originals.isEmpty()&&variation==null&&privateReview==null&&plan.steps==null)
+        require(!unconditionedCreation||originalInitiative==null&&authoredDirection==null&&originals.isEmpty()&&variation==null&&privateReview==null)
         require(originals.distinctBy{it.sha}.size==originals.size&&(!referenceLayout||originals.isNotEmpty()))
         require(originals.isEmpty()||plan.renderingProtocol=="coverage-native/2")
         for(original in originals){signal.throwIfCanceled();require(E04Original.reopenExact(c,original.sha,original.bytes,signal)==original)}
@@ -128,7 +128,9 @@ internal object NexusArtworkJobs {
         var hasAnalyticFoundation=false
         val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead?:requiredArtworkHead,
             artworkTarget=if(plan.frameFit=="aspect-native/1")w to h else null,
-            onTextureAvailability={hasTextureCodec=it},onLatticeAvailability={hasSharedLattice=it},onAnalyticAvailability={hasAnalyticFoundation=it},privateReview=privateReview)
+            onTextureAvailability={hasTextureCodec=it},onLatticeAvailability={hasSharedLattice=it},onAnalyticAvailability={hasAnalyticFoundation=it},privateReview=privateReview,onArtworkSteps=if(plan.steps==null)null else {_,maximum->
+                require(checkNotNull(plan.steps)<=maximum){"The selected acquired Artwork edition supports at most $maximum integration steps."}
+            })
         if(variation!=null)require(grid==variation.grid){"The original acquired Artwork head is not currently available"}
         if(requiredArtworkHead!=null)require(grid.artworkHead==requiredArtworkHead){"The specialist's learned control head changed"}
         // Request identity excludes mutable progress and must survive restart.

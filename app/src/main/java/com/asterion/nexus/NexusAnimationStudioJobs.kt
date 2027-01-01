@@ -313,7 +313,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         }
                     }
                 }else if(!legacy&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"}&&
-                    selected.none{it.optString("profile")=="K03"}&&layout.optString("directSpatialMotion")=="actual-authored-local-quaternion-motion/2"){
+                    steps==null&&selected.none{it.optString("profile")=="K03"}&&layout.optString("directSpatialMotion")=="actual-authored-local-quaternion-motion/2"){
                     try{
                         progress("Constructing direct learned local 3D motion")
                         val directions=if(request.optString("directLearnedActionClock")==NexusAnimationGeneralRig.ACTION_CLOCK)

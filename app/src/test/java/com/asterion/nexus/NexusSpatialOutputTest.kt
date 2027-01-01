@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusSpatialOutputTest{
+    @Test fun integrationStepsAreOptionalAndUseOnlyTheActualAcquiredMaximum(){
+        assertNull(NexusSpatialOutput.steps(""))
+        assertEquals(17,NexusSpatialOutput.steps("17",64))
+        assertEquals(512,NexusSpatialOutput.steps("512",1024))
+        assertThrows(IllegalArgumentException::class.java){NexusSpatialOutput.steps("0")}
+        assertThrows(IllegalArgumentException::class.java){NexusSpatialOutput.steps("65",64)}
+    }
     @Test fun dimensionPairsAndRatioRemainExact(){
         assertNull(NexusSpatialOutput.dimensions("",""))
         assertEquals(1921 to 1081,NexusSpatialOutput.dimensions("1921","1081"))

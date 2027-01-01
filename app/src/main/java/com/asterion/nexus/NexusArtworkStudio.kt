@@ -54,6 +54,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var height by rememberSaveable(profile,project){mutableIntStateOf(prefs.getInt("height",2048))}
     var linked by rememberSaveable(profile,project){mutableStateOf(prefs.getBoolean("linked",true))}
     var format by rememberSaveable(profile,project){mutableStateOf(prefs.getString("format","png")?:"png")}
+    var integrationSteps by rememberSaveable(profile,project){mutableStateOf(prefs.getString("integrationSteps","").orEmpty())}
     var themeControlsWire by rememberSaveable(profile,project){mutableStateOf(prefs.getString("themeControls","{}")?:"{}")}
     var currentJob by remember(profile,project){mutableStateOf(prefs.getString("job",null))}
     var initialRecovery by remember(profile,project){mutableStateOf(prefs.getBoolean("opened",false))}
@@ -89,9 +90,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             activity.startActivity(intent)
         }catch(e:Exception){status=e.message?:"The exact Knowledge revision is unavailable"}}
     }
-    LaunchedEffect(selectionWire,width,height,linked,format,themeControlsWire){
+    LaunchedEffect(selectionWire,width,height,linked,format,themeControlsWire,integrationSteps){
         prefs.edit().putString("selection",selectionWire).putInt("width",width).putInt("height",height)
-            .putBoolean("linked",linked).putString("format",format).putString("themeControls",themeControlsWire).apply()
+            .putBoolean("linked",linked).putString("format",format).putString("themeControls",themeControlsWire).putString("integrationSteps",integrationSteps).apply()
     }
     LaunchedEffect(refresh){
         val signal=CancellationSignal()
@@ -183,7 +184,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                                 scores.getString(it).toDoubleOrNull()?:error("Invalid Theme control for ${artworkTitle(row)}: $it")
                             },options.keys().asSequence().associateWith{options.getString(it)})
                     }
-                    val plan=NexusArtworkPlan(themeSelections=choices,outputFormat=out,analyticFoundation=profile!="E02")
+                    val plan=NexusArtworkPlan(themeSelections=choices,outputFormat=out,analyticFoundation=profile!="E02",steps=NexusSpatialOutput.steps(integrationSteps))
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
                     val pin=NexusOrdinaryVisualEdition.open(app,profile,signal)
                     NexusArtworkJobs.enqueue(app,pin,exact,width,height,seed,project,plan,signal,unconditionedCreation=true).also{id->
@@ -200,8 +201,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         }
     }
     if(adjusting){
-        ArtworkOutputAdjustment(profile,width,height,linked,format,{adjusting=false}){w,h,l,f->
-            width=w;height=h;linked=l;format=f;adjusting=false
+        ArtworkOutputAdjustment(profile,width,height,linked,format,integrationSteps,{adjusting=false}){w,h,l,f,steps->
+            width=w;height=h;linked=l;format=f;integrationSteps=steps;adjusting=false
         }
         return
     }
@@ -303,7 +304,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         Text("OUTPUT",color=artworkSecondary,style=MaterialTheme.typography.labelSmall)
         Row(Modifier.fillMaxWidth().clickable(enabled=idle){adjusting=true},verticalAlignment=Alignment.CenterVertically){
             val output=NexusArtworkOutputControls(width,height,linked)
-            Text("${output.orientation} · $width × $height · ${NexusArtworkPlan.Format.fromWire(format).title}",
+            Text("${output.orientation} · $width × $height · ${NexusArtworkPlan.Format.fromWire(format).title}${if(integrationSteps.isBlank())"" else " · $integrationSteps steps"}",
                 Modifier.weight(1f),color=artworkAccent,style=MaterialTheme.typography.titleMedium)
             NexusActionMark("Filter",artworkAccent,24,"Adjust image output")
         }
@@ -341,12 +342,13 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
 
 /** One transactional surface. Width, height, linking, ratio and codec are
  * edited together; dismiss never touches the committed request. */
-@Composable private fun ArtworkOutputAdjustment(profile:String,w:Int,h:Int,link:Boolean,codec:String,onCancel:()->Unit,
-                                                onApply:(Int,Int,Boolean,String)->Unit){
+@Composable private fun ArtworkOutputAdjustment(profile:String,w:Int,h:Int,link:Boolean,codec:String,initialSteps:String,onCancel:()->Unit,
+                                                onApply:(Int,Int,Boolean,String,String)->Unit){
     var width by rememberSaveable(profile){mutableStateOf(w.toString())}
     var height by rememberSaveable(profile){mutableStateOf(h.toString())}
     var linked by rememberSaveable(profile){mutableStateOf(link)}
     var format by rememberSaveable(profile){mutableStateOf(codec)}
+    var steps by rememberSaveable(profile){mutableStateOf(initialSteps)}
     var ratioW by rememberSaveable(profile){mutableStateOf("")}
     var ratioH by rememberSaveable(profile){mutableStateOf("")}
     var issue by rememberSaveable(profile){mutableStateOf("")}
@@ -405,6 +407,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             TextField(ratioH,{ratioH=it},Modifier.weight(1f),placeholder={Text("Ratio height")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
             TextButton(onClick={edit{it.ratio(ratioW.toInt(),ratioH.toInt())}}){Text("Set")}
         }
+        NexusSpatialField("INTEGRATION STEPS · Automatic if blank",steps,{steps=it})
         Text("FORMAT",color=artworkSecondary,style=MaterialTheme.typography.labelSmall)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(18.dp)){
             NexusArtworkPlan.Format.entries.forEach{option->
@@ -418,7 +421,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             TextButton(onClick=onCancel){Text("Cancel",color=artworkSecondary)}
             TextButton(onClick={
                 try{val e=extent();NexusCanvasCapacity.pixels(e.width,e.height);NexusArtworkPlan.Format.fromWire(format)
-                    onApply(e.width,e.height,linked,format)}
+                    NexusSpatialOutput.steps(steps)
+                    onApply(e.width,e.height,linked,format,steps)}
                 catch(e:Exception){issue=e.message?:"Invalid image output"}
             }){Text("Apply",color=artworkAccent,style=MaterialTheme.typography.titleLarge)}
         }

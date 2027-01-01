@@ -30,6 +30,13 @@ internal object NexusSpatialOutput {
         require(secondsForFrames(frames,fps)==seconds){"Requested frame clock does not match the retained duration"}
         return frames
     }
+    fun steps(raw:String,maximum:Int?=null):Int?{
+        if(raw.isBlank())return null
+        val count=raw.trim().toIntOrNull()
+        require(count!=null&&count>0){"Enter positive integration steps, or leave Automatic."}
+        require(maximum==null||count<=maximum){"This acquired edition supports at most $maximum integration steps."}
+        return count
+    }
     fun ratio(width:Int,height:Int):String {
         var a=width;var b=height
         while(b!=0){val r=a%b;a=b;b=r}

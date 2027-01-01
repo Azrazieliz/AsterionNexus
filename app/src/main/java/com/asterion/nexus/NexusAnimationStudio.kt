@@ -78,6 +78,7 @@ import org.json.JSONObject
     val format=NexusAnimationStudioPlan.Format.valueOf(draft.text("format","VIDEO"))
     val seconds=draft.text("seconds","8")
     val fps=draft.text("fps","24")
+    val steps=draft.text("steps")
     val loop=draft.bool("loop")
     val width=draft.text("width")
     val height=draft.text("height")
@@ -197,7 +198,7 @@ import org.json.JSONObject
             val signal=CancellationSignal();busy=signal;published=null;status="Preparing E04"
             scope.launch{try{
                 val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,mode,"",exact,refs,clock.secondsCeiling,clock.fps,loop,format,
-                    audio,signal,chosenModel,null,chosenResolution,chosenOriginal,donor,clip,ordinaryFrames=clock.frames,themeSelections=draft.themeSelections(exact))}
+                    audio,signal,chosenModel,NexusSpatialOutput.steps(steps),chosenResolution,chosenOriginal,donor,clip,ordinaryFrames=clock.frames,themeSelections=draft.themeSelections(exact))}
                 job=id;draft.put("job",id);state="queued";status="Animation queued";refresh++
             }catch(e:CancellationException){signal.cancel();throw e}
             catch(e:Exception){status=e.message?:"Animation unavailable"}
@@ -227,11 +228,11 @@ import org.json.JSONObject
     if(detail=="output"){
         adjustmentState.SaveableStateProvider("animation-output"){
             NexusAnimationOutputEditor(format,shownSize,actualDefault,width.isNotBlank(),seconds,fps,loop,sounds.size,
-                draft.text("linked","true").toBoolean(),
+                draft.text("linked","true").toBoolean(),steps,
                 onClose={cancelOutput();adjustmentState.removeState("animation-output");detail=""},
-                onAudio={audioFromOutput=true;detail="audio"},apply={newFormat,w,h,n,rate,repeat,linked->
+                onAudio={audioFromOutput=true;detail="audio"},apply={newFormat,w,h,n,rate,repeat,linked,workSteps->
                     draft.putAll("format" to newFormat.name,"width" to w,"height" to h,"seconds" to n,"fps" to rate,
-                        "loop" to repeat,"linked" to linked.toString(),"sounds" to JSONArray(sounds.map{it.json()}),
+                        "loop" to repeat,"linked" to linked.toString(),"steps" to workSteps,"sounds" to JSONArray(sounds.map{it.json()}),
                         "editingOutput" to null,"outputAudioDraft" to null)
                     adjustmentState.removeState("animation-output");detail=""
                 })
@@ -314,7 +315,7 @@ import org.json.JSONObject
         }
         Spacer(Modifier.height(20.dp))
         Text("OUTPUT",color=NexusVisual.muted,fontSize=11.sp,letterSpacing=1.sp)
-        NexusSpatialAction("${format.label} · ${shownSize?.let{"${it.first} × ${it.second}"}?:"Automatic"} · $fps fps · $seconds s",
+        NexusSpatialAction("${format.label} · ${shownSize?.let{"${it.first} × ${it.second}"}?:"Automatic"} · $fps fps · $seconds s${if(steps.isBlank())"" else " · $steps steps"}",
             "",idle){beginOutput();detail="output"}
         if(editionIssue&&shownSize==null)Text("Native edition dimensions unavailable until the retained edition can be opened.",color=NexusVisual.muted,fontSize=13.sp)
         if(format==NexusAnimationStudioPlan.Format.APNG&&sounds.isNotEmpty())Text("Silent APNG · audio retained for Video",color=NexusVisual.muted,fontSize=13.sp)
@@ -335,14 +336,15 @@ import org.json.JSONObject
 /** Contextual output clone: no durable selection changes until Apply. A
  * Cancel or Back leaves dimensions, audio and timing exactly as before. */
 @Composable private fun NexusAnimationOutputEditor(current:NexusAnimationStudioPlan.Format,size:Pair<Int,Int>?,nativeDefault:Pair<Int,Int>?,custom:Boolean,
-    duration:String,frameRate:String,repeating:Boolean,audioCount:Int,initialLink:Boolean,onClose:()->Unit,onAudio:()->Unit,
-    apply:(NexusAnimationStudioPlan.Format,String,String,String,String,Boolean,Boolean)->Unit){
+    duration:String,frameRate:String,repeating:Boolean,audioCount:Int,initialLink:Boolean,initialSteps:String,onClose:()->Unit,onAudio:()->Unit,
+    apply:(NexusAnimationStudioPlan.Format,String,String,String,String,Boolean,Boolean,String)->Unit){
     var format by rememberSaveable{mutableStateOf(current)}
     var w by rememberSaveable{mutableStateOf(size?.first?.toString().orEmpty())}
     var h by rememberSaveable{mutableStateOf(size?.second?.toString().orEmpty())}
     var automatic by rememberSaveable{mutableStateOf(!custom)}
     var seconds by rememberSaveable{mutableStateOf(duration)}
     var fps by rememberSaveable{mutableStateOf(frameRate)}
+    var steps by rememberSaveable{mutableStateOf(initialSteps)}
     var loop by rememberSaveable{mutableStateOf(repeating)}
     var linked by rememberSaveable{mutableStateOf(initialLink)}
     var editingRatio by rememberSaveable{mutableStateOf(false)}
@@ -400,6 +402,7 @@ import org.json.JSONObject
             NexusSpatialField("DURATION · s",seconds,{seconds=it},Modifier.weight(1f))
             NexusSpatialField("FRAME RATE · fps",fps,{fps=it},Modifier.weight(1f))
         }
+        NexusSpatialField("LEARNED INTEGRATION STEPS · Automatic if blank",steps,{steps=it})
         NexusSpatialAction("Loop",if(loop)"On" else "Off"){loop=!loop}
         NexusSpatialAction("Audio",if(audioCount==0)"Choose" else "$audioCount selected",action=onAudio)
         if(format==NexusAnimationStudioPlan.Format.APNG)Text("APNG is silent. Your audio selection is retained when you return to Video.",color=NexusVisual.muted)
@@ -411,7 +414,8 @@ import org.json.JSONObject
                     require(!editingRatio||error.isBlank()){"Apply a valid aspect ratio first"}
                     if(!automatic)require(NexusSpatialOutput.dimensions(w,h)!=null){"Enter the exact width and height, or choose Automatic dimensions"}
                     NexusSpatialOutput.timing(seconds,fps)
-                    apply(format,if(automatic)"" else w,if(automatic)"" else h,seconds,fps,loop,linked)}
+                    NexusSpatialOutput.steps(steps)
+                    apply(format,if(automatic)"" else w,if(automatic)"" else h,seconds,fps,loop,linked,steps)}
                 catch(e:Exception){error=e.message?:"Check output values"}
             }.padding(12.dp),color=NexusVisual.accent,fontSize=16.sp)
         }
