@@ -1001,7 +1001,7 @@ mod future_source_and_recovery_cases{
         first.admit_stage(remaining,0)?;retry.admit_stage(remaining,0)?;
         assert!(first.admit_stage(remaining+1,0).is_err());
         assert!(retry.admit_stage(remaining+1,0).is_err());
-        let mut changed=bytes;changed[0]^=1;std::fs::write(&target,&changed)?;
+        let mut changed=bytes;changed[0]^=1;crate::native_session::acquisition_storage::fixture_replace_immutable(&target,&changed)?;
         assert!(persist_index_page(&work,&page,changed.len()as u64,&mut budget).is_err());
         assert_eq!(std::fs::read(&target)?,changed);
         Ok(())
@@ -1315,7 +1315,7 @@ mod future_source_and_recovery_cases{
         {let work=Work::open(&configuration,"durable-fixture",true).unwrap();work.save(&mut state,&key,&configuration,&mut b).unwrap();}
         {let work=Work::open(&configuration,"durable-fixture",false).unwrap();let restored=work.load(&owner.to_string(),&trust,&mut b).unwrap().unwrap();assert_eq!(restored["sample"],sample);assert_eq!(restored["nextOrdinal"],1);}
         let root=temporary.path().join("durable-fixture");let pointer:Value=serde_json::from_slice(&std::fs::read(root.join("CURRENT")).unwrap()).unwrap();let path=root.join(format!("state-{}.json",pointer["state"].as_str().unwrap()));
-        let mut forged:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();forged["body"]["sample"]["sources"]["original"]["pin"]["snapshotRevision"]=json!("retargeted");std::fs::write(path,serde_json::to_vec(&forged).unwrap()).unwrap();
+        let mut forged:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();forged["body"]["sample"]["sources"]["original"]["pin"]["snapshotRevision"]=json!("retargeted");crate::native_session::acquisition_storage::fixture_replace_immutable(&path,&serde_json::to_vec(&forged).unwrap()).unwrap();
         let work=Work::open(&configuration,"durable-fixture",false).unwrap();assert!(work.load(&owner.to_string(),&trust,&mut b).is_err());
     }
 }

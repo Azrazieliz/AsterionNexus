@@ -1276,7 +1276,7 @@ mod numerical_rollback_fixture{
         let stored:Value=serde_json::from_slice(&std::fs::read(work.root.join(format!("index-state-{second}.json")))?)?;
         let root=operative::field(&stored,"rosterHead")?;
         let path=work.root.join(format!("index-roster-{root}.json"));
-        let mut damaged=std::fs::read(&path)?;damaged[0]^=1;std::fs::write(&path,damaged)?;
+        let mut damaged=std::fs::read(&path)?;damaged[0]^=1;acquisition_storage::fixture_replace_immutable(&path,&damaged)?;
         assert!(work.load_pin(&second,&owner,&trust,&mut b).is_err());
         assert!(work.load_nexus_traversal(&owner,&trust,&mut b).is_err());
         assert!(view.page_pin(&work,128,&mut b).is_err());
@@ -1503,10 +1503,10 @@ mod numerical_rollback_fixture{
         assert_eq!(state,unchanged);
         let reference=&first["checkpoint"]["parameters"]["weight"]["tensor"]["nativeSpans"][0];
         let path=acquisition_storage::span_path(&work.root,reference).unwrap();let original=std::fs::read(&path).unwrap();
-        let mut bad=original.clone();bad[0]^=1;std::fs::write(&path,bad).unwrap();
+        let mut bad=original.clone();bad[0]^=1;acquisition_storage::fixture_replace_immutable(&path,&bad).unwrap();
         assert!(work.restore_acquisition(&mut state,&cfg,&request,&owner,&trust,&mut b).is_err());
         assert_eq!(state,unchanged);assert_eq!(work.current_pin(&mut b).unwrap().unwrap(),second_pin);
-        std::fs::write(&path,&original).unwrap();
+        acquisition_storage::fixture_replace_immutable(&path,&original).unwrap();
         work.restore_acquisition(&mut state,&cfg,&request,&owner,&trust,&mut b).unwrap();
         assert_eq!(state["acquisitionCheckpoint"],first["checkpoint"]);assert_eq!(state["sequence"],2);
         work.save(&mut state,&key,&cfg,&mut b).unwrap();

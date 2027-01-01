@@ -2050,6 +2050,31 @@ impl CheckpointStorage for Storage{
     }
 }
 
+/// Test-only deliberate corruption of a sealed, disposable fixture. Real
+/// publication must remain immutable. Restore its exact protection before
+/// running any verifier, so rejection tests authenticate changed bytes
+/// rather than merely noticing a temporary writable mode.
+#[cfg(test)]
+pub(crate) fn fixture_replace_immutable(path:&Path,bytes:&[u8])->Result<()>{
+    let meta=std::fs::symlink_metadata(path)?;
+    assert!(meta.file_type().is_file());
+    let original=meta.permissions();
+    let mut writable=original.clone();
+    #[cfg(unix)]{
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(original.mode()&0o222,0);
+        writable.set_mode(original.mode()|0o200);
+    }
+    #[cfg(not(unix))]{writable.set_readonly(false);}
+    std::fs::set_permissions(path,writable)?;
+    let result=(||->Result<()>{
+        let mut file=std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+        file.write_all(bytes)?;file.sync_all()?;Ok(())
+    })();
+    std::fs::set_permissions(path,original)?;
+    result
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -2160,7 +2185,7 @@ mod tests{
         let actual=recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).unwrap();
         assert_eq!(actual.values,tensor.values);assert_eq!(actual.shape,tensor.shape);
         let reference=&checkpoint["parameters"]["owned-parameter"]["tensor"]["nativeSpans"][0];
-        let mut file=std::fs::OpenOptions::new().write(true).open(span_path(root.path(),reference).unwrap()).unwrap();file.write_all(&[1,2,3,4]).unwrap();file.sync_all().unwrap();
+        let path=span_path(root.path(),reference).unwrap();let mut changed=std::fs::read(&path).unwrap();changed[..4].copy_from_slice(&[1,2,3,4]);fixture_replace_immutable(&path,&changed).unwrap();
         assert!(recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).is_err());
     }
     #[test]
@@ -2340,13 +2365,18 @@ mod tests{
         let checkpoint=json!({"parameters":{"weight":{"tensor":weight,"first":zero,"second":zero,"step":0,"acquisition":{"updates":0,"evidence":[],"objectives":[]}}}});
         storage.persist_seed(&checkpoint,&mut n,&cancel)?;drop(storage);
         let zero=&checkpoint["parameters"]["weight"]["second"];
-        let mut b=Budget::new(Limits::default(),&cancel);let mut buffer=[0u8;65536];
+        // The logical optimizer slot is over 8 MiB; grant enough work for
+        // deterministic full-slot hashing as well as the actual unique pages.
+        let limits=||Limits{work:100_000_000,..Limits::default()};
+        let mut b=Budget::new(limits(),&cancel);let mut buffer=[0u8;65536];
         assert!(verify_repeated_zero_slot(root.path(),zero,shape[0]as u64*8,&mut buffer,&mut b)?);
         assert!(b.read_bytes<shape[0]as u64*8/2,"actual zero page read instead of logical extent");
         let path=span_path(root.path(),&zero["nativeSpans"][0])?;
         let permissions=std::fs::metadata(&path)?.permissions();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(permissions.mode()|0o200))?;
         let mut file=std::fs::OpenOptions::new().write(true).open(&path)?;file.write_all(&[1])?;file.sync_all()?;drop(file);std::fs::set_permissions(&path,permissions)?;
-        assert!(verify_repeated_zero_slot(root.path(),zero,shape[0]as u64*8,&mut buffer,&mut b).is_err());Ok(())
+        let mut changed_budget=Budget::new(limits(),&cancel);
+        let err=verify_repeated_zero_slot(root.path(),zero,shape[0]as u64*8,&mut buffer,&mut changed_budget).unwrap_err();
+        assert!(err.to_string().contains("nonzero bytes in zero optimizer span"),"{err}");Ok(())
     }
     #[test]
     fn repeated_zero_moment_extents_reuse_digest_without_changing_dense_bytes()->Result<()>{
