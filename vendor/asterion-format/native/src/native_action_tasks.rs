@@ -125,7 +125,11 @@ fn methodology_choices(value:&Value, branches:bool, excluded:&BTreeSet<&str>, b:
                 }
                 option[key]=values;
             }
-        }else{option["eligible"]=json!(!excluded.contains(id)&&row["eligible"]!=false&&row["selectable"]!=false&&row["canonical"]!=false);}
+        }else{
+            let eligible=!excluded.contains(id)&&row["eligible"]!=false&&row["selectable"]!=false&&row["canonical"]!=false;
+            option["eligible"]=json!(eligible);
+            option["delegatedEligible"]=json!(eligible&&row["delegatedEligible"]!=false);
+        }
         b.charge(crate::native_program::value_bytes(&option,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
         if result.insert(id.into(),option).is_some(){return Err("E_IDENTITY: duplicate Methodology presentation identity".into());}
     }
@@ -188,7 +192,8 @@ fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
     if single&&fixed!=Some(1){return Err("E_TYPE: authored direct construction must bind one result".into())}
     let mut result=json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":literal,
         "minimumTerms":minimum,"maximumTerms":maximum,"distinctWithinCandidate":policy["distinctWithinCandidate"]==true,
-        "fixedCount":fixed,"singleConstruction":single,"directConstruction":single||independent});
+        "fixedCount":fixed,"singleConstruction":single,"directConstruction":single||independent,
+        "views":crate::knowledge_native::methodology_views(method,b)?});
     if let Some(kinds)=kinds{result["allowedKinds"]=json!(kinds)}
     Ok(result)
 }

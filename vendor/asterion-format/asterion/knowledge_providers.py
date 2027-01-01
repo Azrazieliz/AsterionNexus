@@ -486,8 +486,12 @@ def pools_for_taxonomy(taxonomy):
     # A shared branch must not expand once per path. Use iterative postorder
     # and reuse the exact eligible set for both the compiler and aliases.
     # This also diagnoses malformed cycles without relying on Python's stack.
-    cache = {identity: ([] if identity in excluded or any(entry.get(key) is False
+    fixed_pool = {identity: ([] if identity in excluded or any(entry.get(key) is False
         for key in ("eligible", "canonical", "selectable")) else [identity])
+        for identity, entry in entries.items()}
+    # Exact variants stay independently addressable, but do not inflate
+    # a delegated canonical population unless the source explicitly permits it.
+    cache = {identity: ([] if entry.get("delegatedEligible") is False else fixed_pool[identity])
         for identity, entry in entries.items()}
     if set(nodes) & set(entries):
         fail("invalid_taxonomy", "A taxonomy branch and leaf share an identity")
@@ -524,8 +528,8 @@ def pools_for_taxonomy(taxonomy):
         if ids not in choices:
             choices.append(ids)
     for identity, entry in entries.items():
-        register(leaves, identity, pool(identity), -1)
-        register(leaves, entry["name"], pool(identity))
+        register(leaves, identity, fixed_pool[identity], -1)
+        register(leaves, entry["name"], fixed_pool[identity])
     for identity, node in nodes.items():
         register(branches, identity, pool(identity), -1)
         register(branches, node["name"], pool(identity))
@@ -533,8 +537,14 @@ def pools_for_taxonomy(taxonomy):
     # Preserve ambiguity within one level; never widen an empty exact pool.
     for field, rank in (("aliases", 1), ("domains", 1), ("semanticLexicon", 2)):
         for alias in taxonomy.get(field, ()):
-            ids = sorted(set(leaf for target in alias["targets"] for leaf in pool(target)))
-            table = leaves if alias.get("kind") == "leaf" else branches
+            exact_leaf = alias.get("kind") == "leaf"
+            ids = sorted(set(leaf for target in alias["targets"] for leaf in
+                (fixed_pool[target] if exact_leaf and target in fixed_pool else pool(target))))
+            table = leaves if exact_leaf else branches
+            # A signed view ID is not a new canonical parent or selectable
+            # leaf. Its scope is the union of the exact referenced pools.
+            if alias.get("id"):
+                register(table,alias["id"],ids,rank)
             for name in (*alias.get("terms", ()), *([alias["name"]] if alias.get("name") else [])):
                 register(table, name, ids, rank)
     return {"all": sorted(set(leaf for root in taxonomy["roots"] for leaf in pool(root))),
@@ -1725,7 +1735,8 @@ def compile_selection(methodology):
         eligible = G(V("choice"), "/pool")
     binding = L([("slot", V("index")), ("eligible", eligible),
         ("identity", At(V("eligible"), C(0)) if declared_kinds == ["fixed"] else
-                    Call("draw", V("eligible"), R(seed=I("/seed"), candidate=V("candidate"), slot=V("slot")), C(0)))],
+                    T(Q("eq",Len(V("eligible")),C(1)),At(V("eligible"),C(0)),
+                        Call("draw", V("eligible"), R(seed=I("/seed"), candidate=V("candidate"), slot=V("slot")), C(0))))],
         R(slot=V("slot"), identity=V("identity"),
           selection=Merge(V("choice"), R(eligiblePool=V("eligible"))) if distinct else V("choice"),
           native=T(Q("eq", G(V("choice"), "/kind"), C("canonical")),

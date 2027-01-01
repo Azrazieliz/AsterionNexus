@@ -32,6 +32,7 @@ final class NativeMethodologyPane {
     private final LinkedHashMap<String,Double> scores=new LinkedHashMap<>();
     private final Set<String> autonomous=new HashSet<>();
     private final Set<String> allowedKinds=new HashSet<>();
+    private JSONArray views;
 
     NativeMethodologyPane(Context context,JSONObject descriptor,JSONObject defaults,JSONObject fixedInputs)throws Exception{
         this.context=context;this.descriptor=descriptor;
@@ -53,6 +54,12 @@ final class NativeMethodologyPane {
         JSONObject nodes=descriptor.getJSONObject("nodes"), entries=descriptor.getJSONObject("entries");
         JSONArray roots=descriptor.getJSONArray("roots");
         index(roots,nodes,entries);
+        views=descriptor.optJSONArray("views");
+        if(views!=null)for(int i=0;i<views.length();i++){
+            JSONObject row=views.getJSONObject(i);
+            if(row.getInt("eligibleCount")==0||!"constrained".equals(row.getString("kind"))||!allowedKinds.contains("constrained"))continue;
+            choices.add(new Choice(row.getString("id"),"constrained",row.getString("name")+" · scoped view"));
+        }
         TextView heading=new TextView(context);heading.setText(descriptor.optBoolean("directConstruction",descriptor.optBoolean("singleConstruction"))?"Concepts":"Concepts for this study");root.addView(heading);
         TextView guidance=new TextView(context);
         guidance.setText((!descriptor.optBoolean("singleConstruction")&&!descriptor.isNull("fixedCount")?descriptor.getLong("fixedCount")+" results. ":"")+
@@ -178,7 +185,7 @@ final class NativeMethodologyPane {
                         if(nodes.has(leaf))throw new IOException("Branch listed as a Methodology leaf.");
                         JSONObject entry=entries.getJSONObject(leaf);
                         if(!entry.getBoolean("eligible"))continue;
-                        branch.eligible=true;
+                        branch.eligible|=entry.optBoolean("delegatedEligible",true);
                         if(!ordered.containsKey(leaf))ordered.put(leaf,new Choice(leaf,"fixed",entry.getString("name")+" · "+leaf));
                     }
                 }
@@ -202,6 +209,18 @@ final class NativeMethodologyPane {
         for(Choice choice:choices){
             if(!query.isEmpty()&&!(choice.label+" "+choice.id).toLowerCase(Locale.ROOT).contains(query))continue;
             if(matches.add(choice.id)&&branches.containsKey(choice.id))pending.add(branches.get(choice.id));
+        }
+        if(!query.isEmpty()&&views!=null)for(int i=0;i<views.length();i++){
+            JSONObject row=views.optJSONObject(i);if(row==null)continue;
+            String label=row.optString("name")+" "+row.optString("id")+" "+row.optString("terms");
+            if(!label.toLowerCase(Locale.ROOT).contains(query))continue;
+            if(!row.isNull("fixedTarget"))matches.add(row.optString("fixedTarget"));
+            JSONArray targets=row.optJSONArray("targets");
+            if(targets!=null)for(int j=0;j<targets.length();j++){
+                String id=targets.optString(j);
+                if(matches.add(id)&&branches.containsKey(id))pending.add(branches.get(id));
+            }
+            matches.add(row.optString("id"));
         }
         // Selection-only methods may search branches without making the
         // branch itself a selectable (randomly resolved) choice.

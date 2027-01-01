@@ -3014,7 +3014,7 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
         for (const leaf of node.leaves || []) {
           const row = descriptor.entries[leaf]; if (!row || Object.hasOwn(descriptor.nodes, leaf)) throw new Error("Unavailable Methodology leaf.");
           if (!row.eligible) continue;
-          branch.eligible = true; eligibleIds.add(leaf);
+          if(row.delegatedEligible!==false){branch.eligible=true;eligibleIds.add(leaf);}
           if (allowed.has("fixed")) ordered.set(leaf, {kind:"fixed",value:leaf,label:row.name+" · "+leaf});
         }
       }
@@ -3030,6 +3030,9 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
     }
   }
   choices.push(...ordered.values());
+  const views=descriptor.views||[];
+  if(allowed.has("constrained")) for(const view of views) if(view.kind==="constrained"&&view.eligibleCount>0)
+    choices.push({kind:"constrained", value:view.id,label:view.name+" · scoped view"});
   const eligibleLeaves = eligibleIds.size;
   const wildcard = { kind: "wildcard", value: "X", label: "Wildcard ×" };
   const wireSlot = ({kind,value,openLiteral}) => ({kind,value,...(openLiteral ? {openLiteral:true} : {})});
@@ -3053,6 +3056,11 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
       const matching = new Set(), pending = [];
       for (const choice of choices) if ((choice.label+" "+choice.value).toLocaleLowerCase().includes(query)) matching.add(choice.value);
       const visited = new Set();
+      for(const row of views){
+        if(!(row.name+" "+row.id+" "+JSON.stringify(row.terms||[])).toLocaleLowerCase().includes(query)) continue;
+        matching.add(row.id);if(row.fixedTarget)matching.add(row.fixedTarget);
+        for(const target of row.targets||[]){matching.add(target);if(branches.has(target)&&!visited.has(target)){pending.push(target);visited.add(target);}}
+      }
       for (const [id, branch] of branches) if ((id+" "+branch.node.name).toLocaleLowerCase().includes(query)) {pending.push(id); visited.add(id);}
       while (pending.length) {
         const node = branches.get(pending.pop()).node;

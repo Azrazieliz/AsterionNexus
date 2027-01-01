@@ -30,6 +30,19 @@ class MethodologySelectionSourcePolicyTests(unittest.TestCase):
         method["selectionPolicy"] = {"allowedKinds": [], "minimumTerms": 0, "maximumTerms": 0, "fixedCount": 1}
         self.assertEqual(compile_selection(method)["schema"], "asterion.program/1")
 
+    def test_exact_variants_do_not_inflate_scoped_delegated_population(self):
+        registry={"roots":["root"],"nodes":{"root":{"name":"Root","leaves":["base","variant"]}},
+            "entries":{"base":{"name":"Base"},"variant":{"name":"Variant","delegatedEligible":False}},
+            "domains":[{"id":"D01","name":"Domain","targets":["root"]}],
+            "aliases":[{"id":"Alias01","kind":"leaf","terms":["Variant name"],"targets":["variant"]}]}
+        pools=pools_for_taxonomy(registry)
+        self.assertEqual(pools["all"],["base"])
+        self.assertEqual(pools["branches"]["root"],[["base"]])
+        self.assertEqual(pools["branches"]["d01"],[["base"]])
+        self.assertEqual(pools["leaves"]["variant"],[["variant"]])
+        self.assertEqual(pools["leaves"]["variant name"],[["variant"]])
+        self.assertEqual(len(validate_taxonomy(registry)),2)
+
     def test_canonical_identity_wins_over_another_leaf_label(self):
         registry = {"roots": ["root"], "nodes": {"root": {"name": "Root", "leaves": ["first", "second"]}},
                     "entries": {"first": {"name": "First label"}, "second": {"name": "first"}}}

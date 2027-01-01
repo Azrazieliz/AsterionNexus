@@ -377,6 +377,9 @@ fn selectable_leaf(node:&Value,id:&str)->bool{
 }
 #[path="native_methodology_slots.rs"]mod slots;
 fn normalized_name(value:&str)->String{value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()}
+fn fixed_eligible(node:&Value,id:&str,excluded:&BTreeSet<String>)->bool{
+    selectable_leaf(node,id)&&!excluded.contains(id)&&node["canonical"]!=false&&node["eligible"]!=false&&node["selectable"]!=false
+}
 fn target_pool(nodes:&BTreeMap<String,Value>,targets:&[String],excluded:&BTreeSet<String>,b:&mut crate::operative::Budget<'_>)->Result<Vec<String>>{
     // A shared subtree is visited once per requested pool, not once for
     // every path through it. Active and finished are distinct: a cycle is
@@ -391,7 +394,7 @@ fn target_pool(nodes:&BTreeMap<String,Value>,targets:&[String],excluded:&BTreeSe
         if !active.insert(id.clone()){return Err("E_CONFLICT: taxonomy cycle".into())}
         let node=nodes.get(&id).ok_or("E_UNAVAILABLE: taxonomy branch or leaf")?;
         let leaf=selectable_leaf(node,&id);
-        if leaf&&!excluded.contains(&id)&&node["canonical"]!=false&&node["eligible"]!=false&&node["selectable"]!=false{
+        if fixed_eligible(node,&id,excluded)&&node["delegatedEligible"]!=false{
             pool.insert(id.clone());
         }
         stack.push((id,true));
@@ -409,6 +412,32 @@ fn target_pool(nodes:&BTreeMap<String,Value>,targets:&[String],excluded:&BTreeSe
     }
     Ok(pool.into_iter().collect())
 }
+/// Compact signed views for the chooser. They are scoped query choices, not
+/// canonical branches. Each exact eligible pool is measured independently.
+pub(crate) fn methodology_views(methodology:&Value,b:&mut crate::operative::Budget<'_>)->Result<Value>{
+    let taxonomy=&methodology["taxonomy"];
+    let nodes=taxonomy_nodes(taxonomy)?;
+    let excluded:BTreeSet<_>=strings(&taxonomy["excludedLeaves"])?.into_iter()
+        .chain(strings(&methodology["selectionPolicy"]["excludedLeaves"])?).collect();
+    let mut ids=BTreeSet::new();let mut result=Vec::new();
+    for row in ["domains","aliases","semanticLexicon"].into_iter().flat_map(|key|taxonomy[key].as_array().into_iter().flatten()){
+        let Some(id)=row["id"].as_str()else{continue};
+        if id.is_empty()||nodes.contains_key(id)||!ids.insert(id){return Err("E_IDENTITY: distinct exact scoped Methodology view".into())}
+        let targets=strings(&row["targets"])?;
+        if targets.is_empty(){return Err("E_REFERENT: authored Methodology view has no actual targets".into())}
+        let mut pool=target_pool(&nodes,&targets,&excluded,b)?;
+        let leaf=row["kind"]=="leaf";
+        if leaf{
+            for target in &targets{
+                if nodes.get(target).is_some_and(|node|fixed_eligible(node,target,&excluded))&&!pool.contains(target){pool.push(target.clone());}
+            }
+        }
+        let name=row["name"].as_str().or_else(||row["terms"].as_array().and_then(|terms|terms.first()).and_then(Value::as_str)).unwrap_or(id);
+        result.push(json!({"id":id,"name":name,"targets":targets,"terms":row["terms"],"kind":if leaf{"leaf"}else{"constrained"},
+            "eligibleCount":pool.len(),"fixedTarget":if leaf&&pool.len()==1{json!(pool[0])}else{Value::Null}}));
+    }
+    Ok(json!(result))
+}
 /// A lexical lookup preserves every compound qualifier. An unresolved semantic
 /// interpretation is returned for the owned reasoner, never silently broadened.
 fn named_pools(taxonomy:&Value,nodes:&BTreeMap<String,Value>,query:&str,branch_first:bool,
@@ -424,17 +453,24 @@ fn named_pools(taxonomy:&Value,nodes:&BTreeMap<String,Value>,query:&str,branch_f
     for(id,node)in nodes{
         b.charge(1,0)?;
         if normalized_name(id)==name||node["name"].as_str().is_some_and(|s|normalized_name(s)==name){
-            let row=json!({"label":node["name"],"targets":[id],"pool":target_pool(nodes,std::slice::from_ref(id),excluded,b)?});
+            let pool=if selectable_leaf(node,id){
+                if fixed_eligible(node,id,excluded){vec![id.clone()]}else{Vec::new()}
+            }else{target_pool(nodes,std::slice::from_ref(id),excluded,b)?};
+            let row=json!({"label":node["name"],"targets":[id],"pool":pool});
             keep(&row,b)?;
             if selectable_leaf(node,id){leaf_names.push(row);}else{branches.push(row);}
         }
     }
     for field in ["aliases","domains","semanticLexicon"]{if let Some(records)=taxonomy[field].as_array(){for record in records{
         b.charge(1,0)?;
-        let matches=record["name"].as_str().is_some_and(|s|normalized_name(s)==name)||
+        let matches=record["id"].as_str().is_some_and(|s|normalized_name(s)==name)||
+            record["name"].as_str().is_some_and(|s|normalized_name(s)==name)||
             strings(&record["terms"])?.iter().any(|s|normalized_name(s)==name);
         if matches{
-            let targets=strings(&record["targets"])?;let pool=target_pool(nodes,&targets,excluded,b)?;
+            let targets=strings(&record["targets"])?;let mut pool=target_pool(nodes,&targets,excluded,b)?;
+            if record["kind"]=="leaf"{for id in &targets{
+                if nodes.get(id).is_some_and(|node|fixed_eligible(node,id,excluded))&&!pool.contains(id){pool.push(id.clone());}
+            }pool.sort();}
             let row=json!({"label":record.get("name").cloned().unwrap_or_else(||json!(query)),"targets":targets,"pool":pool});
             keep(&row,b)?;
             if record["kind"]=="leaf"{leaf_names.push(row);}else{branches.push(row);}
@@ -538,13 +574,19 @@ pub(crate) fn methodology_select_bounded(snapshot:&Value,q:&Value,b:&mut crate::
             if !nodes.get(id).is_some_and(|node|selectable_leaf(node,id)){
                 return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,"query":id,"alternatives":[],"reason":"exact-leaf-required","taxonomyUnchanged":true,"seed":seed}));
             }
-            target_pool(&nodes,&[id.to_owned()],&exclusions,b)?
+            if nodes.get(id).is_some_and(|node|fixed_eligible(node,id,&exclusions)){vec![id.to_owned()]}else{Vec::new()}
         }else if policy.get("allowedKinds").is_some()&&structured==Some("constrained"){
             let id=value.ok_or("E_TYPE: canonical Methodology branch")?;
-            if !nodes.get(id).is_some_and(|node|!selectable_leaf(node,id)){
-                return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,"query":id,"alternatives":[],"reason":"exact-branch-required","taxonomyUnchanged":true,"seed":seed}));
+            if nodes.get(id).is_some_and(|node|!selectable_leaf(node,id)){
+                target_pool(&nodes,&[id.to_owned()],&exclusions,b)?
+            }else{
+                // A cross-cutting signed view has an exact stable ID and
+                // scoped targets, but is never a new canonical parent.
+                let views=["domains","aliases","semanticLexicon"].into_iter().flat_map(|key|taxonomy[key].as_array().into_iter().flatten())
+                    .filter(|row|row["id"]==id&&row["kind"]!="leaf").collect::<Vec<_>>();
+                let [view]=views.as_slice()else{return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,"query":id,"alternatives":[],"reason":"exact-branch-or-view-required","taxonomyUnchanged":true,"seed":seed}));};
+                target_pool(&nodes,&strings(&view["targets"])?,&exclusions,b)?
             }
-            target_pool(&nodes,&[id.to_owned()],&exclusions,b)?
         }else if policy.get("allowedKinds").is_some()&&structured==Some("literal"){
             let id=value.ok_or("E_TYPE: literal Methodology selection")?;
             if !named_pools(taxonomy,&nodes,id,false,&exclusions,b)?.is_empty(){
@@ -595,7 +637,7 @@ pub(crate) fn methodology_select_bounded(snapshot:&Value,q:&Value,b:&mut crate::
             }else{BTreeSet::new()};
             let eligible=pool.iter().map(String::as_str)
                 .filter(|id|!distinct||!chosen.contains(id)&&!reserved.contains(id)).collect::<Vec<_>>();
-            let id=eligible[random.choose(eligible.len())?];chosen.insert(id);
+            let id=eligible[if eligible.len()==1{0}else{random.choose(eligible.len())?}];chosen.insert(id);
             let literal=literals.contains_key(id);
             let fragment=nodes.get(id).map(|n|&n["fragment"]).or_else(||literals.get(id));
             let mut binding=json!({"slot":slot,"identity":id,"leaf":if literal{Value::Null}else{json!(id)},
@@ -2155,6 +2197,25 @@ mod methodology_source_policy_fixtures{
         Ok(())
     }
 
+    #[test]
+    fn exact_variant_and_scoped_view_keep_fixed_identity_out_of_delegated_population()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=crate::operative::Budget::new(Default::default(),&cancel);
+        let method=json!({"taxonomy":{"roots":["root"],"nodes":{"root":{"name":"Root","leaves":["base","variant"]}},
+            "entries":{"base":{"name":"Base","fragment":{}},"variant":{"name":"Variant","fragment":{},"delegatedEligible":false}},
+            "domains":[{"id":"D01","name":"Domain","targets":["root"]}]},
+            "selectionPolicy":{"allowedKinds":["fixed","constrained"],"minimumTerms":2}});
+        let snapshot=json!({"namespace":"method","revision":"r1","methodology":method});
+        let selected=methodology_select_bounded(&snapshot,&json!({"expected":"r1","seed":6,"count":5,
+            "selections":[{"kind":"fixed","value":"variant"},{"kind":"constrained","value":"D01"}]}),&mut b)?;
+        let rows=selected["candidates"].as_array().unwrap();assert_eq!(rows.len(),5);
+        for row in rows{
+            assert_eq!(row["bindings"][0]["identity"],"variant");
+            assert_eq!(row["bindings"][1]["identity"],"base");
+        }
+        let views=methodology_views(&method,&mut b)?;
+        assert_eq!(views[0]["id"],"D01");assert_eq!(views[0]["eligibleCount"],1);
+        Ok(())
+    }
     #[test]
     fn methodology_fixed_selection_cannot_turn_into_roulette_and_zero_slots_are_valid()->Result<()>{
         let mut snapshot=json!({"namespace":"source","revision":"exact","methodology":{
