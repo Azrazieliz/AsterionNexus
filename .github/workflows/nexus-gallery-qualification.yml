@@ -70,6 +70,7 @@ jobs:
           python3 scripts/test_gallery_visual_identity.py
           python3 scripts/test_nexus_comic_revision_recovery.py
           python3 scripts/test_nexus_semantic_inference_recovery.py
+          python3 scripts/test_nexus_regional_research_scan.py
           python3 app/src/test/python/test_automation_activity_projection.py -v
       - name: Keep source and physical qualification distinct
         if: always()

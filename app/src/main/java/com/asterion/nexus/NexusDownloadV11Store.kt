@@ -1953,21 +1953,27 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             .put("annotations",facts.optJSONArray(NexusNamedRegionSource.FIELD)))
     }
     internal data class RegionalMember(val work:Work,val member:Member)
-    internal fun regionalEvidencePage(sourceId:String,module:String,key:String,after:String,afterMember:String,limit:Int):List<RegionalMember>{
+    /** Scan receipts retain every selected raw key even if reconciliation
+     * invalidates its member before the Work can be hydrated. A null
+     * candidate advances this scan only; no stale evidence is admitted. */
+    internal data class RegionalScanRow(val workId:String,val memberId:String,val candidate:RegionalMember?)
+    internal fun regionalEvidencePage(sourceId:String,module:String,key:String,after:String,afterMember:String,limit:Int):List<RegionalScanRow>{
         require(module in setOf("Artworks","Cosplays","Books")&&key.startsWith("e08-regional-evidence:")&&limit>0)
         val db=readableDatabase
-        val rows=query(db,"""SELECT w.id AS work_id,m.id AS member_id FROM search_results r JOIN works w ON w.id=r.work_id
+        val rows=query(db,"""SELECT w.id AS work_id,m.id AS member_id,m.version AS scanned_version FROM search_results r JOIN works w ON w.id=r.work_id
             JOIN members m ON m.work_id=w.id WHERE r.source_id=? AND r.query=? AND r.module=? AND w.source_id=r.source_id
             AND w.module=r.module AND (w.id>? OR (w.id=? AND m.id>?)) AND w.removed=0 AND w.inventory=1
             AND m.active=1 AND m.removed=0 AND m.method='direct' AND m.mime LIKE 'image/%' AND m.sha IS NOT NULL AND m.bytes>0
             AND instr(w.metadata,?)>0 ORDER BY w.id,m.id LIMIT ?""",
-            listOf(sourceId,key,module,after,after,afterMember,NexusNamedRegionSource.FIELD,limit.toString())){it.s("work_id") to it.s("member_id")}
+            listOf(sourceId,key,module,after,after,afterMember,NexusNamedRegionSource.FIELD,limit.toString())){Triple(it.s("work_id"),it.s("member_id"),it.s("scanned_version"))}
         var previous:Work?=null
-        return rows.mapNotNull{(id,member)->
+        return rows.map{(id,member,version)->
             val w=previous?.takeIf{it.id==id}?:query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(id)){work(db,it)}.singleOrNull()
-                ?:return@mapNotNull null
             previous=w
-            w.members.firstOrNull{it.id==member}?.let{RegionalMember(w,it)}
+            val candidate=w?.takeIf{it.sourceId==sourceId&&it.module==module&&it.completeInventory}?.let{actual->
+                actual.members.firstOrNull{it.id==member&&memberVersion(it)==version}?.let{RegionalMember(actual,it)}
+            }
+            RegionalScanRow(id,member,candidate)
         }
     }
     private fun exactRegionalResearchClaims(db:SQLiteDatabase,w:Work,member:Member,key:String,hash:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim>{

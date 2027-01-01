@@ -292,7 +292,8 @@ internal object NexusGroundedOpenConcepts {
                 NexusDownloadV11Store(c).use{store->
                     for(w in page){
                         signal.throwIfCanceled();if(!stillDue())return@localScope found
-                        val retained=store.retainRegionalResearch(w,key,auth.trust).filter{normal(it.claim.name)==normal(term.name)}
+                        val retained=w.candidate?.let{store.retainRegionalResearch(it,key,auth.trust)}
+                            .orEmpty().filter{normal(it.claim.name)==normal(term.name)}
                         for((label,claims) in retained.groupBy{it.claim.key}){
                             val claim=claims.first().claim
                             val current=store.namedRegionClaims(claim.sha,claim.bytes,auth.trust).filter{it.claim.key==label}
@@ -312,7 +313,9 @@ internal object NexusGroundedOpenConcepts {
                         }
                         // Source evidence is retained before checkpoint;
                         // process death only repeats an idempotent admission.
-                        after=w.work.id;afterMember=w.member.id;save(0L)
+                        // Raw scan keys advance even if a concurrent catalogue
+                        // revision removed its admissible hydrated candidate.
+                        after=w.workId;afterMember=w.memberId;save(0L)
                     }
                 }
                 if(page.size<32){
