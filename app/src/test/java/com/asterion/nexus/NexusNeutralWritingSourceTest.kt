@@ -63,7 +63,7 @@ class NexusNeutralWritingSourceTest {
         val source=course()
         var i=0
         val report=NexusNeutralWritingSource.evaluate(source,"revision",{}){
-            assertEquals(setOf("brief","argument","statement"),it.keySet())
+            assertEquals(setOf("brief","argument","statement"),it.keys().asSequence().toSet())
             assertEquals(source.held[i].literal,it.getString("brief"));i++
             JSONObject().put("revision","revision").put("label","ambiguous")
                 .put("logits",org.json.JSONArray().put(0).put(0).put(0)).put("outputDigest","a".repeat(64))
