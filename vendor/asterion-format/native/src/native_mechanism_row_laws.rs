@@ -62,7 +62,11 @@ fn align<'a>(left:&Field<'_>,right:Option<&Field<'_>>,a:&RowPort<'_>,z:Option<&R
 }
 fn fits<'a>(pairs:&[AlignedRow<'a>],left:&Field<'_>,right:Option<&Field<'_>>,out:&RowPort<'_>,scope:&Scope,
     b:&mut Budget<'_>)->Result<Vec<Value>>{
-    let target=pairs.iter().map(|(_,_,v)|numeric(port_value(v,out)?)).collect::<Result<Vec<_>>>()?;
+    // body_candidates already descends to the declared numeric port's
+    // actual value. Looking up its original absolute row pointer again
+    // in the scalar leaf rejects every nested measured output coordinate.
+    // Preserve the port's unit/tolerance and validate the leaf's type.
+    let target=pairs.iter().map(|(_,_,v)|numeric(v)).collect::<Result<Vec<_>>>()?;
     let dummy=pairs.iter().map(|(x,_,y)|Sample{input:*x,output:*y,selection:false,id:"fit-row",root:"fit-only"}).collect::<Vec<_>>();
     let mut measured=Vec::new();
     for (field,which,name) in [(Some(left),0,"measuredRow"),(right,1,"joinedRow")]{

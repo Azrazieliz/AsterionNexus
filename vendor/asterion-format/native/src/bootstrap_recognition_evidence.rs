@@ -11,7 +11,10 @@ pub(super) struct Studies {
 
 fn unpack_with_limit(page: &Value, sha: &str, maximum:usize, b: &mut Budget<'_>) -> Result<Vec<u8>> {
     exact(page, &["stage", "evidence", "fields", "recognition"])?;
-    if object(page, "fields")?.contains_key("image") {
+    // A verified page can legitimately contain no additional measured
+    // fields. Require the exact object envelope, not at least one key;
+    // only the independently decoded original supplies the input pixels.
+    if page["fields"].as_object().ok_or("E_TYPE: actual E08 sample fields object")?.contains_key("image") {
         return Err("E_EVIDENCE: manually supplied E08 pixels".into());
     }
     let text = page["recognition"]
@@ -161,6 +164,9 @@ mod tests {
             assert!(unpack(&page, &pin, &mut b).is_err());
         }
         page["recognition"] = json!("a021ff");
+        page["fields"]=json!([]);
+        assert!(unpack(&page,&pin,&mut b).is_err());
+        page["fields"]=json!({});
         page["fields"]["image"] = json!({"values":[1]});
         assert!(unpack(&page, &pin, &mut b).is_err());
         // 64 KiB is the ASCII *identifier* ceiling, not the original limit.

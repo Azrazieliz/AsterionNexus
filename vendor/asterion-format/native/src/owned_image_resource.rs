@@ -410,12 +410,16 @@ mod future_tests{
         let size=u32::from_be_bytes(png[chunk-4..chunk].try_into()?)as usize;
         png[chunk+4..chunk+6].copy_from_slice(&[0,0]);
         let end=chunk+4+size;let mut crc=!0u32;
+        q["codec"]=json!("png");
+        // Bad container integrity is rejected even by the extent-only
+        // path. Repair the checksum before separating container admission
+        // from the deliberately invalid compressed image stream.
+        assert!(query(&png,"image/png",&q).is_err());
         for &byte in &png[chunk..end]{
             crc^=u32::from(byte);
-            for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32&0u32.wrapping_mul(crc&1));}
+            for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32&0u32.wrapping_sub(crc&1));}
         }
         png[end..end+4].copy_from_slice(&(!crc).to_be_bytes());
-        q["codec"]=json!("png");
         assert_eq!(query(&png,"image/png",&q)?["native"]["rasterSamplesDecoded"],false);
         q["mode"]=json!("native-source-window");q["origin"]=json!([0,0]);
         assert!(query(&png,"image/png",&q).is_err());

@@ -188,9 +188,16 @@ mod tests{
     use std::sync::atomic::AtomicBool;
     #[test]
     fn actual_direct_large_pairs_share_exact_usable_pyramid_slots()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let stop=AtomicBool::new(false);
         for (t,expected) in [("wide",31_524_485u64),("deep",126_061_829),("massive",592_527_365),("frontier",596_922_885),("studio",607911685)]{
             let raw=raw_template(t)?;let full=full_template(t)?.unwrap();
+            // Each independently authored pair is an independent structural
+            // admission, not five consecutive graphs in the default tiny
+            // query grant. Size this test grant against the actual complete
+            // source descriptors, without increasing production limits.
+            let wire=serde_json::to_vec(&full)?.len()as u64+serde_json::to_vec(&raw)?.len()as u64;
+            let work=wire.checked_mul(256).ok_or("E_LIMIT: pair fixture work grant")?.max(1_000_000);
+            let mut b=Budget::new(crate::operative::Limits{work,..Default::default()},&stop);
             let a=raw["architecture"]["parameters"].as_object().unwrap();let z=full["architecture"]["parameters"].as_object().unwrap();
             for (name,row) in a.iter().filter(|(name,_)|shared(name)) {assert_eq!(z.get(name),Some(row));}
             assert_eq!(a.keys().filter(|name|shared(name)).count(),z.keys().filter(|name|shared(name)).count());
@@ -200,7 +207,8 @@ mod tests{
             admit_full_transfer(&q,&mut b)?;
             super::super::bootstrap_lower::validate_spatial_expansion(&q["proposal"]["architecture"],&mut b)?;
             q["proposal"]["architecture"]["programs"]["perception"]["outputs"]["class_logits"]=json!("bad");
-            assert!(admit_full_transfer(&q,&mut b).is_err());
+            let failure=admit_full_transfer(&q,&mut b).err().ok_or("E_TEST: malformed paired source was admitted")?;
+            assert!(failure.to_string().contains("exact paired E08 full serving and semantic teaching topology"));
         }
         Ok(())
     }
