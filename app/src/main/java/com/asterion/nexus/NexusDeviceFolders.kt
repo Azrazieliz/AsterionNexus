@@ -749,8 +749,7 @@ internal fun NexusDeviceFolders(
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
             if(spec.sorted&&window==null){
-                Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp),
-                    shape=RoundedCornerShape(12.dp),color=NexusVisual.panel){
+                Box(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(androidx.compose.ui.graphics.Color.Transparent,androidx.compose.ui.graphics.Color.Black.copy(alpha=.65f))))){
                     Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
                         Text(if(problem.isBlank())"Ordering folder · $entriesRead entries read" else "Sort pending: folder read incomplete",
                             Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
@@ -1080,9 +1079,6 @@ private fun DeviceTile(row:DeviceChild,selected:Boolean,selecting:Boolean,cellSi
         }
         if(!row.folder&&!selected&&NexusCardMarker.possible(row.resolved,row.name))
             NexusCardMarker.badge(row.uri,Modifier.align(Alignment.BottomStart).padding(4.dp),NexusObservedDeviceImage(row.size,row.modified))
-        if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
-            color=NexusVisual.raisedPanel,shape=RoundedCornerShape(12.dp)){
-            Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
-        }
+        if(selected)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.accent)
     }
 }

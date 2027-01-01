@@ -941,7 +941,7 @@ private val SilverColor=NexusVisual.silver
 private val IvoryColor=NexusVisual.text
 private val MutedColor=NexusVisual.muted
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class,ExperimentalFoundationApi::class)
 @Composable
 private fun NexusHome(
     records:List<NexusRegistry.Item>,section:String,query:String,onQuery:(String)->Unit,
@@ -1498,6 +1498,8 @@ private fun NexusHome(
                 val anchorScope=remember(currentScope,registeredView.order){
                     NexusCorpusProtocol.digest(org.json.JSONArray(listOf("registered:2",currentScope,registeredView.order)).toString())
                 }
+                val linkedBooks=rememberNexusLinkedAnchor("registered:books:"+anchorScope)
+                val linkedVideos=rememberNexusLinkedAnchor("registered:videos:"+anchorScope)
                 val selectionState=rememberFolderSelection("registered:2:"+currentScope)
                 var selected by selectionState
                 val selectionLookup=remember(selected){selected.toHashSet()}
@@ -1528,6 +1530,14 @@ private fun NexusHome(
                 val visible=visibleRecords
                 var gallerySelection by rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
                 fun openEntry(item:NexusRegistry.Item){
+                    if(category=="Books"){
+                        val mode=anchorScope+if(localBookDeck)":covers" else ":books-grid"
+                        linkedBooks.choose(registeredIdentity(item),mode,NexusLinkedAnchorPolicy.offset(linkedBooks.point,registeredIdentity(item),mode))
+                    }
+                    if(category=="Videos"){
+                        val mode=anchorScope+if(localVideoFeed)":feed" else ":videos-grid"
+                        linkedVideos.choose(registeredIdentity(item),mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,registeredIdentity(item),mode))
+                    }
                     homeHandoff.cancel()
                     if(item.mime.startsWith("image/")){
                         if(NexusCardMarker.possible(item.mime,item.displayName)){
@@ -1604,18 +1614,18 @@ private fun NexusHome(
                 }else if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled&&feedPlaybackRequested&&!selecting,selectionLookup,choose,
                         {item,position->if(selecting)choose(item)else onOpenAt(item,position)},
-                        hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
+                        hasMore&&!indexFailure,loading,onMore,anchorScope+":feed",indexComplete,linkedVideos)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusCoverDeck(visible,::registeredVersion,{it.displayName},{false},
                         {registeredVersion(it) in selectionLookup},choose,
                         {item->if(selecting)choose(item)else openEntry(item)},
-                        hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete){registeredPreview(it)}
+                        hasMore&&!indexFailure,loading,onMore,anchorScope+":covers",indexComplete,linkedAnchor=linkedBooks,identityOf=::registeredIdentity){registeredPreview(it)}
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
                         keyOf=::registeredVersion,onVisible={lastVisible=it},
                         autoplayEnabled=false, // regular Gallery is a retained-poster view
-                        anchorScope=anchorScope,entriesComplete=indexComplete,restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
-                        footer={
+                        anchorScope=anchorScope+":videos-grid",entriesComplete=indexComplete,restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
+                        linkedAnchor=linkedVideos,identityOf=::registeredIdentity,footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)
                                 Text("No matching registered videos",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -1627,8 +1637,39 @@ private fun NexusHome(
                         NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selectionLookup,
                             {if(selecting)choose(item)else openEntry(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
-                            onOpenAt={position->if(selecting)choose(item)else onOpenAt(item,position)},
+                            onOpenAt={position->if(selecting)choose(item)else {
+                                val identity=registeredIdentity(item)
+                                val mode=anchorScope+":videos-grid"
+                                linkedVideos.choose(identity,mode,NexusLinkedAnchorPolicy.offset(linkedVideos.point,identity,mode))
+                                onOpenAt(item,position)
+                            }},
                             poster=NexusPosterControls(phase,state.retry),durationKey=NexusContentThumbnail.durationKey(item))
+                    }
+                }else if(category=="Books"&&visible.isNotEmpty()){
+                    val grid=androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                    NexusRestoreGridAnchor(grid,visible.map(::registeredVersion),anchorScope+":books-grid",
+                        indexComplete,hasMore&&!loading&&!indexFailure,onMore,linkedBooks,visible.map(::registeredIdentity))
+                    LaunchedEffect(grid,visible.size){
+                        snapshotFlow{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}.collect{lastVisible=it}
+                    }
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        columns=androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),state=grid,
+                        modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(8.dp),
+                        horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                        items(visible.size,key={registeredVersion(visible[it])}){index->
+                            val item=visible[index]
+                            Column(Modifier.fillMaxWidth().combinedClickable(
+                                onClick={if(selecting)choose(item)else openEntry(item)},onLongClick={choose(item)})){
+                                val state=registeredPreview(item)
+                                Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+                                    val pixels=state.image
+                                    if(pixels!=null)Image(pixels.asImageBitmap(),item.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                                    else NexusPreviewRecovery(item.displayName,state)
+                                    if(registeredVersion(item) in selectionLookup)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.accent)
+                                }
+                                Text(item.displayName,Modifier.padding(5.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }else Box(Modifier.fillMaxSize()){
                     if(compact){
@@ -1806,6 +1847,7 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
 }
 
 private fun registeredVersion(item:NexusRegistry.Item)=item.registeredSelectionKey()
+private fun registeredIdentity(item:NexusRegistry.Item)="registered:location:"+item.locationId
 
 private fun categoryMatch(mime:String,category:String):Boolean{
     val m=mime.lowercase()
@@ -1827,10 +1869,10 @@ private fun categoryMatch(mime:String,category:String):Boolean{
 private fun NexusVideoFeed(
     items:List<NexusRegistry.Item>,enabled:Boolean,selection:Set<String>,onSelect:(NexusRegistry.Item)->Unit,
     onOpen:(NexusRegistry.Item,Long)->Unit,hasMore:Boolean,loading:Boolean,onMore:()->Unit,
-    anchorScope:String,indexComplete:Boolean
+    anchorScope:String,indexComplete:Boolean,linkedAnchor:NexusLinkedAnchor?=null
 ){
     val pager=rememberPagerState(pageCount={items.size})
-    val restoring=NexusRestorePagerAnchor(pager,items.map(::registeredVersion),anchorScope,indexComplete,hasMore&&!loading,onMore)
+    val restoring=NexusRestorePagerAnchor(pager,items.map(::registeredVersion),anchorScope,indexComplete,hasMore&&!loading,onMore,linkedAnchor,items.map(::registeredIdentity))
     val allowed=NexusInlinePreviewAllowed(enabled)&&!restoring
     LaunchedEffect(pager.settledPage,items.size,hasMore,loading){
         if(hasMore&&!loading&&pager.settledPage>=items.lastIndex-2)onMore()
@@ -1909,10 +1951,7 @@ private fun NexusContentCard(
                 }
                 if(!selected&&cellSize!=null&&NexusCardMarker.possible(item.mime,item.displayName))
                     NexusCardMarker.badge(NexusLibraryProvider.uriForItem(context,item),Modifier.align(Alignment.BottomStart).padding(4.dp))
-                if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
-                    shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
-                    Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
-                }
+                if(selected)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.accent)
             }
             // File labels stay readable but never overwhelm the visual gallery.
             if(cellSize==null&&(!image||thumbnail==null))Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){

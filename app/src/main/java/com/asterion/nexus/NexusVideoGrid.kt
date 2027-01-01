@@ -90,6 +90,7 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
     keyOf:(T)->String,onVisible:(Int)->Unit={},footer:@Composable ()->Unit={},
     autoplayEnabled:Boolean=false,anchorScope:String="",entriesComplete:Boolean=true,
     restoreCanPage:Boolean=false,onMissingAnchor:()->Unit={},deviceEdges:((Int,Int)->Unit)?=null,
+    linkedAnchor:NexusLinkedAnchor?=null,identityOf:(T)->String=keyOf,
     cell:@Composable (T,Boolean)->Unit){
     val state=rememberLazyStaggeredGridState()
     val onVisibleCurrent by rememberUpdatedState(onVisible)
@@ -98,7 +99,7 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
             .collect{onVisibleCurrent(it)}
     }
     val keys=entries.map(keyOf)
-    val restoring=NexusRestoreStaggeredAnchor(state,keys,anchorScope,entriesComplete,restoreCanPage,onMissingAnchor)
+    val restoring=NexusRestoreStaggeredAnchor(state,keys,anchorScope,entriesComplete,restoreCanPage,onMissingAnchor,linkedAnchor,entries.map(identityOf))
     val currentEdges by rememberUpdatedState(deviceEdges)
     LaunchedEffect(state,keys,restoring,deviceEdges!=null){
         if(deviceEdges==null||restoring)return@LaunchedEffect

@@ -14,4 +14,24 @@ class NexusPagedAnchorPolicyTest {
         assertEquals(NexusPagedAnchorPolicy.WAIT,NexusPagedAnchorPolicy.resolve("a:v1",emptyList(),false))
         assertEquals(NexusPagedAnchorPolicy.MISSING,NexusPagedAnchorPolicy.resolve(null,emptyList(),false))
     }
+    @Test fun linkedLayoutsRoundTripSameOriginalWithoutForeignOffset(){
+        val file="scope:object:42"
+        val grid=NexusLinkedAnchorPolicy.transfer(null,file,"grid",37)
+        assertEquals(0,NexusLinkedAnchorPolicy.offset(grid,file,"covers"))
+        val covers=NexusLinkedAnchorPolicy.transfer(grid,file,"covers",0)
+        assertEquals(37,NexusLinkedAnchorPolicy.offset(covers,file,"grid"))
+        val different=NexusLinkedAnchorPolicy.transfer(covers,"scope:object:99","covers",0)
+        assertEquals(0,NexusLinkedAnchorPolicy.offset(different,"scope:object:99","grid"))
+        assertEquals(0,NexusLinkedAnchorPolicy.offset(different,file,"grid"))
+    }
+    @Test fun renamedOriginalResolvesStableIdentityInEitherPresentation(){
+        val before=NexusLinkedAnchorPolicy.identity("a","42","a:/One.epub:42:10:1")
+        val renamed=NexusLinkedAnchorPolicy.identity("a","42","a:/Changed.epub:42:10:2")
+        assertEquals(before,renamed)
+        assertEquals(NexusPagedAnchorPolicy.WAIT,NexusPagedAnchorPolicy.resolve(before,listOf("a:object:3"),false))
+        assertEquals(1,NexusPagedAnchorPolicy.resolve(before,listOf("a:object:3",renamed),true))
+        assertNotEquals(before,NexusLinkedAnchorPolicy.identity("b","42","other-account"))
+        assertNotEquals(before,NexusLinkedAnchorPolicy.identity("a","43","replacement-file"))
+        assertEquals("unverified-revision",NexusLinkedAnchorPolicy.identity("a","0","unverified-revision"))
+    }
 }

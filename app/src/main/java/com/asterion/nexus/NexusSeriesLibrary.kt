@@ -66,6 +66,10 @@ import kotlinx.coroutines.launch
     }
     BackHandler(enabled=series!=null){up()}
     val path=folderPath?:return
+    // Rotation is settled at entry, not by repeated recompositions or by
+    // the background snapshot update. The first new local-day return
+    // settles a new rotation exactly like a physical folder.
+    val bannerDay=remember(navigationKey,seriesId,characterId){java.time.LocalDate.now().toEpochDay()}
     val rootChrome=LocalNexusGalleryRoot.current
     val entryChrome=LocalNexusRequestChrome.current
     LaunchedEffect(seriesId,characterId,path){entryChrome()}
@@ -281,35 +285,13 @@ import kotlinx.coroutines.launch
             val g=entry.group
             if(g!=null){
                 val snapshotForGroup=snapshot
-                val bitmap by produceState<android.graphics.Bitmap?>(null,snapshotForGroup?.id,g.id){
-                    val retained=snapshotForGroup?:return@produceState
-                    NexusPreviewPreparation.watch(account,path.trimEnd('/')+"/").use{watch->
-                        while(true){
-                            val epoch=watch.version()
-                            val loaded=try{runInterruptible(Dispatchers.IO){
-                                var after=""
-                                while(true){
-                                    val candidates=NexusGalleryProjection.seriesRepresentative(activity,retained,account,path,series,g.id,after)
-                                    for(row in candidates.rows){
-                                        val cached=NexusMediaPreviews.cachedCloudDisk(activity,row.uri(),queueMissing=false)
-                                        if(cached!=null)return@runInterruptible cached
-                                    }
-                                    if(!candidates.hasMore)break
-                                    after=candidates.rows.last().path
-                                }
-                                null
-                            }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
-                            if(loaded!=null){value=loaded;break}
-                            watch.awaitChange(epoch)
-                        }
-                    }
-                }
+                val banner=seriesBanner(activity,snapshotForGroup,account,path,series,g.id,navigationKey,bannerDay)
                 Box(cell.background(NexusVisual.imageBackdrop).clickable{
                     if(selectionActive)return@clickable
                     if(series==null){seriesId=g.id;seriesName=g.name}
                     else {characterId=g.id;characterName=g.name}
                 }){
-                    bitmap?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+                    banner?.let{Image(it.bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=it.scale,alignment=it.alignment)}
                     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.65f),Color.Transparent))))
                     Text(g.name,Modifier.align(Alignment.CenterStart).padding(horizontal=20.dp),color=NexusVisual.text,style=MaterialTheme.typography.titleMedium)
                 }
@@ -379,4 +361,77 @@ import kotlinx.coroutines.launch
         }
     }
     return preview
+}
+
+
+/** Persistent virtual representative. Membership is checked against the
+ * actual immutable projection and only local verified preview derivatives
+ * are admitted. Exact prior lookup avoids a prefix scan of a huge group. */
+@Composable
+private fun seriesBanner(activity:Activity,snapshot:NexusGalleryProjection.SeriesSnapshot?,account:String,path:String,
+                         series:String?,group:String,navigationKey:String,day:Long):FolderBanner?{
+    val identity=remember(account,path,series,group,navigationKey){
+        NexusCorpusProtocol.digest(org.json.JSONArray(listOf("series-banner",account,path,series,group,navigationKey)).toString())
+    }
+    val rotation=remember(identity,day){day.toString()+":"+NexusBannerRotation.launchId}
+    val prefs=remember(activity){activity.getSharedPreferences("nexus_folder_banners",android.content.Context.MODE_PRIVATE)}
+    val banner by produceState<FolderBanner?>(null,identity,snapshot?.id,rotation){
+        val retained=snapshot?:return@produceState
+        val prior=prefs.getString(identity+":path","").orEmpty()
+        val previousRotation=prefs.getString(identity+":rotation","")
+        fun media(row:FgTeraboxSearchIndex.HomeMedia)=CloudMedia(row.scope,row.name,row.path,row.parent,
+            row.size,row.modified,row.page,false,row.objectId,row.checksum)
+        fun candidate(row:FgTeraboxSearchIndex.HomeMedia):Pair<CloudMedia,android.graphics.Bitmap>? {
+            val item=media(row)
+            val pixels=NexusMediaPreviews.cachedCloudDisk(activity,item.uri,queueMissing=false)?:return null
+            return item to pixels
+        }
+        val existing=try{runInterruptible(Dispatchers.IO){
+            if(prior.isEmpty())null else NexusGalleryProjection.seriesRepresentative(activity,retained,account,path,series,group,
+                limit=1,exactPath=prior).rows.firstOrNull()?.let(::candidate)
+        }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+        if(existing!=null){
+            val (item,pixels)=existing
+            value=FolderBanner(pixels,folderBannerAlignment(pixels),ContentScale.Crop)
+            value=try{runInterruptible(Dispatchers.IO){subjectAwareBanner(activity,item,pixels)}}
+                catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){value}
+            if(previousRotation==rotation)return@produceState
+        }else value=null
+        NexusPreviewPreparation.watch(account,path.trimEnd('/')+"/").use{watch->
+            while(true){
+                val epoch=watch.version()
+                val selected=try{runInterruptible(Dispatchers.IO){
+                    // Each row is an actual member of this Series or this
+                    // Character, not representative art of another subject.
+                    // Traverse after the prior path, then wrap once. Skip
+                    // unprepared/corrupt derivatives, never fetch originals.
+                    fun scan(start:String,stop:String?):Pair<CloudMedia,android.graphics.Bitmap>?{
+                        var after=start
+                        while(true){
+                            val candidates=NexusGalleryProjection.seriesRepresentative(activity,retained,account,path,series,group,after)
+                            for(row in candidates.rows){
+                                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Virtual banner cancelled")
+                                if(stop!=null&&row.path>=stop)return null
+                                if(row.path==prior)continue
+                                candidate(row)?.let{return it}
+                            }
+                            if(!candidates.hasMore)return null
+                            after=candidates.rows.last().path
+                        }
+                    }
+                    scan(prior,null)?:if(prior.isNotEmpty())scan("",prior)?:existing else existing
+                }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+                if(selected!=null){
+                    val(item,pixels)=selected
+                    value=FolderBanner(pixels,folderBannerAlignment(pixels),ContentScale.Crop)
+                    prefs.edit().putString(identity+":path",item.path).putString(identity+":rotation",rotation).apply()
+                    value=try{runInterruptible(Dispatchers.IO){subjectAwareBanner(activity,item,pixels)}}
+                        catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){value}
+                    break
+                }
+                watch.awaitChange(epoch)
+            }
+        }
+    }
+    return banner
 }

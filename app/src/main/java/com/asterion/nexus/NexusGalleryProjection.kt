@@ -423,7 +423,7 @@ internal object NexusGalleryProjection {
         }
     }
     fun seriesRepresentative(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,series:String?,group:String,
-                             after:String="",limit:Int=32):SeriesPage<FgTeraboxSearchIndex.HomeMedia>{
+                             after:String="",limit:Int=32,exactPath:String?=null):SeriesPage<FgTeraboxSearchIndex.HomeMedia>{
         require(limit in 1..256)
         val prepared=c.getDatabasePath("nexus-preview-preparation-v1.db")
         if(!prepared.isFile)return SeriesPage(emptyList(),false)
@@ -433,9 +433,9 @@ internal object NexusGalleryProjection {
             // revision and durable derivative before displaying pixels.
             db.execSQL("ATTACH DATABASE ? AS prepared",arrayOf(prepared.absolutePath))
             val condition=if(series==null)"m.series=?" else "m.series=? AND m.character=?"
-            val args=(if(series==null)listOf(group)else listOf(series,group))+listOf(after,scope,scope,(limit+1).toString())
+            val args=(if(series==null)listOf(group)else listOf(series,group))+listOf(exactPath?:after,scope,scope,(limit+1).toString())
             val rows=db.rawQuery("SELECT DISTINCT r.path,r.name,r.kind,r.bytes,r.modified,r.object_id,r.parent,r.page,r.checksum "+
-                "FROM membership m JOIN rows r ON r.path=m.path WHERE $condition AND m.path>? "+
+                "FROM membership m JOIN rows r ON r.path=m.path WHERE $condition AND m.path"+(if(exactPath==null)">?" else "=?")+" "+
                 "AND (EXISTS(SELECT 1 FROM prepared.preview_results p WHERE p.scope=? AND p.path=m.path AND p.ready=1) "+
                 "OR EXISTS(SELECT 1 FROM prepared.banner_adoptions p WHERE p.scope=? AND p.path=m.path)) "+
                 "ORDER BY m.path LIMIT ?",args.toTypedArray()).use{r->

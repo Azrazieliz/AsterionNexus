@@ -119,7 +119,7 @@ internal fun NexusCompactFileRow(
             if(facts.isNotEmpty())Text(facts.joinToString(" · "),color=NexusVisual.muted,fontSize=11.sp,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
         }
-        if(selected)Text("Selected",color=NexusVisual.silver,fontSize=11.sp,modifier=Modifier.padding(4.dp))
+        if(selected)Text("✓",color=NexusVisual.accent,fontSize=13.sp,modifier=Modifier.padding(4.dp))
         if(onDetails!=null)IconButton(onClick=onDetails){NexusActionMark("More",NexusVisual.silver,18,"Details for "+name)}
         else if(folder)NexusActionMark("Chevron",NexusVisual.muted,16)
     }
@@ -137,16 +137,15 @@ internal fun NexusActiveAudioHeader(){
         while(true){value=NexusAudioPlaybackService.snapshot();delay(500L)}
     }
     val session=current?:return
-    Box(Modifier.fillMaxWidth().height(238.dp).background(NexusVisual.canvas)){
-        session.artwork()?.takeUnless{it.isRecycled}?.let{Image(it.asImageBitmap(),null,
-            Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,NexusVisual.canvas))))
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp)){
+    Box(Modifier.fillMaxWidth().background(NexusVisual.canvas)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=10.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
+                session.artwork()?.takeUnless{it.isRecycled}?.let{Image(it.asImageBitmap(),null,
+                    Modifier.size(66.dp).padding(end=8.dp),contentScale=ContentScale.Crop)}
                 Column(Modifier.weight(1f).combinedClickable(onClick={
                     context.startActivity(android.content.Intent(context,NexusAudioPlaybackActivity::class.java))
                 })){
-                    Text(session.title(),fontSize=24.sp,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(session.title(),fontSize=17.sp,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(session.artist().isNotBlank())Text(session.artist(),color=NexusVisual.muted)
                 }
                 IconButton(onClick={NexusAudioPlaybackService.activeToggle()}){

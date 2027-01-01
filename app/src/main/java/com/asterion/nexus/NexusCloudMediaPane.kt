@@ -66,7 +66,7 @@ import kotlinx.coroutines.supervisorScope
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 
-private data class CloudMedia(
+internal data class CloudMedia(
     val scope: String,
     val name: String,
     val path: String,
@@ -80,6 +80,7 @@ private data class CloudMedia(
 ) {
     val key = "$scope:$path"
     val version = "$key:$objectId:$size:$modified" + (checksum?.let{":$it"}?:"")
+    val stableIdentity get()=NexusLinkedAnchorPolicy.identity(scope,objectId,version)
     val mime get() = FgTeraboxClient.mime(name)
     val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified,checksum)
     fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId,checksum)
@@ -729,6 +730,8 @@ internal fun NexusCloudMediaPane(
     val videoShelf=viewFilter=="Videos"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
     val bookLayout=(coverView?:NexusGalleryPreferences.bookCovers(context))&&bookEligible
     val bookShelf=rows.filter{!it.folder&&NexusMediaPreviews.bookCover(it.path)}
+    val bookAnchor=rememberNexusLinkedAnchor(anchorContext+":book")
+    val videoAnchor=rememberNexusLinkedAnchor(anchorContext+":video")
     val compact=viewFilter in setOf("Audio","Documents","Other")||
         viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
     // A verified selected game owns its complete admitted member set. A
@@ -1058,6 +1061,14 @@ internal fun NexusCloudMediaPane(
             NexusFolderSelectionPolicy.RowTap.OPEN_FOLDER->{navigate(item.path,item.scope,item.objectId.toLongOrNull());return}
             NexusFolderSelectionPolicy.RowTap.OPEN_FILE->Unit
         }
+        if(bookEligible&&NexusMediaPreviews.bookCover(item.path)){
+            val mode=anchorContext+if(bookLayout)":book-shelf" else ":mixed-grid"
+            bookAnchor.choose(item.stableIdentity,mode,NexusLinkedAnchorPolicy.offset(bookAnchor.point,item.stableIdentity,mode))
+        }
+        if(videoShelf&&item.mime.startsWith("video/")){
+            val mode=anchorContext+if(videoFeed)":video-feed" else ":video-grid"
+            videoAnchor.choose(item.stableIdentity,mode,NexusLinkedAnchorPolicy.offset(videoAnchor.point,item.stableIdentity,mode))
+        }
         handoff.cancel()
         failedQueue=null
         if(item.mime.startsWith("image/")){
@@ -1308,13 +1319,14 @@ internal fun NexusCloudMediaPane(
             }else if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
                 val list=rememberLazyListState()
                 val files=folders+rows
-                NexusRestoreListAnchor(list,files.map{it.version},anchorContext+":files-list",allPagesLoaded,hasMore&&!busy,::more)
-                val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-                LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 val musicDirectory=path.split('/').any{it.equals("Music",true)}
-                if(musicDirectory)NexusActiveAudioHeader()
+                val headerKeys=if(musicDirectory)listOf("active-music-header")else emptyList()
+                NexusRestoreListAnchor(list,headerKeys+files.map{it.version},anchorContext+":files-list",allPagesLoaded,hasMore&&!busy,::more)
+                val last by remember(musicDirectory){derivedStateOf{(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1)-headerKeys.size}}
+                LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
                     contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
+                    if(musicDirectory)item(key="active-music-header"){NexusActiveAudioHeader()}
                     rowItems(files,key={it.version}){item->
                         if(item.folder)FolderTile(item,null,Modifier.fillMaxWidth().padding(vertical=4.dp),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,bannerDay),
@@ -1335,7 +1347,7 @@ internal fun NexusCloudMediaPane(
                 }
             }else if (bookLayout&&bookShelf.isNotEmpty()) {
                 val pager = rememberPagerState(pageCount = { bookShelf.size })
-                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},anchorContext+":book-shelf",allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},anchorContext+":book-shelf",allPagesLoaded,hasMore&&!busy,::more,bookAnchor,bookShelf.map{it.stableIdentity})
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)
                     preloadCloudNeighbours(context,bookShelf,pager.settledPage,2)
@@ -1356,7 +1368,7 @@ internal fun NexusCloudMediaPane(
                                 Text(item.name.substringBeforeLast('.'),Modifier.padding(8.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                                 Text("${index+1} / ${bookShelf.size}",Modifier.padding(bottom=18.dp),color=NexusVisual.muted,fontSize=11.sp)
                             }
-                            if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
+                            if(item.version in selectedLookup)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.accent)
                         }
                     }
                 }
@@ -1391,7 +1403,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (bookEligible&&!bookLayout) {
                 val grid=rememberLazyGridState()
-                NexusRestoreGridAnchor(grid,rows.map{it.version},anchorContext+":mixed-grid",allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreGridAnchor(grid,rows.map{it.version},anchorContext+":mixed-grid",allPagesLoaded,hasMore&&!busy,::more,bookAnchor,rows.map{it.stableIdentity})
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){
                     prefetch(last,rows.size,6)
@@ -1403,13 +1415,13 @@ internal fun NexusCloudMediaPane(
                     items(rows,key={it.version}){item->
                         val state=cloudPreviewState(item,previewDispatcher,true,targetEdge=gridPreviewEdge(context,2))
                         val bitmap=state.image
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        Column(Modifier.fillMaxWidth()
                             .combinedClickable(onClick={open(item)},onLongClick={toggle(item)})){
-                            Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.panel),contentAlignment=Alignment.Center){
+                            Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
                                 if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                                 else if(rowControls)NexusPreviewRecovery(item.name,guardedRetry(item,state))
                                 else NexusMediaGlyph("book",NexusVisual.muted,Modifier.size(34.dp))
-                                if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(6.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(6.dp),color=NexusVisual.silver,fontSize=11.sp)}
+                                if(item.version in selectedLookup)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.accent)
                             }
                             Text(item.name,Modifier.padding(5.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
@@ -1424,6 +1436,7 @@ internal fun NexusCloudMediaPane(
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
                     autoplayEnabled=false, // ordinary Gallery uses the locally prepared poster only
                     anchorScope=anchorContext+":video-grid",entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
+                    linkedAnchor=videoAnchor,identityOf={it.stableIdentity},
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
                     NexusCloudVideoTile(item.name,item.uri,item.version,item.size,item.modified,
@@ -1480,7 +1493,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (videoShelf) {
                 val pager = rememberPagerState(pageCount = { rows.size })
-                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},anchorContext+":video-feed",allPagesLoaded,hasMore&&!busy,::more)
+                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},anchorContext+":video-feed",allPagesLoaded,hasMore&&!busy,::more,videoAnchor,rows.map{it.stableIdentity})
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
                     preloadCloudNeighbours(context,rows,pager.settledPage,2)
@@ -1499,8 +1512,7 @@ internal fun NexusCloudMediaPane(
                 }
             }
         if(!defaultView&&!indexedOrder&&browse.available&&selected.isNotEmpty()){
-            Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp),
-                color=NexusVisual.panel,shape=RoundedCornerShape(12.dp)){
+            Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.65f))))){
                 Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
                     Text(if(failed)"Sort pending: folder read incomplete" else "Ordering folder · ${directory.cachedRows} entries read",
                         Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
@@ -1585,9 +1597,9 @@ internal fun NexusCloudMediaPane(
 
 internal object NexusBannerRotation { val launchId=java.util.UUID.randomUUID().toString() }
 
-private data class FolderBanner(val bitmap:Bitmap,val alignment:Alignment,val scale:ContentScale)
+internal data class FolderBanner(val bitmap:Bitmap,val alignment:Alignment,val scale:ContentScale)
 
-private fun subjectAwareBanner(context:Context,item:CloudMedia,bitmap:Bitmap):FolderBanner {
+internal fun subjectAwareBanner(context:Context,item:CloudMedia,bitmap:Bitmap):FolderBanner {
     val fallback=FolderBanner(bitmap,folderBannerAlignment(bitmap),ContentScale.Crop)
     val checksum=item.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return fallback
     val id=item.objectId.toLongOrNull()?.takeIf{it>0}?:return fallback
@@ -1748,7 +1760,7 @@ private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, p
 
 /** Sample a small saliency grid directly from the cached preview. Prefer
  * edges/detail near the upper centre rather than blindly centering a crop. */
-private fun folderBannerAlignment(bitmap:Bitmap):Alignment{
+internal fun folderBannerAlignment(bitmap:Bitmap):Alignment{
     if(bitmap.width<3||bitmap.height<3||bitmap.config==Bitmap.Config.HARDWARE)return Alignment.Center
     var sx=0.0;var sy=0.0;var total=0.0
     fun luminance(pixel:Int)=.2126*android.graphics.Color.red(pixel)+.7152*android.graphics.Color.green(pixel)+.0722*android.graphics.Color.blue(pixel)
@@ -1857,8 +1869,7 @@ private fun cloudPreviewState(
 private fun CloudPoster(item: CloudMedia, bitmap: Bitmap?) {
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
         if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-        else Surface(shape=RoundedCornerShape(8.dp),color=NexusVisual.panel,
-            modifier=Modifier.fillMaxWidth().padding(10.dp)){
+        else Box(Modifier.fillMaxWidth().padding(10.dp),contentAlignment=Alignment.Center){
             Text(item.name,color=NexusVisual.text,maxLines=3,overflow=TextOverflow.Ellipsis,
                 modifier=Modifier.padding(12.dp))
         }

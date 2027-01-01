@@ -32,11 +32,12 @@ internal fun <T> NexusCoverDeck(
     selected:(T)->Boolean,select:(T)->Unit,open:(T)->Unit,
     hasMore:Boolean,loading:Boolean,onMore:()->Unit,anchorScope:String,indexComplete:Boolean,
     firstOffset:Int=0,onEarlier:()->Unit={},
+    linkedAnchor:NexusLinkedAnchor?=null,identityOf:(T)->String=keyOf,
     cover:@Composable (T)->HomePreview
 ){
     if(items.isEmpty())return
     val pager=rememberPagerState(pageCount={items.size})
-    val pending=NexusRestorePagerAnchor(pager,items.map(keyOf),anchorScope,indexComplete,hasMore&&!loading,onMore)
+    val pending=NexusRestorePagerAnchor(pager,items.map(keyOf),anchorScope,indexComplete,hasMore&&!loading,onMore,linkedAnchor,items.map(identityOf))
     LaunchedEffect(pager.settledPage,items.size,hasMore,loading,pending,firstOffset){
         if(loading||pending)return@LaunchedEffect
         val at=pager.settledPage
@@ -81,8 +82,7 @@ internal fun <T> NexusCoverDeck(
                             else->Unit
                         }
                     }
-                    if(picked)Text("Selected",Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                        .background(NexusVisual.raisedPanel).padding(8.dp),color=NexusVisual.text)
+                    if(picked)Text("✓",Modifier.align(Alignment.TopEnd).padding(10.dp),color=NexusVisual.accent)
                 }
             }
         }
