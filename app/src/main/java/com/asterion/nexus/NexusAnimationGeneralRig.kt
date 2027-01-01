@@ -304,7 +304,7 @@ internal object NexusAnimationGeneralRig {
         require(!prior.receipt.has("avatarSpeech"))
         val parentRow=JSONObject(File(prior.file.parentFile,"receipt.json").readText())
         val request=p.copy(parentRow.getJSONObject("request")).put("parentBodyClip",parent)
-            .put("speechClockDigest",p.digest(clock))
+            .put("speechClockDigest",p.digest(clock)).put("speechArticulationPolicy","declared-avatar-and-independent-facial-step/2")
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key)
         val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb");val unresolved=File(dir,"unresolved.json")
         if(unresolved.isFile){
