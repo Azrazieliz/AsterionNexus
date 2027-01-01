@@ -163,6 +163,114 @@ pub(super) fn consensus(parent:&LocalMap,references:&[LocalMap],b:&mut Budget<'_
     Ok(Some(result))
 }
 
+// A clipped silhouette, occluder or sparse reference need not contain
+// every neighboring sample. Compare only the actual shared observations
+// under each square-grid orientation. Neither hidden bytes nor a guessed
+// missing part may participate. At least five ring samples are required
+// for redundant observation beyond a two-dimensional four-sector chart.
+fn partial_ring(map:&LocalMap,i:usize)->[Option<usize>;8]{
+    if map.support[i]<=0.{return [None;8];}
+    let x=(i%map.w)as isize;let y=(i/map.w)as isize;
+    RING.map(|(dx,dy)|{
+        let xx=x+dx;let yy=y+dy;
+        if xx<0||yy<0||xx>=map.w as isize||yy>=map.h as isize{return None;}
+        let j=yy as usize*map.w+xx as usize;
+        (map.support[j]>0.).then_some(j)
+    })
+}
+fn partial_distance(a:&LocalMap,i:usize,ar:&[Option<usize>;8],z:&LocalMap,j:usize,zr:&[Option<usize>;8])->f64{
+    let mut best=f64::INFINITY;
+    // Do not assume the reference rotates/reflects in the same orientation.
+    // These are the eight coordinate symmetries of a square sampling grid.
+    for flip in [false,true]{for shift in [0,2,4,6]{
+        let mut aligned=[(0usize,0usize);8];let mut count=0;
+        for u in 0..8{
+            let v=if flip{(shift+8-u)%8}else{(shift+u)%8};
+            if let (Some(a),Some(z))=(ar[u],zr[v]){aligned[count]=(a,z);count+=1;}
+        }
+        if count<5{continue;}
+        let mut sum=0.;let mut channels=0;
+        for k in 0..a.c{
+            let(mut x,mut y)=([0.;8],[0.;8]);
+            let (mut mx,mut my)=(0f64,0f64);
+            for (q,&(u,v)) in aligned[..count].iter().enumerate(){
+                x[q]=a.value(k,u)-a.value(k,i);y[q]=z.value(k,v)-z.value(k,j);
+                mx=mx.max(x[q].abs());my=my.max(y[q].abs());
+            }
+            if !mx.is_finite()||!my.is_finite(){return f64::INFINITY;}
+            if mx==0.&&my==0.{continue;}
+            if mx==0.||my==0.{sum+=4.;channels+=1;continue;}
+            let nx=libm::sqrt(x[..count].iter().map(|v|(v/mx).powi(2)).sum());
+            let ny=libm::sqrt(y[..count].iter().map(|v|(v/my).powi(2)).sum());
+            sum+=(0..count).map(|q|(x[q]/mx/nx-y[q]/my/ny).powi(2)).sum::<f64>();
+            channels+=1;
+        }
+        // Every missing sample reduces confidence, even though its actual
+        // value cannot be measured. A smaller intersection must not win
+        // simply because it has fewer residuals.
+        if channels>0{best=best.min(sum/channels as f64*8./count as f64);}
+    }}
+    best
+}
+fn partial_reciprocal(a:&LocalMap,ar:&[[Option<usize>;8]],z:&LocalMap,zr:&[[Option<usize>;8]],b:&mut Budget<'_>)->Result<Matches>{
+    let aa_indices=ar.iter().enumerate().filter(|(_,r)|r.iter().flatten().count()>=5).collect::<Vec<_>>();
+    let zz_indices=zr.iter().enumerate().filter(|(_,r)|r.iter().flatten().count()>=5).collect::<Vec<_>>();
+    let mut aa=vec![Nearest::new();ar.len()];let mut zz=vec![Nearest::new();zr.len()];
+    let pair_work=(a.c as u64).checked_mul(1024).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: partial local pair work")?;
+    for &(i,r) in &aa_indices{
+        b.check()?;b.charge(pair_work.checked_mul(zz_indices.len()as u64).ok_or("E_LIMIT: partial local complete search")?,0)?;
+        for &(j,s) in &zz_indices{
+            let d=partial_distance(a,i,r,z,j,s);
+            if d.is_finite(){aa[i].update(j,d);zz[j].update(i,d);}
+        }
+    }
+    let separated=|m:&Nearest|m.unique()&&m.best*4.<m.second;
+    Ok(aa.iter().enumerate().map(|(i,m)|{
+        if !separated(m){return None;}let q=zz[m.index];
+        (separated(&q)&&q.index==i).then(||(m.index,m.confidence().min(q.confidence())))
+    }).collect())
+}
+pub(super) fn partial_consensus(parent:&LocalMap,references:&[LocalMap],b:&mut Budget<'_>)->Result<Option<Vec<Matches>>>{
+    if references.len()<2{return Ok(None);}
+    let maps=std::iter::once(parent).chain(references).collect::<Vec<_>>();
+    let n=parent.support.len()as u64;let c=parent.c as u64;let views=maps.len()as u64;
+    let census=n.checked_mul(views).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: partial ring census")?;
+    let ring_bytes=n.checked_mul(views).and_then(|v|v.checked_mul(std::mem::size_of::<[Option<usize>;8]>()as u64)).ok_or("E_LIMIT: partial ring storage")?;
+    if census>b.limits.work.saturating_sub(b.work)||ring_bytes>b.limits.memory_bytes{return Ok(None);}
+    b.charge(census,0)?;
+    let rings=maps.iter().map(|m|(0..m.support.len()).map(|i|partial_ring(m,i)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let counts=rings.iter().map(|g|g.iter().filter(|r|r.iter().flatten().count()>=5).count()as u64).collect::<Vec<_>>();
+    if !rings.iter().flatten().any(|r|(5..8).contains(&r.iter().flatten().count())){return Ok(None);}
+    let estimate=(||->Option<(u64,u64)>{
+        let mut work=0u64;let mut pairs=0u64;
+        for i in 0..counts.len(){for j in i+1..counts.len(){
+            work=work.checked_add(counts[i].checked_mul(counts[j])?.checked_mul(c.checked_mul(1024)?.checked_add(256)?)?)?;
+            pairs=pairs.checked_add(1)?;
+        }}
+        work=work.checked_add(n.checked_mul(pairs)?.checked_mul(128)?)?.checked_add(n.checked_mul(views)?.checked_mul(128)?)?;
+        let bytes=n.checked_mul(views)?.checked_mul(192)?.checked_add(n.checked_mul(pairs)?.checked_mul(48)?)?.checked_add(1024)?;
+        Some((work,bytes))
+    })();
+    if estimate.is_none_or(|(work,bytes)|work>b.limits.work.saturating_sub(b.work)||bytes>b.limits.memory_bytes){return Ok(None);}
+    let mut pairs=BTreeMap::<(usize,usize),Matches>::new();
+    for i in 0..maps.len(){for j in i+1..maps.len(){pairs.insert((i,j),partial_reciprocal(maps[i],&rings[i],maps[j],&rings[j],b)?);}}
+    let mut result=vec![vec![None;parent.support.len()];references.len()];
+    for i in 0..parent.support.len(){
+        b.check()?;
+        let seen=(1..maps.len()).filter_map(|v|pairs[&(0,v)][i].map(|(j,c)|(v,j,c))).collect::<Vec<_>>();
+        if seen.len()<2{continue;}
+        if rings[0][i].iter().all(Option::is_some)&&seen.iter().all(|(v,j,_)|rings[*v][*j].iter().all(Option::is_some)){continue;}
+        let mut trust=seen.iter().map(|(_,_,c)|*c).fold(1.,f64::min);let mut consistent=true;
+        for (u,&(view,cell,_)) in seen.iter().enumerate(){for &(next,target,_) in &seen[u+1..]{
+            let Some((observed,confidence))=pairs[&(view,next)][cell]else{consistent=false;continue};
+            if observed!=target{consistent=false;}trust=trust.min(confidence);
+        }}
+        if consistent&&trust>0.{for (v,j,_) in seen{result[v-1][i]=Some((j,trust));}}
+    }
+    b.charge(n.checked_mul(views.checked_mul(views-1).ok_or("E_LIMIT: partial cycles")?/2).and_then(|v|v.checked_mul(128)).ok_or("E_LIMIT: partial cycle work")?,0)?;
+    Ok(Some(result))
+}
+
 /// A corroborated contextual assignment may replace a per-view nearest
 /// point (whose global whitening can depend on occlusion). Never overwrite
 /// an independently fitted geometric chart or allow the same reference cell
@@ -335,6 +443,101 @@ mod tests{
         let row=tampered["assessment"]["cells"].as_array_mut().unwrap().iter_mut().find(|r|r["index"]==index).unwrap();
         row["observation"]=serde_json::json!("unobserved-magic");
         assert!(super::super::Field::parse(&tampered,parent.c,2).is_err());
+        Ok(())
+    }
+    #[test]fn partial_visible_neighborhoods_recover_held_out_correspondence_without_hidden_pixels()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut totals=[0usize;5];
+        for seed in [8019u64,21957,37793,40831]{
+            let (mut p,_)=synthetic(seed,0);
+            let(mut a,mut at)=synthetic(seed,1);let(mut z,mut zt)=synthetic(seed,2);
+            // Independently placed partial occlusions on top of broad,
+            // differently transformed and cropped source views.
+            for i in 0..p.support.len(){
+                let x=i%p.w;let y=i/p.w;
+                if (x+3*y)%11==0{p.support[i]=0.;}
+                if (2*x+3*y+1)%11==0{if let Some(j)=at[i].take(){a.support[j]=0.;}}
+                if (3*x+y+2)%11==0{if let Some(j)=zt[i].take(){z.support[j]=0.;}}
+            }
+            let sources=[a,z];let truth=[at,zt];
+            let mut b=Budget::new(crate::operative::Limits{work:1_300_000_000,..Default::default()},&cancel);
+            let complete=consensus(&p,&sources,&mut b)?.unwrap();
+            let partial=partial_consensus(&p,&sources,&mut b)?.expect("complete partial evidence grant");
+            let score=|rows:&[Matches]|{
+                let mut correct=0;let mut wrong=0;
+                for i in 0..p.support.len(){if let(Some(a),Some(z))=(rows[0][i],rows[1][i]){
+                    if Some(a.0)==truth[0][i]&&Some(z.0)==truth[1][i]{correct+=1;}else{wrong+=1;}
+                }}
+                (correct,wrong)
+            };
+            let (a,z)=score(&complete);let (pa,pz)=score(&partial);
+            totals[0]+=a;totals[1]+=z;totals[2]+=pa;totals[3]+=pz;
+            totals[4]+=(0..p.support.len()).filter(|&i|p.support[i]>0.&&truth.iter().all(|t|t[i].is_some())).count();
+            // The complete ring path and partial path admit disjoint
+            // observations. The latter must not read any hidden bytes.
+            for i in 0..p.support.len(){if partial[0][i].is_some()&&partial[1][i].is_some(){
+                assert!(p.support[i]>0.);
+                for(v,rows)in partial.iter().enumerate(){assert!(sources[v].support[rows[i].unwrap().0]>0.);}
+            }}
+            let mut hidden=sources.clone();
+            for map in &mut hidden{for j in 0..map.support.len(){if map.support[j]==0.{for k in 0..map.c{let n=map.support.len();map.values[k*n+j]=99999.+k as f64*j as f64;}}}}
+            let mut b=Budget::new(crate::operative::Limits{work:1_300_000_000,..Default::default()},&cancel);
+            assert_eq!(partial,partial_consensus(&p,&hidden,&mut b)?.unwrap());
+        }
+        println!("partially occluded held-out cells: {} applicable, complete {} true/{} false, additional partial {} true/{} false",totals[4],totals[0],totals[1],totals[2],totals[3]);
+        assert!(totals[2]>0&&totals[3]*10<totals[2]);
+        Ok(())
+    }
+    #[test]fn ordinary_creation_plan_applies_only_corroborated_partially_visible_source_directions()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let (mut p,_)=synthetic(92771,0);
+        let(mut a,at)=synthetic(92771,1);let(mut z,zt)=synthetic(92771,2);
+        // Produce independent observations whose color/lighting envelopes
+        // agree, while parent composition still has a small local error.
+        for (view,map) in [&mut p,&mut a,&mut z].into_iter().enumerate(){
+            let n=map.support.len();
+            for k in 0..map.c{for i in 0..n{if map.support[i]>0.{
+                map.values[k*n+i]=(map.values[k*n+i]-17.*view as f64)/(1.+0.7*view as f64+0.2*k as f64);
+                if view==0{map.values[k*n+i]+=0.12;}
+            }}}
+        }
+        let n=p.support.len();
+        for i in 0..n{
+            let x=i%p.w;let y=i/p.w;
+            if (x+3*y)%11==0{p.support[i]=0.;}
+            if (2*x+3*y+1)%11==0{if let Some(j)=at[i]{a.support[j]=0.;}}
+            if (3*x+y+2)%11==0{if let Some(j)=zt[i]{z.support[j]=0.;}}
+        }
+        for map in [&mut p,&mut a,&mut z]{
+            let sum=map.support.iter().sum::<f64>();
+            for k in 0..map.c{
+                let m=(0..n).map(|i|map.support[i]*map.values[k*n+i]).sum::<f64>()/sum;
+                map.moments.mean[k]=m;map.moments.spread[k]=libm::sqrt((0..n).map(|i|map.support[i]*(map.values[k*n+i]-m).powi(2)).sum::<f64>()/sum);
+            }
+        }
+        let sources=[a,z];let mut b=Budget::new(crate::operative::Limits{work:1_300_000_000,..Default::default()},&cancel);
+        let full=consensus(&p,&sources,&mut b)?.unwrap();
+        let partial=partial_consensus(&p,&sources,&mut b)?.unwrap();
+        let plan=super::super::plan_assessed(&sources,&p,&mut b)?;
+        let mut count=0;let mut before=0.;let mut after=0.;
+        super::super::Field::parse(&plan,p.c,2)?;
+        for row in plan["cells"].as_array().unwrap(){
+            let i=row["index"].as_u64().unwrap()as usize;
+            if full[0][i].is_some()||full[1][i].is_some(){continue;}
+            if let (Some((a,_)),Some((z,_)))=(partial[0][i],partial[1][i]){
+                if at[i]!=Some(a)||zt[i]!=Some(z){continue;}
+                assert_eq!(row["witnesses"],serde_json::json!([[0,a],[1,z]]));
+                count+=1;
+                for k in 0..p.c{
+                    let target=(sources[0].value(k,a)+sources[1].value(k,z))*0.5;
+                    let delta=row["delta"][k].as_f64().unwrap();
+                    before+=(p.value(k,i)-target).powi(2);
+                    after+=(p.value(k,i)+delta-target).powi(2);
+                }
+            }
+        }
+        println!("actual local creation plan: {count} partially visible corroborated directions, squared residual {before} -> {after}");
+        assert!(count>=10&&after<before);
         Ok(())
     }
     #[test]fn contradictory_reference_cycles_and_hidden_ring_bytes_do_not_create_identity()->Result<()>{

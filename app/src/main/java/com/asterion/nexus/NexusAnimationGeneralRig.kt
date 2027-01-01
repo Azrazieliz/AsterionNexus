@@ -305,6 +305,11 @@ internal object NexusAnimationGeneralRig {
         val parentRow=JSONObject(File(prior.file.parentFile,"receipt.json").readText())
         val request=p.copy(parentRow.getJSONObject("request")).put("parentBodyClip",parent)
             .put("speechClockDigest",p.digest(clock)).put("speechArticulationPolicy","declared-avatar-and-independent-facial-step/2")
+        val priorPolicyKey=p.digest(request)
+        // Keep already published STEP derivatives exact, but do not let an
+        // earlier unsupported continuous face prevent new qualification.
+        if(!File(File(folder(c,pin),priorPolicyKey),"receipt.json").isFile)
+            request.put("speechArticulationPolicy","declared-avatar-and-independent-facial-continuous/3")
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key)
         val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb");val unresolved=File(dir,"unresolved.json")
         if(unresolved.isFile){

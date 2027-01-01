@@ -87,6 +87,26 @@ jobs:
                               includeTestsMatching '*NexusMethodologyDerivativeTest'
                               includeTestsMatching '*NexusMethodologyCharacterReplayTest'
                               includeTestsMatching '*NexusMethodologyOutputAuthorityTest'
+                              if (System.getenv('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101') {
+                                  includeTestsMatching '*NexusDocumentComprehensionCoreTest'
+                                  includeTestsMatching '*NexusDocumentComprehensionNativeTest'
+                                  includeTestsMatching '*NexusDocumentPassageSelectorTest'
+                                  includeTestsMatching '*NexusDocumentUserRoutesTest'
+                                  includeTestsMatching '*NexusOfflineHtmlTest'
+                                  includeTestsMatching '*NexusStructuredProjectionTest'
+                                  includeTestsMatching '*NexusExecutableInitialReadinessTest'
+                                  includeTestsMatching '*NexusLocalLearningPolicyTest'
+                                  includeTestsMatching '*NexusVoiceLanguageTest'
+                                  includeTestsMatching '*NexusVoicePronunciationChoiceTest'
+                                  includeTestsMatching '*NexusVoiceWorkflowTest'
+                                  includeTestsMatching '*NexusVoiceDirectMaterializationTest'
+                                  includeTestsMatching '*NexusE08OrdinarySourceEvidenceTest'
+                                  includeTestsMatching '*NexusDeferredPreviewHintsTest'
+                                  includeTestsMatching '*NexusDeferredBannerHintsTest'
+                                  includeTestsMatching '*NexusDownloadV11ConcurrencyTest'
+                                  includeTestsMatching '*NexusV11ReadbackTest'
+                                  includeTestsMatching '*NexusCreatorDomainTrialsTest'
+                              }
                           }
                       }
                   }
@@ -106,6 +126,9 @@ jobs:
                    'NexusVoiceOriginalRelationMemoryTest', 'NexusWritingContextualRecallTest',
                    'NexusWritingSemanticRecallTest', 'NexusMethodologyDerivativeTest',
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
+          import os
+          if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusLocalLearningPolicyTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
           ran = set()
           for file in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
               root = ET.parse(file).getroot()
@@ -115,6 +138,12 @@ jobs:
               raise SystemExit(f'Intelligence JVM execution mismatch: missing {names-ran}, unexpected {ran-names}')
           print(f'Executed {len(ran)} exact changed test classes.')
           PYTHON
+      - name: Verify actual scoped recovery and signed teaching continuation
+        if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
+        run: |
+          python3 scripts/test_nexus_v11_recovery_security.py
+          python3 scripts/test_creator_teaching_intake.py
+          python3 scripts/test_nexus_semantic_inference_recovery.py
       - name: Verify all exact owner methodology source inventories
         if: always()
         run: python3 scripts/check_owner_k02_bundles.py
@@ -187,6 +216,28 @@ jobs:
           status=0
           test -x "$NEXUS_NATIVE_TEST_BINARY"
           exec > >(tee "$RUNNER_TEMP/nexus-focused-native.log") 2>&1
+          extra_native=()
+          if [[ "$GITHUB_REF_NAME" == 'dot/nexus-final-consolidation-20270101' ]]; then
+            extra_native=(
+              document_literal_readback_is_opt_in_and_bound_to_exact_acquired_observation
+              native_dispatch_composes_signed_observed_japanese_fragments_without_numerical_score
+              novel_japanese_fragment_composition_uses_only_exact_observed_phones
+              conflicting_observed_fragment_never_manufactures_pronunciation
+              phone_capacity_keeps_viable_longer_path_without_truncating_literal
+              regional_contrast_removes_shared_nuisance_without_amplifying_repeat_noise
+              learned_relative_bank_retains_distinctions_when_isolated_feature_marginals_match
+              disputed_artist_partition_reserves_every_possible_artist_and_retains_custody
+              signed_semantic_page_reopens_exact_projection_and_group
+              joint_failure_diagnosis_probes_independent_subsets_and_complements
+              subset_can_preserve_a_protected_dependent_field_without_inventing_values
+              native_theme_refinement_repair_preserves_valid_sibling_and_shared_law
+              partial_visible_neighborhoods_recover_held_out_correspondence_without_hidden_pixels
+              ordinary_creation_plan_applies_only_corroborated_partially_visible_source_directions
+              arbitrary_continuous_expression_and_speech_clocks_remain_independent
+              linear_source_hold_after_unaligned_end_is_exact
+              declared_avatar_expression_emits_one_reopenable_body_and_mouth_clip
+            )
+          fi
           for test in \
             masked_unseen_contrast_cycles_improve_cross_view_correspondence \
             ordinary_k01_plan_preserves_contextually_corroborated_witnesses \
@@ -205,7 +256,8 @@ jobs:
             ordinary_motifs::tests \
             complementary_measured_support_generalizes_despite_a_stronger_fit_confound \
             separate_visual_and_motion_rows_fit_jointly_and_replay_unseen_keys_and_cardinalities \
-            dimensionally_typed_product_and_joint_affine_are_discovered_from_fit_only
+            dimensionally_typed_product_and_joint_affine_are_discovered_from_fit_only \
+            "${extra_native[@]}"
           do
             log="$(mktemp)"
             if "$NEXUS_NATIVE_TEST_BINARY" "$test" --test-threads=1 2>&1 | tee "$log" &&

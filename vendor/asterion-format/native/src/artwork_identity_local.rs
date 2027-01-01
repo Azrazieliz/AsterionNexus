@@ -342,6 +342,14 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
                 let protected=recovered.keys().copied().collect::<BTreeSet<_>>();
                 contextual=context::reconcile(&mut correspondence,&context,&protected,b)?;
             }
+            // Optional partial silhouettes cannot supersede the complete
+            // contextual cycles or independently held geometry. Retain the
+            // same raw source-envelope gate for actually applied directions.
+            if let Some(partial)=context::partial_consensus(parent,references,b)?{
+                let mut protected=recovered.keys().copied().collect::<BTreeSet<_>>();
+                for &i in &contextual{for v in 0..references.len(){protected.insert((i,v));}}
+                context::reconcile(&mut correspondence,&partial,&protected,b)?;
+            }
             Ok(())
         })();
         b.limits.work=limit;result?;

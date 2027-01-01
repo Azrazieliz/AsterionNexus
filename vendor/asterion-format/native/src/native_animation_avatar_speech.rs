@@ -3,6 +3,7 @@
 //! to the receiver's decoded nonzero positional morph fields; never infer
 //! a speaking actor from a mesh label or invent an unobserved mouth.
 use super::*;
+#[path="native_animation_facial_composition.rs"]mod continuous;
 
 pub(super) const SCHEMA: &str = "asterion.e04-avatar-speech/1";
 const KEYS: [&str; 5] = ["aa", "ih", "ou", "ee", "oh"];
@@ -167,9 +168,9 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
     }
     if at!=frames{return Err("E_CLOCK: missing avatar speech interval".into());}
     if !observed{return Ok(None);}
-    let mut replacements=BTreeMap::new();
+    let mut replacements=BTreeMap::new();let mut continuous_tracks=BTreeMap::new();
     for (channel_index,channel) in existing{
-        if channel.sampler().interpolation()!=gltf::animation::Interpolation::Step{return Ok(None)}
+        let interpolation=channel.sampler().interpolation();
         let node=channel.target().node().index();
         let slot=tracks.iter().position(|t|t.node==node).ok_or("E_BINDING: actual facial receiver")?;
         if replacements.insert(node,channel_index).is_some(){return Ok(None)}
@@ -181,12 +182,38 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
         b.reserve(reserve)?;
         let prior=Track{node,path:"weights",times:times.collect(),values:values.collect(),width:tracks[slot].width};
         let mouth=groups.iter().flatten().filter(|x|x.node==node).map(|x|x.target).collect::<BTreeSet<_>>();
-        let Some(combined)=combine_step(prior,&tracks[slot],&mouth,b,c)?else{return Ok(None)};
-        tracks[slot]=combined;
+        // Actual native body motion writes its terminal hold at frames/fps,
+        // one presentation interval after the last visible sample. Preserve
+        // that authored extent by retaining the final known mouth sample
+        // through the terminal hold; never extrapolate a longer body clock.
+        if let Some(&terminal)=prior.times.last(){
+            if terminal> *tracks[slot].times.last().ok_or("E_CLOCK: actual mouth clock")?{
+                if terminal>portable_frame_clock(frames,fps)?{return Ok(None)}
+                let track=&mut tracks[slot];let width=track.width;
+                b.reserve((width as u64+1)*4)?;b.charge(width as u64*4,c)?;
+                let held=track.values[track.values.len()-width..].to_vec();
+                track.times.push(terminal);track.values.extend_from_slice(&held);
+            }
+        }
+        match interpolation{
+            gltf::animation::Interpolation::Step=>{
+                let Some(combined)=combine_step(prior,&tracks[slot],&mouth,b,c)?else{return Ok(None)};
+                tracks[slot]=combined;
+            }
+            gltf::animation::Interpolation::Linear|gltf::animation::Interpolation::CubicSpline=>{
+                let curve=if interpolation==gltf::animation::Interpolation::Linear{continuous::Curve::Linear}else{continuous::Curve::Cubic};
+                let Some(composed)=continuous::compose(prior,&tracks[slot],curve,&mouth,fps,b,c)?else{return Ok(None)};
+                let clone_bytes=(composed.track.times.len()as u64).checked_add(composed.track.values.len()as u64).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: retained continuous facial curve")?;
+                b.reserve(clone_bytes)?;
+                tracks[slot]=composed.track.clone();
+                continuous_tracks.insert(node,composed);
+            }
+        }
     }
     // Reuse the already validated native writer for real binary32 weight
     // accessors, then join its samplers to the previous final body clip.
-    let expected=tracks.clone();let temporary=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
+    let expected=tracks.clone();let cubic=continuous_tracks.keys().map(|&node|(node,"weights")).collect::<BTreeSet<_>>();
+    let temporary=append_tracks_named_modes(raw,&doc,&j,bin,&rig,tracks,&BTreeSet::new(),&cubic,b,c,|_,_,_,_|Ok(()),"Asterion E04 observed motion")?;
     let stage=gltf::binary::Glb::from_slice(&temporary)?;let stage_bin=stage.bin.as_deref().ok_or("E_INTEGRITY: actual voice morph bytes")?;
     let mut meta:Value=serde_json::from_slice(&stage.json)?;
     let animations=meta["animations"].as_array_mut().ok_or("E_SHAPE: actual avatar clips")?;
@@ -224,11 +251,17 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
         let reader=channel.reader(|v|if v.index()==0{Some(actual_bin)}else{None});
         let times=reader.read_inputs().ok_or("E_INTEGRITY: reopened articulation clock")?.collect::<Vec<_>>();
         let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{return Err("E_INTEGRITY: reopened actual weight accessors".into());};
-        if times!=t.times||!values.into_f32().eq(t.values.iter().copied()){return Err("E_INTEGRITY: reopened actual articulation differs".into());}
+        let values=values.into_f32().collect::<Vec<_>>();
+        let interpolation=if continuous_tracks.contains_key(&t.node){gltf::animation::Interpolation::CubicSpline}else{gltf::animation::Interpolation::Step};
+        if times!=t.times||values!=t.values||channel.sampler().interpolation()!=interpolation{return Err("E_INTEGRITY: reopened actual articulation differs".into());}
+        if let Some(composed)=continuous_tracks.get(&t.node){
+            let retained=Track{node:t.node,path:"weights",times,values,width:t.width};
+            if !composed.verify(&retained,b,c)?{return Err("E_INTEGRITY: reopened independent continuous facial law changed".into())}
+        }
     }
     if actual_doc.animations().last().unwrap().channels().count()!=old_channels+expected.len()-replacements.len(){return Err("E_INTEGRITY: complete mouth channel roster".into());}
     Ok(Some((output,json!({"schema":SCHEMA,"frames":frames,"fps":fps,"expressionAuthority":authority,
         "speaker":plan["speaker"],"sourceClockDigest":crate::operative::digest(SCHEMA,plan)?,"mouthNodes":mouth_nodes.iter().map(|(node,_)|*node).collect::<Vec<_>>(),
-        "originalBodyChannels":old_channels,"actualMorphTracks":expected.len(),"combinedIndependentFacialTracks":replacements.len(),"serializedWeightReadback":true,
+        "originalBodyChannels":old_channels,"actualMorphTracks":expected.len(),"combinedIndependentFacialTracks":replacements.len(),"combinedContinuousFacialTracks":continuous_tracks.len(),"serializedWeightReadback":true,
         "independentMouthLocalizationQualified":false,"independentPerformanceQualityQualified":false}))))
 }

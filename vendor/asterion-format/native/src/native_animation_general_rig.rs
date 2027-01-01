@@ -621,9 +621,15 @@ fn append_tracks_checked(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig
     readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>)->Result<Vec<u8>>{
     append_tracks_named(raw,doc,json,bin,rig,tracks,linear,b,c,readback,"Asterion E04 observed motion")
 }
-fn append_tracks_named(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,
+fn append_tracks_named(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,tracks:Vec<Track>,
     linear:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,
     readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>,clip_name:&str)->Result<Vec<u8>>{
+    append_tracks_named_modes(raw,doc,json,bin,rig,tracks,linear,&BTreeSet::new(),b,c,readback,clip_name)
+}
+fn append_tracks_named_modes(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,
+    linear:&BTreeSet<(usize,&'static str)>,cubic:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,
+    readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>,clip_name:&str)->Result<Vec<u8>>{
+    if !linear.is_disjoint(cubic){return Err("E_CONFLICT: actual track interpolation policy".into())}
     let source_scene=&json["scenes"][rig.scene];let mut output=json.clone();
     let reservation=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(reservation)?;
     if tracks.iter().any(|t|t.node==usize::MAX){
@@ -658,6 +664,9 @@ fn append_tracks_named(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&
     b.reserve(extent as u64)?;binary.try_reserve_exact(extent)?;binary.extend_from_slice(bin);
     let mut samplers=Vec::new();let mut channels=Vec::new();
     for track in tracks{b.charge((track.times.len()+track.values.len())as u64*8,c)?;
+        if cubic.contains(&(track.node,track.path))&&(track.path!="weights"||track.times.len().checked_mul(track.width).and_then(|n|n.checked_mul(3))!=Some(track.values.len())){
+            return Err("E_SHAPE: actual cubic weight accessor extent".into())
+        }
         let mut append=|data:&[f32],width:usize,kind:&str,bounds:Option<[f32;2]>|->Result<usize>{
             let start=binary.len();for v in data{binary.extend_from_slice(&v.to_le_bytes());}
             let views=output["bufferViews"].as_array_mut().ok_or("E_SHAPE: actual GLB buffer views")?;let view=views.len();views.push(json!({"buffer":0,"byteOffset":start,"byteLength":data.len()*4}));
@@ -667,7 +676,7 @@ fn append_tracks_named(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&
         let input=append(&track.times,1,"SCALAR",Some([track.times[0],*track.times.last().unwrap()]))?;
         let out=if track.path=="weights"{append(&track.values,1,"SCALAR",None)?}
             else{append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?};
-        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"}}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
+        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":if cubic.contains(&(track.node,track.path)){"CUBICSPLINE"}else if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"}}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
     }
     if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
     animations.push(json!({"name":clip_name,"samplers":samplers,"channels":channels}));
@@ -2327,6 +2336,40 @@ mod tests{
         let reader=ch.reader(|_|Some(bytes));assert_eq!(reader.read_inputs().unwrap().collect::<Vec<_>>(),[0.,0.25,0.5,1.]);
         let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{panic!("actual combined face weights");};
         assert_eq!(values.into_f32().collect::<Vec<_>>(),vec![0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.75,1.,0.,0.,0.,0.,0.75,0.,0.,0.,0.,0.,0.]);
+        // A LINEAR original expression is not converted into STEP or
+        // sampled away. It remains mathematically the same continuous law.
+        let linear=append_tracks_checked(&model,&source_doc,&j,&bin,&rig,vec![face.clone()],&BTreeSet::from([(0,"weights")]),&mut b,&c,|_,_,_,_|Ok(()))?;
+        let (joint,proof)=avatar_speech::articulate(&linear,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: exact independent LINEAR expression")?;
+        assert_eq!(proof["combinedContinuousFacialTracks"],1);
+        let glb=gltf::binary::Glb::from_slice(&joint)?;let bytes=glb.bin.as_deref().unwrap();
+        let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&joint,&glb.json,bytes,None,&mut b,&c)?;
+        let ch=doc.animations().last().unwrap().channels().find(|c|c.target().property()==gltf::animation::Property::MorphTargetWeights).unwrap();
+        assert_eq!(ch.sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
+        let reader=ch.reader(|_|Some(bytes));let time=reader.read_inputs().unwrap().collect::<Vec<_>>();
+        let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{panic!("actual independent expression")};
+        let values=values.into_f32().collect::<Vec<_>>();assert_eq!(values.len(),time.len()*6*3);
+        for (i,t)in time.into_iter().enumerate(){let expected=if t<=0.25{3.*t}else{1.-t};
+            assert!((values[i*18+11]-expected).abs()<1e-6);
+            if t==0.5{assert_eq!(values[i*18+6],1.);}
+        }
+        let mut held=face.clone();held.push(3,2,&[0.,0.,0.,0.,0.,0.4],true)?;
+        let held=append_tracks_checked(&model,&source_doc,&j,&bin,&rig,vec![held],&BTreeSet::from([(0,"weights")]),&mut b,&c,|_,_,_,_|Ok(()))?;
+        let (joint,proof)=avatar_speech::articulate(&held,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: native body terminal hold")?;
+        assert_eq!(proof["combinedContinuousFacialTracks"],1);
+        let glb=gltf::binary::Glb::from_slice(&joint)?;let bytes=glb.bin.as_deref().unwrap();
+        let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&joint,&glb.json,bytes,None,&mut b,&c)?;
+        let reader=doc.animations().last().unwrap().channels().next().unwrap().reader(|_|Some(bytes));
+        assert_eq!(reader.read_inputs().unwrap().last(),Some(1.5));
+        let mut cubic=face.clone();cubic.values=face.values.chunks_exact(6).enumerate().flat_map(|(i,row)|{
+            let mut incoming=[0f32;6];let mut outgoing=[0f32;6];incoming[5]=i as f32*0.25-0.4;outgoing[5]=i as f32*-0.3+0.9;
+            incoming.into_iter().chain(row.iter().copied()).chain(outgoing)
+        }).collect();
+        let cubic=append_tracks_named_modes(&model,&source_doc,&j,&bin,&rig,vec![cubic],&BTreeSet::new(),&BTreeSet::from([(0,"weights")]),&mut b,&c,|_,_,_,_|Ok(()),"Authored continuous face")?;
+        let (joint,proof)=avatar_speech::articulate(&cubic,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: exact independent CUBICSPLINE expression")?;
+        assert_eq!(proof["combinedContinuousFacialTracks"],1);
+        let glb=gltf::binary::Glb::from_slice(&joint)?;let bytes=glb.bin.as_deref().unwrap();assert!(bytes.starts_with(gltf::binary::Glb::from_slice(&cubic)?.bin.as_deref().unwrap()));
+        let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&joint,&glb.json,bytes,None,&mut b,&c)?;
+        assert_eq!(doc.animations().last().unwrap().channels().next().unwrap().sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
         face.values[0]=0.1;
         let competing=append_tracks(&model,&source_doc,&j,&bin,&rig,vec![face],&mut b,&c)?;
         assert!(avatar_speech::articulate(&competing,&clock,3,2,false,&mut b,&c)?.is_none());
