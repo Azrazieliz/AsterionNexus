@@ -794,6 +794,14 @@ mod timed_projection_tests{
         inputs["time"]=json!(0.);inputs["dt"]=json!(3.);
         inputs["clock"]=json!({"start":point(0,1),"end":point(3,1),"units":"s"});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let rejected=super::super::execute(&program,&inputs,&mut b,&c);
+        assert!(rejected.err().is_some_and(|error| error.to_string().contains("actual phase-space scales")));
+        // The signed mixed dynamics contract requires explicit physical
+        // normalization. This metre/Newton fixture uses unit metre and
+        // metre-per-second state scales and one Newton generalized scales.
+        inputs["stateScale"]=json!([1.,1.]);
+        inputs["forceScale"]=json!([1.]);
+        let mut b=Budget::new(1<<28,1<<30);
         let output=super::super::execute(&program,&inputs,&mut b,&c)?;
         let children=output["segmentFrames"].as_array().ok_or("actual checked mixed contact children")?;
         assert_eq!(children.len(),2);

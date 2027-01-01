@@ -127,6 +127,22 @@ fn retained_raster_preserve_alpha(request:&Value,supported:bool)->Result<bool>{
     Ok(retain)
 }
 
+// Signed review envelopes are compact on the wire, but the live JSON
+// tree includes map nodes, string capacity and simultaneous verification
+// scratch. A fixed wire-sized allowance is not a valid residency estimate:
+// an ordinary valid policy and review can exceed it before any signature
+// check. Bound actual resident copies by the active host and query grants.
+fn refinement_authority_workspace(values:&[&Value],limit:u64,overhead:u64)->Result<(u64,u64)>{
+    let offered=values.iter().try_fold(0u64,|sum,value|->Result<u64>{
+        let extent=crate::native_program::value_bytes(value,limit,0)?;
+        sum.checked_add(extent).filter(|n|*n<=limit).ok_or_else(||
+            "E_RESOURCE_EXHAUSTED: independent refinement authority residency".into())
+    })?;
+    let scratch=offered.checked_mul(4).and_then(|n|n.checked_add(overhead))
+        .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: independent refinement authority verification workspace")?;
+    Ok((offered,scratch))
+}
+
 const REFINEMENT_POLICY_DOMAIN: &str = "retained-raster-refinement-policy";
 const REFINEMENT_REVIEW_DOMAIN: &str = "retained-raster-refinement-review";
 const REFINEMENT_PAIR_DOMAIN: &str = "retained-raster-refinement-pair";
@@ -1284,14 +1300,9 @@ impl NativeSession{
         let review_envelope = &q["refinementReview"];
         let policy = &policy_envelope["body"];
         let review = &review_envelope["body"];
-        let offered = [policy_envelope, review_envelope].iter().try_fold(0u64, |total, envelope| -> Result<u64> {
-            let bytes = crate::native_program::value_bytes(envelope, 16384, 0)?;
-            total.checked_add(bytes).filter(|n| *n <= 16384).ok_or_else(|| {
-                "E_LIMIT: compact independent refinement authority".into()
-            })
-        })?;
-        let _scratch = self.reserve_external(offered.checked_mul(4).and_then(|n| n.checked_add(8192))
-            .ok_or("E_LIMIT: refinement verification scratch")?)?;
+        let limit=self.available_memory()?.min(b.limits.memory_bytes);
+        let (offered,scratch)=refinement_authority_workspace(&[policy_envelope,review_envelope],limit,8192)?;
+        let _scratch=self.reserve_external(scratch)?;
         let manifest = self.source.reader.manifest();
         let owner = self.source.namespace();
         let owner_ns = NamespaceId::from_str(owner)?;
@@ -1390,10 +1401,10 @@ impl NativeSession{
     fn select_independent_refinement_set(&mut self, q: &Value, b: &mut Budget<'_>, cancel: Arc<AtomicBool>) -> Result<Value> {
         let candidates = q["refinementCandidates"].as_array().filter(|items| (2..=6).contains(&items.len()))
             .ok_or("E_LIMIT: independently reviewed refinement alternatives must number from two through six")?;
-        let offered = crate::native_program::value_bytes(&q["refinementCandidates"], 98_304, 0)?;
-        let policy_bytes = crate::native_program::value_bytes(&q["refinementPolicy"], 16_384, 0)?;
-        let _scratch = self.reserve_external(offered.checked_add(policy_bytes).and_then(|n| n.checked_mul(4))
-            .and_then(|n| n.checked_add(32_768)).ok_or("E_LIMIT: refinement ranking scratch")?)?;
+        let limit=self.available_memory()?.min(b.limits.memory_bytes);
+        let (offered,scratch)=refinement_authority_workspace(&[&q["refinementCandidates"],&q["refinementPolicy"]],limit,32768)?;
+        let _scratch=self.reserve_external(scratch)?;
+        b.charge(offered.div_ceil(16).checked_add(1).ok_or("E_LIMIT: independent refinement roster work")?,0)?;
         let mut seen = BTreeSet::new();
         let mut ranking = RefinementRanking::default();
         let mut baseline: Option<Value> = None;
@@ -2441,6 +2452,14 @@ mod retained_raster_tests{
             let mut b = Budget::new(Limits{work:100_000_000,..Limits::default()}, &cancel);
             s.select_independent_refinement(command, actual, &mut b)
         };
+        let (resident,scratch)=refinement_authority_workspace(
+            &[&admitted["refinementPolicy"],&admitted["refinementReview"]],1<<24,8192)?;
+        assert!(resident>16384,"ordinary signed review exceeds former wire-sized residency cap");
+        // Deny the exact same fully signed authority when its real scratch
+        // does not fit the caller's independent memory grant.
+        let mut constrained=Budget::new(Limits{work:100_000_000,memory_bytes:scratch-1,..Limits::default()},&cancel);
+        assert!(session.select_independent_refinement(&admitted,&pair,&mut constrained).is_err());
+        assert!(session.view_state["selected"].is_null());
         assert_eq!(run(&mut session, &admitted, &pair)?["candidateSelected"], true);
         assert_eq!(session.view_state["selected"]["object"], "candidate");
 

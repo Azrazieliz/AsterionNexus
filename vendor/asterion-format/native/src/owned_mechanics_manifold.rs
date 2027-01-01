@@ -1903,6 +1903,14 @@ pub(in crate::owned_mechanics) mod tests{
             "frictionMultipliers":[[0.,0.],[0.,0.]]});
         inputs["clock"]=json!({"start":key(0,1),"end":key(1,1),"units":"s"});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let rejected=super::super::super::execute(&program,&inputs,&mut b,&c);
+        assert!(rejected.err().is_some_and(|error| error.to_string().contains("actual phase-space scales")));
+        // The signed mixed dynamics contract requires explicit physical
+        // normalization. This metre/Newton fixture uses unit metre and
+        // metre-per-second state scales and one Newton generalized scales.
+        inputs["stateScale"]=json!([1.,1.,1.,1.,1.,1.]);
+        inputs["forceScale"]=json!([1.,1.,1.]);
+        let mut b=Budget::new(1<<28,1<<30);
         let output=super::super::super::execute(&program,&inputs,&mut b,&c)?;
         let children=output["segmentFrames"].as_array().ok_or("two actual mixed Coulomb children")?;
         assert_eq!(children.len(),2);
