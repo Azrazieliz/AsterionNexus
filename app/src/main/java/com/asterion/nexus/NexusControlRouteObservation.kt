@@ -70,8 +70,9 @@ object NexusControlRouteObservation {
         val kind=value.getString("kind")
         val transport=value.getString("transport")
         val lockdown=value.opt("system_lockdown")
+        val dnsMode=value.optString("dns_mode","ordinary_ip")
         require(NexusControlRoutePolicy.validActivation(activation)&&lockdown is Boolean&&
-            NexusControlRoutePolicy.validTransport(kind,transport)){"Invalid Control route capabilities"}
+            NexusControlRoutePolicy.validTransport(kind,transport)&&NexusControlRoutePolicy.validDnsMode(kind,transport,dnsMode)){"Invalid Control route capabilities"}
         require(handle!=0L&&proofFresh(value.getInt("boot_count"),boot(c),observed,now())){
             "Control route observation is not current on this boot"
         }
@@ -90,7 +91,7 @@ object NexusControlRouteObservation {
             require(previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
                 previousOnBoot.optLong("network_handle")==handle&&
                 previousOnBoot.optString("signer")==peer.digest&&previousOnBoot.optString("activation_id")==activation&&
-                previousOnBoot.optString("transport")==transport&&previousOnBoot.optBoolean("system_lockdown")==lockdown){
+                previousOnBoot.optString("transport")==transport&&previousOnBoot.optString("dns_mode","ordinary_ip")==dnsMode&&previousOnBoot.optBoolean("system_lockdown")==lockdown){
                 "An active observation cannot resurrect a lost or different route"
             }
         }
@@ -100,13 +101,14 @@ object NexusControlRouteObservation {
             // the first receipt would create an admission deadlock.
             val network=FgDownloadNetwork.observedFullTunnel(c)
             require(network.networkHandle==handle){"Control route does not match the actual full-tunnel network visible to Nexus"}
+            if(dnsMode=="tor_mapdns_v1")require(mapDnsEndpoint(c,network)){"Control map-DNS does not match the current Android route"}
         }
         // Keep a loss tombstone through the receipt validity period, rather than
         // deleting the row and permitting a delayed active replay.
         val wasCurrent=previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
             previousOnBoot.optLong("network_handle")==handle&&
             previousOnBoot.optString("signer")==peer.digest&&previousOnBoot.optString("activation_id")==activation&&
-            previousOnBoot.optString("transport")==transport&&previousOnBoot.optBoolean("system_lockdown")==lockdown&&
+            previousOnBoot.optString("transport")==transport&&previousOnBoot.optString("dns_mode","ordinary_ip")==dnsMode&&previousOnBoot.optBoolean("system_lockdown")==lockdown&&
             proofFresh(previousOnBoot.optInt("boot_count"),boot(c),previousTime,now())
         val epoch=when{
             state!="active"->""
@@ -116,7 +118,7 @@ object NexusControlRouteObservation {
         val row=JSONObject().put("version",1).put("state",state).put("network_handle",handle)
             .put("boot_count",boot(c)).put("elapsed_realtime_ms",observed)
             .put("owner_uid",callerUid).put("signer",peer.digest).put("kind",kind).put("authority_epoch",epoch)
-            .put("activation_id",activation).put("transport",transport).put("system_lockdown",lockdown)
+            .put("activation_id",activation).put("transport",transport).put("system_lockdown",lockdown).put("dns_mode",dnsMode)
         val out=atomic.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
         catch(t:Throwable){atomic.failWrite(out);throw t}
@@ -135,6 +137,7 @@ object NexusControlRouteObservation {
             NexusControlRoutePolicy.validActivation(it.optString("activation_id"))&&
             NexusControlRoutePolicy.validTransport(it.optString("kind"),it.optString("transport"))&&
             it.opt("system_lockdown") is Boolean&&
+            NexusControlRoutePolicy.validDnsMode(it.optString("kind"),it.optString("transport"),it.optString("dns_mode","ordinary_ip"))&&
             peerCurrent(c,it.optInt("owner_uid",-1),it.optString("signer"))}
     }
     // Historical active records had no epoch. Derive a stable read-only
@@ -144,6 +147,20 @@ object NexusControlRouteObservation {
             row.getLong("elapsed_realtime_ms"),row.getString("signer")).joinToString(":")
     }
     @JvmStatic fun currentEpoch(c:Context,network:Network):String?=currentRow(c,network)?.let(::epochOf)
+    private fun mapDnsEndpoint(c:Context,network:Network):Boolean=runCatching{
+        val manager=c.getSystemService(android.net.ConnectivityManager::class.java)?:return@runCatching false
+        val dns=manager.getLinkProperties(network)?.dnsServers?:return@runCatching false
+        dns.size==1&&dns.single().hostAddress=="198.18.0.2"
+    }.getOrDefault(false)
+    /** Reserved 240/4 is ONLY an opaque hostname token when the currently
+     * authenticated Control Tor route and actual Android LinkProperties both
+     * prove the signed map-DNS path. Never allow these addresses as literals,
+     * on generic VPNs, or after a route replacement. */
+    internal fun mapDnsCurrent(c:Context,network:Network,epoch:String):Boolean{
+        val row=currentRow(c,network)?:return false
+        return epochOf(row)==epoch&&row.optString("kind")=="tor"&&row.optString("transport")=="tcp_only"&&
+            row.optString("dns_mode")=="tor_mapdns_v1"&&mapDnsEndpoint(c,network)
+    }
     /** A native BitTorrent peer stack cannot be transported by the current
      * account-free TCP-only Tor relay. Do not start JNI discovery, UDP DHT,
      * or peer sockets on it. Prepared metadata and pieces remain retained. */
@@ -190,6 +207,7 @@ object NexusControlRouteObservation {
                 put("kind",row.getString("kind"))
                 put("transport",row.getString("transport"))
                 put("system_lockdown",row.getBoolean("system_lockdown"))
+                put("dns_mode",row.optString("dns_mode","ordinary_ip"))
                 put("proof_authority","authenticated Control observation and the exact Android full-tunnel network")
             }
         }

@@ -308,7 +308,6 @@ internal object NexusDownloadV11Rendered {
             throw IOException("Connected publisher observation requires the owner browser process")
         check(Looper.myLooper()!=Looper.getMainLooper())
         val route=NetworkRoute.bindSystemAcquisition(app,publisher,address)
-        val network=route.systemNetwork()
         val initial=AdaptiveProviderUrl.parse(address)?:throw IOException("Invalid selected publisher page")
         val verifiedHosts=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         fun admit(url:String,mainFrame:Boolean):Boolean{
@@ -319,8 +318,7 @@ internal object NexusDownloadV11Rendered {
                 route.checkCurrent();route.requireSameRoute(target.toString())
                 if(!sessionCurrent())return@runCatching false
                 if(target.host !in verifiedHosts){
-                    val ips=network.getAllByName(target.host)
-                    if(ips.isEmpty()||ips.any{!AdaptiveProviderUrl.isPublicAddress(it)})return@runCatching false
+                    route.resolvePublicHost(target.host)
                     verifiedHosts.add(target.host)
                 }
                 true

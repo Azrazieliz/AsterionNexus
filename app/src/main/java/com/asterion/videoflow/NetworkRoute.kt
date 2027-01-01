@@ -265,6 +265,23 @@ internal object NetworkRoute {
         }catch(lost:java.io.IOException){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)}
     }
 
+    /** Resolve opaque Tor map-DNS tokens only on the exact authenticated
+     * network/activation. Dedicated clients may retain this resolver while
+     * per-request bindings independently check their selected site policy. */
+    internal fun resolvePublicHost(context:Context,network:Network,epoch:String,hostname:String):List<java.net.InetAddress>{
+        requireBoundNetwork(context,network,epoch)
+        val target=com.azrael.galleryflow.AdaptiveProviderUrl.parse("https://$hostname/")
+            ?:throw java.net.UnknownHostException("Selected publisher host is not public")
+        if(target.host!=hostname.lowercase(java.util.Locale.ROOT))throw java.net.UnknownHostException("Invalid selected publisher hostname")
+        val addresses=network.getAllByName(hostname).toList()
+        requireBoundNetwork(context,network,epoch)
+        val mapped=com.asterion.nexus.NexusControlRouteObservation.mapDnsCurrent(context,network,epoch)
+        if(addresses.isEmpty()||addresses.any{!com.azrael.galleryflow.AdaptiveProviderUrl.isPublicAddress(it)&&
+                !com.asterion.nexus.NexusControlRoutePolicy.mappedDnsAddress(it.address,mapped)})
+            throw java.net.UnknownHostException("Selected publisher DNS resolved outside the admitted public route")
+        return addresses
+    }
+
     internal fun requireSystemTransport(route:Route){
         // Some engines can only bind Android's network. Never start them
         // on the ordinary network while an explicit site proxy is selected.
@@ -306,16 +323,19 @@ internal object NetworkRoute {
         }
         fun open(address:String):HttpURLConnection{
             requireSameRoute(address)
-            return openOnAcquisitionRoute(context,route,URL(address),network)
+            return BoundHttpConnection(openOnAcquisitionRoute(context,route,URL(address),network),::checkCurrent)
         }
         // Only the explicit exit diagnostic may observe the already-admitted
         // network for an unrelated diagnostic hostname. It is not a source
         // redirect nor an independent acquisition route.
         internal fun openDiagnostic(address:String):HttpURLConnection{
             checkCurrent()
-            return openOnAcquisitionRoute(context,route,URL(address),network)
+            return BoundHttpConnection(openOnAcquisitionRoute(context,route,URL(address),network),::checkCurrent)
         }
-        private val anonymous by lazy{PublicVideoConnection.onNetwork(network)}
+        internal fun resolvePublicHost(hostname:String):List<java.net.InetAddress>{
+            checkCurrent();return NetworkRoute.resolvePublicHost(context,network,epoch,hostname).also{checkCurrent()}
+        }
+        private val anonymous by lazy{PublicVideoConnection.onNetwork(network,::resolvePublicHost)}
         internal fun openAnonymous(address:String,deadlineMs:Long?=null):HttpURLConnection{
             requireSystemTransport(route)
             requireSameRoute(address)
@@ -403,10 +423,11 @@ internal object NetworkRoute {
         fun open(target:URI):HttpURLConnection{
             require(exactMetadataOrigin(origin,target)){"Account request is outside the authorized HTTPS origin"}
             checkCurrent()
-            return when(configured.mode){
+            val connection=when(configured.mode){
                 "direct"->network.openConnection(target.toURL()) as HttpURLConnection
                 else->network.openConnection(target.toURL(),proxyFor(configured)) as HttpURLConnection
             }
+            return BoundHttpConnection(connection,::checkCurrent)
         }
     }
     internal fun exactMetadataOrigin(origin:URI,target:URI):Boolean =
@@ -457,7 +478,10 @@ internal object NetworkRoute {
             " · source access not tested"
     }
     private fun probeExitIp(context:Context,route:Route):String {
-        val conn=openOnAcquisitionRoute(context,route,URL("https://api.ipify.org"))
+        val network=androidNetwork(context);val epoch=ownerEpoch(context,network)
+        val conn=BoundHttpConnection(openOnAcquisitionRoute(context,route,URL("https://api.ipify.org"),network)){
+            requireBoundNetwork(context,network,epoch)
+        }
         conn.instanceFollowRedirects=false
         conn.connectTimeout=8000
         conn.readTimeout=8000

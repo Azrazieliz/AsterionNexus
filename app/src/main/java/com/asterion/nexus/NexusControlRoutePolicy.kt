@@ -22,6 +22,13 @@ internal object NexusControlRoutePolicy {
             previous.handle!=handle||previous.activation!=activation))return Replacement.REJECT
         return Replacement.ACCEPT
     }
+    fun validDnsMode(kind:String,transport:String,mode:String)=mode=="ordinary_ip"||
+        kind=="tor"&&transport=="tcp_only"&&mode=="tor_mapdns_v1"
+    fun mappedDnsAddress(address:ByteArray,verifiedMode:Boolean):Boolean{
+        if(!verifiedMode||address.size!=4)return false
+        val parts=address.map{it.toInt() and 255}
+        return parts[0] in 240..255&&parts!=listOf(240,0,0,0)&&parts!=listOf(255,255,255,255)
+    }
     fun torrentSupported(kind:String,transport:String)=kind=="wireguard"&&transport=="ip"
     fun webViewSupported(systemLockdown:Boolean)=systemLockdown
 }

@@ -162,8 +162,8 @@ internal object NexusDownloadV11LargeCatalogue {
                                 val url=exact(address,value.optString("url").ifBlank{value.optString("@id")})
                                 require(url!=null&&!AdaptiveProviderUrl.sameSelection(address,url)){"Unresolved selected catalogue item"}
                                 val row=JSONObject().put("url",url)
-                                    .put("title",value.optString("name").take(512).ifBlank{java.net.URI(url).path.substringAfterLast('/')})
-                                value.optString("identifier").takeIf{it.isNotBlank()}?.let{row.put("id",it.take(512))}
+                                    .put("title",value.optString("name").ifBlank{java.net.URI(url).path.substringAfterLast('/')})
+                                value.optString("identifier").takeIf{it.isNotBlank()}?.let{row.put("id",it)}
                                 exact(address,value.optString("thumbnailUrl"))?.let{row.put("cover",it)}
                                 val bytes=(row.toString()+"\n").toByteArray(Charsets.UTF_8)
                                 require(bytes.size.toLong()<=stage.parentFile!!.usableSpace)
@@ -236,7 +236,7 @@ internal object NexusDownloadV11LargeCatalogue {
                         else if(control)unknown=true
                         val href=if(main&&!excluded&&name=="a"&&("bookmark" in rel||typed&&attr("itemprop") in setOf("url","mainEntityOfPage")))
                             exact(address,attr("href"))?.takeUnless{AdaptiveProviderUrl.sameSelection(address,it)}else null
-                        stack+=Frame(name,main,excluded,typed,href,href?.let{StringBuilder()},attr("title").take(512).takeIf{it.isNotBlank()},control)
+                        stack+=Frame(name,main,excluded,typed,href,href?.let{StringBuilder()},attr("title").takeIf{it.isNotBlank()},control)
                     }
                     override fun characters(ch:CharArray,start:Int,length:Int){
                         active(stop)
@@ -247,7 +247,13 @@ internal object NexusDownloadV11LargeCatalogue {
                         tail.append(raw.lowercase())
                         if(challenge.any{tail.contains(it)})denied=true
                         if(tail.length>4096)tail.delete(0,tail.length-4096)
-                        for(row in stack)row.title?.let{if(it.length<512)it.append(raw.take(512-it.length))}
+                        var retained=0L
+                        for(row in stack){
+                            retained=Math.addExact(retained,(row.explicitTitle?.length?:0).toLong())
+                            row.title?.let{title->retained=Math.addExact(retained,Math.addExact(title.length.toLong(),length.toLong()))}
+                        }
+                        AdaptiveCatalogueResources.check(Math.multiplyExact(retained,2L),stack.size.toLong())
+                        for(row in stack)row.title?.append(raw)
                     }
                     override fun endElement(uri:String?,local:String?,qName:String?){
                         active(stop)
@@ -322,11 +328,21 @@ internal object NexusDownloadV11LargeCatalogue {
         val rows=file(c,binding,receipt.getString("token"));require(offset in 0L..receipt.getLong("bytes"))
         require(rows.length()==receipt.getLong("bytes")&&rows.lastModified()==receipt.getLong("stamp"))
         RandomAccessFile(rows,"r").use{input->
-            input.seek(offset);val result=ArrayList<JSONObject>()
+            input.seek(offset);val result=ArrayList<JSONObject>();var retainedBytes=0L
             repeat(128){
                 active(stop)
-                val line=input.readLine()?:return Slice(result,input.filePointer,true)
-                result+=JSONObject(line.toByteArray(Charsets.ISO_8859_1).toString(Charsets.UTF_8))
+                val start=input.filePointer
+                try{
+                    val line=NexusCatalogueRows.read(input,retainedBytes){active(stop)}?:return Slice(result,input.filePointer,true)
+                    retainedBytes=Math.addExact(retainedBytes,line.bytes.toLong())
+                    result+=JSONObject(line.text)
+                }catch(resource:com.azrael.galleryflow.AdapterException){
+                    // A row that does not currently fit never advances the
+                    // committed cursor. Earlier complete rows remain usable.
+                    input.seek(start)
+                    if(result.isEmpty())throw resource
+                    return Slice(result,start,false)
+                }
             }
             return Slice(result,input.filePointer,input.filePointer==input.length())
         }

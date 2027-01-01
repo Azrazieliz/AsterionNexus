@@ -85,15 +85,8 @@ internal class PublicVideoConnection(private val client:OkHttpClient,url:URL,
             .cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
             .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS)
-        fun onNetwork(network:android.net.Network)=builder().socketFactory(network.socketFactory)
-            .dns(object:Dns{
-                override fun lookup(hostname:String):List<java.net.InetAddress>{
-                    val addresses=network.getAllByName(hostname).toList()
-                    if(addresses.isEmpty()||addresses.any{!com.azrael.galleryflow.AdaptiveProviderUrl.isPublicAddress(it)})
-                        throw java.net.UnknownHostException("Selected public video resolved outside public addresses")
-                    return addresses
-                }
-            }).build()
+        fun onNetwork(network:android.net.Network,resolve:(String)->List<java.net.InetAddress>)=builder().socketFactory(network.socketFactory)
+            .dns(object:Dns{override fun lookup(hostname:String):List<java.net.InetAddress> = resolve(hostname)}).build()
     }
 
     override fun setRequestProperty(key:String,value:String){

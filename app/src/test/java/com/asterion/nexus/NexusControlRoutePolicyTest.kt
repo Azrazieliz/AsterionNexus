@@ -24,6 +24,17 @@ class NexusControlRoutePolicyTest {
         assertEquals(NexusControlRoutePolicy.Replacement.REJECT,p.replacement(lost,"active",4,b,202))
         assertEquals(NexusControlRoutePolicy.Replacement.ACCEPT,p.replacement(lost,"active",4,a,203))
     }
+    @Test fun onlyAttestedTorMapDnsCanUseOpaqueMappedAddresses(){
+        assertTrue(p.validDnsMode("tor","tcp_only","tor_mapdns_v1"))
+        assertFalse(p.validDnsMode("wireguard","ip","tor_mapdns_v1"))
+        assertFalse(p.validDnsMode("tor","ip","tor_mapdns_v1"))
+        val mapped=byteArrayOf(240.toByte(),1,2,3)
+        assertTrue(p.mappedDnsAddress(mapped,true));assertFalse(p.mappedDnsAddress(mapped,false))
+        assertFalse(p.mappedDnsAddress(byteArrayOf(127,0,0,1),true))
+        assertFalse(p.mappedDnsAddress(byteArrayOf(10,1,1,1),true))
+        assertFalse(p.mappedDnsAddress(byteArrayOf(-1,-1,-1,-1),true))
+        assertFalse(p.mappedDnsAddress(ByteArray(16),true))
+    }
     @Test fun torCannotClaimUdpAndUnlockedChromiumCannotOpen(){
         assertTrue(p.validActivation(a))
         assertFalse(p.validActivation("old-network"))

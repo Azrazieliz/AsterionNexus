@@ -104,19 +104,19 @@ internal class AdaptiveProviderTransport(
     private var requests = 0
     override fun remainingRequests():Int=(MAX_REQUESTS-requests).coerceAtLeast(0)
     private var routedNetwork:android.net.Network?=null
+    private var routedEpoch:String?=null
     private var routedInspection:OkHttpClient?=null
     private var routedTransfer:OkHttpClient?=null
     private fun routedClient(network:android.net.Network,transfer:Boolean):OkHttpClient{
-        if(routedNetwork!=network||routedInspection==null){
-            routedNetwork=network
+        val epoch=NetworkRoute.ownerEpoch(context,network)
+        if(routedNetwork!=network||routedEpoch!=epoch||routedInspection==null){
+            routedInspection?.connectionPool?.evictAll()
+            routedNetwork=network;routedEpoch=epoch
             val client=inspectionClient.newBuilder().socketFactory(network.socketFactory)
                 .connectionPool(okhttp3.ConnectionPool())
                 .dns(object:Dns{
                     override fun lookup(hostname:String):List<InetAddress>{
-                        val resolved=network.getAllByName(hostname).toList()
-                        if(resolved.isEmpty()||resolved.any{!AdaptiveProviderUrl.isPublicAddress(it)})
-                            throw UnknownHostException("Provider DNS returned a non-public destination")
-                        return resolved
+                        return NetworkRoute.resolvePublicHost(context,network,epoch,hostname)
                     }
                 }).build()
             routedInspection=client
@@ -443,7 +443,7 @@ internal class AdaptiveProviderTransport(
                 val lease=watch?.invoke{call.cancel()}
                 try{
                     if(watch!=null&&!checkpoint())throw SyncCancelledException()
-                    Observed(call.execute(),lease)
+                    Observed(com.asterion.videoflow.PublicVideoConnection.guardedResource(call){binding.checkCurrent();if(!checkpoint())throw SyncCancelledException()},lease)
                 }catch(failure:Throwable){
                     lease?.close()
                     throw failure

@@ -246,10 +246,46 @@ internal object TorrentV11Transport {
         return file.takeIf{TorrentRelease.digest(it){active(stop)}==row.getString("sha256")}
     }
     fun retrieve(c:Context,sha:String,info:String,index:Int,stop:()->Boolean,legacyJob:String?=null,magnet:String?=null):File{
-        val manifest=retainedMetadata(c,sha,magnet).manifest
+        val retained=retainedMetadata(c,sha,magnet)
+        val manifest=retained.manifest
         require(manifest.infoHashHex==info&&index in manifest.files.indices&&manifest.files[index].size>0L&&!manifest.files[index].padding)
         val member=manifest.files[index]
         verified(c,manifest,index,member,stop)?.let{return it}
+        val network=com.asterion.videoflow.NetworkRoute.androidNetwork(c)
+        try{com.asterion.nexus.NexusControlRouteObservation.requireTorrent(c,network)}
+        catch(blocked:com.asterion.nexus.NexusDownloadBlocked){
+            if(blocked.requirement!=com.asterion.nexus.NexusDownloadRequirement.TORRENT_ROUTE)throw blocked
+            // A TCP-only route cannot carry native peer traffic. A complete
+            // descriptor with independent member piece authority can still
+            // deliver the exact selected original via its HTTPS web seed.
+            val authority=BencodedTorrentManifest.webSeedAuthority(retained.bytes,manifest,index)?:throw blocked
+            return withLane(c,stop){
+                RandomAccessFile(File(root(c),manifest.infoSha256+".worker"),"rw").use{lockFile->
+                    val lock=tryLease(lockFile)?:throw IOException("Torrent remains active")
+                    lock.use{
+                        verified(c,manifest,index,member,stop)?.let{return@withLane it}
+                        val folder=data(c,manifest.infoSha256);require(folder.isDirectory||folder.mkdirs()||folder.isDirectory)
+                        val target=File(folder,member.path);require(target.canonicalFile==target&&target.path.startsWith(folder.path+File.separator))
+                        val parent=checkNotNull(target.parentFile);require(parent.isDirectory||parent.mkdirs()||parent.isDirectory)
+                        val stage=File(root(c),"web-seed/"+manifest.infoSha256+"-$index.part")
+                        if(!authority.complete(target){active(stop)}){
+                            TorrentHttpsWebSeed.retrieve(c,authority,stage,stop)
+                            active(stop)
+                            java.nio.file.Files.move(stage.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        // Recovery after a crash between atomic replacement
+                        // and the proof commit independently checks every
+                        // piece of the exact destination instead of refetching.
+                        val digest=if(member.piecesRoot!=null)BencodedTorrentManifest.verifyFile(target,member){active(stop)} else TorrentRelease.digest(target){active(stop)}
+                        val review=TorrentQuarantineGate.preliminaryReview(target,member.path)
+                        write(proof(c,manifest.infoSha256,index),JSONObject().put("infohash",info).put("infoDigest",manifest.infoSha256).put("descriptor",sha).put("index",index)
+                            .put("path",member.path).put("nativePath",member.path).put("bep52Root",member.piecesRoot?:JSONObject.NULL).put("bytes",member.size).put("sha256",digest)
+                            .put("pieceVerified",true).put("seedingStopped",true).put("transport","https-web-seed").put("review",review).put("malwareCleared",false))
+                        verified(c,manifest,index,member,stop)?:throw IOException("HTTPS web seed member proof unavailable")
+                    }
+                }
+            }
+        }
         // No unrelated selected or already owned member is downloaded.
         val body=JSONObject().put("operation","transfer").put("descriptor",sha).put("infohash",info).put("infoDigest",manifest.infoSha256).put("index",index)
         if(legacyJob!=null)body.put("legacyTorrentJob",legacyJob)
@@ -338,6 +374,8 @@ internal object TorrentV11Transport {
                 // Publish exact durable member evidence before deleting bytes.
                 delivered.forEach{(entry,row)->write(entry,row.put("published",true))}
                 delivered.forEach{(_,row)->
+                    val stage=File(root(c),"web-seed/"+digest+"-${row.getInt("index")}.part")
+                    if(stage.isFile)require(stage.delete()){"Unable to release published web seed staging"}
                     val path=row.optString("nativePath",row.getString("path"));val original=File(directory,path)
                     require(original.canonicalFile==original&&original.path.startsWith(directory.path+File.separator))
                     if(original.isFile)require(original.delete()){"Unable to release published torrent original"}
