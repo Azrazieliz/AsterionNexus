@@ -29,29 +29,56 @@ fn stage_digest(domain:&str,value:&Value,budget:&mut Budget<'_>)->Result<String>
     Ok(digest)
 }
 
+/// The continuation envelope is a real JSON tree: a root map, a task
+/// metadata map, retained stream records, a 32-byte seed expressed as a
+/// native octet array, and an artifact-read descriptor map. The prior flat
+/// 8192-byte estimate omitted several of these map allocations. Its own
+/// underestimated prediction became a hidden, grant-independent ceiling.
+fn continued_input_shell()->Value{
+    json!({"protocol":"asterion.continuation/1","request":null,"context":null,
+        "task":{"id":"","stage":0,"idempotenceKey":""},"nativeState":null,
+        "continuation":null,"streams":{},"operationSeed":vec![0u8;32],
+        "artifacts":{"protocol":"asterion.task-read/1","task":"","checkpoint":"","stage":0,"artifacts":[]}})
+}
 fn task_input_overhead(call:&operative::tasks::StageCall,continued:bool,budget:&mut Budget<'_>)->Result<u64>{
-    let mut total=8192u64;
     let maximum=budget.limits.memory_bytes;
+    // Measure the actual empty structure with the same conservative native
+    // estimator that will check the completed projection, rather than
+    // introducing another fixed estimate for maps and arrays.
+    let shell=if continued{continued_input_shell()}else{json!({"namespace":"","revision":"","seed":vec![0u8;32]})};
+    let mut total=crate::native_program::value_bytes(&shell,maximum,0)?;
     let mut add=|bytes:u64|->Result<()>{
         total=total.checked_add(bytes).filter(|n|*n<=maximum)
             .ok_or("E_RESOURCE_EXHAUSTED: task input metadata projection")?;Ok(())
     };
-    add(call.spec.entry.namespace.len()as u64+call.spec.entry.revision.len()as u64)?;
+    // Values below are borrowed from the authenticated task, not cloned to
+    // estimate them. Leave allocator slack on the newly copied UTF-8 fields.
+    let text=|value:&str|->Result<u64>{(value.len()as u64).checked_mul(2).and_then(|n|n.checked_add(64))
+        .ok_or_else(||"E_LIMIT: task metadata string storage".into())};
     if continued{
-        add(call.spec.id.len()as u64+call.idempotence_key.len()as u64+call.checkpoint_digest.len()as u64)?;
+        add(text(&call.spec.id)?)?;add(text(&call.spec.id)?)?;
+        add(text(&call.idempotence_key)?)?;add(text(&call.checkpoint_digest)?)?;
+        let stream_shell=crate::native_program::value_bytes(&json!({"":{"seed":"","counter":0}}),maximum,0)?;
         for (name,stream) in &call.prior.streams{
             budget.charge(1,0)?;
-            add(1024+name.len()as u64+stream.seed.len()as u64)?;
+            add(stream_shell)?;add(text(name)?)?;add(text(&stream.seed)?)?;
         }
+        // TaskReadBinding::describe retains both its descriptor roster and
+        // the transient serialization shape. Count each full actual record
+        // and its list slot, not just its strings, before copying any part.
+        let artifact_shell=crate::native_program::value_bytes(&json!([{"artifact":"","task":"","checkpoint":"","stage":0,
+            "name":"","role":"","mediaType":"","bytes":0,"sha256":"","ephemeral":true,"readOnly":true}]),maximum,0)?;
         for (id,artifact) in &call.artifacts{
             budget.charge(1,0)?;
-            // Each handle repeats task/checkpoint strings, and describe()
-            // temporarily owns the handle list while serializing its Value.
-            // Raw chunk arrays and receipt bodies are not projected.
-            let descriptor=4096+id.len()as u64+call.spec.id.len()as u64+call.checkpoint_digest.len()as u64
-                +artifact.name.len()as u64+artifact.role.len()as u64+artifact.media_type.len()as u64+artifact.sha256.len()as u64;
-            add(descriptor.checked_mul(2).ok_or("E_LIMIT: retained task artefact descriptor overlap")?)?;
+            let mut extent=artifact_shell;
+            for field in [id.as_str(),call.spec.id.as_str(),call.checkpoint_digest.as_str(),artifact.name.as_str(),
+                artifact.role.as_str(),artifact.media_type.as_str(),artifact.sha256.as_str()]{
+                extent=extent.checked_add(text(field)?).ok_or("E_LIMIT: task artifact descriptor extent")?;
+            }
+            add(extent.checked_mul(2).ok_or("E_LIMIT: retained task artefact descriptor overlap")?)?;
         }
+    }else{
+        add(text(&call.spec.entry.namespace)?)?;add(text(&call.spec.entry.revision)?)?;
     }
     Ok(total)
 }
@@ -296,9 +323,11 @@ impl NativeSession{
             let overhead=task_input_overhead(call,continued,&mut prep)?;
             prepare_task_input(if continued{&parts[..]}else{&parts[..1]},overhead,&mut prep,||{
                 let mut inputs=if continued{
-                    let mut envelope=json!({"protocol":"asterion.continuation/1","request":call.spec.request,"context":call.spec.context,
-                        "task":{"id":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key},"nativeState":call.prior.native_state,
-                        "continuation":call.prior.continuation,"streams":call.prior.streams,"operationSeed":seed});
+                    let mut envelope=continued_input_shell();
+                    envelope["task"]=json!({"id":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key});
+                    envelope["request"]=call.spec.request.clone();envelope["context"]=call.spec.context.clone();
+                    envelope["nativeState"]=call.prior.native_state.clone();envelope["continuation"]=call.prior.continuation.clone();
+                    envelope["streams"]=serde_json::to_value(&call.prior.streams)?;envelope["operationSeed"]=json!(seed);
                     envelope["artifacts"]=binding.describe();
                     envelope
                 }else{call.spec.request.clone()};
@@ -468,6 +497,44 @@ mod retention_tests{
         }).unwrap_err();
         assert!(err.to_string().contains("E_CANCELLED"));
         assert!(enough.work>prior,"the admitted copy survives cancellation before canonical hashing");
+    }
+    #[test]
+    fn continuation_preflight_admits_actual_task_metadata_without_an_estimate_ceiling()->Result<()>{
+        use operative::tasks::{Checkpoint,Entry,Resources,SeedStream,StageCall,TaskSpec};
+        let owner=NamespaceId::mint()?.to_string();let revision="d".repeat(64);let task="laboratory".to_owned();
+        let request=json!({"instruction":"Authored finite arithmetic intervention",
+            "selections":(0..72).map(|i|json!({"kind":"fixed","value":format!("selected-{i}")})).collect::<Vec<_>>(),
+            "controls":{"scale":225},"count":1,"context":{},"maximumRepairs":0,"seed":"recorded-authored-seed","maximumStageSteps":1,
+            "producer":{"namespace":owner,"revision":revision,"operation":"realize","constructionRole":"construction","inputs":{}}});
+        let streams=BTreeMap::from([("entry".to_owned(),SeedStream{seed:"19".repeat(32),counter:0})]);
+        let resources=Resources{work:10_000_000,memory_bytes:16<<20,read_bytes:16<<20,output_bytes:1<<20,
+            wall_nanos:60_000_000_000,cpu_nanos:60_000_000_000};
+        let spec=TaskSpec{protocol:"asterion.task/1".into(),id:task.clone(),entry:Entry{namespace:owner.clone(),revision:revision.clone(),operation:"methodology.produce-task".into(),
+            mechanism:format!("{owner}:00000000-0000-4000-8000-000000000001"),body:"a".repeat(64),contract:"a".repeat(64),closure:"a".repeat(64)},
+            request,context:json!({"fixture":"authored-native-intervention"}),pins:vec![],streams:streams.clone(),numeric_policy:json!({}),dependencies:vec![],priority:0,
+            resources:resources.clone(),continuation_protocol:Some("asterion.continuation/1".into()),rebase:None};
+        let prior=Checkpoint{protocol:"asterion.task-checkpoint/1".into(),task_spec:"a".repeat(64),stage:0,previous:None,phase:"initial".into(),
+            native_state:Value::Null,continuation:Value::Null,streams,dependency_fingerprints:BTreeMap::new(),artifacts:vec![],receipt:"a".repeat(64),
+            numeric_policy:"a".repeat(64),execution_status:"queued".into()};
+        let call=StageCall{spec,spec_digest:"a".repeat(64),prior,checkpoint_digest:"b".repeat(64),stage:1,fence:1,idempotence_key:"a".repeat(64),
+            dependency_fingerprints:BTreeMap::new(),artifacts:BTreeMap::new(),resources};
+        let parts=[&call.spec.request,&call.spec.context,&call.prior.native_state,&call.prior.continuation];
+        let build=||->Result<Value>{
+            let mut input=continued_input_shell();input["task"]=json!({"id":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key});
+            input["request"]=call.spec.request.clone();input["context"]=call.spec.context.clone();input["nativeState"]=call.prior.native_state.clone();
+            input["continuation"]=call.prior.continuation.clone();input["streams"]=serde_json::to_value(&call.prior.streams)?;input["operationSeed"]=json!(vec![19u8;32]);
+            input["artifacts"]=json!({"protocol":"asterion.task-read/1","task":call.spec.id,"checkpoint":call.checkpoint_digest,"stage":call.prior.stage,"artifacts":[]});Ok(input)
+        };
+        let expected=build()?;let actual=crate::native_program::value_bytes(&expected,u64::MAX,0)?;
+        let previous=8192+owner.len()as u64+revision.len()as u64+task.len()as u64+128+1024+5+64
+            +parts.iter().map(|value|crate::native_program::value_bytes(value,u64::MAX,0).unwrap()).sum::<u64>();
+        assert!(actual>previous,"the old flat estimate rejected this complete envelope despite adequate granted RAM");
+        assert!(crate::native_program::value_bytes(&expected,previous,0).is_err());
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:10_000_000,memory_bytes:16<<20,..Limits::default()},&cancel);
+        let overhead=task_input_overhead(&call,true,&mut b)?;
+        let(output,bytes,hash)=prepare_task_input(&parts,overhead,&mut b,build)?;
+        assert_eq!(output,expected);assert_eq!(bytes,actual);assert_eq!(hash,operative::digest("task-bound-native-input",&expected)?);
+        Ok(())
     }
     #[test]
     fn nested_production_retains_actual_bytes_and_its_independent_authority(){
