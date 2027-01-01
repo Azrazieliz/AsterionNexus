@@ -520,7 +520,12 @@ impl NativeSession{
         if n!=7{return phone_output::structure(self,n,b)}
         let mut parts=Vec::new();
         for op in ["asterion.request.decode","writing/semantic-entailment"]{
-            let id=m.exports.get(op).ok_or("E_INCOMPLETE: signed operation")?.object.to_string();
+            // The first acquired Writing edition keeps request.decode private
+            // in the signed resolver closure. Its public document program is
+            // lowered from the same acquired lexical table and encoder. Keep
+            // the logical comparison role unchanged for retained receipts.
+            let export=if op=="asterion.request.decode"{self.writing_lexical_export()}else{op};
+            let id=m.exports.get(export).ok_or("E_INCOMPLETE: signed operation")?.object.to_string();
             let mechanism=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: operation definition")?;
             let source=self.source.record("objects",operative::field(&mechanism["payload"],"program")?,b)?.ok_or("E_INCOMPLETE: graph")?;
             let g=&source["payload"];
@@ -574,13 +579,22 @@ impl NativeSession{
         for value in selected{ids.push(usize::try_from(value.as_u64().ok_or("E_TYPE: comparison token identity")?)?);}
         ids.resize(capacity,pad);Ok(json!({"shape":[1,capacity],"dtype":"int32","values":ids}))
     }
+    // Historical standalone Writing editions may expose the request decoder.
+    // Current lowering deliberately exports only produce/document: its signed
+    // program owns the same tokenizer constructed from acquired source merges.
+    // No unsigned table, default alphabet or unrelated executable is admitted.
+    fn writing_lexical_export(&self)->&'static str {
+        if self.source.reader.manifest().manifest.exports.contains_key("asterion.request.decode") {
+            "asterion.request.decode"
+        }else{"produce/document"}
+    }
     // Identical lexical projection and inference in the scoped production
     // action and in the sealed evaluator. Neither accepts a target as input.
     fn entailment_output(&self,case:&Value,seed:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let brief=operative::field(case,"brief")?;
-        let inputs=json!({"brief_tokens":self.probe_text("asterion.request.decode",brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true,b)?,
-                "plan_tokens":self.probe_text("asterion.request.decode",operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true,b)?,
-                "statement_tokens":self.probe_text("asterion.request.decode",operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true,b)?});
+        let inputs=json!({"brief_tokens":self.probe_text(self.writing_lexical_export(),brief,self.probe_input_slots("writing/semantic-entailment","brief_tokens",b)?,true,b)?,
+                "plan_tokens":self.probe_text(self.writing_lexical_export(),operative::field(case,"argument")?,self.probe_input_slots("writing/semantic-entailment","plan_tokens",b)?,true,b)?,
+                "statement_tokens":self.probe_text(self.writing_lexical_export(),operative::field(case,"statement")?,self.probe_input_slots("writing/semantic-entailment","statement_tokens",b)?,true,b)?});
         let mut r=self.invoke_metered(&json!({"operation":"writing/semantic-entailment","inputs":inputs,"seed":seed}),b,cancel.clone())?;
         if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision(){return Err("E_STALE: entailment producer".into())}
         self.check_output_retention(&r["dependencies"],"local",&cancel)?;
