@@ -638,7 +638,7 @@ internal object NexusLibraryDuplicateDiscovery {
                                 val remote=live(member)
                                 val retained=registry.remote(account,member.id)?.sha256?.takeIf{proof(store,registry,account,member,it)>0}
                                 val sha=retained?:NexusCloudIdentity.verifySelectedResumable(c,member.uri(account),member.path.substringAfterLast('/'),
-                                    FgTeraboxClient.mime(member.path),remote,{!active()}){_,_->}.sha256
+                                    FgTeraboxClient.mime(member.path),remote,{!active()},requireFresh=true){_,_->}.sha256
                                 if(!scopeCurrent())throw InterruptedIOException("Duplicate study paused")
                                 // The actual just-completed readback was
                                 // fenced by the exact URI before and after its

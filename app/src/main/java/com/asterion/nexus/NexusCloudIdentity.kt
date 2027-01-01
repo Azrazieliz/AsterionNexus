@@ -206,7 +206,7 @@ object NexusCloudIdentity{
      * aligned range with the existing dual-digest journal. Sharing the
      * exact object lock with preference intake avoids duplicate reads. */
     internal fun verifySelectedResumable(context:Context,uri:Uri,title:String,mime:String,
-        expected:NexusCloudOperations.Remote?,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
+        expected:NexusCloudOperations.Remote?,stop:()->Boolean,requireFresh:Boolean=false,progress:(Long,Long)->Unit):NexusRegistry.Item{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         val client=FgTeraboxClient.forScope(context,file.scope)
         val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
@@ -226,7 +226,13 @@ object NexusCloudIdentity{
         fun confirm(){current();active()}
         val key=NexusV11Readback.objectKey("nexus-background-original-intake/1:"+remote.account,remote.fsId,"observed")
         return NexusPublicationLock.withObjectLock(context.filesDir,"verified-background-original",key,stop){
-            val existing=verifiedRegistration(context,remote)
+            // This general Registry binding proves content identity, not
+            // the selected modification clock. A destructive duplicate
+            // study that rejected its exact prior readback must actually
+            // obtain the new revision's full digest, not claim this older
+            // binding was read again. An exact resumable digest journal
+            // below remains valid for the same selected revision.
+            val existing=if(requireFresh)null else verifiedRegistration(context,remote)
             if(existing!=null){confirm();progress(remote.bytes,remote.bytes);return@withObjectLock existing}
             val lease=com.openlocal.office.core.FgActiveOriginalUse.read(context,remote.account,remote.path,remote.fsId)
             try{
@@ -249,7 +255,8 @@ object NexusCloudIdentity{
                 val fingerprint=measured.second.copyOfRange(0,32).joinToString(""){"%02x".format(it.toInt()and 255)}
                 confirm()
                 val registry=NexusRegistry(context)
-                val item=registry.registerVerifiedRemote(fingerprint,remote.account,remote.fsId,remote.path,remote.bytes,remote.md5,mime,title)
+                val item=registry.registerVerifiedRemoteFromReadback(fingerprint,remote.account,remote.fsId,remote.path,
+                    remote.bytes,remote.md5,mime,title,measured.first)
                 try{registry.resolveCloudObjectRating(remote.account,remote.fsId,remote.bytes,revision.modified,remote.md5,fingerprint)}
                 catch(failure:RuntimeException){android.util.Log.w("NexusCloudIdentity","Deferred rating reconciliation",failure)}
                 runCatching{journal.forget()}

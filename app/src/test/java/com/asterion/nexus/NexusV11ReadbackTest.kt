@@ -114,4 +114,32 @@ class NexusV11ReadbackTest {
         }finally{root.deleteRecursively()}
     }
 
+    @Test fun unknownOriginalCompletedWitnessCannotCertifyChangedClockOrRelocatedPath(){
+        val data=Random(87).nextBytes(65577)
+        val root=java.nio.file.Files.createTempDirectory("changed-original-proof").toFile()
+        val binding=NexusV11Readback.UnknownOriginalIdentity("owner","/old",19,1700000000000L,data.size.toLong(),hex(hash("MD5",data)))
+        val file=NexusV11Readback.file(root,NexusV11Readback.objectKey("intake",19,"observed"))
+        try{
+            val initial=NexusV11Readback.Journal(file,binding).verifyDigests({false},{}){offset->
+                assertEquals(0L,offset);ByteArrayInputStream(data)
+            }
+            assertArrayEquals(hash("SHA-256",data)+hash("MD5",data),initial.second)
+            var reopens=0
+            // A backwards clock is still a changed exact revision. The
+            // same MD5 alone cannot reuse the old completed byte witness.
+            val backdated=binding.copy(modified=binding.modified-1000)
+            val fresh=NexusV11Readback.Journal(file,backdated).verifyDigests({false},{}){offset->
+                reopens++;assertEquals(0L,offset);ByteArrayInputStream(data)
+            }
+            assertEquals(1,reopens)
+            val recovered=NexusV11Readback.Journal(file,backdated).verifyDigests({false},{}){error("exact current proof reopened")}
+            assertEquals(fresh.first,recovered.first)
+            val relocated=backdated.copy(path="/renamed")
+            NexusV11Readback.Journal(file,relocated).verifyDigests({false},{}){offset->
+                reopens++;assertEquals(0L,offset);ByteArrayInputStream(data)
+            }
+            assertEquals(2,reopens)
+        }finally{root.deleteRecursively()}
+    }
+
 }

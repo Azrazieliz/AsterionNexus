@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import com.azrael.pixivdumpsync.NduRemoteReceipt
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.NduTeraboxClient
+import com.openlocal.office.core.FgDownloadNetwork
 import com.openlocal.office.core.FgPermanentStorage
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -86,6 +87,13 @@ internal object NexusDownloadV11ElectionRecovery {
                     if(state.optBoolean("fileWriteStarted"))return@withObjectLock Outcome.Pending("Inconsistent previous publication journal")
                     return@withObjectLock Outcome.NoWrite
                 }
+                // This is a Download operation, not an ordinary Gallery
+                // read. It can run independently of runClaim's publisher
+                // and therefore must obtain its own attested route before
+                // any provider metadata, folder or full-original request.
+                // Local NoWrite decisions above intentionally need no route.
+                FgDownloadNetwork.begin(c).use{network->
+                network.checkCurrent()
                 val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired||it.browser!=election.account}
                     ?:return@withObjectLock Outcome.Pending("Permanent Library account unavailable")
                 val account=NduSettings.uploadAccount(c,owner.browser)?.takeIf{it.scope==owner.upload&&
@@ -105,7 +113,7 @@ internal object NexusDownloadV11ElectionRecovery {
                 // object. The old journal remains immutable; only read-only
                 // evidence for its exact provider IDs and leaf is accepted.
                 fun locate(path:String,id:Long,hint:String?=null):String?{
-                    active(stop);require(NduSettings.stillAuthorized(c,account))
+                    active(stop);network.checkCurrent();require(NduSettings.stillAuthorized(c,account))
                     if(cloud.existingDirectory(path)&&cloud.directoryIdentity(election.account,path)==id)return path
                     if(hint!=null&&hint!=path&&cloud.existingDirectory(hint)&&cloud.directoryIdentity(election.account,hint)==id)return hint
                     return NexusPublicationFolders.relocatedV11Folder(c,cloud,election.account,path,id)
@@ -119,6 +127,7 @@ internal object NexusDownloadV11ElectionRecovery {
                 val finalPath=NexusCloudOperations.target(folder,finalName)
                 fun current(){
                     active(stop)
+                    network.checkCurrent()
                     require(NduSettings.stillAuthorized(c,account))
                     cloud.requireScope(election.account)
                     require(cloud.directoryIdentity(election.account,base)==baseId&&cloud.directoryIdentity(election.account,folder)==folderId)
@@ -152,6 +161,7 @@ internal object NexusDownloadV11ElectionRecovery {
                         NduRemoteReceipt(stagePath,election.bytes,stageId,stageMd5,System.currentTimeMillis(),stageModified),election.sha256,stop)
                     current()
                     stagePin.revision.requireDetails(cloud.selectedFileMetadata(stagePath))
+                    network.checkCurrent()
                     state.put("verifiedStage",json(stageReceipt,stageModified,stageName,mime));save(journal,state)
                     return@withObjectLock Outcome.Pending("Previous exact stage verified; only its owning delivery may resume")
                 }
@@ -184,8 +194,16 @@ internal object NexusDownloadV11ElectionRecovery {
                     com.azrael.pixivdumpsync.DownloadStateSignals.changed(c)
                 }
                 Outcome.Verified(r)
+                }
             }
-        }catch(interrupted:InterruptedIOException){throw interrupted}
+        }catch(interrupted:InterruptedIOException){
+            // A revoked/missing Control lease or a transient readback
+            // interruption is not a new upload opportunity. A real stop
+            // still interrupts the worker; otherwise durably defer this
+            // one exact journal while other module lanes may continue.
+            active(stop)
+            Outcome.Pending("Protected publication recovery interrupted; exact journal retained")
+        }
         catch(interrupted:InterruptedException){Thread.currentThread().interrupt();throw interrupted}
         catch(_:Exception){active(stop);Outcome.Pending("Previous exact publication remains unresolved")}
     }

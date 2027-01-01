@@ -17,13 +17,22 @@ internal object NexusDownloadV11Concurrency {
         fun secondaryAllowed(module:String):Boolean=module !in waiting
         fun awaitSecondary(module:String,stop:()->Boolean){while(!secondaryAllowed(module)&&!stop())Thread.sleep(25L)}
     }
-    /** A wake admits each exact dead publication at most once across both
-     * module lanes. The durable election and in-flight content fence remain
-     * authoritative; this only avoids selecting the same readback twice. */
+    /** A wake admits each exact *revision* of a dead publication at most
+     * once across both module lanes. A later due, durably deferred revision
+     * must be eligible even while another original holds this module wake
+     * for hours. Stale snapshots cannot replace a newer readback attempt.
+     * The durable election CAS/in-flight fence remain authoritative. */
     class RecoveryTurns {
-        private val attempted=ConcurrentHashMap.newKeySet<String>()
-        fun <T> next(candidates:List<T>,identity:(T)->String):T? =
-            candidates.firstOrNull{attempted.add(identity(it))}
+        private val attempted=ConcurrentHashMap<String,Long>()
+        fun <T> next(candidates:List<T>,revision:(T)->Long={0L},identity:(T)->String):T? =
+            candidates.firstOrNull{candidate->
+                var accepted=false
+                val version=revision(candidate)
+                attempted.compute(identity(candidate)){_,prior->
+                    if(prior==null||version>prior){accepted=true;version}else prior
+                }
+                accepted
+            }
     }
     fun <T> runModules(modules:List<String>,run:(String,FirstTurns)->T):List<Result<T>>{
         val first=FirstTurns(modules)

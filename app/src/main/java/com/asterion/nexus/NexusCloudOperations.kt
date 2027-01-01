@@ -526,7 +526,7 @@ object NexusCloudOperations {
             }
             handle?.finish(when(state){
                 "removed"->if(cleanup?.reason=="junk")"Junk removed and verified"
-                    else if(cleanup!=null)"Duplicate removed; survivor preserved" else "Low rating removal verified"
+                    else if(cleanup!=null){if(result.error.isBlank())"Duplicate removed; survivor preserved" else "Duplicate departure verified; see custody status"} else "Low rating removal verified"
                 "complete"->"Original retained or restored"
                 "interrupted"->"Removal cancelled"
                 else->"Removal verification pending"
@@ -687,8 +687,11 @@ object NexusCloudOperations {
             val original=registry.remote(selected.account,selected.fsId)?.takeIf{
                 it.path==selected.path&&it.length==selected.bytes&&it.md5.equals(selected.md5,true)&&it.sha256.matches(Regex("[0-9a-f]{64}"))
             }
+            var custodyNote=""
             if(entry.cleanup!=null&&entry.selectedModified!=null){
-                if(!NexusVerifiedCleanup.finish(context,entry,absentAt))return state(context,entry,"UNKNOWN","Verified cleanup local reconciliation pending")
+                val completion=NexusVerifiedCleanup.finish(context,entry,absentAt)
+                if(!completion.complete)return state(context,entry,"UNKNOWN","Verified cleanup local reconciliation pending")
+                custodyNote=completion.note
             }else if(entry.automatic&&entry.selectedModified!=null){
                 // The old request really succeeded; a newer restored/moved
                 // object, pin or receipt is not that deleted selection. Every
@@ -734,7 +737,7 @@ object NexusCloudOperations {
                     it.noteFileDeparture(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5)
                 }
             }
-            return state(context,entry.copy(confirmedDepartureAt=absentAt),"DELETED")
+            return state(context,entry.copy(confirmedDepartureAt=absentAt),"DELETED",custodyNote)
         }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}
     }
     /** Recover old acknowledgments, not remote moves. This list is taken

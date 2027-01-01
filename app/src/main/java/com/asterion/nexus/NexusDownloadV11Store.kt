@@ -3383,7 +3383,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val now=System.currentTimeMillis()
         if(query(db,"SELECT token FROM claims WHERE work_id=? AND expires>?",listOf(old.workId,now.toString())){it.s("token")}.isNotEmpty())
             return@tx false
-        db.update("content_elections",values("recovery_after" to maxOf(now,retryAt),"updated" to now),
+        db.update("content_elections",values("recovery_after" to maxOf(now,retryAt),
+            "updated" to maxOf(now,Math.addExact(old.updated,1L))),
             "account=? AND sha=? AND bytes=? AND token=? AND delivery_key=?",key+arrayOf(old.token,old.deliveryKey))==1
     }
     /** CAS against the exact dead owner and journal after independent
@@ -4406,9 +4407,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     (survivorSha!=sha256||survivor.bytes==bytes&&survivor.md5==md5))
                 db.insertWithOnConflict("objects",null,values("account" to account,"path" to survivor.path,"remote_id" to survivor.fsId,
                     "bytes" to survivor.bytes,"sha" to survivorSha,"checksum" to survivor.md5,"module" to module,"verified_at" to observedAt,"valid" to true),SQLiteDatabase.CONFLICT_IGNORE)
+                // The cleanup recovery caller independently verified this
+                // exact surviving provider object at its current renamed
+                // path. Rebind a stale valid location only; do not revive
+                // an invalid or subsequently verified receipt.
+                db.update("objects",values("path" to survivor.path),
+                    "account=? AND remote_id=? AND sha=? AND bytes=? AND lower(checksum)=? AND valid=1 AND verified_at<=?",
+                    arrayOf(account,survivor.fsId.toString(),survivorSha,survivor.bytes.toString(),survivor.md5,observedAt.toString()))
                 val keeper=query(db,"SELECT id,path,checksum,valid FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=?",
                     listOf(account,survivor.fsId.toString(),survivorSha,survivor.bytes.toString())){listOf(it.n("id"),it.s("path"),it.s("checksum"),it.b("valid"))}.singleOrNull()
-                if(keeper!=null&&keeper[1]==survivor.path&&keeper[2]==survivor.md5&&keeper[3]==true){
+                if(keeper!=null&&keeper[1]==survivor.path&&(keeper[2] as String).equals(survivor.md5,true)&&keeper[3]==true){
                     val target=keeper[0] as Long
                     db.execSQL("INSERT OR IGNORE INTO object_modules(object_id,module) SELECT ?,module FROM object_modules WHERE object_id=?",arrayOf(target,id))
                     if(survivorSha==sha256){

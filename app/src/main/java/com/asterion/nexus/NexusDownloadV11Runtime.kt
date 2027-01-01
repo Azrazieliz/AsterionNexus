@@ -2212,7 +2212,7 @@ internal object NexusDownloadV11Runtime {
                 var preferRecovery=true
                 fun recoverNext(account:String):Boolean{
                     val candidates=NexusDownloadV11Store(c).use{it.pendingContentElections(module,account=account)}
-                    val election=recoveryTurns.next(candidates){contentIdentity(it.account,it.sha256,it.bytes)}
+                    val election=recoveryTurns.next(candidates,revision={it.updated}){contentIdentity(it.account,it.sha256,it.bytes)}
                         ?:return false
                     if(number==1)first.attempted(module)
                     if(recoverPublication(c,election,stop)){progress.set(true);changed(c)}

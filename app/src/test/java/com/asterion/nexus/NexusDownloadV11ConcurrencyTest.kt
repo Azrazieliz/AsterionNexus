@@ -143,6 +143,31 @@ class NexusDownloadV11ConcurrencyTest {
         // A later process/wake can retry an unresolved exact journal.
         assertEquals(a,NexusDownloadV11Concurrency.RecoveryTurns().next(listOf(a,alias,b)){it.original})
     }
+    @Test fun dueDurableRevisionCanRecoverAgainWithoutEndingModuleWake(){
+        data class Pending(val key:String,val updated:Long)
+        val original=Pending("exact-original",101)
+        val deferred=original.copy(updated=102)
+        val other=Pending("unrelated-original",7)
+        val turns=NexusDownloadV11Concurrency.RecoveryTurns()
+        fun next(rows:List<Pending>)=turns.next(rows,revision={it.updated}){it.key}
+        assertEquals(original,next(listOf(original)))
+        assertEquals(null,next(listOf(original)))
+        assertEquals(other,next(listOf(original,other)))
+        // The persisted retry clock has now admitted a fresh journal revision
+        // without waiting for the unrelated lane or module lifetime to end.
+        val attempts=AtomicInteger()
+        val concurrent=CountDownLatch(1)
+        val both=(1..2).map{Thread{
+            concurrent.await()
+            if(next(listOf(deferred))==deferred)attempts.incrementAndGet()
+        }.apply{start()}}
+        concurrent.countDown();both.forEach{it.join(3000)}
+        assertEquals(1,attempts.get())
+        // A lane selected a stale list before the newer durable revision.
+        assertEquals(null,next(listOf(original,deferred,other)))
+        assertEquals(deferred.copy(updated=103),next(listOf(deferred.copy(updated=103))))
+    }
+
     @Test fun oneLargeWorkBorrowsOnlyItsModulesUnusedSecondLane(){
         val permits=java.util.concurrent.Semaphore(2,true)
         permits.acquire() // ordinary owning byte lane

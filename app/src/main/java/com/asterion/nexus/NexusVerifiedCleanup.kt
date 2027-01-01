@@ -182,35 +182,90 @@ internal object NexusVerifiedCleanup {
         }
     }
 
+    /** A post-dispatch relocation is not disappearance. Only the exact
+     * account/object/extent/checksum and original modification revision,
+     * together with retained SHA proof at the current path, can transfer
+     * the previously verified survivor custody. A changed clock or a
+     * missing Registry proof requires a fresh revision-bound readback. */
+    private sealed interface Keeper{
+        data class Retained(val remote:NexusCloudOperations.Remote):Keeper
+        data object Unavailable:Keeper
+        data object Pending:Keeper
+    }
+    private fun resolveKeeper(c:Context,client:FgTeraboxClient,cleanup:NexusCloudOperations.Cleanup):Keeper{
+        val selected=checkNotNull(cleanup.survivor)
+        val sha=checkNotNull(cleanup.survivorSha)
+        val modified=checkNotNull(cleanup.survivorModified)
+        fun verified(r:NexusCloudOperations.Remote,clock:Long):Boolean{
+            if(!retained(c,r,sha,false))return false
+            return NexusCloudOperations.inspectSelected(c,uri(r,clock))==r
+        }
+        try{if(verified(selected,modified))return Keeper.Retained(selected)}
+        catch(e:Exception){if(Thread.currentThread().isInterrupted)throw e}
+        // A current exact catalogue locator is a candidate only, never
+        // new authority. Confirm the already verified revision at the
+        // actual path before accepting it as a successor.
+        val next=FgTeraboxSearchIndex.currentExactObjectLocation(c,selected.account,selected.fsId,selected.bytes,selected.md5)
+        if(next!=null&&(next.path!=selected.path||next.modified!=modified)){
+            val relocated=selected.copy(path=next.path)
+            return try{
+                if(next.modified==modified&&verified(relocated,next.modified))return Keeper.Retained(relocated)
+                // A changed clock or a new path lacking an independently
+                // transferred proof needs real complete readback. Reuse
+                // only the exact revision-bound resumable digest, not the
+                // generic Registry checksum shortcut or stale folder path.
+                val original=NexusCloudIdentity.verifySelectedResumable(c,uri(relocated,next.modified),
+                    relocated.path.substringAfterLast('/'),FgTeraboxClient.mime(relocated.path),relocated,
+                    {Thread.currentThread().isInterrupted},requireFresh=true){_,_->}
+                if(original.sha256==sha&&verified(relocated,next.modified))Keeper.Retained(relocated) else Keeper.Pending
+            }catch(e:Exception){if(Thread.currentThread().isInterrupted)throw e;Keeper.Pending}
+        }
+        // A Registry relocation with no current exact catalogue witness
+        // is not a proved loss. Retain the recovery journal until normal
+        // catalogue reconciliation supplies that witness.
+        val registered=NexusRegistry(c).remote(selected.account,selected.fsId)
+        if(registered!=null&&registered.path!=selected.path&&registered.sha256==sha&&
+            registered.length==selected.bytes&&registered.md5==selected.md5)return Keeper.Pending
+        if(client.confirmedPathAbsent(selected.account,selected.path))return Keeper.Unavailable
+        val current=try{NexusCloudOperations.inspect(c,selected.account,selected.path)}
+        catch(e:Exception){if(Thread.currentThread().isInterrupted)throw e;return Keeper.Pending}
+        return if(current!=selected)Keeper.Unavailable else Keeper.Pending
+    }
+
+    /** The provider's confirmed donor departure and later survivor custody
+     * are separate facts. A missing survivor is neither a failed deletion
+     * receipt nor evidence that a replacement was preserved. */
+    data class Completion(val complete:Boolean,val note:String="")
+    private fun incomplete()=Completion(false)
     /** Only after acknowledged remote disappearance. Keep every original
      * content record/owner rating and separate cause; never call markRemovedRemote.
      * If the survivor later disappeared, ordinary acquisition can repair it. */
-    fun finish(c:Context,entry:NexusCloudOperations.Move,absentAt:Long):Boolean{
+    fun finish(c:Context,entry:NexusCloudOperations.Move,absentAt:Long):Completion{
         val old=entry.original;val cleanup=checkNotNull(entry.cleanup)
         val modified=checkNotNull(entry.selectedModified);val registry=NexusRegistry(c)
         val client=FgTeraboxClient.forScope(c,old.account)
-        // A temporary network error is not disappearance. Reconcile
-        // successor custody before mutating local donor state, so a restart
-        // cannot discard live work bindings merely due to an expired link.
-        val keeper=cleanup.survivor?.let{r->
-            try{
-                if(NexusCloudOperations.inspectSelected(c,uri(r,checkNotNull(cleanup.survivorModified)))!=r)return false
-                if(!retained(c,r,checkNotNull(cleanup.survivorSha),false))return false
-                r
-            }catch(e:Exception){
-                if(Thread.currentThread().isInterrupted)throw e
-                if(client.confirmedPathAbsent(r.account,r.path))null
-                else {
-                    val current=runCatching{NexusCloudOperations.inspect(c,r.account,r.path)}.getOrNull()
-                    if(current!=null&&current!=r)null else return false
-                }
-            }
+        // The same exact survivor object lease protects local recovery
+        // across process death as well as the immediate dispatch caller.
+        // Object identity remains locked even when the path has changed.
+        val survivorLease=cleanup.survivor?.let{r->
+            try{com.openlocal.office.core.FgActiveOriginalUse.read(c,r.account,r.path,r.fsId)}
+            catch(e:Exception){if(Thread.currentThread().isInterrupted)throw e;return incomplete()}
+        }
+        try{
+        val keeper=if(cleanup.survivor==null)null else when(val resolved=resolveKeeper(c,client,cleanup)){
+            is Keeper.Retained->resolved.remote
+            Keeper.Unavailable->null
+            Keeper.Pending->return incomplete()
+        }
+        val custodyNote=when{
+            cleanup.survivor!=null&&keeper==null->"Duplicate departure verified; selected survivor location unavailable. Eligible bindings retained for acquisition recovery."
+            else->""
         }
         val exact=FgTeraboxSearchIndex(c,client,old.account,null).use{
             it.noteFileDepartureRevision(old.account,old.path,old.fsId,old.bytes,old.md5,modified)
         }
-        if(!exact)return true // positively newer identity remains untouched
-        if(!registry.retireRatingPolicyRemoteProof(old.account,old.fsId,old.path,old.bytes,old.md5,cleanup.donorSha,absentAt))return false
+        if(!exact)return Completion(true,custodyNote.ifBlank{"Prior departure verified; positively newer donor identity remains untouched."})
+        if(!registry.retireRatingPolicyRemoteProof(old.account,old.fsId,old.path,old.bytes,old.md5,cleanup.donorSha,absentAt))return incomplete()
         StandaloneRuntime.completeVerifiedArtworkCleanup(c,old.account,old.fsId,old.path,old.bytes,old.md5,modified,
             cleanup.donorSha,cleanup.reason,checkNotNull(entry.ratingProof),absentAt)
         StandaloneRuntime.retireRatingPolicyArtwork(c,old.account,old.fsId,old.path,old.bytes,old.md5,modified,absentAt)
@@ -233,6 +288,7 @@ internal object NexusVerifiedCleanup {
             }finally{db.endTransaction()}
         }
         registry.resolveOrganizationReview(old.account,old.path,old.fsId)
-        return true
+        return Completion(true,custodyNote)
+        }finally{survivorLease?.close()}
     }
 }
