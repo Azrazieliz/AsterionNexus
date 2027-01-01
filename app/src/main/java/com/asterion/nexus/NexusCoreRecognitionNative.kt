@@ -1088,7 +1088,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     require(group.getString("identity")==subject.getString("subject"))
                     val mask=group.getJSONArray("mask")
                     val prominence=if(mask.length()==0)0.0 else (0 until mask.length()).count{mask.getBoolean(it)}.toDouble()/mask.length()
-                    slots.put(JSONObject().put("subjectIndex",i).put("group",group.getString("identity")).put("prominence",prominence))
+                    val support=group.getJSONArray("regions")
+                    slots.put(JSONObject().put("subjectIndex",i).put("group",group.getString("identity")).put("prominence",prominence)
+                        .put("supportRegions",JSONArray((0 until support.length()).map(support::getInt).sorted())))
                     val members=subject.getJSONArray("members")
                     for(j in 0 until members.length())accepted(i,members.getJSONObject(j).optJSONObject("characterization"))
                 }
@@ -1119,7 +1121,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                                 val count=(query(native,pin,id,"$root/support/sourcePixelCount") as? Number)?.toLong()?:return@associate null
                                 JSONObject().put("source",source.getString("sha256")).put("encoding",encoding).put("extent",extent)
                                     .put("runs",runs).put("count",count)
-                            }){signal.throwIfCanceled();current()}
+                            },c.cacheDir){signal.throwIfCanceled();current()}
                     }catch(cancel:android.os.OperationCanceledException){throw cancel}
                     catch(_:Exception){signal.throwIfCanceled();current()}
                 }

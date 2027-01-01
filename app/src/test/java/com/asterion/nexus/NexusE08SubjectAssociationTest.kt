@@ -29,6 +29,30 @@ class NexusE08SubjectAssociationTest {
         assertEquals(12,left.getJSONObject("subjectAssociation").getLong("subjectSupportLowerBound"))
         assertFalse(left.getJSONObject("subjectAssociation").getBoolean("semanticGroundTruth"))
     }
+    @Test fun fragmentedSignedSubjectUsesAnExactUnionWithoutOverlappingVotes(){
+        val group=groups();group.getJSONObject(0).put("regions",JSONArray(listOf(2,0)))
+        val slot=slots();slot.getJSONObject(0).put("supportRegions",JSONArray(listOf(0,2)))
+        val left=proposal(0,0,3,4);val cross=proposal(2,0,4,4)
+        val data=body(left,cross)
+        // Neither fragment alone provides a majority of the left aperture.
+        val top=support(runs(0 to 3,8 to 9),4)
+        val bottom=support(runs(16 to 19,24 to 25),4)
+        val right=support(runs(4 to 8,12 to 16,20 to 24,28 to 32),16)
+        NexusE08SubjectAssociation.associate(data,source,taxonomy,"task","object",JSONObject(),slot,group,{when(it){0->top;2->bottom;else->right}}){}
+        val proof=left.getJSONObject("subjectAssociation")
+        assertEquals("nexus.e08-inferred-subject-aperture/2",proof.getString("schema"))
+        assertEquals(8,proof.getLong("subjectSupportLowerBound"))
+        assertEquals(2,proof.getJSONArray("supportRegionCustody").length())
+        assertFalse(cross.has("subjectAssociation"))
+        val redundant=proposal(0,0,3,4)
+        // Two separate signed measurement regions may overlap perfectly.
+        // Summing them would create a false 8-pixel majority over 12.
+        NexusE08SubjectAssociation.associate(body(redundant),source,taxonomy,"task","object",JSONObject(),slot,group,{if(it==1)right else top}){}
+        assertFalse(redundant.has("subjectAssociation"))
+        val partial=proposal(0,0,3,4)
+        NexusE08SubjectAssociation.associate(body(partial),source,taxonomy,"task","object",JSONObject(),slot,group,{if(it==0)top else if(it==2)bottom else null}){}
+        assertFalse(partial.has("subjectAssociation"))
+    }
     @Test fun missingSupportUnverifiedFramesAndNonMajorityAbstain(){
         val row=proposal(0,0,3,4)
         val data=body(row)

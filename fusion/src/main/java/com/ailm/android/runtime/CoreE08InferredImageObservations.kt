@@ -80,17 +80,43 @@ internal object CoreE08InferredImageObservations {
             Math.addExact(bounds.getLong(0),bounds.getLong(2))<=extent.getLong(1)&&Math.addExact(bounds.getLong(1),bounds.getLong(3))<=extent.getLong(0)}.getOrDefault(false)
         if(!valid)return null
         val area=runCatching{Math.multiplyExact(bounds.getLong(2),bounds.getLong(3))}.getOrNull()?:return null
+        val union=a.optString("schema")=="nexus.e08-inferred-subject-aperture/2"
         if(receipt.optString("interpretation")!="grounded-interpretation"||receipt.optJSONObject("original")?.optString("sha256")!=source||
-            a.optString("schema")!="nexus.e08-inferred-subject-aperture/1"||a.optString("source")!=source||group.isBlank()||
+            (!union&&a.optString("schema")!="nexus.e08-inferred-subject-aperture/1")||a.optString("source")!=source||group.isBlank()||
             a.optString("task").isBlank()||a.optString("object").isBlank()||a.optString("task")!=receipt.optString("task")||a.optString("object")!=receipt.optString("object")||a.optString("checkpoint")!=digest||
             slot.optInt("subjectIndex",-1)!=index||slot.optString("group")!=group||actual.optString("subject")!=group||
             body.opt("coordinateFrameVerified")!=true||body.optString("coordinateFrame")!="original-top-left-y-down-unrotated"||
             a.opt("coordinateFrameVerified")!=true||a.opt("allGroundedSubjectsChecked")!=true||
             a.opt("semanticGroundTruth")!=false||a.opt("canonicalIdentity")!=false||a.opt("canonicalWrite")!=false||
-            !sha.matches(a.optString("sourceSupportDigest"))||a.optString("sourceSupportDigestKind")!="sha256-framed-native-source-runs/1"||a.optInt("supportRegion",-1)<0||
+            !sha.matches(a.optString("sourceSupportDigest"))||
             a.optJSONArray("sourceExtent")?.toString()!=body.optJSONArray("sourceExtent")?.toString()||
             area<=0||a.optLong("aperturePixels",-1)!=area||a.optLong("otherSubjectSupport",-1)!=0L||
             a.optLong("subjectSupportLowerBound",-1) !in (area/2+1)..area)return null
+        if(union){
+            if(a.optString("sourceSupportDigestKind")!="sha256-canonical-signed-region-union/2")return null
+            val support=a.optJSONArray("supportRegionCustody")?:return null
+            val native=slot.optJSONArray("supportRegions")?:return null
+            if(support.length()<2||native.length()!=support.length())return null
+            val indexes=(0 until support.length()).map{i->
+                val member=support.optJSONObject(i)?:return null
+                if(member.length()!=2||!sha.matches(member.optString("sourceSupportDigest")))return null
+                val region=member.optInt("region",-1)
+                if(region<0||native.optInt(i,-1)!=region)return null
+                region
+            }
+            if(indexes!=indexes.distinct().sorted())return null
+            val proof=JSONObject().put("schema","nexus.e08-signed-region-union/2").put("source",source)
+                .put("sourceExtent",extent).put("group",group).put("sourceBounds",bounds)
+                .put("unionPixels",a.getLong("subjectSupportLowerBound")).put("regions",support)
+            val actual=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(NexusCorpusFusion.canonical(proof).toByteArray(Charsets.UTF_8))
+                .joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt()and 255)}
+            if(actual!=a.optString("sourceSupportDigest"))return null
+        }else{
+            val region=a.optInt("supportRegion",-1)
+            if(a.optString("sourceSupportDigestKind")!="sha256-framed-native-source-runs/1"||region<0)return null
+            slot.optJSONArray("supportRegions")?.let{roster->if((0 until roster.length()).none{roster.optInt(it,-1)==region})return null}
+        }
         val family=row.optJSONObject("taxonomyPin")?.optString("family")?:return null
         val members=actual.optJSONArray("members")?:return null
         for(i in 0 until members.length()){

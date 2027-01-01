@@ -83,6 +83,35 @@ class CoreE08InferredImageObservationsTest {
             JSONObject().put("family","BG").put("observation",JSONObject().put("status","inapplicable")))))))))
         assertTrue(CoreE08InferredImageObservations.parse(candidate,source,receipt).isEmpty())
     }
+    @Test fun fragmentedSubjectProofRequiresExactRosterAndUnionReceipt(){
+        val term=model("BG001","subject")
+        term.getJSONObject("taxonomyPin").put("schema","nexus.signed-k07-subject-term/1").put("scope","subject")
+        val checkpoint=JSONObject().put("proof","native")
+        fun sha(value:JSONObject)=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(NexusCorpusFusion.canonical(value).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt()and 255)}
+        val extent=JSONArray(listOf(40,40));val regions=JSONArray(listOf(
+            JSONObject().put("region",2).put("sourceSupportDigest","f".repeat(64)),
+            JSONObject().put("region",5).put("sourceSupportDigest","a".repeat(64))))
+        val proof=JSONObject().put("schema","nexus.e08-signed-region-union/2").put("source",source).put("sourceExtent",extent)
+            .put("group","subject-one").put("sourceBounds",term.getJSONArray("sourceBounds")).put("unionPixels",260).put("regions",regions)
+        val association=JSONObject().put("schema","nexus.e08-inferred-subject-aperture/2").put("source",source).put("sourceExtent",extent)
+            .put("task","task").put("object","object").put("checkpoint",sha(checkpoint)).put("subjectIndex",0).put("group","subject-one")
+            .put("sourceSupportDigest",sha(proof)).put("sourceSupportDigestKind","sha256-canonical-signed-region-union/2")
+            .put("supportRegionCustody",regions).put("aperturePixels",400).put("subjectSupportLowerBound",260)
+            .put("otherSubjectSupport",0).put("allGroundedSubjectsChecked",true).put("coordinateFrameVerified",true)
+            .put("semanticGroundTruth",false).put("canonicalIdentity",false).put("canonicalWrite",false)
+        term.put("subjectAssociation",association)
+        val candidate=body(term).put("coordinateFrameVerified",true).put("coordinateFrame","original-top-left-y-down-unrotated").put("sourceExtent",extent)
+        val slot=JSONObject().put("subjectIndex",0).put("group","subject-one").put("supportRegions",JSONArray(listOf(2,5)))
+        val receipt=JSONObject().put("interpretation","grounded-interpretation").put("task","task").put("object","object").put("checkpoint",checkpoint)
+            .put("original",JSONObject().put("sha256",source)).put("subjects",JSONArray(listOf(JSONObject().put("subject","subject-one").put("members",JSONArray()))))
+            .put("nativeSubjectSlots",JSONArray(listOf(slot)))
+        assertEquals(0,CoreE08InferredImageObservations.parse(candidate,source,receipt).single().subjectIndex)
+        association.put("subjectSupportLowerBound",261)
+        assertTrue(CoreE08InferredImageObservations.parse(candidate,source,receipt).isEmpty())
+        association.put("subjectSupportLowerBound",260);slot.put("supportRegions",JSONArray(listOf(2,7)))
+        assertTrue(CoreE08InferredImageObservations.parse(candidate,source,receipt).isEmpty())
+    }
     @Test fun retrievalPageCannotAdvanceAnInvalidOrContradictoryInterval(){
         val payload=body(model()).put("retrievalComplete",false)
         val page=JSONObject().put("schema","nexus.e08-inference-page/1").put("imageId",4)
