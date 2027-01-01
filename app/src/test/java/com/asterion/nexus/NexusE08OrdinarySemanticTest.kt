@@ -9,6 +9,17 @@ class NexusE08OrdinarySemanticTest {
     private fun pin(n:Int,artist:String,partition:String)=JSONObject().put("source",sha(n)).put("group",sha(n+100))
         .put("raster",sha(n+200)).put("location",sha(n+300)).put("projectionDigest",sha(n+400))
         .put("duplicateGroup",sha(n+500)).put("artistGroup",artist).put("partition",partition)
+    @Test fun nearRasterAliasBridgesAreNotTreatedAsIndependentProductionQueries(){
+        fun pin(group:String,hash:String)=JSONObject().put("group",group).put("duplicateGroup",group)
+            .put("perceptualHash",hash).put("partition","study")
+        val a=pin("a".repeat(64),"0".repeat(32));val bridge=pin("b".repeat(64),"f"+"0".repeat(31))
+        val z=pin("c".repeat(64),"f"+"0".repeat(30)+"f")
+        assertTrue(NexusE08OrdinarySemantic.carriesAliasCustody(a,bridge))
+        assertTrue(NexusE08OrdinarySemantic.carriesAliasCustody(bridge,z))
+        assertFalse(NexusE08OrdinarySemantic.carriesAliasCustody(a,z))
+        assertFalse(NexusE08OrdinarySemantic.productionIndependent(a,bridge))
+        assertTrue(NexusE08OrdinarySemantic.productionIndependent(a,z))
+    }
     @Test fun artistPartitionStableAndDuplicateOrCrossArtistLeakageIsRejected(){
         val a=pin(1,sha(999),"study")
         val b=pin(2,sha(999),"study")

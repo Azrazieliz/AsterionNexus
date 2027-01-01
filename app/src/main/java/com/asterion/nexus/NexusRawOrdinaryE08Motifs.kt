@@ -24,7 +24,19 @@ internal object NexusRawOrdinaryE08Motifs {
     private val common=NexusOrdinaryE08Motifs
     private fun rows(a:JSONArray)=List(a.length(),a::getJSONObject)
     private fun exists(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_raw_motif_sample'",null).use{it.moveToFirst()}
+    private fun extensionTables(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_reserved_overview(scope TEXT NOT NULL,image INTEGER NOT NULL,
+            sha TEXT NOT NULL,revision TEXT NOT NULL,digest TEXT NOT NULL,overview TEXT NOT NULL,PRIMARY KEY(scope,image)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_legacy_fingerprint(scope TEXT NOT NULL,basis TEXT NOT NULL,image INTEGER NOT NULL,
+            projection_digest TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_legacy_fingerprint_cursor(scope TEXT NOT NULL,basis TEXT NOT NULL,after_image INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_reserved_by_sha ON nx_e08_raw_reserved_overview(scope,sha)")
+    }
+    private fun ensureExtensions(db:SQLiteDatabase){
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_raw_legacy_fingerprint'",null).use{it.moveToFirst()})extensionTables(db)
+    }
     private fun install(db:SQLiteDatabase){
+        extensionTables(db)
         if(exists(db)){
             db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_recovery(scope TEXT PRIMARY KEY,after_image INTEGER NOT NULL)")
             installAssociations(db)
@@ -102,6 +114,36 @@ internal object NexusRawOrdinaryE08Motifs {
             }finally{db.endTransaction()}
         }
     }
+    /** Holdout images are measured once from the already verified staged
+     * original, but never passed to the raw encoder optimizer. Keep only the
+     * compact overview and its exact original/locator custody. The ordinary
+     * learning worker later projects it with a frozen checkpoint. */
+    @Synchronized fun enrollReserved(c:Context,scope:String,image:Int,sha:String,bytes:Long,revision:String,file:File,signal:CancellationSignal){
+        require(image>0&&bytes>0&&listOf(scope,sha,revision).all(p.sha::matches))
+        signal.throwIfCanceled();require(file.length()==bytes)
+        val (w,h)=NexusE08VisualSamples.extent(file,signal)
+        val rgb=NexusE08VisualSamples.aperture(file,w,h,NexusE08VisualApertures.Rect(0,0,w,h))
+        signal.throwIfCanceled();require(NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
+        val pixel=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgb))
+        val overview=JSONObject().put("source",sha).put("pixelSha256",pixel).put("extent",JSONArray(listOf(h,w)))
+            .put("overviewRgb",p.hex(rgb))
+        val digest=p.digest(overview);val s=Sample(image,sha,bytes,revision,"exact-reserved-overview",digest)
+        LocalDatabase(c).use{local->
+            val db=local.writableDatabase;install(db);require(current(s))
+            db.beginTransactionNonExclusive();try{
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_reserved_overview VALUES(?,?,?,?,?,?)",arrayOf(scope,image,sha,revision,digest,overview.toString()))
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_motif_sample VALUES(?,?,?,?,?,?,?)",arrayOf(scope,image,sha,bytes,revision,s.job,digest))
+                db.execSQL("""INSERT OR REPLACE INTO nx_e08_raw_motif_pending(scope,basis,image,due)
+                    SELECT scope,basis,?,0 FROM nx_e08_raw_motif_basis WHERE scope=?""",arrayOf(image,scope))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    private fun reservedOverview(db:SQLiteDatabase,scope:String,s:Sample):JSONObject?=db.rawQuery(
+        "SELECT overview,digest FROM nx_e08_raw_reserved_overview WHERE scope=? AND image=? AND sha=? AND revision=?",
+        arrayOf(scope,s.image.toString(),s.sha,s.revision)).use{r->
+        if(!r.moveToFirst()||r.getString(1)!=s.request)null else JSONObject(r.getString(0)).takeIf{p.digest(it)==s.request&&it.optString("source")==s.sha}
+    }
     private fun sample(db:SQLiteDatabase,scope:String,image:Int):Sample?=db.rawQuery(
         "SELECT sha,bytes,revision,job,request_sha FROM nx_e08_raw_motif_sample WHERE scope=? AND image=?",arrayOf(scope,image.toString())).use{r->
         if(r.moveToFirst())Sample(image,r.getString(0),r.getLong(1),r.getString(2),r.getString(3),r.getString(4))else null
@@ -133,8 +175,18 @@ internal object NexusRawOrdinaryE08Motifs {
                 if(sample(db,scope,source.imageId)!=null)continue
                 val live=StandaloneRuntime.nexusRatingSource(source.imageId)?:continue
                 if(!StandaloneRuntime.e08SemanticOriginalCurrent(source))continue
+                val revision=p.digest(source.imageId.toString()+":"+live.toString())
+                // A verified relocation of the same original preserves its
+                // reserved measured view. Do not fetch a second original
+                // merely because the Gallery identifier changed.
+                val retained=db.rawQuery("SELECT overview,digest FROM nx_e08_raw_reserved_overview WHERE scope=? AND sha=? ORDER BY image LIMIT 1",
+                    arrayOf(scope,source.sha)).use{r->if(!r.moveToFirst())null else JSONObject(r.getString(0)).takeIf{it.optString("source")==source.sha&&p.digest(it)==r.getString(1)}?.let{it to r.getString(1)}}
+                if(retained!=null){
+                    db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_reserved_overview VALUES(?,?,?,?,?,?)",
+                        arrayOf(scope,source.imageId,source.sha,revision,retained.second,retained.first.toString()))
+                }
                 db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_motif_sample VALUES(?,?,?,?,?,?,?)",arrayOf(scope,source.imageId,source.sha,source.bytes,
-                    p.digest(source.imageId.toString()+":"+live.toString()),"exact-library-recovery",source.sha))
+                    revision,if(retained==null)"exact-library-recovery" else "exact-reserved-overview",retained?.second?:source.sha))
                 db.execSQL("""INSERT OR IGNORE INTO nx_e08_raw_motif_pending(scope,basis,image)
                     SELECT scope,basis,? FROM nx_e08_raw_motif_basis WHERE scope=?""",arrayOf(source.imageId,scope))
             }
@@ -175,6 +227,7 @@ internal object NexusRawOrdinaryE08Motifs {
         val live=checkNotNull(StandaloneRuntime.nexusRatingSource(s.image))
         return JSONObject().put("source",s.sha).put("group",group).put("raster",p.digest("raw-sampled-view:"+overview.getString("pixelSha256")))
             .put("location",locator(live)).put("projectionDigest",p.digest(projection)).put("partition",if(held(group))"held" else "study")
+            .put("perceptualHash",NexusE08RawRasterFingerprint.fromHex(overview.getString("overviewRgb")))
     }
     private data class Projection(val sample:Sample,val pin:JSONObject,val value:JSONObject,val done:Boolean){
         fun wire()=p.copy(pin).put("projection",value)
@@ -192,8 +245,46 @@ internal object NexusRawOrdinaryE08Motifs {
     }
     private fun semanticSource(db:SQLiteDatabase,scope:String,basis:String,id:Int):NexusE08OrdinarySemantic.Source?=
         projection(db,scope,basis,id)?.let{source->
-            NexusE08OrdinarySemantic.Source(source.sample.image,source.sample.sha,source.sample.bytes,source.pin,source.value)
+            val exact=p.copy(source.pin)
+            if(!exact.has("perceptualHash"))db.rawQuery("SELECT hash FROM nx_e08_raw_legacy_fingerprint WHERE scope=? AND basis=? AND image=? AND projection_digest=?",
+                arrayOf(scope,basis,id.toString(),exact.getString("projectionDigest"))).use{r->if(r.moveToFirst())exact.put("perceptualHash",r.getString(0))}
+            NexusE08OrdinarySemantic.Source(source.sample.image,source.sample.sha,source.sample.bytes,exact,source.value)
         }
+    /** Recover near-raster custody from already-retained exact curriculum
+     * samples without downloading originals or replacing the old numerical
+     * raw motif bank. Only affected weak semantic contributors requalify.
+     * An inaccessible historical pixel sample stays unknown. */
+    private fun recoverLegacyFingerprints(c:Context,db:SQLiteDatabase,scope:String,b:Basis,signal:CancellationSignal):Boolean{
+        val after=db.rawQuery("SELECT after_image FROM nx_e08_raw_legacy_fingerprint_cursor WHERE scope=? AND basis=?",arrayOf(scope,b.key))
+            .use{if(it.moveToFirst())it.getInt(0)else 0}
+        if(after<0)return false
+        val page=db.rawQuery("SELECT image,pin,job FROM nx_e08_raw_motif_projection WHERE scope=? AND basis=? AND image>? ORDER BY image LIMIT 8",
+            arrayOf(scope,b.key,after.toString()),signal).use{r->buildList{while(r.moveToNext())add(Triple(r.getInt(0),JSONObject(r.getString(1)),r.getString(2)))}}
+        for((image,pin,job) in page){
+            signal.throwIfCanceled()
+            if(!pin.has("perceptualHash")&&p.uuid.matches(job)){
+                val s=sample(db,scope,image)
+                if(s!=null&&s.job==job&&current(s)){
+                    val overview=try{NexusCreatorTraining.ordinaryRawOverview(c,job,s.request,s.sha,signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}catch(failure:Exception){
+                            signal.throwIfCanceled();if(NexusResidentBudget.retryablePressure(failure))throw failure;null}
+                    if(overview!=null&&p.digest("raw-sampled-view:"+overview.getString("pixelSha256"))==pin.getString("raster")&&sample(db,scope,image)==s){
+                        val hash=NexusE08RawRasterFingerprint.fromHex(overview.getString("overviewRgb"))
+                        db.beginTransactionNonExclusive();try{
+                            db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_legacy_fingerprint VALUES(?,?,?,?,?)",
+                                arrayOf(scope,b.key,image,pin.getString("projectionDigest"),hash))
+                            NexusE08OrdinarySemantic.install(db)
+                            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_pending(scope,basis,image,due) VALUES(?,?,?,0)",arrayOf(scope,b.key,image))
+                            db.setTransactionSuccessful()
+                        }finally{db.endTransaction()}
+                    }
+                }
+            }
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_legacy_fingerprint_cursor VALUES(?,?,?)",arrayOf(scope,b.key,image))
+        }
+        if(page.isEmpty())db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_legacy_fingerprint_cursor VALUES(?,?,-1)",arrayOf(scope,b.key))
+        return page.isNotEmpty()
+    }
     private fun remove(db:SQLiteDatabase,scope:String,basis:String,image:Int){
         db.execSQL("""DELETE FROM nx_e08_raw_contrast WHERE scope=? AND basis=? AND (image=? OR id IN
             (SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND (a=? OR z=? OR held=?)))""",
@@ -204,6 +295,7 @@ internal object NexusRawOrdinaryE08Motifs {
         db.execSQL("UPDATE nx_e08_raw_motif SET held=NULL,held_pin=NULL,held_match=NULL WHERE scope=? AND basis=? AND held=?",arrayOf(scope,basis,image))
         db.execSQL("DELETE FROM nx_e08_raw_motif_source_band WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
         db.execSQL("DELETE FROM nx_e08_raw_motif_projection WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
+        db.execSQL("DELETE FROM nx_e08_raw_legacy_fingerprint WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
     }
     private fun candidates(db:SQLiteDatabase,scope:String,basis:String,partition:String,buckets:Set<Pair<Int,Int>>,pivot:Int):List<Int>{
         val ranks=hashMapOf<Int,Int>()
@@ -551,7 +643,8 @@ internal object NexusRawOrdinaryE08Motifs {
             .use{r->check(r.moveToFirst());r.getInt(0)}
         // Do not starve earlier-source backfill behind millions of fresh
         // samples, or starve those samples behind mature motifs.
-        db.execSQL("UPDATE nx_e08_raw_mode_seed SET turn=? WHERE scope=? AND basis=?",arrayOf((turn+1)%3,scope,b.key))
+        db.execSQL("UPDATE nx_e08_raw_mode_seed SET turn=? WHERE scope=? AND basis=?",arrayOf((turn+1)%4,scope,b.key))
+        if(turn==3&&recoverLegacyFingerprints(c,db,scope,b,signal))return@use true
         if(turn==2){
             val semantic=NexusPhoneBudget.exclusive(c,signal){
                 NexusE08OrdinarySemantic.runSlice(c,db,scope,b.key,signal,{id->semanticSource(db,scope,b.key,id)},{NexusCreatorTraining.rawSemanticPageRoom(c,b.head,signal)}){concept,pages,prior,prepare->
@@ -585,7 +678,9 @@ internal object NexusRawOrdinaryE08Motifs {
                 val old=projection(db,scope,b.key,image)
                 if(old?.done==true){finish();return@exclusive}
                 val source=old?:run{
-                    val overview=if(s.job=="exact-library-recovery"){
+                    val overview=if(s.job=="exact-reserved-overview"){
+                        reservedOverview(db,scope,s)?:error("The exact reserved original overview is unavailable")
+                    }else if(s.job=="exact-library-recovery"){
                         StandaloneRuntime.withE08RawVerifiedOriginal(StandaloneRuntime.E08SemanticOriginal(s.image,s.sha,s.bytes),signal){file->
                             val (w,h)=NexusE08VisualSamples.extent(file,signal)
                             val rgb=NexusE08VisualSamples.aperture(file,w,h,NexusE08VisualApertures.Rect(0,0,w,h))
@@ -713,6 +808,7 @@ internal object NexusRawOrdinaryE08Motifs {
     fun semanticQuery(c:Context,file:File,sha:String,bytes:Long,signal:CancellationSignal,
                       expected:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref?=null,analysisImageId:Int?=null):JSONObject?=LocalDatabase(c).use{local->
         val db=local.writableDatabase;val (scope,b)=semanticBank(c,db)?:return@use null
+        ensureExtensions(db)
         if(expected!=null)require(semanticRef(scope,b)==expected){"The qualified ordinary E08 checkpoint changed"}
         signal.throwIfCanceled()
         require(file.length()==bytes&&NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
@@ -726,6 +822,7 @@ internal object NexusRawOrdinaryE08Motifs {
         val pin=JSONObject().put("source",sha).put("group",StandaloneRuntime.e08ReviewSourceFamily(sha))
             .put("raster",p.digest("raw-sampled-view:"+px)).put("location",p.digest("direct-original:"+sha))
             .put("projectionDigest",p.digest(value)).put("partition","query")
+            .put("perceptualHash",NexusE08RawRasterFingerprint.compute(sampled))
         val query=NexusE08OrdinarySemantic.Source(0,sha,bytes,pin,value)
         NexusE08OrdinarySemantic.observe(c,db,scope,b.key,query,signal,{id->semanticSource(db,scope,b.key,id)},analysisImageId){source,models,geometry->
             run(c,b,"semantic-observe",JSONArray().put(source),signal){
@@ -755,6 +852,7 @@ internal object NexusRawOrdinaryE08Motifs {
                            rgb:ByteArray,signal:CancellationSignal,resume:JSONObject?):JSONObject?=LocalDatabase(c).use{local->
         require(p.sha.matches(videoSha)&&p.sha.matches(clock)&&videoBytes>0&&track>=0&&ordinal>=0&&width>0&&height>0&&rgb.size==64*64*3)
         val db=local.writableDatabase;val (scope,b)=semanticBank(c,db)?:return@use null
+        ensureExtensions(db)
         val pixel=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgb))
         val frame=p.digest("verified-video-frame:$videoSha:$track:$clock:$ordinal:$pixel")
         val overview=JSONObject().put("source",frame).put("pixelSha256",pixel).put("extent",JSONArray(listOf(height,width))).put("overviewRgb",p.hex(rgb))
@@ -764,6 +862,7 @@ internal object NexusRawOrdinaryE08Motifs {
         val pin=JSONObject().put("source",frame).put("group",p.digest("verified-video-original:$videoSha"))
             .put("raster",p.digest("raw-sampled-view:"+pixel)).put("location",p.digest("video-presentation:$videoSha:$track:$clock:$ordinal"))
             .put("projectionDigest",p.digest(projection)).put("partition","query")
+            .put("perceptualHash",NexusE08RawRasterFingerprint.compute(rgb))
         val query=NexusE08OrdinarySemantic.Source(0,frame,videoBytes,pin,projection)
         val result=NexusE08OrdinarySemantic.observe(c,db,scope,b.key,query,signal,
             {id->semanticSource(db,scope,b.key,id)},externalResume=resume){candidate,models,geometry->
@@ -792,6 +891,7 @@ internal object NexusRawOrdinaryE08Motifs {
             val overview=JSONObject().put("source",sha).put("pixelSha256",px).put("extent",JSONArray().put(h).put(w)).put("overviewRgb",p.hex(sampled))
             return LocalDatabase(c).use{local->
                 val db=local.writableDatabase;val scope=NexusE08VisualTraining.ordinaryRawScope(c)
+                if(exists(db))ensureExtensions(db)
                 val eligible=if(exists(db))banks(db,scope).filter{b->NexusE08OrdinarySemantic.hasModels(db,scope,b.key)||db.rawQuery("SELECT 1 FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL LIMIT 1",
                     arrayOf(scope,b.key)).use{it.moveToFirst()}}else emptyList()
                 // Best available verified historical raw bank remains usable
@@ -808,6 +908,7 @@ internal object NexusRawOrdinaryE08Motifs {
                         val query=JSONObject().put("source",sha).put("group",StandaloneRuntime.e08ReviewSourceFamily(sha))
                             .put("raster",p.digest("raw-sampled-view:"+px)).put("location",p.digest("direct-original:"+sha))
                             .put("projectionDigest",p.digest(value)).put("partition","query").put("projection",value)
+                            .put("perceptualHash",NexusE08RawRasterFingerprint.compute(sampled))
                         // The first-use learned bank uses the same exact
                         // paged locality merge as the qualified feature bank.
                         // A later eligible mode is no longer hidden behind a

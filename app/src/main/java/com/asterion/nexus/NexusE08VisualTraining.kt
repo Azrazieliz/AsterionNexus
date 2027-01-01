@@ -37,12 +37,12 @@ internal object NexusE08VisualTraining {
         return Scope(p.digest("e08-visual-v1:"+root.id+":"+root.signer),account)
     }
     private data class Cursor(val next:Long,val total:Long,val width:Int,val height:Int)
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-e08-visual-learning-v1.sqlite",null,4){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-e08-visual-learning-v1.sqlite",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE state(scope TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,name))")
             db.execSQL("CREATE TABLE learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
             db.execSQL("CREATE TABLE source_seen(scope TEXT NOT NULL,source TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,source))")
-            addDetailCoverage(db);addFullCoverage(db);addTileCoverage(db)
+            addDetailCoverage(db);addFullCoverage(db);addTileCoverage(db);addHeldCoverage(db)
         }
         private fun addDetailCoverage(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE detail_learned(scope TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(scope,sha))")
@@ -56,11 +56,24 @@ internal object NexusE08VisualTraining {
         private fun addTileCoverage(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE full_tiles(scope TEXT NOT NULL,sha TEXT NOT NULL,pixel TEXT NOT NULL,PRIMARY KEY(scope,sha,pixel)) WITHOUT ROWID")
         }
+        private fun addHeldCoverage(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE independent_holdout(scope TEXT NOT NULL,sha TEXT NOT NULL,cohort TEXT NOT NULL,retained INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(scope,sha)) WITHOUT ROWID""")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..3&&newVersion==4)
+            require(oldVersion in 1..4&&newVersion==5)
             if(oldVersion==1)addDetailCoverage(db)
             if(oldVersion<3)addFullCoverage(db)
-            addTileCoverage(db)
+            if(oldVersion<4)addTileCoverage(db)
+            addHeldCoverage(db)
+        }
+        fun held(scope:String,sha:String):Boolean?=readableDatabase.rawQuery("SELECT retained FROM independent_holdout WHERE scope=? AND sha=?",arrayOf(scope,sha))
+            .use{if(it.moveToFirst())it.getInt(0)!=0 else null}
+        fun reserve(scope:String,sha:String,cohort:JSONObject){
+            writableDatabase.execSQL("INSERT OR IGNORE INTO independent_holdout(scope,sha,cohort) VALUES(?,?,?)",arrayOf(scope,sha,cohort.toString()))
+        }
+        fun retainHoldout(scope:String,sha:String,sampled:Boolean=true){
+            writableDatabase.execSQL("UPDATE independent_holdout SET retained=? WHERE scope=? AND sha=?",arrayOf(if(sampled)1 else -1,scope,sha))
         }
         fun get(scope:String,key:String):String?=readableDatabase.rawQuery("SELECT value FROM state WHERE scope=? AND name=?",arrayOf(scope,key)).use{if(it.moveToFirst())it.getString(0)else null}
         private fun put(db:SQLiteDatabase,scope:String,key:String,value:String){
@@ -294,6 +307,25 @@ internal object NexusE08VisualTraining {
         }
         try{boundary()}catch(_:NexusVisualLesson.Problem){return StandaloneRuntime.E08RawDisposition.EXCLUDED}
         catch(_:NexusCreatorLessonSet.Problem){return StandaloneRuntime.E08RawDisposition.EXCLUDED}
+        // Reserve stable source/artist holdout groups BEFORE any new raw
+        // visual optimization. Legacy checkpoint ancestry is not retroactively
+        // certified; already studied or active originals retain their real
+        // curriculum. The held original still enters semantic evaluation
+        // through a measured overview, without teaching the raw optimizer.
+        if(store.held(key,sha)==null&&old==null&&store.cursor(key,sha)==null&&!store.seen(key,sha,1)&&
+            store.get(key,"source")?.let(::JSONObject)?.optString("sha")!=sha){
+            val cohort=NexusE08OrdinarySourceEvidence.trainingPartitionPin(c,sha,bytes,signal)
+            if(NexusE08OrdinarySemantic.partition(cohort)=="held")store.reserve(key,sha,cohort)
+        }
+        store.held(key,sha)?.let{retained->
+            if(!retained){
+                val exact=file?:return null
+                try{NexusRawOrdinaryE08Motifs.enrollReserved(c,key,imageId,sha,bytes,revision,exact,signal);boundary()}
+                catch(_:NexusE08VisualSamples.Unsupported){store.retainHoldout(key,sha,sampled=false);return StandaloneRuntime.E08RawDisposition.EXCLUDED}
+                store.retainHoldout(key,sha)
+            }
+            return StandaloneRuntime.E08RawDisposition.EXCLUDED
+        }
         val parentRow=store.get(key,"head")?.let(::JSONObject)
         val parent=parentRow?.let(::wire)
         val tier=capacityTier(c,store,key)
@@ -437,7 +469,7 @@ internal object NexusE08VisualTraining {
                 ?.optInt("imageId",0)?.takeIf{it>0}
             StandaloneRuntime.trainE08RawSlice(order,id,scope.account,signal,{image,pin->
                 imageId=image;revision=p.digest("$image:"+pin.toString())
-                store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)||NexusE08SemanticBootstrap.reserved(c,it)}==true
+                store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)||store.held(key,it)==true||NexusE08SemanticBootstrap.reserved(c,it)}==true
             },{pin,current->
                 val source=checkNotNull(revision);val active=store.get(key,"active")?.let(::JSONObject)
                     ?:store.get(key,"source")?.let(::JSONObject)

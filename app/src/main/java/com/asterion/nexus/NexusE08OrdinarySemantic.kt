@@ -193,6 +193,24 @@ internal object NexusE08OrdinarySemantic {
     }&&(a.optString("partition")==b.optString("partition")||
         a.optString("artistGroup").let{x->x.isBlank()||b.optString("artistGroup").isBlank()||x!=b.optString("artistGroup")})
 
+    /** Preserve actual exact/near-original aliases in the native fit
+     * manifest. A late bridge can merge two previously admitted components;
+     * blindly skipping that row on Android would hide the bridge. Native
+     * quarantines a connected family touching both partitions and keeps
+     * every other unrelated eligible source. Same-publication independent
+     * attachments still count one group and need not consume a fit window. */
+    internal fun carriesAliasCustody(a:JSONObject,b:JSONObject):Boolean{
+        if(listOf("source","raster","location","projectionDigest","duplicateGroup").any{k->
+                val x=a.optString(k);x.isNotBlank()&&x==b.optString(k)})return true
+        val x=a.optString("perceptualHash");val y=b.optString("perceptualHash")
+        if(x.isEmpty()||x.length!=y.length)return false
+        var distance=0
+        for(i in x.indices){
+            val p=x[i].digitToIntOrNull(16)?:return false;val q=y[i].digitToIntOrNull(16)?:return false
+            distance+=Integer.bitCount(p xor q);if(distance>4)return false
+        }
+        return true
+    }
     /** Serving is not a new held-out experiment. Familiar artists and other
      * independent attachments of the same publication are legitimate new
      * queries. Exact raster, duplicate family and source custody remain hard
@@ -204,7 +222,7 @@ internal object NexusE08OrdinarySemantic {
         }
         val af=a.optString("duplicateGroup").ifBlank{a.optString("group")}
         val bf=b.optString("duplicateGroup").ifBlank{b.optString("group")}
-        return exact&&(af.isBlank()||bf.isBlank()||af!=bf)
+        return exact&&(af.isBlank()||bf.isBlank()||af!=bf)&&!carriesAliasCustody(a,b)
     }
 
     private data class Page(val image:Int,val digest:String,val pin:JSONObject,val extent:Long,val lane:Int)
@@ -309,7 +327,7 @@ internal object NexusE08OrdinarySemantic {
             for(image in batch){
                 signal.throwIfCanceled()
                 val next=member(c,db,scope,basis,image,get,signal)?.page(concept)
-                if(next==null||selected.any{!independent(it.pin,next.pin)}){after=image;continue}
+                if(next==null||selected.any{!independent(it.pin,next.pin)}&&selected.none{carriesAliasCustody(it.pin,next.pin)}){after=image;continue}
                 val extent=next.extent
                 val descriptor=descriptorExtent(next.pin)
                 if(used+extent>ceiling||descriptorUsed+descriptor>descriptorBudget){end=2;break}

@@ -54,6 +54,32 @@ internal object NexusE08OrdinarySourceEvidence {
             candidates.singleOrNull()
         }.distinctBy{it.optString("family")+":"+it.optString("id")}
 
+    /** The publisher partition is available from the exact acquisition
+     * receipt even before K07 can resolve any terms. The raw pixel trainer
+     * must reserve the same artist/source cohort before updating weights,
+     * rather than letting held semantics use a raw encoder already taught
+     * on every held original by construction. */
+    private fun artistGroup(publication:NexusDownloadV11Store.OrdinaryPublication):String?{
+        val facts=publication.facts
+        val typed=facts.optJSONObject("publisherNaming")?.optJSONArray("creatorIdentities")
+        val creator=(0 until (typed?.length()?:0)).mapNotNull{typed?.optJSONObject(it)?.optString("identity")
+            ?.takeIf(String::isNotBlank)}.distinct().singleOrNull()
+        // A provider's actual stable account ID is the primary observed
+        // identity unless the publication supplies a typed cross-source ID.
+        return creator?.let{p.digest("publisher-creator:"+it)}?:facts.optString("artistId").takeIf{it.isNotBlank()}?.let{
+            p.digest("publisher-artist:"+facts.optString("site")+":"+it)
+        }?:NexusDownloadPeopleIdentity.identities(facts.optString("e08ReceivingModule","Artworks"),publication.source,facts.toString())
+            .singleOrNull()?.let{p.digest(it.key)}
+    }
+    fun trainingPartitionPin(c:Context,sha:String,bytes:Long,signal:CancellationSignal):JSONObject{
+        require(p.sha.matches(sha)&&bytes>0);signal.throwIfCanceled()
+        val family=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(sha)
+        val publication=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(sha,bytes)}.firstOrNull()
+        signal.throwIfCanceled()
+        return JSONObject().put("group",publication?.publication?:family).put("duplicateGroup",family).apply{
+            publication?.let{row->artistGroup(row)?.let{artist->put("artistGroup",artist)}}
+        }
+    }
     fun forOriginal(c:Context,sha:String,bytes:Long,signal:CancellationSignal):JSONObject?{
         if(!p.sha.matches(sha)||bytes<=0)return null
         val publications=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(sha,bytes)}
@@ -77,20 +103,7 @@ internal object NexusE08OrdinarySourceEvidence {
                 }
             }
             val facts=publication.facts
-            val artist=facts.optString("artistId").takeIf{it.isNotBlank()}?.let{
-                p.digest("publisher-artist:"+facts.optString("site")+":"+it)
-            }?:run {
-                // A video performer or subject is not automatically its
-                // publishing creator. Prefer a typed creator identity from
-                // the selected work; then use an exact known directory
-                // identity as conservative composition-group custody.
-                val typed=facts.optJSONObject("publisherNaming")?.optJSONArray("creatorIdentities")
-                val creator=(0 until (typed?.length()?:0)).mapNotNull{typed?.optJSONObject(it)?.optString("identity")
-                    ?.takeIf(String::isNotBlank)}.distinct().singleOrNull()
-                creator?.let{p.digest("publisher-creator:"+it)}?:
-                    NexusDownloadPeopleIdentity.identities(facts.optString("e08ReceivingModule","Artworks"),publication.source,facts.toString())
-                        .singleOrNull()?.let{p.digest(it.key)}
-            }
+            val artist=artistGroup(publication)
             val publisherFacts=JSONObject().put("site",facts.optString("site")).put("postId",facts.optString("postId"))
                 .put("artistId",facts.optString("artistId")).put("artistName",facts.optString("artistName"))
                 .put("aliases",JSONArray(aliases.map{JSONArray(it)}))
