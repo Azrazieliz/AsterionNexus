@@ -41,33 +41,58 @@ object TorrentTransfers {
     private var sessionNetwork:android.net.Network?=null
     private var sessionEpoch:String?=null
     private var shutdownUncertain=false
+    private var routeInvalid=false
+    private var routeWatcher:java.util.concurrent.ScheduledFuture<*>?=null
+    private val routeExecutor=java.util.concurrent.ScheduledThreadPoolExecutor(1){r->
+        Thread(r,"nexus-native-torrent-route").apply{isDaemon=true}
+    }.apply{removeOnCancelPolicy=true}
+    /** A native metadata call can block while libtorrent owns peer sockets.
+     * Pause that exact session on route loss without unbinding its process;
+     * its ordinary owner still performs final JNI shutdown and piece recovery. */
+    @Synchronized private fun watchRoute(context:Context,expected:SessionManager){
+        if(engine!==expected||routeInvalid)return
+        try{checkRoute(context)}catch(_:Exception){
+            routeInvalid=true
+            runCatching{expected.pause()}
+        }
+    }
 
     /** Peer discovery and peer sockets share one Android network, including
      * magnet metadata. Never bind the Activity/main process; the native
      * engine is owned exclusively by the dedicated :torrent process.
      * Always use the app's Android network, including a VPN when Android
      * routes the app through one. Keep that network pinned until shutdown. */
-    @Synchronized internal fun session(context:Context):SessionManager {
+    @Synchronized internal fun session(context:Context,expectedHandle:Long?=null,expectedEpoch:String?=null):SessionManager {
         check(android.app.Application.getProcessName() in listOf(context.packageName+":torrent",context.packageName+":torrent_v11a",context.packageName+":torrent_v11b")){
             "Native torrent networking must run in its dedicated process"
         }
         check(!shutdownUncertain){"Previous native session did not shut down cleanly"}
-        engine?.let{checkRoute(context);return it}
+        engine?.let{
+            checkRoute(context)
+            if(expectedHandle!=null&&sessionNetwork?.networkHandle!=expectedHandle||expectedEpoch!=null&&sessionEpoch!=expectedEpoch)
+                throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED)
+            return it
+        }
         val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
             ?:error("Android network service unavailable")
         val network=com.asterion.videoflow.NetworkRoute.androidNetwork(context)
+        com.asterion.nexus.NexusControlRouteObservation.requireTorrent(context,network)
         val epoch=com.asterion.videoflow.NetworkRoute.ownerEpoch(context,network)
+        if(expectedHandle!=null&&network.networkHandle!=expectedHandle||expectedEpoch!=null&&epoch!=expectedEpoch)
+            throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED)
         val prior=cm.boundNetworkForProcess
         check(cm.bindProcessToNetwork(network)){"Unable to bind torrent engine to Android’s connection"}
         connectivity=cm
         priorNetwork=prior
         sessionNetwork=network
         sessionEpoch=epoch
+        routeInvalid=false
         try{
             checkRoute(context)
             val fresh=SessionManager()
             engine=fresh
             fresh.start()
+            routeWatcher=routeExecutor.scheduleWithFixedDelay({watchRoute(context.applicationContext,fresh)},0,500,java.util.concurrent.TimeUnit.MILLISECONDS)
             return fresh
         }catch(failure:Throwable){
             try{stopSessionWhenIdle()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
@@ -76,9 +101,11 @@ object TorrentTransfers {
     }
 
     @Synchronized internal fun checkRoute(context:Context) {
+        if(routeInvalid)throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED)
         val pinned=sessionNetwork?:error("Native torrent route has not been admitted")
         val epoch=checkNotNull(sessionEpoch){"Native torrent Control receipt has not been admitted"}
         com.asterion.videoflow.NetworkRoute.requireBoundNetwork(context,pinned,epoch)
+        com.asterion.nexus.NexusControlRouteObservation.requireTorrent(context,pinned)
         check(connectivity?.boundNetworkForProcess==pinned){
             "Android network changed; pause and resume retained torrent pieces"
         }
@@ -89,6 +116,7 @@ object TorrentTransfers {
      * returned from JNI, and never from the Activity main thread.
      */
     @Synchronized internal fun stopSessionWhenIdle() {
+        routeWatcher?.cancel(false);routeWatcher=null
         try{
             engine?.stop()
             engine=null
@@ -105,6 +133,7 @@ object TorrentTransfers {
         priorNetwork=null
         sessionNetwork=null
         sessionEpoch=null
+        routeInvalid=false
     }
     private fun statusDir(context:Context)=
         File(context.filesDir,"torrent-jobs").apply{mkdirs()}

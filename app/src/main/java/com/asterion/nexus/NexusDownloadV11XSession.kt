@@ -24,10 +24,11 @@ import org.json.JSONTokener
 internal class NexusDownloadV11XSession(private val app:Context,private val stop:()->Boolean):AutoCloseable {
     private val handler=Handler(Looper.getMainLooper())
     private val route=com.asterion.videoflow.NetworkRoute.bindSystemAcquisition(app,"https://x.com","https://x.com")
+    private val webGuard=NexusDownloadLockedWebGuard(app,route)
     private var view:WebView?=null
     private var deadline=android.os.SystemClock.elapsedRealtime()+120_000L
     private fun active(){if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("X discovery stopped")
-        if(android.os.SystemClock.elapsedRealtime()>deadline)throw IOException("X authenticated metadata response did not arrive");route.checkCurrent()}
+        if(android.os.SystemClock.elapsedRealtime()>deadline)throw IOException("X authenticated metadata response did not arrive");webGuard.check()}
     private fun <T> main(block:()->T):T{
         check(Looper.myLooper()!=Looper.getMainLooper())
         val result=AtomicReference<Result<T>>()
@@ -47,6 +48,8 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
             web.settings.javaScriptEnabled=true;web.settings.domStorageEnabled=true
             web.settings.allowFileAccess=false;web.settings.allowContentAccess=false
             web.webViewClient=object:WebViewClient(){
+                override fun shouldInterceptRequest(v:WebView,request:WebResourceRequest):android.webkit.WebResourceResponse?=
+                    if(webGuard.current())null else NexusDownloadLockedWebGuard.blocked()
                 override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest):Boolean=
                     request.isForMainFrame&&!allowed(request.url.toString())
             }
@@ -56,6 +59,8 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
                 WebViewCompat.addDocumentStartJavaScript(web,script,origins)
             }
         }
+        try{webGuard.watch{handler.post{view?.let{it.stopLoading();it.destroy()};view=null}}}
+        catch(failure:Throwable){close();throw failure}
     }
     private fun load(url:String){require(allowed(url));main{checkNotNull(view).loadUrl(url)}}
     private fun evaluate(script:String):String{
@@ -241,6 +246,7 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
         return page.put("account",actual)
     }
     override fun close(){
+        webGuard.close()
         handler.post{view?.let{web->runCatching{
             web.evaluateJavascript("window.__nexusFollowingReader?.stop();window.__nexusArtworks?.stop()",null)
             web.stopLoading();web.destroy()

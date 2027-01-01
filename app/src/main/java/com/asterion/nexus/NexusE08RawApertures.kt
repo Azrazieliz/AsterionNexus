@@ -490,7 +490,12 @@ internal object NexusE08RawApertures{
                 .put("canonicalWrite",false).put("model",model).put("originals",JSONArray().put(original)),signal,originalFile=file)
             require(current(c,record,signal))
             JSONObject().put("original",source).put("interpretation","review-only-raw-aperture")
-                .put("rawReview",result).put("canonicalWrite",false)
+                .put("rawReview",result).put("canonicalWrite",false).also{out->
+                    try{NexusRawOrdinaryE08Motifs.semanticQuery(c,file,sha,source.getLong("size"),signal)
+                        ?.let{out.put("ordinarySemanticCandidates",it)}}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled()}
+                }
         }
     }
 }

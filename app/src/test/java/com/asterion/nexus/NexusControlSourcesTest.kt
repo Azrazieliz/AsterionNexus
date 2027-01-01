@@ -42,6 +42,23 @@ class NexusControlSourcesTest {
     }
     private fun file() = folder.newFile().also { it.writeBytes(bytes) }
 
+    @Test fun independentlySelectedOriginalDoesNotClaimCharacterOrBroadScope(){
+        val direct=Pin(NexusRegisteredSource.revision(73,sha,pin.bytes),"library.original",pin.bytes,sha,"image/png","fixture.png","73",p.digest("origin"))
+        assertEquals(direct,source.parse(direct.json()))
+        assertFalse(direct.descriptor().has("parentItemId"));assertFalse(direct.descriptor().has("locator"))
+        assertNotEquals(original().itemId,direct.itemId)
+        assertThrows(IllegalArgumentException::class.java){direct.copy(parent=pin)}
+        val item=ControlItem(direct.itemId,direct.revision,direct.sha256,direct.bytes,direct.type,direct.json().toString())
+        val character=ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())
+        val grants=NexusControlGrants(folder.root);val expiry=System.currentTimeMillis()+60000
+        val token=grants.issueRead(NexusControlGrants.OWNER,listOf(item),expiry)
+        assertEquals(item,grants.requireRead(NexusControlGrants.OWNER,token,item.itemId,item.revision))
+        assertThrows(ControlDenied::class.java){grants.issueRead(NexusControlGrants.OWNER,listOf(item,character),expiry)}
+        Session.open(file().inputStream(),direct,{},{}).use{assertArrayEquals(bytes.copyOfRange(2,27),it.read(2,25))}
+        grants.revoke(token)
+        assertThrows(ControlDenied::class.java){grants.requireRead(NexusControlGrants.OWNER,token,item.itemId,item.revision)}
+    }
+
     @Test fun inspectionScalesOnlyAfterTheSmallFileThresholdAndNeverBeyondHostCaps() {
         val maximum = source.MAX_BYTES
         for (size in listOf(200L, 1_000_000L, 12_500_000L)) assertNull(source.inspectionBudget(size, maximum))

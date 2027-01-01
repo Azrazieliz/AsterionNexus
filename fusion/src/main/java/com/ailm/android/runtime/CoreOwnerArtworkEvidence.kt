@@ -688,6 +688,17 @@ internal object CoreOwnerArtworkEvidence {
             result.add("Independently named local concept · "+row.getString("name")+" · Review-only · original "+
                 bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3))
         }
+        val weakSemantic=evidence.optJSONObject("ordinarySemanticCandidates")?.takeIf{
+            it.optString("schema")=="nexus.e08-ordinary-semantic-candidates/1"&&it.opt("canonicalWrite")==false&&
+                it.opt("semanticLabelEstablished")==false
+        }?.optJSONArray("observations")
+        for(i in 0 until (weakSemantic?.length()?:0)){
+            val row=weakSemantic!!.getJSONObject(i)
+            val bounds=row.optJSONArray("sourceBounds")?:continue
+            if(bounds.length()!=4||row.optString("scope")!="local-candidate"||row.opt("canonicalWrite")!=false)continue
+            result.add("Held-qualified local proposal · "+row.optString("name",row.getString("concept"))+" · original "+
+                bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3)+" · Review only")
+        }
         val ordinaryAttributes=evidence.optJSONObject("ordinaryAttributeCandidates")?.takeIf{
             it.optString("schema")=="nexus.e08-ordinary-attribute-candidates/1"&&it.opt("sourceLevelOnly")==true&&
                 it.opt("localAttributeEstablished")==false&&it.opt("confidenceCalibrated")==false&&
@@ -1039,6 +1050,9 @@ internal object CoreOwnerArtworkEvidence {
                     db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1");bank=null
                 }
             }
+            // Weak publisher-positive / unlabeled regional qualification does
+            // not erase prior signed observations or verified identity.
+            if(!evidence.optBoolean("ordinaryWeakSemanticOnly")){
             projectNative(db,imageId,evidence)
             galleryProjection(evidence,result.receiptSha)?.let{saveGalleryProjection(db,imageId,it)}
                 ?:db.delete("nexus_e08_gallery_projection","image_id=?",arrayOf(imageId.toString()))
@@ -1071,6 +1085,7 @@ internal object CoreOwnerArtworkEvidence {
             if(CoreE08Junk.suppressMembership(db,imageId,result.sourceSha,sourceRevision))
                 db.delete("fusion_native_series_membership","image_id=?",arrayOf(imageId.toString()))
             populationAcquired=observePopulation(db,ref,evidence)
+            }
         }
         if (passOwner == null || step == null) return populationAcquired
         require(step.imageId == imageId)

@@ -199,6 +199,9 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
                 hex.matches(it.itemId) && hex.matches(it.revision) && hex.matches(it.sha256) &&
                     it.size in 1..(512L * 1024 * 1024) && validText(it.sourcePin, MAX_PIN_BYTES)
             }) return false
+        if(items.all{it.type=="library.original"})return items.all{item->
+            runCatching{NexusControlLibraryProvider.matched(item).let{it.parent==null&&it.knowledge==null}}.getOrDefault(false)
+        }
         if (items.all { it.type == "original" || it.type == "K01" && it.size >= 200 }) {
             // A Creator projection is a self-contained, single-item read.
             // Never extend it into a parent grant for a registered original.

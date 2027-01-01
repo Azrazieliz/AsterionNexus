@@ -104,7 +104,7 @@ public final class FgDownloadNetwork {
         if(network==null||!network.equals(cm.getActiveNetwork()))return false;
         NetworkCapabilities caps=cm.getNetworkCapabilities(network);
         LinkProperties properties=cm.getLinkProperties(network);
-        return vpnCapabilities(caps)&&properties!=null&&fullTunnelRoutes(properties.getRoutes());
+        return vpnCapabilities(caps)&&properties!=null&&!properties.getDnsServers().isEmpty()&&fullTunnelRoutes(properties.getRoutes());
     }
     private static boolean vpnCapabilities(NetworkCapabilities caps){
         return caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
@@ -151,7 +151,7 @@ public final class FgDownloadNetwork {
         final ConnectivityManager.NetworkCallback callback=new ConnectivityManager.NetworkCallback(){
             @Override public void onLost(Network n){if(network.equals(n))invalidate();}
             @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){if(network.equals(n)&&!vpnCapabilities(caps))invalidate();}
-            @Override public void onLinkPropertiesChanged(Network n,LinkProperties props){if(network.equals(n)&&!fullTunnelRoutes(props.getRoutes()))invalidate();}
+            @Override public void onLinkPropertiesChanged(Network n,LinkProperties props){if(network.equals(n)&&(props.getDnsServers().isEmpty()||!fullTunnelRoutes(props.getRoutes())))invalidate();}
             @Override public void onAvailable(Network n){if(!network.equals(n))invalidate();}
         };
         Lease(Context context)throws IOException{

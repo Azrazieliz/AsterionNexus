@@ -668,6 +668,16 @@ internal object NexusDownloadV11Web : Adapter {
         val tags=(strings(first.opt("keywords"))+doc.select("a[rel=tag]").map(Element::text)).distinct()
         val cover=stable(doc.location(),opt(first,"thumbnailUrl")?:doc.selectFirst("meta[property=og:image]")?.attr("content"))
         return JSONObject().put("workUrl",doc.location()).put("tags",JSONArray(tags)).apply{
+            // Only selected work JSON-LD keywords are publisher-attributed
+            // semantic positives. Generic page navigation tags/search terms
+            // remain catalogue metadata, not visual training observations.
+            if(selected.isNotEmpty()){
+                val words=strings(first.opt("keywords")).filter(String::isNotBlank).distinct()
+                val description=opt(first,"description")
+                if(words.isNotEmpty()||!description.isNullOrBlank())put("publisherTagEvidence",JSONObject()
+                    .put("kind","structured-selected-work").put("aliases",JSONArray(words.map{JSONArray(listOf(it))}))
+                    .put("description",description?:JSONObject.NULL).put("publicationScope","work"))
+            }
             creator?.takeIf(String::isNotBlank)?.let{put("creator",it)}
             if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
             // Only names explicitly attached to the selected work or to

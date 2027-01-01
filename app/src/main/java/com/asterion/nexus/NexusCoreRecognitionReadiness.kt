@@ -21,6 +21,10 @@ internal object NexusCoreRecognitionReadiness {
         return listOf(pin?.sha.orEmpty(),pin?.revision.orEmpty(),
             NexusPhoneBudget.generation("E08").toString(),NexusPhoneBudget.generation("K07").toString()).joinToString(":")
     }
+    fun signedProductionKnownAbsent(c:Context,pin:NexusPrivateReviewSource.Binding):Boolean{
+        val prefs=c.getSharedPreferences("nexus-native-recognition-readiness",Context.MODE_PRIVATE)
+        return prefs.getString("signedPin",null)==pin.sha+":"+pin.revision&&prefs.getBoolean("signedContinuationAbsent",false)
+    }
     fun request(c:Context,changed:Boolean=false){
         val app=c.applicationContext
         if(changed)last=null
@@ -39,13 +43,20 @@ internal object NexusCoreRecognitionReadiness {
             }
             val signal=CancellationSignal()
             var status="waiting-signed-recognition"
+            var signedPin:String?=null
+            var absent=false
             try{
                 val chosen=NexusIntegratedExecutables.coreRecognitionPin(app)
                 if(chosen==null){
+                    if(NexusRawOrdinaryE08Motifs.semanticSelection(app)!=null){
+                        status="ordinary held-qualified local semantic candidates ready"
+                        StandaloneRuntime.ownerArtworkAnalysisChoiceChanged();return@thread
+                    }
                     status=if(NexusIntegratedExecutables.hasIndexedGeneralSource(app,"E08"))
                         "several retained E08 editions or unusable exact authority" else "no authorized signed E08 edition retained"
                     return@thread
                 }
+                signedPin=chosen.sha+":"+chosen.revision
                 val reopened=NexusIntegratedExecutables.reopenSavedGeneralEdition(app,"E08",signal)
                     ?:error("Exact previously authorized E08 edition could not be reopened")
                 check(!reopened.candidate&&reopened.binding==chosen)
@@ -54,9 +65,18 @@ internal object NexusCoreRecognitionReadiness {
                 // the K07 signed cooperation and current E08 grant. Initial
                 // observation-only editions do not masquerade as production.
                 if(!engine.hasAcquiredContinuation(signal)){
+                    absent=true
                     status="authorized E08 observation edition retained; qualified Identification continuation absent"
+                    app.getSharedPreferences("nexus-native-recognition-readiness",Context.MODE_PRIVATE).edit()
+                        .putString("signedPin",signedPin).putBoolean("signedContinuationAbsent",true).commit()
+                    if(NexusRawOrdinaryE08Motifs.semanticSelection(app)!=null){
+                        status="ordinary held-qualified local semantic candidates ready"
+                        StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()
+                    }
                     return@thread
                 }
+                app.getSharedPreferences("nexus-native-recognition-readiness",Context.MODE_PRIVATE).edit()
+                    .putString("signedPin",signedPin).putBoolean("signedContinuationAbsent",false).commit()
                 val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected
                     ?:error("Exact E08 recognition selection unavailable")
                 val proofKey=key(app)
@@ -74,7 +94,9 @@ internal object NexusCoreRecognitionReadiness {
                 val finalKey=key(app)
                 // Only recovery diagnostics, no user model selection or labels.
                 app.getSharedPreferences("nexus-native-recognition-readiness",Context.MODE_PRIVATE).edit()
-                    .putString("state",status).putLong("observedAt",System.currentTimeMillis()).apply()
+                    .putString("state",status).putLong("observedAt",System.currentTimeMillis())
+                    .apply{if(signedPin!=null&&(absent||status=="ready"))putString("signedPin",signedPin).putBoolean("signedContinuationAbsent",absent)}
+                    .apply()
                 last=Attempt(finalKey,if(status=="ready")Long.MAX_VALUE else
                     SystemClock.elapsedRealtime()+5L*60_000L,status)
                 running.set(false)

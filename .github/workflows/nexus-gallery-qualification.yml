@@ -68,6 +68,7 @@ jobs:
           python3 scripts/test_character_control_wake.py
           python3 scripts/test_creator_teaching_intake.py
           python3 scripts/test_gallery_visual_identity.py
+          python3 scripts/test_nexus_comic_revision_recovery.py
           python3 app/src/test/python/test_automation_activity_projection.py -v
       - name: Keep source and physical qualification distinct
         if: always()
@@ -133,6 +134,8 @@ jobs:
             selected_knowledge_proves_actual_acquired_pitch_and_spectral_controller_chain \
             gallery_atlas_tabs_preserve_exact_native_selection_and_bottom_navigation \
             picked_native_face_selectors_do_not_leak_into_the_other_sheet \
+            weak_semantic_learns_transferred_local_positive_unlabeled_structure \
+            weak_semantic_does_not_invent_identifiability_or_use_held_to_fit \
             owned_geometry_expression_preserves_source_identity_without_a_domain_callback
           do
             log="$(mktemp)"

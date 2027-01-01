@@ -69,10 +69,7 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         final PackageManager pm = ctx.getPackageManager();
         final int uid = Binder.getCallingUid();
         String[] packages = pm.getPackagesForUid(uid);
-        boolean controlUid = false;
-        if (packages != null) for (String pkg : packages) {
-            if (CONTROL_PACKAGE.equals(pkg)) { controlUid = true; break; }
-        }
+        boolean controlUid = packages != null && packages.length == 1 && CONTROL_PACKAGE.equals(packages[0]);
         if (!controlUid || uid == Process.myUid()) {
             throw new SecurityException("Only the separately installed owner Control may call this bridge");
         }
@@ -88,8 +85,8 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                 info = pm.getPackageInfo(CONTROL_PACKAGE, PackageManager.GET_SIGNATURES);
                 certificates = info.signatures;
             }
-            if (certificates == null || certificates.length != 1)
-                throw new SecurityException("Unexpected owner certificate count");
+            if (info.applicationInfo == null || info.applicationInfo.uid != uid || certificates == null || certificates.length != 1)
+                throw new SecurityException("Unexpected owner UID or certificate count");
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(certificates[0].toByteArray());
             if (!MessageDigest.isEqual(
                     OWNER_SHA256.getBytes(StandardCharsets.UTF_8),
@@ -433,12 +430,15 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             actions.put(new JSONObjectBuilder().put("name",com.asterion.nexus.NexusControlRouteObservation.ACTION)
                 .put("intent","download.route.observe").put("module","downloader")
                 .put("payload_fields",new JSONArray().put("version").put("state").put("network_handle")
-                    .put("owner_uid").put("boot_count").put("elapsed_realtime_ms").put("kind"))
+                    .put("owner_uid").put("boot_count").put("elapsed_realtime_ms").put("kind")
+                    .put("activation_id").put("transport").put("system_lockdown"))
                 .put("maximum_observation_age_ms",30000).put("recommended_renewal_ms",10000)
                 .put("loss_notification_required",true).build());
             actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download")
                 .put("module","downloader").put("payload_fields",new JSONArray().put("url").put("module"))
-                .put("receiving_module_required_when_ambiguous",true).build());
+                .put("receiving_module_required_when_ambiguous",true)
+                .put("receiving_modules",NexusSignedDownloads.receivingModules(context())).build());
+            com.asterion.nexus.NexusPreferenceBridge.addReviewedActions(actions);
             JSONArray knowledge = new JSONArray()
                 .put(new JSONObjectBuilder().put("category","data_format").put("id","downloader.https")
                     .put("description","Submit the exact public HTTPS work URL and receiving Nexus module with the signed download action. Native agents own the durable one-off receipt; ambiguous URL-only requests require owner selection.").build())
@@ -464,13 +464,33 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         }
         if ("asterion.v1.invoke".equals(method) &&
                 NexusSignedDownloads.ACTION.equals(extras.getString("action", ""))) {
-            return reply(NexusSignedDownloads.submit(context(), callerUid, requestId,
-                extras.getString("payload_json", "")));
+            final long identity=Binder.clearCallingIdentity();
+            try{return reply(NexusSignedDownloads.submit(context(), callerUid, requestId,
+                extras.getString("payload_json", "")));}
+            finally{Binder.restoreCallingIdentity(identity);}
+        }
+        if ("asterion.v1.invoke".equals(method) &&
+                com.asterion.nexus.NexusPreferenceBridge.handles(extras.getString("action", ""))) {
+            try {
+                return reply(com.asterion.nexus.NexusPreferenceBridge.submit(context(),callerUid,
+                    extras.getString("action",""),requestId,extras.getString("payload_json","")));
+            } catch (Exception failure) {
+                return reply(new JSONObjectBuilder().put("ok",false).put("status","rejected")
+                    .put("request_id",requestId).put("action",extras.getString("action",""))
+                    .put("reason","Invalid or unavailable exact preference request").build());
+            }
         }
         if ("asterion.v1.cancel".equals(method) || "asterion.v1.status".equals(method)) {
-            JSONObject download = NexusSignedDownloads.operation(context(), callerUid, requestId,
+            JSONObject preference=com.asterion.nexus.NexusPreferenceBridge.status(context(),callerUid,requestId,
                 "asterion.v1.cancel".equals(method));
-            if (download != null) return reply(download);
+            if(preference!=null)return reply(preference);
+
+            final long identity=Binder.clearCallingIdentity();
+            try{
+                JSONObject download = NexusSignedDownloads.operation(context(), callerUid, requestId,
+                    "asterion.v1.cancel".equals(method));
+                if(download!=null)return reply(download);
+            }finally{Binder.restoreCallingIdentity(identity);}
         }
         SharedPreferences receipts = context().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if ("asterion.v1.cancel".equals(method))

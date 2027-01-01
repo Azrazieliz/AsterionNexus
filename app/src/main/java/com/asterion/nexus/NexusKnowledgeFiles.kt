@@ -300,6 +300,36 @@ internal object NexusKnowledgeFiles {
     }
     internal fun reusableInitiativeHeads(c:Context,signal:CancellationSignal):List<JSONObject> =
         buildList{visitReusableInitiativeHeads(c,signal){add(it)}}
+    /** Metadata-only current K07 discovery for ordinary publisher alias
+     * lookup before an E08 edition can be trained. Do not recover every
+     * other Executable/Knowledge capability or open retained music. */
+    private data class TaxonomyNames(val generation:Long,val rootModified:Long,val namespaces:List<String>)
+    private var taxonomyNames:TaxonomyNames?=null
+    @Synchronized internal fun canonicalTaxonomyHeads(c:Context,signal:CancellationSignal):List<JSONObject>{
+        val directory=root(c)
+        val generation=NexusPhoneBudget.generation("K07")
+        val modified=directory.lastModified()
+        val previous=taxonomyNames
+        val names=if(previous!=null&&previous.generation==generation&&previous.rootModified==modified)previous.namespaces else{
+            val found=mutableListOf<String>()
+            java.nio.file.Files.newDirectoryStream(directory.toPath()).use{dirs->
+                for(path in dirs){
+                    signal.throwIfCanceled()
+                    val child=path.toFile()
+                    if(!child.isDirectory||child.canonicalFile!=child||!p.sha.matches(child.name))continue
+                    val row=try{selected(c,child)}catch(cancel:android.os.OperationCanceledException){throw cancel}
+                        catch(stop:java.io.InterruptedIOException){throw stop}catch(_:Exception){signal.throwIfCanceled();null}
+                    if(row?.optString("profile")=="K07")found+=row.getString("namespace")
+                }
+            }
+            found.distinct().sorted().also{taxonomyNames=TaxonomyNames(generation,modified,it)}
+        }
+        // Re-read each exact head even when directory discovery is cached:
+        // a new revision never reuses the previous alias cache key.
+        return names.mapNotNull{namespace->signal.throwIfCanceled();selected(c,folder(c,namespace))}
+            .filter{it.optString("profile")=="K07"}
+    }
+
     fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
         root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
             signal.throwIfCanceled()

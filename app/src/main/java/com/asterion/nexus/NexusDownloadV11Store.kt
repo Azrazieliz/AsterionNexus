@@ -1693,6 +1693,140 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         return rows.distinct()
     }
+    /** Weak ordinary publication evidence for an independently verified
+     * exact original. The retained object/member receipt survives rename,
+     * removal, disconnection and source metadata evolution. It is not a
+     * signature on a region, an owner vote, or authority to acquire media. */
+    private fun ensureOrdinaryEvidenceSchema(db:SQLiteDatabase){
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ordinary_e08_source_changes_v1'",null).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""CREATE TABLE IF NOT EXISTS ordinary_e08_source_changes_v1(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE)""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS ordinary_e08_publications_v1(
+                sha TEXT NOT NULL,bytes INTEGER NOT NULL,source TEXT NOT NULL,publisher TEXT NOT NULL,publication TEXT NOT NULL,
+                member TEXT NOT NULL,version TEXT NOT NULL,verified_at INTEGER NOT NULL,single_original INTEGER NOT NULL,facts TEXT NOT NULL,
+                PRIMARY KEY(sha,bytes,source,publication,member,version)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS ordinary_e08_work_metadata_v1 AFTER UPDATE OF metadata ON works
+                WHEN OLD.metadata IS NOT NEW.metadata AND NEW.module IN ('Artworks','Cosplays')
+                BEGIN INSERT OR REPLACE INTO ordinary_e08_source_changes_v1(sha)
+                    SELECT DISTINCT o.sha FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=NEW.id AND b.verified_at>0 AND o.verified_at>0 AND o.module IN ('Artworks','Cosplays'); END""")
+            for((event,row) in listOf("INSERT" to "NEW","UPDATE" to "NEW","DELETE" to "OLD")){
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS ordinary_e08_binding_${event.lowercase()}_v1
+                    AFTER $event ON bindings BEGIN INSERT OR REPLACE INTO ordinary_e08_source_changes_v1(sha)
+                    SELECT o.sha FROM objects o JOIN works w ON w.id=$row.work_id
+                    WHERE o.id=$row.object_id AND o.verified_at>0 AND $row.verified_at>0 AND
+                    o.module IN ('Artworks','Cosplays') AND w.module IN ('Artworks','Cosplays'); END""")
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** Exact changed source SHA keys, independent of raw projection
+     * raster changes. A later update replaces its previous dirty row with
+     * a greater sequence; consumers checkpoint their own basis frontier. */
+    internal fun ordinaryEvidenceChanges(after:Long,limit:Int):List<Pair<Long,String>>{
+        require(after>=0&&limit>0)
+        val db=writableDatabase;ensureOrdinaryEvidenceSchema(db)
+        return query(db,"SELECT seq,sha FROM ordinary_e08_source_changes_v1 WHERE seq>? ORDER BY seq LIMIT ?",
+            listOf(after.toString(),limit.toString())){it.n("seq") to it.s("sha")}
+    }
+    private fun ordinaryPublisher(url:String,platform:String):String?{
+        val value=NexusPublicIdentityLead.publisher(url)?:return null
+        return if(platform=="X"&&value in setOf("twitter.com","x.com"))"x.com"else value
+    }
+    internal data class OrdinaryPublication(
+        val facts:JSONObject,val source:String,val publisher:String,val publication:String,
+        val member:String,val version:String,val verifiedAt:Long,val singleOriginal:Boolean,
+        val current:Boolean)
+    internal fun ordinaryArtworkPublications(digest:String,bytes:Long):List<OrdinaryPublication>{
+        val hash=sha(digest)?:return emptyList()
+        if(bytes<=0)return emptyList()
+        val db=writableDatabase;ensureOrdinaryEvidenceSchema(db)
+        val live=query(db,"""SELECT w.id,w.source_id,w.metadata AS current_metadata,w.identity,w.module,
+            COALESCE(s.url,'') AS source_url,b.metadata AS retained,b.member_id,b.version,b.verified_at,
+            CASE WHEN m.version=b.version THEN 1 ELSE 0 END AS current,
+            CASE WHEN m.version=b.version THEN m.method ELSE '' END AS current_method,
+            CASE WHEN m.version=b.version THEN m.mime ELSE '' END AS current_mime,
+            COALESCE(a.sha,CASE WHEN m.version=b.version THEN m.sha END) AS original_sha,
+            COALESCE(a.bytes,CASE WHEN m.version=b.version THEN m.bytes END) AS original_bytes,
+            (SELECT COUNT(*) FROM members r WHERE r.work_id=w.id AND r.active=1) AS active_members
+            FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id
+            LEFT JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id
+            LEFT JOIN observed_originals a ON a.work_id=b.work_id AND a.member_id=b.member_id AND a.version=b.version
+            LEFT JOIN sources s ON s.id=w.source_id
+            WHERE o.sha=? AND o.bytes=? AND o.verified_at>0 AND b.verified_at>0
+                AND w.module IN ('Artworks','Cosplays') AND o.module IN ('Artworks','Cosplays')
+            ORDER BY b.verified_at,w.id,b.member_id,b.version""".trimIndent(),
+            listOf(hash,bytes.toString())){r->
+            val receiptFacts=json(r.s("retained"))
+            val context=receiptFacts.optJSONObject("preferenceContext")?:return@query null
+            val retained=context.optJSONObject("metadata")?:return@query null
+            val current=json(r.s("current_metadata"))
+            val currentMember=r.n("current")==1L
+            val retainedOriginal=receiptFacts.optJSONObject("ordinaryArtworkOriginal")
+            val exactRetained=retainedOriginal?.let{it.optString("schema")=="nexus.publisher-original-binding/1"&&
+                it.optString("sha")==hash&&it.optLong("bytes")==bytes&&it.optString("source")==r.s("source_id")&&
+                it.optString("member")==r.s("member_id")&&it.optString("version")==r.s("version")&&
+                it.optString("mime").startsWith("image/")}==true
+            val exactRecorded=sha(r.optional("original_sha"))==hash&&r.number("original_bytes")==bytes
+            val method=r.s("current_method")
+            // Existing Pixiv and X exact original-image methods predate
+            // digest observation storage. Their current exact member
+            // revision and verified binding still prove original custody.
+            val directArchiveFree=currentMember&&r.s("current_mime").startsWith("image/")&&method in setOf("pixiv-original","x-original")
+            if(!exactRetained&&!exactRecorded&&!directArchiveFree)return@query null
+            val retainedPage=retained.optString("workUrl")
+            val provider=retained.optString("site")
+            val publisher=ordinaryPublisher(retainedPage,provider)?:return@query null
+            val sourcePublisher=ordinaryPublisher(r.s("source_url"),provider)
+            if(sourcePublisher!=null&&sourcePublisher!=publisher)return@query null
+            val sourceId=retained.optString("postId")
+            val actualProvider=provider in setOf("Pixiv","X")&&sourceId.matches(Regex("[1-9][0-9]*"))&&
+                retained.optString("artistId").matches(Regex("[1-9][0-9]*"))&&
+                (r.s("identity")==if(provider=="Pixiv")"pixiv:artwork:$sourceId"else "x:post:$sourceId")
+            val selectedFacts=if(currentMember&&current.optString("workUrl")==retainedPage&&
+                current.optString("site")==provider&&current.optString("postId")==sourceId&&
+                current.optString("artistId")==retained.optString("artistId"))current else retained
+            // Untyped generic search tags are not a publisher witness. For
+            // older platform publications only the actual provider adapter
+            // tags at receipt time (or a current exact revision) are used.
+            if(!actualProvider&&selectedFacts.optJSONObject("publisherTagEvidence")==null)return@query null
+            val stablePublication=if(actualProvider)provider.lowercase(java.util.Locale.ROOT)+":"+sourceId else retainedPage
+            val single=when(provider){
+                "Pixiv"->selectedFacts.optInt("originalPages",0)==1
+                "X"->selectedFacts.optInt("observedAttachmentCount",0)==1
+                else->currentMember&&r.n("active_members")==1L
+            }
+            OrdinaryPublication(selectedFacts,r.s("source_id"),publisher,
+                NexusCorpusProtocol.digest("publication:"+stablePublication),r.s("member_id"),r.s("version"),
+                r.n("verified_at"),single,selectedFacts===current)
+        }.filterNotNull().distinctBy{listOf(it.source,it.publication,it.member,it.version)}
+        // Recover old bindings only when their original provenance is
+        // independently proved. Preserve this history even if an ordinary
+        // publication replacement later retires the mutable binding.
+        db.beginTransactionNonExclusive()
+        try{
+            for(row in live)retainOrdinaryPublication(db,hash,bytes,row)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        val history=query(db,"""SELECT * FROM ordinary_e08_publications_v1 WHERE sha=? AND bytes=?
+            ORDER BY verified_at,source,publication,member,version""",
+            listOf(hash,bytes.toString())){r->OrdinaryPublication(json(r.s("facts")),r.s("source"),r.s("publisher"),
+                r.s("publication"),r.s("member"),r.s("version"),r.n("verified_at"),r.b("single_original"),false)}
+        fun key(row:OrdinaryPublication)=listOf(row.source,row.publication,row.member,row.version)
+        val current=live.associateBy(::key)
+        return history.map{row->current[key(row)]?.copy(verifiedAt=row.verifiedAt)?:row}
+    }
+    private fun retainOrdinaryPublication(db:SQLiteDatabase,hash:String,bytes:Long,row:OrdinaryPublication){
+        db.execSQL("""INSERT INTO ordinary_e08_publications_v1(sha,bytes,source,publisher,publication,member,version,verified_at,single_original,facts)
+            VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sha,bytes,source,publication,member,version) DO UPDATE SET
+            verified_at=MIN(verified_at,excluded.verified_at),single_original=excluded.single_original,facts=excluded.facts
+            WHERE facts IS NOT excluded.facts OR single_original<>excluded.single_original OR verified_at>excluded.verified_at""",
+            arrayOf(hash,bytes,row.source,row.publisher,row.publication,row.member,row.version,row.verifiedAt,
+                if(row.singleOriginal)1 else 0,row.facts.toString()))
+    }
+
     /** Exact current retained artwork with the same explicit publisher lead at
      * publication and now. No history, removed item, stale version, generated
      * package, gallery-wide attribution or unverified candidate is usable. */
@@ -3301,6 +3435,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Atomically attach every verified output of each represented member.
      * An archive that expands into many outputs is never partially admitted. */
     fun recordOutputs(claim:Claim,outputs:List<Published>){
+        if(claim.work.module in setOf("Artworks","Cosplays"))ensureOrdinaryEvidenceSchema(writableDatabase)
         tx{db->
         require(isCurrent(db,claim)&&outputs.isNotEmpty())
         if(claim.work.module=="Games"&&NexusDownloadV11Specialist.gameUpdate(claim.work))
@@ -3346,7 +3481,34 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             }
             val objectId=storeObject(db,receipt,module)
             val context=retainedPreferenceContext(claim.work,selected,module)
-            val retainedMetadata=json(output.metadata).put("preferenceContext",context).toString()
+            val retainedFacts=json(output.metadata).put("preferenceContext",context)
+            if(claim.work.module in setOf("Artworks","Cosplays")&&module in setOf("Artworks","Cosplays")&&selected.size==1){
+                val original=selected.single()
+                val observed=knownOriginal(db,claim,original.id)
+                val direct=original.mime.startsWith("image/")&&original.method in setOf("pixiv-original","x-original")
+                if(original.mime.startsWith("image/")&&(observed==(receipt.sha256.lowercase() to receipt.bytes)||direct)){
+                    retainedFacts.put("ordinaryArtworkOriginal",JSONObject().put("schema","nexus.publisher-original-binding/1")
+                        .put("sha",receipt.sha256.lowercase()).put("bytes",receipt.bytes).put("source",claim.work.sourceId)
+                        .put("member",original.id).put("version",versions.getValue(original.id)).put("mime",original.mime)
+                        .put("method",original.method))
+                    val facts=context.getJSONObject("metadata")
+                    val page=facts.optString("workUrl")
+                    val platform=facts.optString("site")
+                    val publisher=ordinaryPublisher(page,platform)
+                    val post=facts.optString("postId")
+                    val platformIdentity=platform in setOf("Pixiv","X")&&post.matches(Regex("[1-9][0-9]*"))&&
+                        facts.optString("artistId").matches(Regex("[1-9][0-9]*"))&&
+                        claim.work.identity==(if(platform=="Pixiv")"pixiv:artwork:$post" else "x:post:$post")
+                    if(publisher!=null&&(platformIdentity||facts.optJSONObject("publisherTagEvidence")!=null)&&
+                        ordinaryPublisher(claim.source.url,platform)==publisher){
+                        val publication=NexusCorpusProtocol.digest("publication:"+(if(platformIdentity)platform.lowercase()+":"+post else page))
+                        val single=when(platform){"Pixiv"->facts.optInt("originalPages",0)==1;"X"->facts.optInt("observedAttachmentCount",0)==1;else->claim.work.members.size==1}
+                        retainOrdinaryPublication(db,receipt.sha256.lowercase(),receipt.bytes,OrdinaryPublication(
+                            facts,claim.work.sourceId,publisher,publication,original.id,versions.getValue(original.id),now,single,false))
+                    }
+                }
+            }
+            val retainedMetadata=retainedFacts.toString()
             if(module=="Books"&&json(output.metadata).optBoolean("completePackage"))
                 retainBookPackage(db,claim.work.id,objectId,memberIds,retainedMetadata,now)
             if(memberIds.size==1&&json(output.metadata).optBoolean("mediaEditionCandidate"))
@@ -4364,10 +4526,50 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(retained==null)putWork(db,work,false)
         linkObjective(db,work.id,request)
     }
+    /** Receipt summarizes the exact currently valid, Gallery-admitted publication bindings.
+     * Never expose account identifiers, source URLs, remote paths or private files. */
+    internal fun controlPublication(request:Objective):JSONObject?=tx{db->
+        val authority=NexusControlDownloadAuthority.facts(request)
+        val account=authority.getString("account")
+        if(currentBrowser()!=account||objective(db,request.id)!=request)return@tx null
+        val work=NexusControlDownloadAuthority.workId(request.id)
+        val inventory=query(db,"SELECT inventory FROM works WHERE id=? AND module=? AND removed=0",listOf(work,request.module)){it.b("inventory")}.singleOrNull()==true
+        if(!inventory)return@tx null
+        val count=query(db,"SELECT COUNT(*) AS n FROM members WHERE work_id=? AND active=1",listOf(work)){it.n("n")}.single()
+        if(count==0L)return@tx null
+        val missing=query(db,"""SELECT 1 FROM members m LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
+            LEFT JOIN removed_originals r ON r.sha=COALESCE(m.sha,a.sha) AND r.bytes=COALESCE(m.bytes,a.bytes)
+            WHERE m.work_id=? AND m.active=1 AND (m.removed=1 OR r.sha IS NOT NULL OR NOT EXISTS(
+            SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.valid=1 AND o.account=?)
+            OR EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND (o.valid=0 OR o.account<>?))) LIMIT 1""",
+            listOf(work,account,account)){it.getInt(0)}.isNotEmpty()
+        if(missing)return@tx null
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        // Stream the deterministic binding manifest; do not construct JSON for an entire book or collection in Binder memory.
+        db.rawQuery("""SELECT m.id AS member,o.remote_id,o.sha,o.bytes,o.checksum FROM members m JOIN bindings b ON b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version
+            JOIN objects o ON o.id=b.object_id WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND o.valid=1 AND o.account=? ORDER BY m.id,o.remote_id,o.sha,o.bytes""",arrayOf(work,account)).use{r->
+            while(r.moveToNext()){
+                val row=JSONArray().put(r.s("member")).put(r.n("remote_id")).put(r.s("sha")).put(r.n("bytes")).put(r.s("checksum"))
+                digest.update((row.toString()+"\n").toByteArray(Charsets.UTF_8))
+            }
+        }
+        val totals=query(db,"""SELECT COUNT(*) AS n,COALESCE(SUM(bytes),0) AS bytes FROM objects WHERE id IN(
+            SELECT b.object_id FROM members m JOIN bindings b ON b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version
+            WHERE m.work_id=? AND m.active=1 AND m.removed=0) AND account=? AND valid=1""",listOf(work,account)){it.n("n") to it.n("bytes")}.single()
+        if(totals.first<=0||totals.second<=0)return@tx null
+        JSONObject().put("schema","nexus.control.download-publication/1").put("work",work)
+            .put("module",request.module).put("members",count).put("outputs",totals.first)
+            .put("bytes",totals.second).put("manifestSha256",NexusCorpusProtocol.hex(digest.digest()))
+    }
     internal fun stopControlRequest(id:String):Boolean=tx{db->
         val request=objective(db,id)?:return@tx false
         if(request.action!=NexusControlDownloadAuthority.ACTION||!request.enabled)return@tx false
-        putObjective(db,request.copy(enabled=false));true
+        // Completion and cancellation serialize with publication binding commits.
+        val work=NexusControlDownloadAuthority.workId(id)
+        val inventory=query(db,"SELECT inventory FROM works WHERE id=? AND removed=0",listOf(work)){it.b("inventory")}.singleOrNull()==true
+        val members=states(db,work)
+        if(inventory&&members.isNotEmpty()&&members.values.all{it.verified&&!it.removed})return@tx false
+        putObjective(db,request.copy(enabled=false));fenceObjectiveClaims(db,work);true
     }
     fun objectiveCurrent(expected:Objective):Boolean = expected.enabled&&objective(readableDatabase,expected.id)==expected
     /** Point consultation for an already registered objective. No new acquisition grant. */

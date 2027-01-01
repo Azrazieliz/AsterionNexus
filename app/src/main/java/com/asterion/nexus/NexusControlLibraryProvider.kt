@@ -61,6 +61,7 @@ class NexusControlLibraryProvider : ContentProvider() {
         const val CREATE = "asterion.control.library.v1.create"
         const val RECEIPT = "asterion.control.library.v1.receipt"
         const val APPROVE_READ = "asterion.control.library.v1.request_read"
+        const val APPROVE_ORIGINAL = "asterion.control.library.v1.request_original"
         const val APPROVE_WRITE = "asterion.control.library.v1.request_write"
         const val SCOPE = "scope"
         private const val MAX_READ = 256 shl 10
@@ -112,6 +113,11 @@ class NexusControlLibraryProvider : ContentProvider() {
         val who = NexusControlCaller.check(app(), uid)
         if (method == NexusCoreApproval.REQUEST || method == NexusCoreApproval.APPROVE)
             return coreApproval(method, arg, extras, uid, who)
+        if(method==NexusPreferenceBridge.CAPABILITIES){
+            if(who!=NexusControlGrants.OWNER||arg!=null||extras?.keySet()!=emptySet<String>())return failure("OUT_OF_SCOPE")
+            if(NexusControlCaller.check(app(),uid)!=who)return failure("CALLER_DENIED")
+            return Bundle().apply{putBoolean("ok",true);putString("result_json",NexusPreferenceBridge.capabilities().toString())}
+        }
         if(method in NexusPreferencePeerContract.operations){
             if(who!=NexusControlGrants.OWNER||arg!=null||extras?.keySet()!=setOf("request_json"))return failure("OUT_OF_SCOPE")
             val raw=extras.getString("request_json")?:return failure("INVALID_REQUEST")

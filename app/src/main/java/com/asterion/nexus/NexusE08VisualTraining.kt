@@ -211,7 +211,12 @@ internal object NexusE08VisualTraining {
             if(!complete(c,key)||!automaticReady(c,key)||prefs.getBoolean("$key:paused",false)||
                 head(c)?.optString("checkpointSha256")!=checkpoint)throw android.os.OperationCanceledException()
         }
-        current();NexusE08RawApertures.afterRaw(c,signal)
+        // Labelled owner apertures are optional, not the admission gate
+        // for independent ordinary-source semantic acquisition.
+        current()
+        try{NexusE08RawApertures.afterRaw(c,signal)}
+        catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled()}
         current()
         try{NexusRawOrdinaryE08Motifs.runSlice(c,signal)}
         catch(cancel:android.os.OperationCanceledException){throw cancel}

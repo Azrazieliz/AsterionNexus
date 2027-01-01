@@ -340,9 +340,16 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
             val ref=reference
             if(ref==null){
                 val key=withContext(Dispatchers.IO){
-                    val survey=NexusE08SemanticBootstrap.survey(host.applicationContext,signal)
-                    NexusE08SemanticBootstrap.approve(host.applicationContext,survey,signal)
-                    NexusE08VisualTraining.begin(host.applicationContext)
+                    val scope=NexusE08VisualTraining.begin(host.applicationContext)
+                    // Optional complete owner lessons are a distinct route;
+                    // a failed or empty survey must not block ordinary raw
+                    // learning and its publisher-positive local qualification.
+                    try{
+                        val survey=NexusE08SemanticBootstrap.survey(host.applicationContext,signal)
+                        NexusE08SemanticBootstrap.approve(host.applicationContext,survey,signal)
+                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled()}
+                    scope
                 }
                 visualScope=key
                 message=NexusE08VisualTraining.status(host.applicationContext,key).message

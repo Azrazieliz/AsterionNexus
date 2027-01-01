@@ -80,7 +80,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setResult(Activity.RESULT_CANCELED)
         val mode = intent?.action
-        if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_WRITE,
+        if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_ORIGINAL, NexusControlLibraryProvider.APPROVE_WRITE,
                 NexusControlCreativeBrief.SUBMIT, NexusControlCreativeBrief.RESULT, NexusControlAssets.ACTION) ||
             callingPackage != NexusControlCaller.PACKAGE) {
             finish()
@@ -98,6 +98,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         setContent { NexusSkin {
             when (mode) {
                 NexusControlLibraryProvider.APPROVE_READ -> ReadConsent()
+                NexusControlLibraryProvider.APPROVE_ORIGINAL -> OriginalConsent()
                 NexusControlLibraryProvider.APPROVE_WRITE -> WriteConsent()
                 NexusControlAssets.ACTION -> AssetConsent()
                 NexusControlCreativeBrief.SUBMIT -> AnimationConsent(false)
@@ -452,6 +453,50 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             }
             TextButton(onClick = { signal.cancel(); finish() }) { Text("Cancel") }
         }
+    }
+
+    /** Local indexed discovery, followed by an independently verified exact
+     * selection. Neither the query nor any unselected metadata leaves Nexus. */
+    @Composable private fun OriginalConsent(){
+        val scope=rememberCoroutineScope()
+        var name by remember{mutableStateOf("")};var query by remember{mutableStateOf("")}
+        var offset by remember{mutableIntStateOf(0)};var selection by remember{mutableStateOf<NexusRegistry.Item?>(null)}
+        var rows by remember{mutableStateOf<List<NexusRegistry.Item>>(emptyList())}
+        var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")};var confirm by remember{mutableStateOf(false)}
+        val pageSize=48
+        LaunchedEffect(query,offset){
+            if(query.isBlank()){rows=emptyList();return@LaunchedEffect}
+            busy=true;error=""
+            try{rows=withContext(Dispatchers.IO){NexusRegistry(applicationContext).searchPage(query,offset,pageSize)}}
+            catch(e:CancellationException){throw e}catch(_:Exception){error="The local Library index could not be read."}
+            finally{busy=false}
+        }
+        ControlLibraryPane("Share a Library original","Read only · 15 minutes"){
+            Text("Search and choose an exact registered file. Control sees only your chosen revision; this is not blanket Library access.")
+            OutlinedTextField(name,{name=it},label={Text("Filename")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth())
+            TextButton(enabled=!busy&&name.isNotBlank(),onClick={offset=0;query=name.trim();selection=null}){Text("Find originals")}
+            if(busy)Text("Checking…")
+            if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+            rows.forEach{item->OutlinedButton(enabled=!busy,onClick={selection=item},modifier=Modifier.fillMaxWidth()){
+                Text((if(selection?.locationId==item.locationId)"Selected · " else "")+ControlApprovalDetails.label(item.displayName)+" · "+item.length+" bytes · "+item.sha256.take(12))}}
+            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                TextButton(enabled=!busy&&offset>0,onClick={offset=(offset-pageSize).coerceAtLeast(0)}){Text("Previous")}
+                TextButton(enabled=!busy&&rows.size==pageSize,onClick={offset+=pageSize}){Text("Next")}
+            }
+            Button(enabled=!busy&&selection!=null,onClick={confirm=true}){Text("Review exact original")}
+            TextButton(onClick={finish()}){Text("Cancel")}
+        }
+        if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Allow this exact original?")},text={
+            val item=checkNotNull(selection);Text(ControlApprovalDetails.label(item.displayName)+"\nSHA-256 "+item.sha256+"\n"+item.length+" bytes\nRead only; no write, training or unrelated media access.")
+        },confirmButton={TextButton(onClick={
+            val item=checkNotNull(selection);confirm=false;busy=true;scope.launch{
+                try{
+                    val pin=withContext(Dispatchers.IO){val call=kotlin.coroutines.coroutineContext;NexusControlSources.independent(applicationContext,item){call.ensureActive()}}
+                    val approved=ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())
+                    deliver{expiry->grants.issueRead(principal,listOf(approved),expiry)}
+                }catch(e:CancellationException){throw e}catch(_:Exception){error="The exact original is no longer verifiable. No access granted."}finally{busy=false}
+            }
+        }){Text("Allow read access")}},dismissButton={TextButton(onClick={confirm=false}){Text("Back")}})
     }
 
     @Composable private fun ReadConsent() {

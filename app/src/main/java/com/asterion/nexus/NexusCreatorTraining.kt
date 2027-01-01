@@ -2177,7 +2177,8 @@ internal object NexusCreatorTraining {
             val paged=observation.optString("schema") in setOf("asterion.e08-raw-aperture-paged-fit/1","asterion.e08-raw-unlabeled-paged-study/1","asterion.e08-grounded-open-concept-fit/1")
             require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-local-review/1","asterion.e08-raw-unlabeled-paged-study/1",
                 "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1","asterion.e08-grounded-open-concept-fit/1",
-                "asterion.e08-raw-ordinary-project/1","asterion.e08-raw-ordinary-fit/1","asterion.e08-raw-ordinary-observe/1")&&
+                "asterion.e08-raw-ordinary-project/1","asterion.e08-raw-ordinary-fit/1","asterion.e08-raw-ordinary-observe/1",
+                "asterion.e08-raw-ordinary-semantic-fit/1","asterion.e08-raw-ordinary-semantic-observe/1")&&
                 observation.get("canonicalWrite")==false&&paged==(pages!=null&&preparePage!=null))
             val maximum=NexusCreatorSpans.maximum(request.json())
             val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))

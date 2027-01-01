@@ -260,6 +260,36 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let edition=hash(&serde_json::to_vec(&json!({"basis":BASIS,"request":hash(raw_request),"checkpoint":hash(previous),"graph":graph["outputs"],"shape":shape}))?);
     let originals=payload["originals"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact actual reviewed source population")?;
+    if matches!(payload["schema"].as_str(),Some("asterion.e08-raw-ordinary-semantic-fit/1"|"asterion.e08-raw-ordinary-semantic-observe/1")){
+        let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+        let result=if payload["schema"]=="asterion.e08-raw-ordinary-semantic-fit/1"{
+            let mut result=concepts::ordinary_motifs::semantic_fit(&json!({"concept":payload["concept"],"sources":originals}),&mut numeric,c)?;
+            for model in result["models"].as_array_mut().ok_or("E_SHAPE: raw semantic model roster")?{
+                model["producerRevision"]=json!(hash(previous));
+                model["producerNamespace"]=json!(edition);
+                model["rawRequestSha256"]=json!(hash(raw_request));
+                model["rawCheckpointSha256"]=json!(hash(previous));
+                model["rawEncoderEdition"]=json!(edition);
+            }
+            result
+        }else{
+            let original=originals.first().filter(|_|originals.len()==1).ok_or("E_SCOPE: one exact raw semantic query")?;
+            for item in payload["models"].as_array().ok_or("E_SHAPE: raw semantic model roster")?{
+                let model=&item["model"];
+                if model["rawRequestSha256"]!=hash(raw_request)||model["rawCheckpointSha256"]!=hash(previous)||
+                    model["rawEncoderEdition"]!=edition||model["producerRevision"]!=hash(previous)||model["producerNamespace"]!=edition{
+                    return Err("E_EVIDENCE: semantic vocabulary belongs to another raw encoder edition".into());
+                }
+            }
+            concepts::ordinary_motifs::semantic_observe(&json!({"source":original,"models":payload["models"]}),&mut numeric,c)?
+        };
+        b.record_observed(numeric.work,0,false)?;
+        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+            "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
+            "ordinarySemantic":result,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,"automaticFilingAuthority":false,
+            "heldEncoderUnseenEstablished":false});
+        b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
+    }
     if matches!(payload["schema"].as_str(),Some("asterion.e08-raw-ordinary-project/1"|"asterion.e08-raw-ordinary-fit/1"|"asterion.e08-raw-ordinary-observe/1")){
         // Independent, first-use visual vocabulary. All actions are pinned
         // to the same actual acquired raw pyramid; never a high-level

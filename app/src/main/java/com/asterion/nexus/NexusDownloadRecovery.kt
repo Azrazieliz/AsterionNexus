@@ -9,6 +9,8 @@ internal enum class NexusDownloadRequirement(val guidance:String,val needsNetwor
     POWER("Acquisition is paused. Resume it before submitting this download."),
     SITE_PROXY_UNSUPPORTED("This download can’t use the saved site proxy. Choose Android connection in Network route, then retry.",true),
     ROUTE("Acquisition route unavailable. Check Android’s connection and the saved Network route.",true),
+    TORRENT_ROUTE("Control’s current Tor route carries TCP only; native torrent peers require a verified UDP-capable Control route. Existing pieces are retained.",true),
+    WEBVIEW_ROUTE("Authenticated site sessions require Control’s verified Android always-on block-without-VPN protection; other downloads can continue.",true),
     ROUTE_CHANGED("Acquisition route unavailable because it changed. Check Network route and retry the same download.",true),
     ACCOUNT("Open Library to connect or resume uploads."),
     FOLDER("Check Downloads → Options → Download destinations. Existing requests keep their original folder."),

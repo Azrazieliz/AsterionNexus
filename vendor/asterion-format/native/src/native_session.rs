@@ -1867,6 +1867,22 @@ impl NativeSession {
                     Some("ordinaryMotifFit")=>recognition_concepts::ordinary_motifs::fit(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifObserve")=>recognition_concepts::ordinary_motifs::observe(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifTopics")=>recognition_concepts::ordinary_motifs::associate(&q,&mut numerical,&cancel)?,
+                    Some("ordinarySemanticFit")=>{
+                        let mut result=recognition_concepts::ordinary_motifs::semantic_fit(&q,&mut numerical,&cancel)?;
+                        for model in result["models"].as_array_mut().ok_or("E_SHAPE: semantic model roster")?{
+                            model["producerRevision"]=json!(self.source.revision());
+                            model["producerNamespace"]=json!(self.source.namespace());
+                        }
+                        result
+                    },
+                    Some("ordinarySemanticObserve")=>{
+                        for item in q["models"].as_array().ok_or("E_SHAPE: semantic model roster")?{
+                            if item["model"]["producerRevision"]!=self.source.revision()||item["model"]["producerNamespace"]!=self.source.namespace(){
+                                return Err("E_EVIDENCE: semantic vocabulary belongs to another E08 revision".into());
+                            }
+                        }
+                        recognition_concepts::ordinary_motifs::semantic_observe(&q,&mut numerical,&cancel)?
+                    },
                     Some("ordinaryMotifOpenContext")=>recognition_concepts::ordinary_motifs::associate_open_context(&q,&mut numerical,&cancel)?,
                     Some("temporalResidualObserve")=>temporal_study::observe(&q,&mut numerical,&cancel)?,
                     Some("temporalResidualFit")=>temporal_study::fit(&q,&mut numerical,&cancel)?,

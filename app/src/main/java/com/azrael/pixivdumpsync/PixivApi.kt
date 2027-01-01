@@ -56,7 +56,9 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         // userId remains the identity; this is lexical discovery evidence.
         val artistName: String? = null,
         val width: Int? = null,
-        val height: Int? = null
+        val height: Int? = null,
+        val publisherTagAliases: List<List<String>> = emptyList(),
+        val description: String? = null
     )
 
     private var csrfToken: String? = null
@@ -306,7 +308,21 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
             },
             artistName=artworkArtistName(body),
             width=body.optInt("width",0).takeIf{it>0},
-            height=body.optInt("height",0).takeIf{it>0}
+            height=body.optInt("height",0).takeIf{it>0},
+            publisherTagAliases=buildList {
+                val entries=body.optJSONObject("tags")?.optJSONArray("tags")?:JSONArray()
+                for(i in 0 until entries.length()){
+                    val tag=entries.optJSONObject(i)?:continue
+                    val raw=tag.optString("tag").trim()
+                    if(raw.isBlank())continue
+                    val aliases=linkedSetOf(raw)
+                    tag.optJSONObject("translation")?.let{translations->
+                        for(key in translations.keys())translations.optString(key).trim().takeIf{it.isNotBlank()}?.let(aliases::add)
+                    }
+                    add(aliases.toList())
+                }
+            },
+            description=body.optString("description").takeIf{it.isNotBlank()}
         )
     }
 

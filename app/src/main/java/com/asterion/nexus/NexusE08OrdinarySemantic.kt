@@ -1,0 +1,422 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import com.ailm.android.runtime.LocalDatabase
+import com.ailm.android.runtime.StandaloneRuntime
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Incremental weakly supervised semantic bank over the actual ordinary
+ * raw-pyramid projections. Publisher tags are positive source evidence,
+ * never labels of a particular region and never invented negatives.
+ * Fit and query use the same frozen pixel encoder checkpoint. No source
+ * publication tag enters the query's model inputs.
+ */
+internal object NexusE08OrdinarySemantic {
+    private val p=NexusCorpusProtocol
+    private fun rows(a:JSONArray)=List(a.length(),a::getJSONObject)
+    private fun now()=System.currentTimeMillis()
+    internal data class Source(val image:Int,val sha:String,val bytes:Long,val pin:JSONObject,val projection:JSONObject){
+        fun wire()=p.copy(pin).put("projection",projection)
+    }
+    private fun installed(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_source'",null).use{it.moveToFirst()}
+    fun install(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_source(scope TEXT NOT NULL,basis TEXT NOT NULL,image INTEGER NOT NULL,
+            pin TEXT NOT NULL,digest TEXT NOT NULL,evidence TEXT NOT NULL,partition TEXT NOT NULL,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_topic(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,image INTEGER NOT NULL,
+            PRIMARY KEY(scope,basis,concept,image)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_topic_image ON nx_e08_semantic_topic(scope,basis,image,concept)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_partition ON nx_e08_semantic_source(scope,basis,partition,image)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_pending(scope TEXT NOT NULL,basis TEXT NOT NULL,image INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_source_due ON nx_e08_semantic_pending(scope,basis,due,image)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_frontier(scope TEXT NOT NULL,basis TEXT NOT NULL,after_image INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_turn(scope TEXT NOT NULL,basis TEXT NOT NULL,turn INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_taxonomy(scope TEXT NOT NULL,basis TEXT NOT NULL,head TEXT NOT NULL,
+            PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_source_change(scope TEXT NOT NULL,basis TEXT NOT NULL,after_seq INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,epoch INTEGER NOT NULL,
+            budget INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort_lane(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,lane INTEGER NOT NULL,
+            after_image INTEGER NOT NULL DEFAULT 0,finished INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,basis,concept,lane)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort_member(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,image INTEGER NOT NULL,
+            digest TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept,image)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_work(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
+            epoch INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,attempted INTEGER NOT NULL DEFAULT -1,
+            PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_work_due ON nx_e08_semantic_work(scope,basis,due,concept)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_model(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
+            id TEXT NOT NULL,model TEXT NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept,id)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_model_source(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
+            id TEXT NOT NULL,image INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,basis,concept,id,image)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_model_source_image ON nx_e08_semantic_model_source(scope,basis,image,concept,id)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_candidate(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
+            epoch INTEGER NOT NULL,diagnostics TEXT NOT NULL,PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
+        for(event in listOf("INSERT","UPDATE","DELETE")){
+            val side=if(event=="DELETE")"OLD" else "NEW"
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_e08_semantic_projection_$event AFTER $event ON nx_e08_raw_motif_projection BEGIN
+                INSERT OR REPLACE INTO nx_e08_semantic_pending(scope,basis,image,due) VALUES($side.scope,$side.basis,$side.image,0);
+            END""")
+        }
+    }
+    /** A stable source/artist grouping chooses one partition; a missing
+     * publisher/artist never becomes a fabricated group. Native additionally
+     * refuses all colliding source, raster, location or known group pins. */
+    internal fun partition(pin:JSONObject):String{
+        val group=listOf("artistGroup","duplicateGroup","group").firstNotNullOfOrNull{k->pin.optString(k).takeIf(p.sha::matches)}
+            ?:error("Unknown source group")
+        return if(p.digest("e08-weak-held/1:$group").substring(0,8).toLong(16)%4==0L)"held" else "study"
+    }
+    private fun evidence(c:Context,source:Source,signal:CancellationSignal):JSONObject=
+        NexusE08OrdinarySourceEvidence.forOriginal(c,source.sha,source.bytes,signal)?:JSONObject()
+    private fun pin(source:Source,evidence:JSONObject):JSONObject=p.copy(source.pin).apply{
+        // Retain original verified-family group; publication/artist/duplicate
+        // groups can only narrow the cohort's independence.
+        for(key in listOf("artistGroup","publisherGroup","duplicateGroup"))
+            evidence.optString(key).takeIf(p.sha::matches)?.let{put(key,it)}
+        evidence.optString("group").takeIf(p.sha::matches)?.let{publication->
+            // The raw source family's coalesced duplicate identity can be
+            // broader than exact publication content, so retain BOTH.
+            source.pin.optString("group").takeIf(p.sha::matches)?.let{put("duplicateGroup",it)}
+            put("group",publication)
+        }
+        put("partition",partition(this))
+    }
+    private fun topics(evidence:JSONObject)=evidence.optJSONArray("topics")?.let{a->(0 until a.length()).map(a::getString).filter{it.isNotBlank()}.distinct().sorted()}.orEmpty()
+    private fun digest(pin:JSONObject,evidence:JSONObject)=p.digest(JSONObject().put("pin",pin).put("evidence",evidence.optString("evidenceDigest")).put("topics",JSONArray(topics(evidence))))
+    private fun dirty(db:SQLiteDatabase,scope:String,basis:String,concept:String){
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_work(scope,basis,concept) VALUES(?,?,?)",arrayOf(scope,basis,concept))
+        db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+    }
+    private fun seed(db:SQLiteDatabase,scope:String,basis:String){
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_frontier(scope,basis) VALUES(?,?)",arrayOf(scope,basis))
+        val at=db.rawQuery("SELECT after_image FROM nx_e08_semantic_frontier WHERE scope=? AND basis=?",arrayOf(scope,basis)).use{r->r.moveToFirst();r.getInt(0)}
+        if(at<0)return
+        val ids=db.rawQuery("SELECT image FROM nx_e08_raw_motif_projection WHERE scope=? AND basis=? AND image>? ORDER BY image LIMIT 64",arrayOf(scope,basis,at.toString()))
+            .use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+        db.beginTransactionNonExclusive();try{
+            ids.forEach{db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_pending(scope,basis,image) VALUES(?,?,?)",arrayOf(scope,basis,it))}
+            db.execSQL("UPDATE nx_e08_semantic_frontier SET after_image=? WHERE scope=? AND basis=?",arrayOf(ids.lastOrNull()?:-1,scope,basis))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** A publication evidence change invalidates only actual contributor
+     * models and topic work, never unrelated encoder acquisition. */
+    private fun index(c:Context,db:SQLiteDatabase,scope:String,basis:String,image:Int,source:Source?,signal:CancellationSignal){
+        val ev=source?.let{evidence(c,it,signal)}?:JSONObject()
+        val actual=source?.let{pin(it,ev)}
+        val next=actual?.let{digest(it,ev)}
+        val old=db.rawQuery("SELECT digest FROM nx_e08_semantic_source WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image.toString()))
+            .use{r->if(r.moveToFirst())r.getString(0)else null}
+        db.beginTransactionNonExclusive();try{
+            if(old!=next){
+                val affected=db.rawQuery("""SELECT concept FROM nx_e08_semantic_topic WHERE scope=? AND basis=? AND image=?
+                    UNION SELECT concept FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND image=?""",
+                    arrayOf(scope,basis,image.toString(),scope,basis,image.toString())).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+                // A stale contributor cannot leave an apparently qualified model.
+                db.execSQL("""DELETE FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND id IN (
+                    SELECT id FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND image=?)""",arrayOf(scope,basis,scope,basis,image))
+                db.execSQL("""DELETE FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND NOT EXISTS (
+                    SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=nx_e08_semantic_model_source.scope AND m.basis=nx_e08_semantic_model_source.basis AND m.id=nx_e08_semantic_model_source.id)""",
+                    arrayOf(scope,basis))
+                db.execSQL("DELETE FROM nx_e08_semantic_topic WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
+                db.execSQL("DELETE FROM nx_e08_semantic_source WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
+                if(actual!=null&&next!=null){
+                    db.execSQL("INSERT INTO nx_e08_semantic_source VALUES(?,?,?,?,?,?,?)",arrayOf(scope,basis,image,actual.toString(),next,ev.toString(),actual.getString("partition")))
+                    topics(ev).forEach{db.execSQL("INSERT INTO nx_e08_semantic_topic VALUES(?,?,?,?)",arrayOf(scope,basis,it,image))}
+                }
+                (affected+topics(ev)).forEach{dirty(db,scope,basis,it)}
+                // Newly observed unlabelled controls can make an otherwise
+                // under-supported positive concept qualify. Retry only
+                // incomplete banks, never every accepted model.
+                if(actual!=null)db.execSQL("""UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0
+                    WHERE scope=? AND basis=? AND epoch=attempted AND NOT EXISTS (
+                     SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=nx_e08_semantic_work.scope
+                      AND m.basis=nx_e08_semantic_work.basis AND m.concept=nx_e08_semantic_work.concept)""",arrayOf(scope,basis))
+            }
+            db.execSQL("DELETE FROM nx_e08_semantic_pending WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    private data class Member(val image:Int,val digest:String,val wire:JSONObject)
+    private fun member(c:Context,db:SQLiteDatabase,scope:String,basis:String,image:Int,get:(Int)->Source?,signal:CancellationSignal,queueStale:Boolean=true):Member?{
+        val source=get(image)?:return null
+        val value=db.rawQuery("SELECT pin,digest,evidence FROM nx_e08_semantic_source WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image.toString()))
+            .use{r->if(!r.moveToFirst())null else Triple(JSONObject(r.getString(0)),r.getString(1),JSONObject(r.getString(2)))}?:return null
+        val currentEvidence=evidence(c,source,signal);val actualPin=pin(source,currentEvidence)
+        if(!p.same(actualPin,value.first)||digest(actualPin,currentEvidence)!=value.second){
+            if(queueStale)db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_pending(scope,basis,image,due) VALUES(?,?,?,0)",arrayOf(scope,basis,image))
+            return null
+        }
+        return Member(image,value.second,p.copy(actualPin).put("projection",source.projection).put("topics",JSONArray(topics(currentEvidence))))
+    }
+    /** Each query has genuinely disjoint source/duplicate/artist groups.
+     * Same publisher can be unavoidable, so native receives its actual
+     * recorded group and determines whether independent transfer is proven. */
+    internal fun independent(a:JSONObject,b:JSONObject):Boolean=listOf("source","group","raster","location","projectionDigest","duplicateGroup").all{k->
+        val x=a.optString(k);val y=b.optString(k);x.isBlank()||y.isBlank()||x!=y
+    }&&(a.optString("partition")==b.optString("partition")||
+        a.optString("artistGroup").let{x->x.isBlank()||b.optString("artistGroup").isBlank()||x!=b.optString("artistGroup")})
+
+    private data class Cohort(val epoch:Long,val members:List<Member>,val ready:Boolean)
+    private fun cohort(c:Context,db:SQLiteDatabase,scope:String,basis:String,concept:String,epoch:Long,get:(Int)->Source?,signal:CancellationSignal):Cohort{
+        val limits=Runtime.getRuntime()
+        val budget=minOf(NexusJournalWire.request.toLong()/2,(limits.maxMemory()-(limits.totalMemory()-limits.freeMemory())).coerceAtLeast(0L)/8)
+        val active=db.rawQuery("SELECT epoch,budget FROM nx_e08_semantic_cohort WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+            .use{r->if(r.moveToFirst())r.getLong(0) to r.getLong(1)else null}
+        val frozen=active?.first?:epoch
+        val ceiling=active?.second?:budget
+        require(ceiling>0&&budget>0)
+        if(active==null){
+            db.beginTransactionNonExclusive();try{
+                db.execSQL("INSERT INTO nx_e08_semantic_cohort VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,frozen,ceiling))
+                repeat(4){lane->db.execSQL("INSERT INTO nx_e08_semantic_cohort_lane(scope,basis,concept,lane) VALUES(?,?,?,?)",arrayOf(scope,basis,concept,lane))}
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        val selected=ArrayList<Member>()
+        var used=0L
+        val saved=db.rawQuery("SELECT image,digest,bytes FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? ORDER BY image",arrayOf(scope,basis,concept))
+            .use{r->buildList{while(r.moveToNext())add(Triple(r.getInt(0),r.getString(1),r.getLong(2)))}}
+        require(saved.sumOf{it.third}<=budget){"The frozen semantic cohort awaits its original working-memory grant"}
+        for((image,digest,bytes) in saved){
+            signal.throwIfCanceled()
+            val m=member(c,db,scope,basis,image,get,signal)
+            if(m==null||m.digest!=digest){
+                db.execSQL("DELETE FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? AND image=?",arrayOf(scope,basis,concept,image))
+            }else{selected.add(m);used+=bytes}
+        }
+        data class Lane(val id:Int,val after:Int,val finished:Boolean)
+        val lanes=db.rawQuery("SELECT lane,after_image,finished FROM nx_e08_semantic_cohort_lane WHERE scope=? AND basis=? AND concept=? ORDER BY lane",arrayOf(scope,basis,concept))
+            .use{r->buildList{while(r.moveToNext())add(Lane(r.getInt(0),r.getInt(1),r.getInt(2)!=0))}}
+        // Four durable query windows per turn, with independent cursors.
+        // On an extremely large/duplicate-heavy library this work cannot
+        // monopolize the worker or rescan an earlier unsuccessful page.
+        var finished=0
+        for(lane in lanes){
+            if(lane.finished){finished++;continue}
+            val partition=if(lane.id%2==0)"study" else "held"
+            val positive=lane.id<2
+            val sql=if(positive)"""SELECT t.image FROM nx_e08_semantic_topic t JOIN nx_e08_semantic_source s
+                ON s.scope=t.scope AND s.basis=t.basis AND s.image=t.image
+                WHERE t.scope=? AND t.basis=? AND t.concept=? AND t.image>? AND s.partition=? ORDER BY t.image LIMIT 16"""
+                else """SELECT s.image FROM nx_e08_semantic_source s WHERE s.scope=? AND s.basis=? AND s.image>? AND s.partition=?
+                    AND EXISTS(SELECT 1 FROM nx_e08_semantic_topic any_topic WHERE any_topic.scope=s.scope AND any_topic.basis=s.basis AND any_topic.image=s.image)
+                    AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_topic t WHERE t.scope=s.scope AND t.basis=s.basis AND t.image=s.image AND t.concept=?)
+                    ORDER BY s.image LIMIT 16"""
+            val args=if(positive)arrayOf(scope,basis,concept,lane.after.toString(),partition)else arrayOf(scope,basis,lane.after.toString(),partition,concept)
+            val batch=db.rawQuery(sql,args).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+            var after=lane.after
+            var end=batch.isEmpty()
+            for(image in batch){
+                signal.throwIfCanceled();after=image
+                val next=member(c,db,scope,basis,image,get,signal)?:continue
+                if(selected.any{!independent(it.wire,next.wire)})continue
+                val extent=p.utf8(next.wire.toString()).size.toLong()+256
+                if(used+extent>ceiling){end=true;break}
+                require(used+extent<=budget){"The frozen semantic cohort awaits working memory"}
+                // One source group per lane turn; positivity and held
+                // representation cannot be starved by the first wide lane.
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_cohort_member VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,image,next.digest,extent))
+                used+=extent;selected.add(next);break
+            }
+            if(end)finished++
+            db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET after_image=?,finished=? WHERE scope=? AND basis=? AND concept=? AND lane=?",
+                arrayOf(after,if(end)1 else 0,scope,basis,concept,lane.id))
+        }
+        return Cohort(frozen,selected,finished==4||used>=ceiling)
+    }
+    private fun clearCohort(db:SQLiteDatabase,scope:String,basis:String,concept:String){
+        for(table in listOf("nx_e08_semantic_cohort","nx_e08_semantic_cohort_lane","nx_e08_semantic_cohort_member"))
+            db.execSQL("DELETE FROM $table WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+    }
+    /** A newly available or changed K07 revisits only retained compact
+     * perception/source metadata, not the original media or encoder. */
+    private fun taxonomyChanged(c:Context,db:SQLiteDatabase,scope:String,basis:String,signal:CancellationSignal){
+        val current=NexusCoreRecognitionNative(c).sourceCanonicalTopics(emptyList(),signal)?.optJSONObject("taxonomy")?.optString("sha256")
+            ?.takeIf(p.sha::matches)?:return
+        val old=db.rawQuery("SELECT head FROM nx_e08_semantic_taxonomy WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            .use{r->if(r.moveToFirst())r.getString(0)else null}
+        if(old==current)return
+        db.beginTransactionNonExclusive();try{
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_taxonomy VALUES(?,?,?)",arrayOf(scope,basis,current))
+            // Source evidence digests include signed K07. Re-admit the
+            // earlier compact source roster through its durable frontier.
+            // Any old model's contributor is rechecked on query meanwhile.
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_frontier(scope,basis,after_image) VALUES(?,?,0)",arrayOf(scope,basis))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    private fun sourceChanges(c:Context,db:SQLiteDatabase,scope:String,basis:String){
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_source_change(scope,basis) VALUES(?,?)",arrayOf(scope,basis))
+        val after=db.rawQuery("SELECT after_seq FROM nx_e08_semantic_source_change WHERE scope=? AND basis=?",arrayOf(scope,basis)).use{r->r.moveToFirst();r.getLong(0)}
+        val page=NexusDownloadV11Store(c).use{it.ordinaryEvidenceChanges(after,64)}
+        if(page.isEmpty())return
+        db.beginTransactionNonExclusive();try{
+            for((seq,sha) in page){
+                require(seq>after&&p.sha.matches(sha))
+                db.execSQL("""INSERT OR REPLACE INTO nx_e08_semantic_pending(scope,basis,image,due)
+                    SELECT p.scope,p.basis,p.image,0 FROM nx_e08_raw_motif_projection p
+                    JOIN nx_e08_raw_motif_sample s ON s.image=p.image AND s.scope=p.scope
+                    WHERE p.scope=? AND p.basis=? AND s.sha=?""",arrayOf(scope,basis,sha))
+            }
+            db.execSQL("UPDATE nx_e08_semantic_source_change SET after_seq=? WHERE scope=? AND basis=?",arrayOf(page.maxOf{it.first},scope,basis))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** One incremental source or concept fit per independent scheduler turn. */
+    fun runSlice(c:Context,db:SQLiteDatabase,scope:String,basis:String,signal:CancellationSignal,
+                 get:(Int)->Source?,fit:(String,JSONArray)->JSONObject):Boolean{
+        install(db);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
+        // Fit and indexing are independently resumable. Alternate using the
+        // persisted count parity so new arrivals cannot starve qualification.
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_turn(scope,basis) VALUES(?,?)",arrayOf(scope,basis))
+        val turn=db.rawQuery("SELECT turn FROM nx_e08_semantic_turn WHERE scope=? AND basis=?",arrayOf(scope,basis)).use{r->r.moveToFirst();r.getInt(0)}
+        db.execSQL("UPDATE nx_e08_semantic_turn SET turn=? WHERE scope=? AND basis=?",arrayOf(1-turn,scope,basis))
+        val chooseFit=turn==1
+        fun fitOne():Boolean{
+            val target=db.rawQuery("""SELECT concept,epoch FROM nx_e08_semantic_work WHERE scope=? AND basis=? AND epoch<>attempted AND due<=?
+                ORDER BY due,concept LIMIT 1""",arrayOf(scope,basis,now().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1) else null}?:return false
+            val (concept,epoch)=target
+            try{
+                val group=cohort(c,db,scope,basis,concept,epoch,get,signal)
+                if(!group.ready){
+                    db.execSQL("UPDATE nx_e08_semantic_work SET due=? WHERE scope=? AND basis=? AND concept=?",arrayOf(now()+1000L,scope,basis,concept))
+                    return true
+                }
+                val members=group.members
+                val result=if(members.isEmpty())JSONObject().put("models",JSONArray())else fit(concept,JSONArray(members.map{it.wire}))
+                if(members.isNotEmpty())require(result.getString("schema")=="asterion.e08-weak-semantic-fit/1"&&result.opt("canonicalWrite")==false)
+                val qualified=rows(result.getJSONArray("models")).filter{m->
+                    m.optString("schema")=="asterion.e08-weak-semantic-model/1"&&m.optString("concept")==concept&&m.optJSONObject("qualification")?.optBoolean("admitted")==true
+                }
+                signal.throwIfCanceled()
+                if(members.any{m->member(c,db,scope,basis,m.image,get,signal)?.digest!=m.digest}){
+                    clearCohort(db,scope,basis,concept);return true
+                }
+                db.beginTransactionNonExclusive();try{
+                    val current=db.rawQuery("SELECT epoch FROM nx_e08_semantic_work WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept)).use{r->r.moveToFirst();r.getLong(0)}
+                    require(current>=group.epoch)
+                    db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_candidate VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,group.epoch,result.toString()))
+                    val prior=db.rawQuery("SELECT model FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+                        .use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+                    fun lowerBound(model:JSONObject)=model.getJSONObject("qualification").optDouble("heldAdjustedConservativeLift",-1.0)
+                    val improved=qualified.isNotEmpty()&&(prior.isEmpty()||qualified.maxOf(::lowerBound)>=prior.maxOf(::lowerBound))
+                    if(improved){
+                        db.execSQL("DELETE FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+                        db.execSQL("DELETE FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+                        for(model in qualified){
+                            val id=p.digest(model)
+                            db.execSQL("INSERT INTO nx_e08_semantic_model VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,id,model.toString(),group.epoch))
+                            for(m in members)db.execSQL("INSERT INTO nx_e08_semantic_model_source VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,id,m.image,m.digest))
+                        }
+                    }
+                    db.execSQL("UPDATE nx_e08_semantic_work SET attempted=? WHERE scope=? AND basis=? AND concept=?",arrayOf(group.epoch,scope,basis,concept))
+                    clearCohort(db,scope,basis,concept)
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+                if(qualified.isNotEmpty()){
+                    runCatching{NexusCoreRecognitionReadiness.request(c,changed=true)}
+                    runCatching{StandaloneRuntime.invalidateAutomationReadiness()}
+                    runCatching{StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()}
+                }
+                return true
+            }catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE nx_e08_semantic_work SET due=? WHERE scope=? AND basis=? AND concept=?",
+                arrayOf(now()+5*60_000L,scope,basis,concept));return true}
+        }
+        if(chooseFit&&fitOne())return true
+        val image=db.rawQuery("SELECT image FROM nx_e08_semantic_pending WHERE scope=? AND basis=? AND due<=? ORDER BY due,image LIMIT 1",arrayOf(scope,basis,now().toString()))
+            .use{r->if(r.moveToFirst())r.getInt(0)else null}
+        if(image!=null){
+            try{index(c,db,scope,basis,image,get(image),signal)}
+            catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE nx_e08_semantic_pending SET due=? WHERE scope=? AND basis=? AND image=?",arrayOf(now()+5*60_000L,scope,basis,image))}
+            return true
+        }
+        return fitOne()
+    }
+    fun roster(db:SQLiteDatabase,scope:String,basis:String):String{
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        db.rawQuery("SELECT id FROM nx_e08_semantic_model WHERE scope=? AND basis=? ORDER BY id",arrayOf(scope,basis)).use{r->
+            while(r.moveToNext())digest.update(p.utf8(r.getString(0)+"\n"))
+        }
+        return p.hex(digest.digest())
+    }
+    fun hasModels(db:SQLiteDatabase,scope:String,basis:String)=installed(db)&&db.rawQuery("SELECT 1 FROM nx_e08_semantic_model WHERE scope=? AND basis=? LIMIT 1",arrayOf(scope,basis)).use{it.moveToFirst()}
+    /** Exact source-disjoint local candidates. Revalidate each contributor
+     * against current source authority before a model can participate. */
+    fun observe(c:Context,db:SQLiteDatabase,scope:String,basis:String,query:Source,signal:CancellationSignal,
+                get:(Int)->Source?,infer:(JSONObject,JSONArray)->JSONObject):JSONObject?{
+        if(!hasModels(db,scope,basis))return null
+        val queryPin=pin(query,evidence(c,query,signal)).put("partition","query").put("projection",query.projection)
+        val observations=linkedMapOf<Pair<String,Int>,JSONObject>()
+        val contributorCache=HashMap<Int,Pair<String,JSONObject>?>()
+        var after="";var tested=0L;var memoryUsed=0L;var complete=true
+        val runtime=Runtime.getRuntime()
+        val maximum=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8L
+        while(true){
+            signal.throwIfCanceled()
+            val batch=db.rawQuery("SELECT id,model FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND id>? ORDER BY id LIMIT 8",arrayOf(scope,basis,after))
+                .use{r->buildList{while(r.moveToNext())add(r.getString(0) to JSONObject(r.getString(1)))}}
+            if(batch.isEmpty())break
+            after=batch.last().first
+            val admitted=ArrayList<JSONObject>()
+            for((id,model) in batch){
+                val contributors=db.rawQuery("SELECT image,digest FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND id=?",arrayOf(scope,basis,id))
+                    .use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getString(1))}}
+                if(contributors.isEmpty()||contributors.any{(image,digest)->
+                    val live=if(contributorCache.containsKey(image))contributorCache[image] else
+                        member(c,db,scope,basis,image,get,signal,queueStale=false)?.let{it.digest to JSONObject(it.wire.toString()).apply{remove("projection");remove("topics")}}.also{contributorCache[image]=it}
+                    live==null||live.first!=digest||!independent(queryPin,live.second)
+                })continue
+                require(p.digest(model)==id&&model.getJSONObject("qualification").getBoolean("admitted"))
+                admitted.add(JSONObject().put("id",id).put("model",model))
+            }
+            if(admitted.isEmpty())continue
+            fun compare(batch:List<JSONObject>){
+                if(batch.isEmpty()||!complete)return
+                val result=try{infer(queryPin,JSONArray(batch))}
+                catch(cancel:OperationCanceledException){throw cancel}
+                catch(failure:Exception){
+                    if(batch.size==1)throw failure
+                    val mid=batch.size/2
+                    compare(batch.subList(0,mid));compare(batch.subList(mid,batch.size));return
+                }
+                require(result.getString("schema")=="asterion.e08-weak-semantic-observe/1"&&result.opt("canonicalWrite")==false)
+                val models=batch.associateBy{it.getString("id")}
+                val regions=rows(query.projection.getJSONArray("regions")).associateBy{it.getInt("region")}
+                for(row in rows(result.getJSONArray("observations"))){
+                    val model=models[row.optString("id")]?.getJSONObject("model")?:continue
+                    if(row.optString("concept")!=model.getString("concept")||row.opt("canonicalWrite")!=false||row.optString("scope")!="local-candidate"||
+                        row.opt("semanticLabelEstablished")!=false)continue
+                    val bounds=row.optJSONArray("sourceBounds")?:continue
+                    val region=regions[row.optInt("region",-1)]?:continue
+                    if(p.canonical(region.getJSONArray("sourceBounds"))!=p.canonical(bounds))continue
+                    val confidence=row.optDouble("confidence",Double.NaN)
+                    if(bounds.length()!=4||!confidence.isFinite()||confidence !in 0.0..1.0)continue
+                    val key=row.getString("concept") to row.getInt("region")
+                    val prior=observations[key]
+                    if(prior!=null&&prior.optDouble("margin")>=row.optDouble("margin"))continue
+                    val delta=p.utf8(row.toString()).size.toLong()*3+192-(prior?.let{p.utf8(it.toString()).size.toLong()*3+192}?:0)
+                    if(memoryUsed+delta>maximum){complete=false;break}
+                    memoryUsed+=delta;observations[key]=row
+                }
+                tested+=batch.size
+            }
+            compare(admitted)
+            if(contributorCache.size.toLong()*1024>maximum/4)contributorCache.clear()
+            if(!complete)break
+        }
+        return JSONObject().put("schema","nexus.e08-ordinary-semantic-candidates/1").put("source",query.sha)
+            .put("basis",basis).put("testedModels",tested).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
+            .put("canonicalWrite",false).put("automaticFilingAuthority",false).put("semanticLabelEstablished",false)
+    }
+}

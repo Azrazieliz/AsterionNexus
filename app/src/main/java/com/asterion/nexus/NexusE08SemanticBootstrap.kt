@@ -56,7 +56,7 @@ internal object NexusE08SemanticBootstrap {
             if(missing>0)append(" $missing complete lessons have no currently verified Library original within the existing signed acquisition-page grant.")
             if(conflicting>0)append(" $conflicting originals have several saved observation versions; select the intended sheet rather than guessing.")
             if(apertures>0)append(" $apertures reviewed originals supply partial semantic aperture evidence, not complete independently observed masks, boxes, landmarks and decoder observations.")
-            if(study.isEmpty())append(" Complete wider owner observations are missing: visible region geometry, knownness/class, and actual observation, condition and correction answers.")
+            if(study.isEmpty())append(" Optional personally observed regional lessons are not available. Ordinary pixel and publisher-positive learning proceeds independently; complete regional accuracy remains to be demonstrated.")
         }
     }
     fun survey(c:Context,signal:CancellationSignal):Survey{

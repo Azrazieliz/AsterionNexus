@@ -163,6 +163,11 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             .put("artist",preview?.userId?:d.userId).put("scope",scope).put("account",account)
             .apply{d.artistName?.let{put("artistName",it);put("creator",it)}}
             .put("url","$pixivOrigin/artworks/$id").put("workUrl","$pixivOrigin/artworks/$id").put("preview",d.thumbnailUrl).put("tags",JSONArray(d.tags))
+            // Preserve the actual publication's lexical evidence separately
+            // from preference/search tags. Publisher aliases remain one fact.
+            .put("publisherTagEvidence",JSONObject().put("kind","pixiv-publication")
+                .put("aliases",JSONArray(d.publisherTagAliases.map{JSONArray(it)}))
+                .put("description",d.description?:JSONObject.NULL).put("publicationScope",if(d.pageCount==1)"single-original"else "multi-original"))
             .put("followedArtist",followed).put("platformRecommendation",scope=="recommendation").put("originalPages",d.pageCount).put("illustrationType",d.illustType)
             .put("destinationCategory",if(manga)"comics" else "kuroha")
             .apply{if(d.width!=null&&d.height!=null)put("previewWidth",d.width).put("previewHeight",d.height)}
@@ -511,8 +516,16 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         val metadata=JSONObject().put("site","X").put("postId",id).put("artistId",artistId)
             .put("artist",artist.optString("screen_name")).put("scope",scope).put("url","$xOrigin/i/web/status/$id").put("workUrl","$xOrigin/i/web/status/$id")
             .put("account",account).put("followedArtist",followed).put("tags",post.optJSONArray("tags")?:JSONArray()).put("via",post.opt("via"))
+            .put("publisherTagEvidence",JSONObject().put("kind","x-publication")
+                .put("aliases",JSONArray((post.optJSONArray("tags")?:JSONArray()).let{tags->
+                    (0 until tags.length()).mapNotNull{index->tags.opt(index).let{tag->
+                        (tag as? String?: (tag as? JSONObject)?.optString("text")?.takeIf{it.isNotBlank()})
+                            ?.trim()?.takeIf{it.isNotBlank()}?.let{JSONArray(listOf(it))}
+                    }}
+                })).put("description",post.optString("text")).put("publicationScope",if(total==1)"single-original"else "multi-original"))
             .put("references",post.optJSONArray("references")?:JSONArray()).put("promoted",post.optBoolean("promoted")).put("replyTo",post.optString("replyTo")).put("platformRecommendation",scope=="recommendation")
             .put("preview",members.firstOrNull{it.mime.startsWith("image/")}?.url)
+            .apply{artist.optString("name").takeIf{it.isNotBlank()}?.let{put("artistName",it);put("creator",it)}}
             .put("observedAttachmentCount",total).put("completeAttachmentCount",members.size).put("destinationCategory","x")
             .apply{members.firstOrNull{it.mime.startsWith("image/")}?.let{member->
                 val observed=JSONObject(member.metadata)

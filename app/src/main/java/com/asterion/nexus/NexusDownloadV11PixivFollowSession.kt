@@ -26,13 +26,14 @@ internal class NexusDownloadV11PixivFollowSession(
 ):AutoCloseable {
     private val origin="https://www.pixiv.net"
     private val route=NetworkRoute.bindSystemAcquisition(app,origin,origin)
+    private val webGuard=NexusDownloadLockedWebGuard(app,route)
     private val handler=Handler(Looper.getMainLooper())
     private var web:WebView?=null
     private var deadline=android.os.SystemClock.elapsedRealtime()+120_000L
     private fun active(){
         if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Pixiv follow stopped")
         if(android.os.SystemClock.elapsedRealtime()>deadline)throw IOException("Pixiv relationship change remains unconfirmed")
-        route.checkCurrent()
+        webGuard.check()
         require(SessionStore.verifiedAccount(app)==account){"Connected Pixiv account changed"}
     }
     private fun <T> main(action:()->T):T{
@@ -73,10 +74,15 @@ internal class NexusDownloadV11PixivFollowSession(
             view.settings.javaScriptEnabled=true;view.settings.domStorageEnabled=true
             view.settings.allowFileAccess=false;view.settings.allowContentAccess=false
             view.webViewClient=object:WebViewClient(){
+                override fun shouldInterceptRequest(v:WebView,request:WebResourceRequest):android.webkit.WebResourceResponse?=
+                    if(webGuard.current())null else NexusDownloadLockedWebGuard.blocked()
                 override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest)=request.isForMainFrame&&!allowed(request.url.toString())
             }
+            webGuard.check()
             view.loadUrl(address)
         }
+        try{webGuard.watch{handler.post{web?.let{it.stopLoading();it.destroy()};web=null}}}
+        catch(failure:Throwable){close();throw failure}
         // Require the exact profile route and an unambiguous currently
         // offered relationship control before clicking; avoid artwork rows,
         // recommendations and other people's controls. Unknown layouts
@@ -116,5 +122,5 @@ internal class NexusDownloadV11PixivFollowSession(
             Thread.sleep(1000)
         }
     }
-    override fun close(){handler.post{web?.let{it.stopLoading();it.destroy()};web=null}}
+    override fun close(){webGuard.close();handler.post{web?.let{it.stopLoading();it.destroy()};web=null}}
 }

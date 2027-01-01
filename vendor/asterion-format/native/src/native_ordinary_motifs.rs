@@ -397,6 +397,396 @@ pub(crate) fn associate_open_context(q:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         "semanticNoveltyEstablished":false,"heldUsedByFit":false,"canonicalWrite":false}))
 }
 
+
+// Weakly supervised local semantic learning. Ordinary publisher tags are
+// positive bags (not region labels). Other independently tagged bags are
+// unlabeled with respect to the target, never semantic negatives. A latent
+// local direction must transfer across exact original groups, distinguish
+// recorded positive cohorts and pass a sequestered held-out PU comparison.
+const SEMANTIC_MODEL:&str="asterion.e08-weak-semantic-model/1";
+fn semantic_held(group:&str)->bool{
+    let digest=Sha256::digest(format!("e08-weak-held/1:{group}").as_bytes());
+    u32::from_be_bytes([digest[0],digest[1],digest[2],digest[3]])%4==0
+}
+fn semantic_pin(row:&Value,partition:&str)->Result<Value>{
+    if row["partition"]!=partition{return Err("E_SCOPE: semantic prepartitioned source".into())}
+    let mut result=json!({"partition":partition});
+    for key in KEYS{result[key]=json!(digest(&row[key])?);}
+    for key in ["artistGroup","publisherGroup","duplicateGroup"]{
+        if !row[key].is_null(){result[key]=json!(digest(&row[key])?);}
+    }
+    let cohort=["artistGroup","duplicateGroup","group"].into_iter().find_map(|k|result[k].as_str())
+        .ok_or("E_EVIDENCE: exact semantic cohort identity")?;
+    if partition!="query"&&semantic_held(cohort)!=(partition=="held"){
+        return Err("E_EVIDENCE: semantic artist/source partition changed".into())
+    }
+    if let Some(hash)=row["perceptualHash"].as_str(){
+        if hash.is_empty()||!hash.bytes().all(|x|x.is_ascii_digit()||matches!(x,b'a'..=b'f')){return Err("E_EVIDENCE: semantic source fingerprint".into())}
+        result["perceptualHash"]=json!(hash);
+    }
+    Ok(result)
+}
+struct SemanticBag {
+    pin:Value, rows:Rows, topics:BTreeSet<String>, artist:Option<String>,
+    publisher:Option<String>, duplicate:Option<String>,
+}
+impl SemanticBag {
+    fn read(row:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let partition=row["partition"].as_str().filter(|s|matches!(*s,"study"|"held"|"query"))
+            .ok_or("E_SCOPE: semantic cohort partition")?;
+        let pin=semantic_pin(row,partition)?;
+        let canonical=crate::operative::canonical(&row["projection"])?;
+        b.charge(canonical.len()as u64,c)?;
+        if format!("{:x}",Sha256::digest(&canonical))!=digest(&row["projectionDigest"])?{
+            return Err("E_INTEGRITY: exact semantic projection digest changed".into())
+        }
+        let optional=|k:&str|->Result<Option<String>>{
+            if row[k].is_null(){Ok(None)}else{Ok(Some(digest(&row[k])?.to_owned()))}
+        };
+        let artist=optional("artistGroup")?;let publisher=optional("publisherGroup")?;let duplicate=optional("duplicateGroup")?;
+        let mut topics=BTreeSet::new();
+        if partition!="query"{
+            let tags=row["topics"].as_array().ok_or("E_EVIDENCE: exact positive publisher concepts")?;
+            for tag in tags{
+                let tag=tag.as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control))
+                    .ok_or("E_TYPE: semantic concept identifier")?;
+                b.reserve(tag.len()as u64+64)?;
+                topics.insert(tag.to_owned());
+            }
+        }
+        Ok(Self{pin,rows:Rows::read(&row["projection"],b,c)?,topics,artist,publisher,duplicate})
+    }
+    fn positive(&self,concept:&str)->bool{self.topics.contains(concept)}
+    fn group(&self)->&str{self.pin["group"].as_str().unwrap()}
+    fn held(&self)->bool{self.pin["partition"]=="held"}
+    fn distinct_original(&self,other:&Self)->bool{
+        // A group is a population/partition boundary, not itself a
+        // duplicate. Distinct views in that group may train, but vote once.
+        let mut checked=other.pin.clone();
+        if self.group()==other.group(){checked["group"]=json!("same-group-for-comparison");}
+        disjoint(&self.pin,&checked)&&!same_optional(&self.duplicate,&other.duplicate)
+    }
+}
+fn same_optional(a:&Option<String>,z:&Option<String>)->bool{a.as_ref().zip(z.as_ref()).is_some_and(|(x,y)|x==y)}
+fn semantic_bags(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<SemanticBag>>{
+    let rows=q["sources"].as_array().ok_or("E_SHAPE: semantic evidence bags")?;
+    let mut result:Vec<SemanticBag>=Vec::new();
+    for row in rows{
+        let bag=SemanticBag::read(row,b,c)?;
+        if bag.pin["partition"]=="query"{return Err("E_SCOPE: a query cannot teach semantic fit".into())}
+        // Retain distinct originals. A near-duplicate or reused projection
+        // is not another evidence vote; cross-partition aliases invalidate
+        // the intended independent examination.
+        let mut alias=false;
+        for previous in &result{
+            b.charge(1,c)?;
+            if !bag.distinct_original(previous){
+                if bag.held()!=previous.held(){return Err("E_EVIDENCE: source/duplicate alias crosses semantic holdout".into())}
+                alias=true;break;
+            }
+        }
+        if !alias{result.push(bag);}
+    }
+    if result.iter().any(|r|r.rows.d!=result.first().map_or(r.rows.d,|z|z.rows.d)){
+        return Err("E_SHAPE: shared semantic region encoder".into())
+    }
+    Ok(result)
+}
+fn local_score(bag:&SemanticBag,center:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(f64,Option<usize>,f64)>{
+    let Some(whole)=bag.rows.whole.as_ref()else{return Ok((-1.,None,0.))};
+    let global=similarity(center,whole,b,c)?;
+    let mut best=-1.;let mut index=None;
+    for (i,(_,row))in bag.rows.local.iter().enumerate(){
+        let score=similarity(center,row,b,c)?;
+        if score>best{best=score;index=Some(i)}
+    }
+    // A direction that resembles only global scene/artist statistics is
+    // not localized semantic evidence. Multiple matching local instances
+    // are allowed; same-image duplicate rows do not invalidate two feet.
+    if best<=global||best<=0.{return Ok((-1.,None,global));}
+    Ok((best,index,global))
+}
+fn group_scores<'a>(bags:impl Iterator<Item=&'a SemanticBag>,center:&[f64],concept:&str,b:&mut Budget,c:&AtomicBool)
+    ->Result<Vec<(String,bool,f64,BTreeSet<String>)>>{
+    let mut groups=std::collections::BTreeMap::<String,(bool,f64,f64,BTreeSet<String>,BTreeSet<String>)>::new();
+    for bag in bags{
+        // Untagged material is not a contrasting known cohort. It remains
+        // available for unsupervised learning elsewhere.
+        if bag.topics.is_empty(){continue;}
+        let (score,_,_)=local_score(bag,center,b,c)?;
+        let group=groups.entry(bag.group().to_owned()).or_insert((false,-1.,-1.,BTreeSet::new(),BTreeSet::new()));
+        if bag.positive(concept){group.0=true;group.1=group.1.max(score);group.3.extend(bag.topics.iter().cloned());}
+        else {group.2=group.2.max(score);group.4.extend(bag.topics.iter().cloned());}
+    }
+    Ok(groups.into_iter().map(|(key,(p,s,u,t,v))|if p{(key,true,s,t)}else{(key,false,u,v)}).collect())
+}
+fn rates(rows:&[(String,bool,f64,BTreeSet<String>)],cutoff:f64)->(u64,u64,u64,u64){
+    let(mut pos,mut pos_hit,mut unlabeled,mut unlabeled_hit)=(0,0,0,0);
+    for (_,p,s,_)in rows{
+        if *p{pos+=1;pos_hit+=u64::from(*s>=cutoff);}
+        else{unlabeled+=1;unlabeled_hit+=u64::from(*s>=cutoff);}
+    }
+    (pos,pos_hit,unlabeled,unlabeled_hit)
+}
+fn interval(k:u64,n:u64)->(f64,f64){
+    // Wilson descriptive 90% intervals for observed source-group hit
+    // rates. This is NOT a calibrated probability that a region is a
+    // particular anatomical object.
+    if n==0{return (0.,1.);}
+    let n=n as f64;let p=k as f64/n;let z=1.6448536269514722f64;
+    let denom=1.+z*z/n;
+    let mid=(p+z*z/(2.*n))/denom;
+    let half=z*(p*(1.-p)/n+z*z/(4.*n*n)).sqrt()/denom;
+    ((mid-half).max(0.),(mid+half).min(1.))
+}
+fn lift(r:(u64,u64,u64,u64))->f64{
+    if r.0==0||r.2==0{0.}else{r.1 as f64/r.0 as f64-r.3 as f64/r.2 as f64}
+}
+fn conservative_lift(r:(u64,u64,u64,u64))->f64{
+    interval(r.1,r.0).0-interval(r.3,r.2).1
+}
+fn contrast_wire(r:(u64,u64,u64,u64))->Value{
+    json!({"positiveGroups":r.0,"positiveMatches":r.1,"unlabeledGroups":r.2,"unlabeledMatches":r.3,
+        "observedPositiveUnlabeledLift":lift(r),"positiveRateInterval90":interval(r.1,r.0),
+        "unlabeledRateInterval90":interval(r.3,r.2),"conservativeLift90":conservative_lift(r)})
+}
+fn fit_cutoff(rows:&[(String,bool,f64,BTreeSet<String>)],b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,f64,f64)>>{
+    let mut observed=rows.iter().filter_map(|row|(row.2>0.).then_some((row.2,row.1))).collect::<Vec<_>>();
+    b.charge((rows.len() as u64).checked_mul(usize::BITS as u64).ok_or("E_LIMIT: semantic cutoff ordering")?,c)?;
+    observed.sort_by(|x,y|y.0.total_cmp(&x.0));
+    let pos=rows.iter().filter(|r|r.1).count()as u64;
+    let unlabeled=rows.len()as u64-pos;
+    let(mut pos_hit,mut unlabeled_hit,mut i)=(0u64,0u64,0usize);
+    let mut best:Option<(f64,f64,f64)>=None;
+    while i<observed.len(){
+        let score=observed[i].0;
+        while i<observed.len()&&observed[i].0==score{
+            if observed[i].1{pos_hit+=1}else{unlabeled_hit+=1}
+            i+=1;
+        }
+        let previous=observed.get(i).map_or(0.,|r|r.0);
+        let cutoff=previous+(score-previous)*0.5;
+        let r=(pos,pos_hit,unlabeled,unlabeled_hit);
+        if r.0<2||r.2<2||r.1<2||lift(r)<=0.{continue;}
+        let conservative=conservative_lift(r);
+        let candidate=(cutoff,lift(r),conservative);
+        if best.is_none_or(|z|conservative>z.2||(conservative==z.2&&candidate.1>z.1)){
+            best=Some(candidate);
+        }
+    }
+    Ok(best)
+}
+fn group_centroid(study:&[&SemanticBag],seed:&[f64],concept:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+    let mut center=seed.to_vec();
+    // Latent assignment in bags, one selected region per source cohort.
+    // In each iteration every available positive bag participates. The
+    // convergence bound limits numerical iterations, not source coverage.
+    for _ in 0..8{
+        let mut assigned=std::collections::BTreeMap::<&str,(f64,&[f64])>::new();
+        for row in study.iter().copied().filter(|row|row.positive(concept)){
+            let (s,i,_)=local_score(row,&center,b,c)?;
+            if let Some(i)=i{
+                let direction=row.rows.local[i].1.as_slice();
+                let slot=assigned.entry(row.group()).or_insert((s,direction));
+                if s>slot.0{*slot=(s,direction);}
+            }
+        }
+        if assigned.len()<2{return Ok(None)}
+        let mut next=vec![0.;center.len()];
+        for (_,v) in assigned.values(){for(a,z)in next.iter_mut().zip(v.iter()){*a+=z;}}
+        if !normalize(&mut next){return Ok(None)}
+        let match_=similarity(&center,&next,b,c)?;
+        center=next;if match_>1.-1e-8{break;}
+    }
+    Ok(Some(center))
+}
+fn confounders(rows:&[(String,bool,f64,BTreeSet<String>)],concept:&str,cutoff:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let tags=rows.iter().filter(|row|row.1).flat_map(|row|row.3.iter()).filter(|tag|tag.as_str()!=concept)
+        .cloned().collect::<BTreeSet<_>>();
+    let mut unresolved=Vec::new();
+    for tag in tags{
+        let(mut same,mut separate,mut contrast,mut same_hits,mut separate_hits,mut contrast_hits)=(0u64,0u64,0u64,0u64,0u64,0u64);
+        for (_,target,score,topics)in rows{
+            b.charge(1,c)?;let other=topics.contains(&tag);let hit=u64::from(*score>=cutoff);
+            match (*target,other){
+                (true,true)=>{same+=1;same_hits+=hit;}
+                (true,false)=>{separate+=1;separate_hits+=hit;}
+                (false,true)=>{contrast+=1;contrast_hits+=hit;}
+                _=>{}
+            }
+        }
+        // Perfect observed coupling is not distinguishable. Discordant
+        // positive bags provide genuine opportunity to separate; absent
+        // tag still means unknown, not a confirmed negative.
+        let coupled=separate==0&&contrast==0;
+        let target_without_fails=separate>0&&separate_hits==0&&same_hits>0;
+        let same_control_fails=contrast>0&&same>0&&
+            (same_hits as u128)*(contrast as u128)<=(contrast_hits as u128)*(same as u128);
+        if coupled||target_without_fails||same_control_fails{
+            b.reserve(tag.len()as u64+256)?;
+            unresolved.push(json!({"concept":tag,"targetAndOtherPositive":same,"targetRecordedWithoutOther":separate,
+                "otherPositiveTargetUnlabeled":contrast,"sharedMatches":same_hits,"targetIndependentMatches":separate_hits,
+                "otherPositiveMatches":contrast_hits,"reason":if coupled{"inseparable-recorded-cooccurrence"}else{"no-local-separation"}}));
+        }
+    }
+    Ok(unresolved)
+}
+pub(crate) fn semantic_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let concept=q["concept"].as_str().filter(|s|!s.trim().is_empty()&&!s.chars().any(char::is_control)).ok_or("E_TYPE: semantic target")?;
+    let bags=semantic_bags(q,b,c)?;
+    let study=bags.iter().filter(|v|!v.held()).collect::<Vec<_>>();
+    // Independently witnessed artists cannot cross the held boundary.
+    // Unknown artist provenance is not invented. It is reported separately.
+    let held=bags.iter().filter(|v|v.held()&&!study.iter().any(|z|same_optional(&v.artist,&z.artist)))
+        .collect::<Vec<_>>();
+    let study_pins=study.iter().map(|r|r.pin.clone()).collect::<Vec<_>>();
+    let held_pins=held.iter().map(|r|r.pin.clone()).collect::<Vec<_>>();
+    struct Candidate{direction:String,center:Vec<f64>,cutoff:f64,lift:f64,conservative:f64,confounders:usize,coverage:Vec<String>}
+    fn rank(a:&Candidate,z:&Candidate)->std::cmp::Ordering{
+        a.confounders.cmp(&z.confounders).then_with(||z.conservative.total_cmp(&a.conservative))
+            .then_with(||z.lift.total_cmp(&a.lift)).then_with(||a.direction.cmp(&z.direction))
+    }
+    // Preserve the best study-only mode for each distinct observed
+    // positive cohort coverage. Different forms/appearances need not
+    // collapse into one average direction. No held example picks a mode.
+    let mut candidates=std::collections::BTreeMap::<Vec<String>,Candidate>::new();
+    let mut seen_directions=BTreeSet::new();
+    for bag in study.iter().copied().filter(|v|v.positive(concept)){
+        for (_,seed) in &bag.rows.local{
+            let Some(seed_wire)=encode(seed)else{continue};
+            if !seen_directions.insert(seed_wire.clone()){continue;}
+            b.reserve(seed_wire.len()as u64+64)?;
+            let candidate=b.with_live_scope(|b|{
+                b.reserve((bag.rows.d as u64).checked_mul(64).and_then(|v|v.checked_add(study.len()as u64*256)).ok_or("E_LIMIT: semantic direction workspace")?)?;
+                let Some(center)=group_centroid(&study,seed,concept,b,c)?else{return Ok(None)};
+                let Some(encoded)=encode(&center)else{return Ok(None)};
+                // Quantized serving and training always agree.
+                let center=decode(&json!(encoded),bag.rows.d,b,c)?;
+                let scores=group_scores(study.iter().copied(),&center,concept,b,c)?;
+                let Some((cutoff,lift,conservative))=fit_cutoff(&scores,b,c)?else{return Ok(None)};
+                let inseparable=confounders(&scores,concept,cutoff,b,c)?.len();
+                let coverage=scores.iter().filter(|row|row.1&&row.2>=cutoff).map(|row|row.0.clone()).collect::<Vec<_>>();
+                Ok(Some(Candidate{direction:encoded,center,cutoff,lift,conservative,confounders:inseparable,coverage}))
+            })?;
+            if let Some(candidate)=candidate{
+                if candidates.get(&candidate.coverage).is_none_or(|z|rank(&candidate,z).is_lt()){
+                    if !candidates.contains_key(&candidate.coverage){
+                        b.reserve((candidate.center.len()as u64).checked_mul(16).and_then(|v|v.checked_add(candidate.coverage.len()as u64*256))
+                            .and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: retained semantic mode")?)?;
+                    }
+                    candidates.insert(candidate.coverage.clone(),candidate);
+                }
+            }
+        }
+    }
+    let mut ranked=candidates.into_values().collect::<Vec<_>>();
+    ranked.sort_by(rank);
+    let mut covered=BTreeSet::<String>::new();
+    let mut selected=Vec::new();
+    for candidate in ranked{
+        // A mode adds independent observed positive coverage or does not
+        // participate. Only statistically supported, separated study
+        // candidates cover groups; the strongest inconclusive candidate
+        // may remain in diagnostics without suppressing a later mode.
+        if candidate.confounders==0&&candidate.conservative>0.&&candidate.coverage.iter().any(|g|!covered.contains(g)){
+            covered.extend(candidate.coverage.iter().cloned());
+            selected.push(candidate);
+        }else if selected.is_empty(){
+            selected.push(candidate);
+        }
+    }
+    if selected.is_empty(){
+        return Ok(json!({"schema":"asterion.e08-weak-semantic-fit/1","models":[],"status":"insufficient-distinct-positive-unlabeled-local-evidence",
+            "canonicalWrite":false,"semanticLabelEstablished":false,"heldUsedByFit":false}))
+    }
+    let multiplicity=selected.len()as u64;
+    let known_artists=study.iter().chain(held.iter()).all(|v|v.artist.is_some())&&!held.is_empty();
+    let independent_publisher=held.iter().filter_map(|v|v.publisher.as_ref()).any(|p|study.iter().all(|z|z.publisher.as_ref()!=Some(p)));
+    let mut models=Vec::new();
+    for Candidate{direction,center,cutoff,coverage,..} in selected{
+        let study_scores=group_scores(study.iter().copied(),&center,concept,b,c)?;
+        let held_scores=group_scores(held.iter().copied(),&center,concept,b,c)?;
+        let sr=rates(&study_scores,cutoff);let hr=rates(&held_scores,cutoff);
+        let unresolved=confounders(&study_scores,concept,cutoff,b,c)?;
+        let held_unresolved=confounders(&held_scores,concept,cutoff,b,c)?;
+        // When an ordinary concept has several study-selected modes, use a
+        // union-bound simultaneous concentration penalty on the held rates.
+        // We never fish through held examples for the prettiest direction.
+        let adjusted=if multiplicity==1{conservative_lift(hr)}
+            else if hr.0==0||hr.2==0{-1.}
+            else {
+                let logarithm=(40.*multiplicity as f64).ln();
+                lift(hr)-(logarithm/(2.*hr.0 as f64)).sqrt()-(logarithm/(2.*hr.2 as f64)).sqrt()
+            };
+        let admitted=sr.0>=2&&sr.2>=2&&hr.0>=2&&hr.2>=2&&conservative_lift(sr)>0.&&adjusted>0.
+            &&unresolved.is_empty()&&held_unresolved.is_empty();
+        let qualification=json!({"admitted":admitted,"study":contrast_wire(sr),"held":contrast_wire(hr),
+            "studyConfounders":unresolved,"heldConfounders":held_unresolved,"heldUsedByFit":false,
+            "studyPositiveGroupsCovered":coverage,"studySelectedModeCount":multiplicity,"heldAdjustedConservativeLift":adjusted,
+            "heldSourceGroupsIndependent":!held.is_empty(),"heldArtistGroupsIndependentlyWitnessed":known_artists,
+            "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()).count()-held.len(),
+            "confidenceKind":"conservative-recorded-positive-vs-unlabeled-local-association",
+            "semanticAccuracyEstablished":false,"absenceIsUnknown":true,"localizedRegionGroundTruth":false});
+        let model=json!({"schema":SEMANTIC_MODEL,"concept":concept,"direction":direction,"dimension":center.len(),"cutoff":cutoff,
+            "studySources":study_pins,"heldSources":held_pins,"qualification":qualification,
+            "canonicalWrite":false,"semanticLabelEstablished":false});
+        b.reserve(crate::operative::canonical(&model)?.len()as u64+512)?;
+        models.push(model);
+    }
+    Ok(json!({"schema":"asterion.e08-weak-semantic-fit/1","models":models,"canonicalWrite":false,
+        "semanticLabelEstablished":false,"heldUsedByFit":false}))
+}
+pub(crate) fn semantic_observe(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let source=&q["source"];
+    if source["partition"]!="query"{return Err("E_SCOPE: semantic query partition".into())}
+    let bag=SemanticBag::read(source,b,c)?;
+    let mut observations=Vec::new();
+    for item in q["models"].as_array().ok_or("E_SHAPE: semantic models")?{
+        let id=digest(&item["id"])?;let model=&item["model"];
+        if model["schema"]!=SEMANTIC_MODEL||model["canonicalWrite"]!=false||model["semanticLabelEstablished"]!=false||
+            model["qualification"]["admitted"]!=true{continue;}
+        let mut duplicate=false;
+        for side in ["studySources","heldSources"]{
+            for pin in model[side].as_array().ok_or("E_EVIDENCE: exact semantic fit custody")?{
+                let retained=semantic_pin(pin,
+                    if side=="studySources"{"study"}else{"held"})?;
+                if !disjoint(&bag.pin,&retained)||bag.duplicate.as_ref().is_some_and(|x|pin["duplicateGroup"]==x.as_str()){
+                    duplicate=true;break;
+                }
+            }
+        }
+        if duplicate||n(&model["dimension"])?!=bag.rows.d{continue;}
+        let cutoff=model["cutoff"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v<=1.).ok_or("E_NUMERIC: semantic cutoff")?;
+        let qualification=&model["qualification"];
+        let confidence=qualification["heldAdjustedConservativeLift"].as_f64().unwrap_or(0.).min(
+            qualification["study"]["conservativeLift90"].as_f64().unwrap_or(0.)).clamp(0.,1.);
+        if confidence<=0.{continue;}
+        let hits=b.with_live_scope(|b|{
+            let mut hits=Vec::new();
+            let center=decode(&model["direction"],bag.rows.d,b,c)?;
+            let Some(whole)=bag.rows.whole.as_ref()else{return Ok(hits)};
+            let global=similarity(&center,whole,b,c)?;
+            for (region,row)in &bag.rows.local{
+                let s=similarity(&center,row,b,c)?;
+                let margin=s-cutoff.max(global);
+                if s<cutoff||margin<=0.{continue;}
+                let bounds=source["projection"]["regions"].as_array().and_then(|r|r.iter().find(|r|r["region"].as_u64()==Some(*region as u64)))
+                    .and_then(|r|r.get("sourceBounds")).cloned();
+                hits.push(json!({"id":id,"concept":model["concept"],"region":region,"sourceBounds":bounds,
+                    "similarity":s,"margin":margin,"confidence":confidence,"confidenceKind":qualification["confidenceKind"],
+                    "qualification":qualification,"scope":"local-candidate","canonicalWrite":false,"semanticLabelEstablished":false}));
+            }
+            Ok(hits)
+        })?;
+        for hit in hits{
+            b.reserve(crate::operative::canonical(&hit)?.len()as u64+256)?;
+            observations.push(hit);
+        }
+    }
+    Ok(json!({"schema":"asterion.e08-weak-semantic-observe/1","observations":observations,
+        "canonicalWrite":false,"semanticLabelEstablished":false,"absenceIsUnknown":true}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -427,6 +817,76 @@ mod tests{
         assert!(observe(&json!({"phase":"held","source":duplicate,"models":[m]}),&mut b,&c)?["matches"].as_array().unwrap().is_empty());
         let tied=original('e',"query",rows(vec![1.,0.,0.,1.,0.,0.],&mut b,&c)?);
         assert!(observe(&json!({"phase":"query","source":tied,"models":[m]}),&mut b,&c)?["matches"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+    fn semantic_original(i:u64,partition:&str,v:Value,topics:&[&str],artist:&str)->Value{
+        let id=format!("{:x}",Sha256::digest(format!("original-semantic:{i}").as_bytes()));
+        let group=(0u64..).map(|k|format!("{:x}",Sha256::digest(format!("semantic-group:{i}:{k}").as_bytes())))
+            .find(|g|partition=="query"||held(g)==(partition=="held")).unwrap();
+        let fingerprint=(0u64..).map(|k|format!("{:x}",Sha256::digest(format!("semantic-artist:{artist}:{k}").as_bytes())))
+            .find(|g|partition=="query"||semantic_held(g)==(partition=="held")).unwrap();
+        let projection=format!("{:x}",Sha256::digest(crate::operative::canonical(&v).unwrap()));
+        json!({"source":id,"group":group,"raster":id,"location":id,"projectionDigest":projection,
+            "partition":partition,"projection":v,"topics":topics,"artistGroup":fingerprint})
+    }
+    fn semantic_fixture(correlated:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+        let mut sources=Vec::new();
+        for phase in ["study","held"]{
+            for i in 0..8{
+                let drift=(i*2+i32::from(phase=="held"))as f64/42.;
+                let target=rows(vec![1.,drift,0.,0.,1.,0.,0.,0.,1.],b,c)?;
+                let tags=if correlated{vec!["concept-local","tied"]}else if i%2==0{vec!["concept-local","different-known"]}else{vec!["concept-local"]};
+                sources.push(semantic_original(sources.len()as u64,phase,target,&tags,phase));
+                let background=rows(vec![0.,1.,drift,0.,0.,1.,-1.,0.,0.],b,c)?;
+                sources.push(semantic_original(sources.len()as u64,phase,background,&["different-known"],phase));
+            }
+        }
+        Ok(sources)
+    }
+    #[test]fn weak_semantic_learns_transferred_local_positive_unlabeled_structure()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(32_000_000,20_000_000);
+        let sources=semantic_fixture(false,&mut b,&c)?;
+        let learned=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        let model=learned["models"][0].clone();
+        assert_eq!(model["qualification"]["admitted"],true);
+        assert_eq!(model["qualification"]["heldArtistGroupsIndependentlyWitnessed"],true);
+        assert_eq!(model["qualification"]["absenceIsUnknown"],true);
+        assert_eq!(model["qualification"]["semanticAccuracyEstablished"],false);
+        // Actual query-local observed region moves to another position.
+        let query=semantic_original(90,"query",rows(vec![0.,0.,1.,1.,0.1,0.,0.,1.,0.],&mut b,&c)?,&[],"novel");
+        let models=json!([{"id":"e".repeat(64),"model":model}]);
+        let observed=semantic_observe(&json!({"source":query,"models":models}),&mut b,&c)?;
+        assert_eq!(observed["observations"].as_array().unwrap().len(),1);
+        assert_eq!(observed["observations"][0]["region"],1);
+        assert_eq!(observed["observations"][0]["concept"],"concept-local");
+        assert_eq!(observed["observations"][0]["semanticLabelEstablished"],false);
+        let ambiguous=semantic_original(91,"query",rows(vec![0.,0.,1.,0.,1.,0.,-1.,0.,0.],&mut b,&c)?,&[],"novel");
+        assert!(semantic_observe(&json!({"source":ambiguous,"models":models}),&mut b,&c)?["observations"].as_array().unwrap().is_empty());
+        // Study and held original custody cannot reappear as novel query.
+        let mut duplicate=sources[0].clone();duplicate["partition"]=json!("query");
+        assert!(semantic_observe(&json!({"source":duplicate,"models":models}),&mut b,&c)?["observations"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]fn weak_semantic_does_not_invent_identifiability_or_use_held_to_fit()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(48_000_000,30_000_000);
+        let sources=semantic_fixture(true,&mut b,&c)?;
+        let learned=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        assert_eq!(learned["models"][0]["qualification"]["admitted"],false);
+        assert_eq!(learned["models"][0]["qualification"]["studyConfounders"][0]["concept"],"tied");
+        let mut independent=semantic_fixture(false,&mut b,&c)?;
+        let one=semantic_fit(&json!({"concept":"concept-local","sources":independent}),&mut b,&c)?;
+        // Change only held pixels. It can affect admission, never center,
+        // study cutoff, or studied association statistics.
+        for (index,value) in independent.iter_mut().enumerate(){if value["partition"]=="held"{
+            let drift=index as f64/53.;
+            value["projection"]=rows(vec![0.,drift,1.,-0.5,1.,0.,0.,-1.,0.],&mut b,&c)?;
+            value["projectionDigest"]=json!(format!("{:x}",Sha256::digest(crate::operative::canonical(&value["projection"])?)));
+        }}
+        let two=semantic_fit(&json!({"concept":"concept-local","sources":independent}),&mut b,&c)?;
+        assert_eq!(one["models"][0]["direction"],two["models"][0]["direction"]);
+        assert_eq!(one["models"][0]["cutoff"],two["models"][0]["cutoff"]);
+        assert_eq!(one["models"][0]["qualification"]["study"],two["models"][0]["qualification"]["study"]);
+        assert_eq!(two["models"][0]["qualification"]["admitted"],false);
         Ok(())
     }
     #[test]fn ordinary_topics_use_held_contrast_but_not_held_ranking()->Result<()>{

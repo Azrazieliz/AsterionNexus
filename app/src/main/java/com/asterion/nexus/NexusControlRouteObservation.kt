@@ -45,7 +45,7 @@ object NexusControlRouteObservation {
     private fun now()=SystemClock.elapsedRealtime()
 
     internal fun proofFresh(boot:Int,expectedBoot:Int,observed:Long,now:Long):Boolean =
-        boot>=0&&boot==expectedBoot&&observed>=0&&observed<=now&&now-observed<=VALIDITY_MS
+        NexusControlRoutePolicy.proofFresh(boot,expectedBoot,observed,now,VALIDITY_MS)
 
     /** Application installs this on every service/worker process. Do not
      * depend on an already-open Control provider or an Activity. */
@@ -66,6 +66,12 @@ object NexusControlRouteObservation {
         require(state in setOf("active","lost"))
         val observed=value.getLong("elapsed_realtime_ms")
         val handle=value.getLong("network_handle")
+        val activation=value.getString("activation_id")
+        val kind=value.getString("kind")
+        val transport=value.getString("transport")
+        val lockdown=value.opt("system_lockdown")
+        require(NexusControlRoutePolicy.validActivation(activation)&&lockdown is Boolean&&
+            NexusControlRoutePolicy.validTransport(kind,transport)){"Invalid Control route capabilities"}
         require(handle!=0L&&proofFresh(value.getInt("boot_count"),boot(c),observed,now())){
             "Control route observation is not current on this boot"
         }
@@ -73,18 +79,21 @@ object NexusControlRouteObservation {
         val previous=runCatching{JSONObject(atomic.readFully().toString(Charsets.UTF_8))}.getOrNull()
         val previousOnBoot=previous?.takeIf{it.optInt("boot_count",-1)==boot(c)}
         val previousTime=previousOnBoot?.optLong("elapsed_realtime_ms",-1)?:-1L
-        if(state=="lost"&&previousOnBoot!=null&&
-            (previousOnBoot.optLong("network_handle")!=handle||previousTime>observed))
-            return status(c).put("ok",true).put("status","completed")
-        require(previousTime<=observed){"Older route evidence cannot replace a newer observation"}
+        val prior=previousOnBoot?.let{NexusControlRoutePolicy.Previous(it.optString("state"),it.optLong("network_handle"),
+            it.optString("activation_id"),previousTime)}
+        when(NexusControlRoutePolicy.replacement(prior,state,handle,activation,observed)){
+            NexusControlRoutePolicy.Replacement.IGNORE_STALE_LOSS->return status(c).put("ok",true).put("status","completed")
+            NexusControlRoutePolicy.Replacement.REJECT->throw SecurityException("Stale or lost Control activation cannot replace current authority")
+            NexusControlRoutePolicy.Replacement.ACCEPT->Unit
+        }
         if(state=="active"&&previousTime==observed){
             require(previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
                 previousOnBoot.optLong("network_handle")==handle&&
-                previousOnBoot.optString("signer")==peer.digest){
+                previousOnBoot.optString("signer")==peer.digest&&previousOnBoot.optString("activation_id")==activation&&
+                previousOnBoot.optString("transport")==transport&&previousOnBoot.optBoolean("system_lockdown")==lockdown){
                 "An active observation cannot resurrect a lost or different route"
             }
         }
-        val kind=if(state=="active")value.getString("kind") else previousOnBoot?.optString("kind").orEmpty()
         if(state=="active"){
             require(kind in setOf("wireguard","tor"))
             // This observes transport only; requiring a receipt before recording
@@ -96,7 +105,8 @@ object NexusControlRouteObservation {
         // deleting the row and permitting a delayed active replay.
         val wasCurrent=previousOnBoot!=null&&previousOnBoot.optString("state","active")=="active"&&
             previousOnBoot.optLong("network_handle")==handle&&
-            previousOnBoot.optString("signer")==peer.digest&&
+            previousOnBoot.optString("signer")==peer.digest&&previousOnBoot.optString("activation_id")==activation&&
+            previousOnBoot.optString("transport")==transport&&previousOnBoot.optBoolean("system_lockdown")==lockdown&&
             proofFresh(previousOnBoot.optInt("boot_count"),boot(c),previousTime,now())
         val epoch=when{
             state!="active"->""
@@ -106,6 +116,7 @@ object NexusControlRouteObservation {
         val row=JSONObject().put("version",1).put("state",state).put("network_handle",handle)
             .put("boot_count",boot(c)).put("elapsed_realtime_ms",observed)
             .put("owner_uid",callerUid).put("signer",peer.digest).put("kind",kind).put("authority_epoch",epoch)
+            .put("activation_id",activation).put("transport",transport).put("system_lockdown",lockdown)
         val out=atomic.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
         catch(t:Throwable){atomic.failWrite(out);throw t}
@@ -121,7 +132,9 @@ object NexusControlRouteObservation {
         return row.takeIf{it.optInt("version")==1&&it.optString("state","active")=="active"&&
             proofFresh(it.optInt("boot_count",-1),boot(c),it.optLong("elapsed_realtime_ms",-1),now())&&
             it.optLong("network_handle")==network.networkHandle&&
-            it.optString("kind") in setOf("wireguard","tor")&&
+            NexusControlRoutePolicy.validActivation(it.optString("activation_id"))&&
+            NexusControlRoutePolicy.validTransport(it.optString("kind"),it.optString("transport"))&&
+            it.opt("system_lockdown") is Boolean&&
             peerCurrent(c,it.optInt("owner_uid",-1),it.optString("signer"))}
     }
     // Historical active records had no epoch. Derive a stable read-only
@@ -131,6 +144,23 @@ object NexusControlRouteObservation {
             row.getLong("elapsed_realtime_ms"),row.getString("signer")).joinToString(":")
     }
     @JvmStatic fun currentEpoch(c:Context,network:Network):String?=currentRow(c,network)?.let(::epochOf)
+    /** A native BitTorrent peer stack cannot be transported by the current
+     * account-free TCP-only Tor relay. Do not start JNI discovery, UDP DHT,
+     * or peer sockets on it. Prepared metadata and pieces remain retained. */
+    internal fun requireTorrent(c:Context,network:Network){
+        val row=currentRow(c,network)?:throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
+        if(!NexusControlRoutePolicy.torrentSupported(row.optString("kind"),row.optString("transport")))
+            throw NexusDownloadBlocked(NexusDownloadRequirement.TORRENT_ROUTE)
+    }
+    /** The authenticated X/Pixiv WebViews use Chromium's own default
+     * sockets (including POST and service worker traffic). Until an exact
+     * routed proxy contract exists, only a current Control observation of
+     * Android's always-on block-without-VPN policy can admit them. */
+    internal fun requireLockedWebView(c:Context,network:Network){
+        val row=currentRow(c,network)?:throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
+        if(!NexusControlRoutePolicy.webViewSupported(row.optBoolean("system_lockdown",false)))
+            throw NexusDownloadBlocked(NexusDownloadRequirement.WEBVIEW_ROUTE)
+    }
 
     /** Explicit local owner revocation invalidates shared worker-process
      * receipts immediately, independent of cached peer preferences. */
@@ -154,7 +184,12 @@ object NexusControlRouteObservation {
         val row=currentRow(c,network)
         return JSONObject().put("full_tunnel",true).put("control_owner_verified",row!=null).apply{
             if(row!=null){
+                put("network_handle",row.getLong("network_handle"))
+                put("activation_id",row.getString("activation_id"))
+                put("observation_elapsed_realtime_ms",row.getLong("elapsed_realtime_ms"))
                 put("kind",row.getString("kind"))
+                put("transport",row.getString("transport"))
+                put("system_lockdown",row.getBoolean("system_lockdown"))
                 put("proof_authority","authenticated Control observation and the exact Android full-tunnel network")
             }
         }

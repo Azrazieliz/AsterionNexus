@@ -992,6 +992,9 @@ internal object NexusOrdinaryE08Motifs {
     @Synchronized fun runSlice(c:Context,signal:CancellationSignal):Boolean=LocalDatabase(c).use{local->
         val engine=NexusCoreRecognitionNative(c)
         val ref=(engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use false
+        // The acquired raw semantic bank owns a separate exact projection
+        // space and must never be treated as a completed signed task graph.
+        if(NexusRawOrdinaryE08Motifs.semanticSelection(c)==ref)return@use false
         val scope=scope(ref);val db=local.writableDatabase;install(db)
         val seeded=seed(db,ref)
         identityInstall(db)

@@ -171,21 +171,33 @@ internal object TorrentV11Transport {
         }
     }
     private fun request(c:Context,body:JSONObject,stop:()->Boolean):JSONObject = withLane(c,stop){slot->
+        val network=com.asterion.videoflow.NetworkRoute.androidNetwork(c)
+        com.asterion.nexus.NexusControlRouteObservation.requireTorrent(c,network)
+        val epoch=com.asterion.videoflow.NetworkRoute.ownerEpoch(c,network)
         val token=UUID.randomUUID().toString()
         val request=control(c,token,".json");val state=control(c,token,".state");val cancelled=control(c,token,".cancelled")
-        write(request,body.put("token",token))
+        write(request,body.put("token",token).put("routeHandle",network.networkHandle).put("routeEpoch",epoch))
         val service=if(slot==0)TorrentV11PrimaryService::class.java else TorrentV11SecondaryService::class.java
         try{
             checkNotNull(c.startForegroundService(Intent(c,service).putExtra("token",token))){"Android did not admit native torrent transfer"}
             val started=android.os.SystemClock.elapsedRealtime()
             while(true){
                 active(stop)
+                com.asterion.videoflow.NetworkRoute.requireBoundNetwork(c,network,epoch)
+                com.asterion.nexus.NexusControlRouteObservation.requireTorrent(c,network)
                 val row=read(state)
                 if(row!=null){
                     require(row.getString("token")==token)
                     when(row.getString("state")){
                         "complete"->return@withLane row
-                        "failed"->throw IOException(row.optString("error","Native torrent request failed"))
+                        "failed"->{
+                            val route=com.asterion.nexus.NexusDownloadRequirement.entries.firstOrNull{
+                                it.name==row.optString("routeRequirement")&&it in setOf(com.asterion.nexus.NexusDownloadRequirement.ROUTE,
+                                    com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED,com.asterion.nexus.NexusDownloadRequirement.TORRENT_ROUTE)
+                            }
+                            if(route!=null)throw com.asterion.nexus.NexusDownloadBlocked(route)
+                            throw IOException(row.optString("error","Native torrent request failed"))
+                        }
                     }
                     val age=System.currentTimeMillis()-row.getLong("updated")
                     val tolerance=if(body.optString("operation")=="metadata")150_000L else 60_000L
@@ -374,7 +386,7 @@ internal object TorrentV11Transport {
             TorrentSafetyGate.finished(c)
         }
         try{
-            val session=TorrentTransfers.session(c)
+            val session=TorrentTransfers.session(c,body.getLong("routeHandle"),body.getString("routeEpoch"))
             return if(body.getString("operation")=="metadata"){
                 beat("metadata");active(::stop)
                 val magnet=body.getString("magnet");require(magnetIdentity(magnet)==info)
@@ -491,6 +503,11 @@ internal object TorrentV11Transport {
     fun terminal(c:Context,token:String,result:JSONObject?,error:Throwable?){
         val body=read(control(c,token,".json"))?:return
         val row=result?:JSONObject().put("error",error?.message?:error?.javaClass?.simpleName?:"Native transfer interrupted")
+        if(error!=null)com.asterion.nexus.NexusDownloadRecovery.requirement(error)?.let{requirement->
+            if(requirement in setOf(com.asterion.nexus.NexusDownloadRequirement.ROUTE,
+                com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED,com.asterion.nexus.NexusDownloadRequirement.TORRENT_ROUTE))
+                row.put("routeRequirement",requirement.name)
+        }
         row.put("token",token).put("infohash",body.getString("infohash")).put("state",if(error==null)"complete"else "failed").put("updated",System.currentTimeMillis())
         write(control(c,token,".state"),row)
         // The requesting lane already departed on cancellation. Its

@@ -21,7 +21,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     fun selection():CoreOwnerArtworkAnalysis.Selection =
         try {
             val pin=store.coreRecognitionPin(c)
-            if(pin==null) CoreOwnerArtworkAnalysis.Selection.Unselected
+            val ordinary=if(pin==null||NexusCoreRecognitionReadiness.signedProductionKnownAbsent(c,pin))
+                NexusRawOrdinaryE08Motifs.semanticSelection(c) else null
+            if(ordinary!=null)CoreOwnerArtworkAnalysis.Selection.Selected(ordinary)
+            else if(pin==null) CoreOwnerArtworkAnalysis.Selection.Unselected
             else CoreOwnerArtworkAnalysis.Selection.Selected(ref(pin))
         } catch (_:Exception) { CoreOwnerArtworkAnalysis.Selection.Held }
 
@@ -177,8 +180,11 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             .takeIf{selection()==CoreOwnerArtworkAnalysis.Selection.Selected(expected)}
     }catch(cancel:android.os.OperationCanceledException){throw cancel}
     catch(_:Exception){signal.throwIfCanceled();null}
+    private fun ordinaryCurrent(expected:CoreOwnerArtworkAnalysis.Ref)=
+        NexusRawOrdinaryE08Motifs.semanticSelection(c)==expected&&selection()==CoreOwnerArtworkAnalysis.Selection.Selected(expected)
     fun recognitionRoster(expected:CoreOwnerArtworkAnalysis.Ref):String?=
-        recognitionRosterSnapshot(expected,CancellationSignal())?.full
+        if(ordinaryCurrent(expected))NexusRawOrdinaryE08Motifs.semanticRoster(c,expected)
+        else recognitionRosterSnapshot(expected,CancellationSignal())?.full
 
     fun reviewSubjectFrame(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
                            index:Int,signal:CancellationSignal,current:()->Unit):IntArray? =
@@ -235,6 +241,112 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             }
             null
         }
+
+    /** Resolve explicit publisher labels against the very same trusted
+     * active K07 as E08, with no identity admission, alias guessing or
+     * inherited character attributes. Unknown/ambiguous labels remain
+     * unknown. The native signed alias index supports all retained locales. */
+    internal fun sourceCanonicalTopics(labels:List<String>,signal:CancellationSignal):JSONObject?{
+        // A signed K07 read is independent of learned E08 availability.
+        // Never require the model these source observations are intended
+        // to acquire. An ambiguous/missing canonical selection abstains.
+        fun currentCatalog():NexusPrivateReviewSource.Binding?{
+            val indexed=NexusK07Transfer.catalogs(c,signal).map(NexusFirstFiles::binding)
+            val installed=knowledge.canonicalTaxonomyHeads(c,signal).map(knowledge::binding)
+            return (installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).singleOrNull()
+        }
+        val catalog=currentCatalog()?:return null
+        NexusNativeHost.initialize(c)
+        val mapped=JSONObject()
+        var opened:NativePackage?=null
+        try{
+                for(label in labels.distinct()){
+                    signal.throwIfCanceled()
+                    // The native canonical name key admits at most 2048
+                    // UTF-8 bytes; an overlong descriptive tag is not an alias.
+                    if(label.isBlank()||p.utf8(label).size>2048)continue
+                    val cached=NexusE08SourceAliasCache.get(catalog.sha,label)
+                    val value=if(cached!=null)cached else {
+                        val reader=opened?:openCatalog(catalog,signal).also{r->opened=r;signal.setOnCancelListener(r::cancel)}
+                        val response=JSONObject(reader.request(JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog")
+                            .put("mode","questionLookup").put("namespace",catalog.namespace).put("revision",catalog.revision)
+                            .put("names",JSONArray(listOf(label))).toString()))
+                        require(response.getString("canonicalAuthority")=="pinned-signed-K07"&&response.getString("namespace")==catalog.namespace&&
+                            response.getString("revision")==catalog.revision&&response.getBoolean("complete")&&!response.optBoolean("canonicalWrite"))
+                        val rows=response.getJSONArray("entries")
+                        val unique=(0 until rows.length()).map(rows::getJSONObject).filter{it.optString("lifecycle")=="active"}
+                            .distinctBy{it.optString("canonicalNamespace")+":"+it.optString("canonicalId")}.singleOrNull()
+                        val canonical=unique?.let{entry->
+                            val id=entry.getString("canonicalId");val family=entry.getString("canonicalNamespace")
+                            val proof=if(family in setOf("CH","SE"))entry else if(family!="RT")
+                                semanticTerm(reader,catalog,family,id,signal,signal::throwIfCanceled)else null
+                            proof?.takeIf{it.optString("lifecycle")=="active"&&p.sha.matches(it.optString("entryDigest"))&&
+                                (family in setOf("CH","SE")||it.optString("taxonomyScope") in setOf("subject","image"))}?.let{
+                                JSONObject().put("id",id).put("family",family).put("entryDigest",it.getString("entryDigest"))
+                                    .put("scope",if(family in setOf("CH","SE"))"identity"else it.getString("taxonomyScope")).apply{
+                                        if(family=="CH"){
+                                            val relation=it.optJSONArray("relationships")?:JSONArray()
+                                            val series=(0 until relation.length()).map(relation::getJSONObject).filter{row->
+                                                row.optString("role")=="primary-series"&&row.optJSONObject("target")?.optString("canonicalNamespace")=="SE"
+                                            }.singleOrNull()?.getJSONObject("target")?.optString("canonicalId")
+                                            if(!series.isNullOrBlank()){
+                                                val reply=JSONObject(reader.request(JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog")
+                                                    .put("mode","get").put("namespace",catalog.namespace).put("revision",catalog.revision)
+                                                    .put("canonicalNamespace","SE").put("canonicalId",series).toString()))
+                                                require(reply.getString("canonicalAuthority")=="pinned-signed-K07"&&reply.getString("revision")==catalog.revision&&reply.getBoolean("complete"))
+                                                val entries=reply.getJSONArray("entries")
+                                                entries.optJSONObject(0)?.takeIf{r->entries.length()==1&&r.optString("lifecycle")=="active"&&
+                                                    r.optString("canonicalId")==series&&p.sha.matches(r.optString("entryDigest"))}?.let{r->
+                                                    put("seriesId",series).put("seriesEntryDigest",r.getString("entryDigest"))
+                                                }
+                                            }
+                                        }
+                                    }
+                            }
+                        }?:JSONObject()
+                        NexusE08SourceAliasCache.put(catalog.sha,label,canonical)
+                        canonical
+                    }
+                    if(value.length()>0)mapped.put(label,value)
+                }
+        }finally{signal.setOnCancelListener(null);opened?.close()}
+        signal.throwIfCanceled()
+        require(currentCatalog()==catalog){"The signed K07 head changed during source alias resolution."}
+        return JSONObject().put("taxonomy",JSONObject().put("namespace",catalog.namespace).put("revision",catalog.revision)
+            .put("sha256",catalog.sha)).put("labels",mapped)
+    }
+
+    /** Canonical name resolution stays independent of the raw numerical
+     * bank, and never grants identity or a confirmed region classification. */
+    internal fun ordinarySemanticNames(evidence:JSONObject,signal:CancellationSignal):JSONObject{
+        val rows=evidence.optJSONArray("observations")?:return evidence
+        if(rows.length()==0)return evidence
+        fun catalog():NexusPrivateReviewSource.Binding?{
+            val indexed=NexusK07Transfer.catalogs(c,signal).map(NexusFirstFiles::binding)
+            val installed=knowledge.canonicalTaxonomyHeads(c,signal).map(knowledge::binding)
+            return (installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).singleOrNull()
+        }
+        val pin=catalog()?:return evidence
+        val names=hashMapOf<String,String>()
+        openCatalog(pin,signal).use{reader->
+            for(i in 0 until rows.length()){
+                signal.throwIfCanceled()
+                val term=rows.getJSONObject(i).getString("concept")
+                if(term in names)continue
+                val family=Regex("^[A-Z]{2}").find(term)?.value?:continue
+                if(family in setOf("CH","SE","RT"))continue
+                val current=semanticTerm(reader,pin,family,term,signal,signal::throwIfCanceled)
+                val name=current?.takeIf{it.optString("lifecycle")=="active"}?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:continue
+                names[term]=name
+            }
+        }
+        require(catalog()==pin)
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            names[row.getString("concept")]?.let{row.put("name",it)}
+        }
+        return evidence
+    }
 
     fun reviewedField(expected:CoreOwnerArtworkAnalysis.Ref,term:String):CoreOwnerArtworkAnalysis.ReviewedField?=runCatching{
         val family=Regex("^[A-Z]{2}").find(term)?.value?:error("Invalid canonical field")
@@ -430,7 +542,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     }
 
     fun verify(ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,current:()->Unit):Long =
-        open(ref,signal,current){_,_,card,_,_->card.maximum}
+        if(ordinaryCurrent(ref)){
+            signal.throwIfCanceled();current()
+            NexusPhoneBudget.spendable(c.cacheDir).also{require(it>0&&ordinaryCurrent(ref))}
+        }else open(ref,signal,current){_,_,card,_,_->card.maximum}
 
     fun trainReviewed(ref:CoreOwnerArtworkAnalysis.Ref,examples:String,signal:CancellationSignal,current:()->Unit):JSONObject =
         open(ref,signal,current){native,pin,_,_,rows->
@@ -675,6 +790,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
 
     fun analyze(ref:CoreOwnerArtworkAnalysis.Ref,original:CoreOwnerArtworkAnalysis.Original,
                 signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result {
+        if(ordinaryCurrent(ref)){
+            signal.throwIfCanceled();current()
+            val exact=checkNotNull(NexusRawOrdinaryE08Motifs.semanticQuery(c,original.file,original.sha,original.bytes,signal,ref))
+            try{ordinarySemanticNames(exact,signal)}catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
+            require(exact.getString("source")==original.sha&&exact.opt("canonicalWrite")==false)
+            val evidence=JSONObject().put("schema","nexus.core-native-recognition/1")
+                .put("ordinaryWeakSemanticOnly",true).put("interpretation","ordinary-held-qualified-local-candidates")
+                .put("original",JSONObject().put("sha256",original.sha).put("size",original.bytes).put("mime",original.mime))
+                .put("recognitionRosterDigest",checkNotNull(NexusRawOrdinaryE08Motifs.semanticRoster(c,ref)))
+                .put("recognitionReviewDigest",original.reviewedConceptSnapshot?.reviewDigest.orEmpty())
+                .put("subjects",JSONArray()).put("ordinarySemanticCandidates",exact)
+                .put("canonicalWrite",false).put("automaticFilingAuthority",false)
+            signal.throwIfCanceled();current();require(ordinaryCurrent(ref))
+            return CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),emptyList(),null,true,evidence.toString(),null)
+        }
         var localTaxonomy:NexusPrivateReviewSource.Binding?=null
         val base=open(ref,signal,current){native,pin,card,roster,rows->
             localTaxonomy=rows.single{it.profile=="K07"}
@@ -951,8 +1081,15 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             try{NexusE08RawApertures.provisional(c,original.file,original.sha,original.bytes,taxonomy,families,signal,current)}
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();current();null}
-        if(provisional==null&&named==null)return base
+        val ordinarySemantic=try{NexusRawOrdinaryE08Motifs.semanticQuery(c,original.file,original.sha,original.bytes,signal)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current();null}
+        if(provisional==null&&named==null&&ordinarySemantic==null)return base
         current()
+        ordinarySemantic?.let{
+            try{ordinarySemanticNames(it,signal)}catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
+            evidence.put("ordinarySemanticCandidates",it)
+        }
         provisional?.let{evidence.put("provisionalLocalAttributes",it)}
         named?.let{evidence.put("groundedOpenConcepts",it)}
         return base.copy(receiptSha=p.digest(evidence),nativeRecognition=evidence.toString())

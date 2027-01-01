@@ -64,6 +64,11 @@ internal object NexusControlSources {
                     mime == "image/apng")
                 "K01" -> require(parent == null && P.sha.matches(locator) && bytes >= 200 &&
                     mime == NexusAsterionPackage.MIME)
+                "library.original" -> {
+                    val id=requireNotNull(locator.toLongOrNull())
+                    require(parent==null&&knowledge==null&&id>0&&id.toString()==locator&&
+                        NexusRegisteredSource.revision(id,sha256,bytes)==revision)
+                }
                 "original" -> {
                     val id = requireNotNull(locator.toLongOrNull())
                     require(parent?.type == "K01" && parent.knowledge == null && id > 0 && id.toString() == locator &&
@@ -209,9 +214,9 @@ internal object NexusControlSources {
         }
     }
 
-    private fun original(parent: Pin, location: Location): Pin {
+    private fun original(parent: Pin?, location: Location): Pin {
         val item = location.item
-        return Pin(NexusRegisteredSource.revision(item.locationId, item.sha256, item.length), "original",
+        return Pin(NexusRegisteredSource.revision(item.locationId, item.sha256, item.length), if(parent==null)"library.original" else "original",
             item.length, item.sha256, item.mime, item.displayName.filterNot { it.isISOControl() }.take(96),
             item.locationId.toString(), location.anchor, parent)
     }
@@ -229,9 +234,16 @@ internal object NexusControlSources {
         return pin
     }
 
+    fun independent(c:Context,item:NexusRegistry.Item,check:()->Unit):Pin{
+        check();val observed=location(c,item.locationId);val current=observed.item
+        if(current.sha256!=item.sha256||current.accountKey!=item.accountKey||current.sourceKind!=item.sourceKind||
+            current.length!=item.length||current.mime!=item.mime||current.displayName!=item.displayName)throw Failure("STALE")
+        val pin=source{original(null,observed)};verify(c,pin,check);return pin
+    }
+
     private fun exact(c: Context, pin: Pin): NexusRegistry.Item = source {
         val current = location(c, pin.locator.toLong())
-        if (original(checkNotNull(pin.parent), current) != pin) throw Failure("STALE")
+        if (original(pin.parent, current) != pin) throw Failure("STALE")
         current.item
     }
 
@@ -245,14 +257,14 @@ internal object NexusControlSources {
             pin.type == NexusControlCreativeBrief.TIMED)
             return source { NexusControlAnimation.open(c, pin, check) }
         val parent = pin.parent
-        if (parent == null) {
+        if (parent == null && pin.type!="library.original") {
             val (file, receipt) = first(c, pin)
             check()
             return Session.openCharacter(source { file.inputStream() }, pin, check, { first(c, pin) }) {
                 signed(c, pin, file, receipt)
             }
         }
-        verify(c, parent, check)
+        parent?.let{verify(c,it,check)}
         val item = exact(c, pin)
         check()
         val stream = source {
@@ -262,7 +274,7 @@ internal object NexusControlSources {
                 catch (e: Throwable) { fd.close(); throw e }
             } else NexusRegistry(c).original(item).inputStream()
         }
-        return Session.open(stream, pin, check) { first(c, parent); exact(c, pin) }
+        return Session.open(stream, pin, check) { parent?.let{first(c,it)}; exact(c, pin) }
     }
 
     /** Do not transfer a descriptor to a peer: it could outlive revocation.

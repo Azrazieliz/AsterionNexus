@@ -23,8 +23,9 @@ import java.util.concurrent.TimeUnit
  * sign-in entry paths do not acquire this requirement.
  *
  * WebView owns its internal POST/socket handling. Native Android WebView
- * cannot bind every such request to a Network from here. Control must also
- * enforce system-level no-bypass routing; this guard does not attest it.
+ * cannot bind every such request to a Network from here. Require Control's
+ * authenticated observation of Android always-on block-without-VPN policy
+ * throughout the login, in addition to the current exact route.
  */
 internal class NexusDownloadWebviewGuard private constructor(
     private val activity:Activity,
@@ -34,7 +35,8 @@ internal class NexusDownloadWebviewGuard private constructor(
 ):AutoCloseable {
     private val main=Handler(Looper.getMainLooper())
     private val attempt=NexusDownloadWebviewAttempt({
-        FgDownloadNetwork.checkControlEpoch(activity,network,epoch);true
+        FgDownloadNetwork.checkControlEpoch(activity,network,epoch)
+        NexusControlRouteObservation.requireLockedWebView(activity,network);true
     },::onLoss)
     @Volatile private var view:WebView?=null
     private var registered=false
@@ -102,7 +104,7 @@ internal class NexusDownloadWebviewGuard private constructor(
 
     companion object{
         const val EXTRA_REQUIRED="nexus.download.authenticated_route_required"
-        const val UNAVAILABLE="Download sign-in requires the current authenticated Control route. Reopen this sign-in when the route returns."
+        const val UNAVAILABLE="Download sign-in needs Control’s current authenticated route with Android block-without-VPN protection. Reopen this sign-in when protection returns."
         private val WATCH=ScheduledThreadPoolExecutor(1){task->Thread(task,"nexus-download-login-route").apply{isDaemon=true}}
             .apply{removeOnCancelPolicy=true}
         /** Null means an ordinary non-Download login, never a fallback for
@@ -112,6 +114,7 @@ internal class NexusDownloadWebviewGuard private constructor(
             val manager=activity.getSystemService(ConnectivityManager::class.java)?:throw IOException(UNAVAILABLE)
             val network=FgDownloadNetwork.requiredNetwork(activity)
             val epoch=FgDownloadNetwork.requireControlEpoch(activity,network)
+            NexusControlRouteObservation.requireLockedWebView(activity,network)
             return NexusDownloadWebviewGuard(activity,manager,network,epoch).also{it.start()}
         }
     }

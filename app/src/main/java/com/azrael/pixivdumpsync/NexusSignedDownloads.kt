@@ -27,8 +27,9 @@ internal object NexusSignedDownloads {
     private fun receipts(context:Context)=context.getSharedPreferences("nexus_control_downloader_receipts_v1",Context.MODE_PRIVATE)
     private fun pendingKey(id:String)="native-pending:$id"
     private fun pending(context:Context,id:String):JSONObject?=receipts(context).getString(pendingKey(id),null)?.let{JSONObject(it)}
-    private fun hold(context:Context,id:String,urlHash:String,reason:String):JSONObject{
-        val row=JSONObject().put("urlSha256",urlHash).put("reason",reason)
+    private fun hold(context:Context,id:String,urlHash:String,module:String?,reason:String,recoverable:JSONObject?=null,signer:String?=null):JSONObject{
+        val row=JSONObject().put("urlSha256",urlHash).put("module",module?:JSONObject.NULL).put("reason",reason)
+        if(recoverable!=null&&signer!=null){row.put("recoverable",recoverable).put("signer",signer)}
         check(receipts(context).edit().putString(pendingKey(id),row.toString()).commit())
         return result(id,true,"awaiting_approval",reason)
     }
@@ -43,13 +44,14 @@ internal object NexusSignedDownloads {
         val url=payload.getString("url")
         if(url.length>3500||!url.startsWith("https://")||!SearchRanking.validUrl(url))return@synchronized result(id,false,"rejected","verified_https_original_required")
         val urlHash=NexusCorpusProtocol.digest(url)
+        val selectedModule=payload.optString("module").takeIf{payload.has("module")}
         val legacy=receipts(context).getString(id,null)
         if(legacy!=null){
             if(legacy!=AsterionDownloadIPC.identifier(url,"ASSETS",CONTROL))return@synchronized result(id,false,"rejected","request_id_collision")
             return@synchronized report(context,id,legacy)
         }
         val oldPending=pending(context,id)
-        if(oldPending!=null&&oldPending.getString("urlSha256")!=urlHash)return@synchronized result(id,false,"rejected","request_id_collision")
+        if(oldPending!=null&&(oldPending.getString("urlSha256")!=urlHash||oldPending.has("module")&&oldPending.optString("module", "").takeIf{it.isNotBlank()&&it!="null"}!=selectedModule))return@synchronized result(id,false,"rejected","request_id_collision")
         if(oldPending?.optString("reason")=="cancelled")return@synchronized result(id,true,"cancelled")
         val nativeId=policy.id(id)
         try{
@@ -66,12 +68,12 @@ internal object NexusSignedDownloads {
                 // A credential-bearing URL is not silently persisted in the
                 // native catalogue or replayed without the owner reviewing
                 // its exact original through Nexus's existing ingress.
-                if(!policy.publicExact(url))return@synchronized hold(context,id,urlHash,"public_exact_url_required_review_in_nexus")
+                if(!policy.publicExact(url))return@synchronized hold(context,id,urlHash,selectedModule,"public_exact_url_required_review_in_nexus")
                 val module=if(payload.has("module"))payload.getString("module") else policy.infer(url)
-                if(module==null)return@synchronized hold(context,id,urlHash,"receiving_module_required")
-                if(module=="Torrents")return@synchronized hold(context,id,urlHash,"receiving_member_selection_required")
-                if(module !in store.modules())return@synchronized hold(context,id,urlHash,"receiving_module_unavailable")
-                val owner=FgPermanentStorage.current(context)?:return@synchronized hold(context,id,urlHash,"verified_permanent_account_required")
+                if(module==null)return@synchronized hold(context,id,urlHash,selectedModule,"receiving_module_required")
+                if(module=="Torrents")return@synchronized hold(context,id,urlHash,selectedModule,"receiving_member_selection_required")
+                if(module !in store.modules())return@synchronized hold(context,id,urlHash,selectedModule,"receiving_module_unavailable")
+                val owner=FgPermanentStorage.current(context)?:return@synchronized hold(context,id,urlHash,selectedModule,"verified_permanent_account_required",payload,peer.digest)
                 val requested=policy.objective(id,url,module,peer.digest,owner.browser)
                 val admitted=store.registerControlRequest(requested)
                 receipts(context).edit().remove(pendingKey(id)).apply()
@@ -108,8 +110,21 @@ internal object NexusSignedDownloads {
         val previous=pending(context,id)
         if(previous!=null){
             if(peer==null)return@synchronized result(id,false,"rejected","nexus_download_peer_approval_required")
-            if(cancel){receipts(context).edit().putString(pendingKey(id),previous.put("reason","cancelled").toString()).commit();return@synchronized result(id,true,"cancelled")}
+            if(cancel){
+                // Retire any stored public intent; keep the exact ID/hash tombstone.
+                previous.remove("recoverable");previous.remove("signer")
+                if(!receipts(context).edit().putString(pendingKey(id),previous.put("reason","cancelled").toString()).commit())
+                    return@synchronized result(id,false,"outcome_unknown","cancel_state_not_persisted")
+                return@synchronized result(id,true,"cancelled")
+            }
             val reason=previous.getString("reason")
+            // A previously admitted public one-off held only because the owner
+            // had no verified permanent account can continue from its exact
+            // durable request; no new browser send or invented destination.
+            if(reason=="verified_permanent_account_required"&&previous.optString("signer")==peer.digest&&
+                FgPermanentStorage.current(context)!=null){
+                previous.optJSONObject("recoverable")?.let{return@synchronized submit(context,uid,id,it.toString())}
+            }
             return@synchronized if(reason=="cancelled")result(id,true,"cancelled") else result(id,true,"awaiting_approval",reason)
         }
         null
@@ -120,12 +135,21 @@ internal object NexusSignedDownloads {
         NexusDownloadV11Store(c).use{store->store.controlRequests().filter{it.enabled}.forEach{request->
             if(store.stopControlRequest(request.id))policy.note(c,request.id,"cancelled")
         }}
+        val retained=receipts(c);val editor=retained.edit()
+        for((key,value) in retained.all){if(!key.startsWith("native-pending:")||value !is String)continue
+            val row=runCatching{JSONObject(value)}.getOrNull()?:continue
+            row.remove("recoverable");row.remove("signer");row.put("reason","cancelled");editor.putString(key,row.toString())
+        }
+        check(editor.commit()){"Control pending revocation could not be persisted"}
     }
+    @JvmStatic fun receivingModules(c:Context):org.json.JSONArray=NexusDownloadV11Store(c).use{org.json.JSONArray(it.modules().filter{module->module!="Torrents"})}
     @JvmStatic fun nativeEvidence(c:Context):JSONObject=NexusDownloadV11Store(c).use{it.controlBridgeEvidence()}
     private fun nativeReport(c:Context,id:String,store:NexusDownloadV11Store,request:NexusDownloadV11Store.Objective):JSONObject{
         val policy=NexusControlDownloadAuthority;val state=store.status(policy.workId(request.id));val note=policy.note(c,request.id)
+        val publication=store.controlPublication(request)
         val status=when{
-            state.state=="complete"&&state.inventoryComplete->"completed"
+            publication!=null->"completed"
+            state.state=="complete"&&state.inventoryComplete->"outcome_unknown"
             !request.enabled&&note in setOf("cancelled","original_removed")->"cancelled"
             !request.enabled->"awaiting_approval"
             !policy.current(c,request)->"needs_auth"
@@ -136,12 +160,14 @@ internal object NexusSignedDownloads {
             status=="awaiting_approval"->note?.takeIf{it in setOf("selection_required","exact_original_unresolved")}?:"native_request_stopped_outcome_unconfirmed"
             status=="cancelled"&&note=="original_removed"->note
             status=="needs_auth"->"permanent_account_or_peer_authority_unavailable"
+            status in setOf("queued","running")&&!com.asterion.nexus.NexusControlRouteObservation.status(c).optBoolean("control_owner_verified")->"waiting_for_authenticated_control_route"
             status=="queued"&&state.state=="unknown"->"resolving_exact_original"
             status=="queued"&&state.error!=null->"native_retry_pending"
             else->null
         }
-        return result(id,true,status,reason).put("engine_receipt",policy.workId(request.id)).put("architecture","native-download-v11")
-            .put("bytes_received",state.stagedBytes).put("members_total",state.total).put("members_verified",state.verified)
+        return result(id,status!="outcome_unknown",status,reason).put("engine_receipt",policy.workId(request.id)).put("architecture","native-download-v11")
+            .put("receiving_module",request.module).put("bytes_received",state.stagedBytes).put("members_total",publication?.getLong("members")?:state.total.toLong()).put("members_verified",publication?.getLong("members")?:state.verified.toLong())
+            .apply{if(publication!=null)put("publication",publication)}
     }
 
     private fun report(context: Context, id: String, hash: String): JSONObject {
