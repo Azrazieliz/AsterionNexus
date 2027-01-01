@@ -23,15 +23,79 @@ internal object NexusSpatialThemeComposition {
     }
     private fun fail(path: String): Nothing = error("Selected Themes have incompatible native facts at $path. Keep the sources and select compatible versions or controls.")
     private fun path(parent: String, key: String) = "$parent/${key.replace("~", "~0").replace("/", "~1")}"
-    private fun identity(value: Any): String? {
-        val row = value as? JSONObject ?: return null
-        // Instance IDs outrank character identity so repeated occurrences
-        // of a canonical character cannot silently collapse into one.
-        for (key in listOf("id", "instanceId", "objectId", "role", "characterIdentity", "identity", "subject")) {
-            val id = row.opt(key) as? String ?: continue
-            if(id.isNotBlank()) return "$key:$id"
+    private val instanceKeys=listOf("id","instanceId","objectId")
+    private val relationKeys=listOf("id","relationId")
+    private val endpointFields=setOf("from","to","source","target","subject","object","parent","child","owner","actor","entity","part","instance","subjectId","objectId","entityId","actorId","partId","parentId","childId","sourceId","targetId","relationId","dependsOn","participants","endpoints","members","ports")
+    private val directReferenceFields=setOf("parent","child","owner","parentId","childId","subjectId","objectId","instanceId","entityId","actorId","partId","sourceId","targetId","dependsOn")
+    private fun identity(value: Any): String?=(value as? JSONObject)?.optString("id")?.takeIf{it.isNotBlank()}
+    data class Scoped(val scene:JSONObject,val bindings:JSONArray)
+    /** A local label or canonical Character is not a shared occurrence.
+     * Only the same exact declared occurrence authority in both signed
+     * source constructions names one independently selected joint actor.
+     * This is a declared structural correspondence, not validated physics. */
+    private fun shared(row:JSONObject):String? {
+        val authority=row.optJSONObject("occurrenceAuthority")?:return null
+        require(authority.optString("schema")=="asterion.scene-occurrence-authority/1"&&
+            listOf("namespace","revision","occurrence").all{authority.opt(it) is String&&authority.getString(it).isNotBlank()}){
+            "Invalid declared Theme occurrence authority"
         }
-        return null
+        return "shared-"+p.digest(authority)
+    }
+    fun scope(scene:JSONObject,pin:JSONObject,version:String,constructionDigest:String):Scoped{
+        require(version.isNotBlank()&&p.sha.matches(constructionDigest))
+        val source=JSONObject().put("namespace",pin.getString("namespace")).put("revision",pin.getString("revision"))
+            .put("version",version).put("constructionDigest",constructionDigest)
+        pin.optString("sha256").takeIf{it.isNotBlank()}?.let{source.put("sha256",it)}
+        val records=linkedMapOf<String,String>();val declarations=linkedMapOf<String,Set<String>>();val aliases=linkedMapOf<String,MutableSet<String>>();val bindings=JSONArray()
+        fun collect(value:Any,at:String,field:String){
+            if(field in atomicObjects||field=="occurrenceAuthority")return
+            when(value){
+                is JSONObject -> for(key in value.keys().asSequence().sorted())collect(value.get(key),path(at,key),key)
+                is JSONArray -> for(i in 0 until value.length()){
+                    val row=value.get(i);val location=path(at,i.toString())
+                    if(field in identityRosters+relationRosters){
+                        require(row is JSONObject){"Theme occurrence roster must contain records"}
+                        val fields=if(field in relationRosters)relationKeys else instanceKeys
+                        val declared=fields.mapNotNull{key->(row.opt(key) as? String)?.takeIf{it.isNotBlank()}}.firstOrNull()
+                        val declarationKeys=fields.filter{key->declared!=null&&row.opt(key)==declared}.toSet()
+                        val scoped=if(field in identityRosters)shared(row) else null
+                        val id=scoped?:("local-"+p.digest(JSONObject().put("source",source).put("location",location).put("id",declared?:JSONObject.NULL)))
+                        records[location]=id;declarations[location]=declarationKeys
+                        declared?.let{aliases.getOrPut(it){linkedSetOf()}.add(id)}
+                        bindings.put(JSONObject().put("location",location).put("sourceId",declared?:JSONObject.NULL).put("id",id))
+                    }
+                    collect(row,location,"record")
+                }
+            }
+        }
+        collect(scene,"","scene")
+        fun reference(value:Any):Any=when(value){
+            is String->aliases[value]?.let{if(it.size==1)it.single() else fail("ambiguous occurrence endpoint $value")}?:value
+            is JSONArray->JSONArray((0 until value.length()).map{reference(value.get(it))})
+            is JSONObject->JSONObject().apply{for(key in value.keys())put(key,reference(value.get(key)))}
+            else->clone(value)
+        }
+        fun rewrite(value:Any,at:String,field:String,inRelation:Boolean=false):Any{
+            if(field in atomicObjects)return clone(value)
+            return when(value){
+                is JSONObject->JSONObject().apply{
+                    val record=records[at]
+                    for(key in value.keys()){
+                        val v=value.get(key)
+                        put(key,when{
+                            record!=null&&key in declarations[at].orEmpty()->record
+                            key=="occurrenceAuthority"->clone(v)
+                            (inRelation&&key in endpointFields||key in directReferenceFields)->reference(v)
+                            else->rewrite(v,path(at,key),key,inRelation)
+                        })
+                    }
+                    if(record!=null)put("id",record)
+                }
+                is JSONArray->JSONArray((0 until value.length()).map{i->rewrite(value.get(i),path(at,i.toString()),"record",field in relationRosters||inRelation)})
+                else->clone(value)
+            }
+        }
+        return Scoped(rewrite(scene,"","scene") as JSONObject,bindings)
     }
     private fun roster(a: JSONArray, b: JSONArray, field: String, path: String): JSONArray {
         if(field in relationRosters) {

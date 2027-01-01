@@ -438,7 +438,9 @@ internal object NexusArtworkKnowledge {
                 // Reconcile compatible native facts, preserving separate proofs.
                 // PhysicalScene and artworkObservation are atomic source-bound
                 // graphs: two distinct versions cannot be spliced by the host.
-                scene=if(primary)nativeScene else NexusSpatialThemeComposition.combine(checkNotNull(scene),nativeScene)
+                val scoped=if(independentCombination)NexusSpatialThemeComposition.scope(nativeScene,theme.pin,version,constructionDigest) else null
+                val combinationScene=scoped?.scene?:nativeScene
+                scene=if(primary)combinationScene else NexusSpatialThemeComposition.combine(checkNotNull(scene),combinationScene)
                 if(profile in setOf("E01","E02")){
                     val authority=p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest)
                     val candidatePhysical=NexusArtworkPhysicalReference.capture(originalScene,authority)
@@ -474,6 +476,7 @@ internal object NexusArtworkKnowledge {
                     .put("version",version).put("constructionDigest",constructionDigest).apply{
                         frozenScores?.let{put("creationScores",p.copy(it))}
                         put("taskContext",requestContext.apply{remove("characterKnowledge")})
+                        put("occurrenceBindings",checkNotNull(scoped).bindings)
                     })
                 selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}?.let(versionLabels::add)
             }else{
@@ -489,7 +492,7 @@ internal object NexusArtworkKnowledge {
             // signed closure. This is a structural compatible union, not
             // evidence that its combined rendering or physics is qualified.
             context.put("themeConstructionSources",themeSources).put("themeComposition",JSONObject()
-                .put("schema","nexus.independent-theme-composition/1")
+                .put("schema","nexus.independent-theme-composition/2")
                 .put("nativeSceneSha256",p.digest(checkNotNull(scene)))
                 .put("jointPhysicalQualification",false))
         }
