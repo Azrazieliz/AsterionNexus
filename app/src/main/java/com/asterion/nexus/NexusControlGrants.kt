@@ -162,6 +162,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
         // Dispose only the private, one-grant transport projection, never
         // the selected Knowledge revision or its source evidence.
         NexusControlKnowledge.retire(checkNotNull(dir.parentFile), entry.scope.items)
+        NexusControlPortableRevision.retire(checkNotNull(dir.parentFile),entry.scope.items)
     }
     private data class Entry(
         val scope: ControlApproval, val issued: Long, val revoked: Boolean = false, val expired: Boolean = false
@@ -199,6 +200,8 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
                 hex.matches(it.itemId) && hex.matches(it.revision) && hex.matches(it.sha256) &&
                     it.size in 1..(512L * 1024 * 1024) && validText(it.sourcePin, MAX_PIN_BYTES)
             }) return false
+        if(items.any{it.type.startsWith(NexusControlPortableRevision.TYPE_PREFIX)})return items.size==1&&
+            runCatching{NexusControlLibraryProvider.matched(items.single()).portable!=null}.getOrDefault(false)
         if(items.all{it.type=="library.original"})return items.all{item->
             runCatching{NexusControlLibraryProvider.matched(item).let{it.parent==null&&it.knowledge==null}}.getOrDefault(false)
         }

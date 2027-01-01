@@ -41,13 +41,15 @@ internal object NexusControlSources {
     data class Pin(
         val revision: String, val type: String, val bytes: Long, val sha256: String, val mime: String,
         val label: String, internal val locator: String, internal val anchor: String, val parent: Pin? = null,
-        internal val knowledge: NexusControlKnowledge.Origin? = null
+        internal val knowledge: NexusControlKnowledge.Origin? = null,
+        internal val portable:NexusControlPortableRevision.Origin?=null
     ) {
         init {
             require(P.sha.matches(revision) && P.sha.matches(sha256) && P.sha.matches(anchor))
             require(bytes in 1..MAX_BYTES && mime.length <= 128 && mimePattern.matches(mime))
             require(label.length <= 96 && label.none { it.isISOControl() })
             require(knowledge == null || (type == "K01" && locator == knowledge.locator))
+            require(portable==null||(knowledge==null&&parent==null&&type==NexusControlPortableRevision.TYPE_PREFIX+portable.source.profile&&locator==portable.locator&&revision==portable.source.revision&&bytes>=200&&mime==NexusAsterionPackage.MIME))
             when (type) {
                 NexusControlAssets.MANIFEST -> require(parent == null && P.sha.matches(locator) &&
                     sha256 == anchor && mime == "application/json")
@@ -74,7 +76,7 @@ internal object NexusControlSources {
                     require(parent?.type == "K01" && parent.knowledge == null && id > 0 && id.toString() == locator &&
                         NexusRegisteredSource.revision(id, sha256, bytes) == revision)
                 }
-                else -> throw Failure("OUT_OF_SCOPE")
+                else -> if(portable==null||!type.startsWith(NexusControlPortableRevision.TYPE_PREFIX))throw Failure("OUT_OF_SCOPE")
             }
         }
 
@@ -89,6 +91,7 @@ internal object NexusControlSources {
             .put("label", label).apply {
                 parent?.let { put("parent", it.json()) }
                 knowledge?.let { put("knowledge", it.json()) }
+                portable?.let{put("portable",it.json())}
             }
             .also { require(P.utf8(it.toString()).size <= 4096) }
     }
@@ -102,7 +105,8 @@ internal object NexusControlSources {
             val pin = Pin(j.get("revision") as String, j.get("type") as String, j.getLong("bytes"),
                 j.get("sha256") as String, j.get("mime") as String, j.get("label") as String,
                 j.get("locator") as String, j.get("anchor") as String, parent,
-                j.optJSONObject("knowledge")?.let { NexusControlKnowledge.Origin.read(it) })
+                j.optJSONObject("knowledge")?.let { NexusControlKnowledge.Origin.read(it) },
+                j.optJSONObject("portable")?.let{NexusControlPortableRevision.Origin.read(it)})
             require(P.same(j, pin.json()))
             return pin
         }
@@ -251,6 +255,7 @@ internal object NexusControlSources {
 
     fun open(c: Context, pin: Pin, check: () -> Unit): Session {
         check()
+        if(pin.portable!=null)return source{NexusControlPortableRevision.open(c,pin,check)}
         if (pin.knowledge != null) return source { NexusControlKnowledge.open(c, pin, check) }
         if (pin.type.startsWith("asset.")) return source { NexusControlAssets.open(c, pin, check) }
         if (pin.type == NexusControlCreativeBrief.EDIT || pin.type == NexusControlCreativeBrief.MOVIE ||

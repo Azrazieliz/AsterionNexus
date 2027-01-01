@@ -1,0 +1,44 @@
+package com.ailm.android.runtime
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CoreE08InferredImageObservationsTest {
+    private val source="a".repeat(64)
+    private fun model(term:String="BG001",scope:String="image",qualified:Boolean=true)=JSONObject()
+        .put("id","b".repeat(64)).put("concept",term).put("name","Environment")
+        .put("taxonomyScope",scope).put("scope","local-candidate")
+        .put("canonicalWrite",false).put("semanticLabelEstablished",false)
+        .put("confidence",0.17).put("margin",0.3)
+        .put("confidenceKind","conservative-recorded-positive-vs-unlabeled-local-association")
+        .put("sourceBounds",JSONArray(listOf(0,0,20,20)))
+        .put("taxonomyPin",JSONObject().put("schema","nexus.signed-k07-image-term/1")
+            .put("scope","image").put("term",term).put("family",term.take(2)).put("name","Environment")
+            .put("canonicalWrite",false).put("sha256","c".repeat(64)).put("entryDigest","d".repeat(64)))
+        .put("qualification",JSONObject().put("admitted",qualified).put("heldUsedByFit",false)
+            .put("heldSourceGroupsIndependent",true).put("semanticAccuracyEstablished",false)
+            .put("localizedRegionGroundTruth",false).put("absenceIsUnknown",true)
+            .put("studyConfounders",JSONArray()).put("heldConfounders",JSONArray())
+            .put("heldAdjustedConservativeLift",0.18).put("study",JSONObject().put("conservativeLift90",0.17)))
+    private fun body(vararg rows:JSONObject)=JSONObject()
+        .put("schema","nexus.e08-ordinary-semantic-candidates/1").put("source",source)
+        .put("bankScope","ordinary").put("basis","e".repeat(64)).put("canonicalWrite",false)
+        .put("semanticLabelEstablished",false).put("observations",JSONArray(rows.toList()))
+    @Test fun onlyWholeImageQualifiedInferenceIsAutomaticallyUsable(){
+        val admitted=CoreE08InferredImageObservations.parse(body(model(),model("BG002","subject"),
+            model("CH001"),model("RT001"),model("SE123"),model("BG003",qualified=false)),source)
+        assertEquals(listOf("BG001"),admitted.map{it.term})
+        assertEquals(0.17,admitted.single().confidence,0.00001)
+        assertTrue(CoreE08InferredImageObservations.parse(body(model()),"f".repeat(64)).isEmpty())
+    }
+    @Test fun noConfidenceInflationOrRegionDoubleCounting(){
+        val tentative=model().put("confidence",0.9)
+        val repeated=model().put("margin",0.1)
+        val grouped=CoreE08InferredImageObservations.parse(body(model(),repeated,tentative),source)
+        assertEquals(1,grouped.size)
+        assertEquals(0.3,grouped.single().margin,0.00001)
+        assertTrue(CoreE08InferredImageObservations.parse(body(model().put("taxonomyPin",JSONObject())),source).isEmpty())
+    }
+}

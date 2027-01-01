@@ -635,7 +635,8 @@ object StandaloneRuntime {
     data class GalleryFacts(val characters:Set<String>,val series:Set<String>,val tags:Set<String>,
                             val subjectTags:List<Set<String>>,val subjectCharacters:List<String?> = emptyList(),
                             val memberships:List<GalleryMembership> = emptyList(),
-                            val subjectAttributeTags:Set<String> = subjectTags.flatten().toSet(),val currentlyAnalysed:Boolean=false)
+                            val subjectAttributeTags:Set<String> = subjectTags.flatten().toSet(),val currentlyAnalysed:Boolean=false,
+                            val inferredImageTags:Set<String> = emptySet())
     fun nexusGalleryFacts(context:Context,imageId:Int,sourceUri:String,includeTags:Boolean=true):GalleryFacts? {
         val db=libraryDatabase(context).readableDatabase
         val args=arrayOf(imageId.toString(),sourceUri)
@@ -666,12 +667,14 @@ object StandaloneRuntime {
         val subjects=native?.subjects?.toSortedMap()?.map{(index,observed)->
             observed.intersect(attributeTags) to identitiesByIndex[index]
         }.orEmpty()
-        return GalleryFacts(chars,series,tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)},relations,attributeTags,current)
+        return GalleryFacts(chars,series,tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)},relations,attributeTags,current,
+            source?.sha256?.let{sha->CoreE08InferredImageObservations.retained(db,imageId,sha).map{it.term}.toSet()}.orEmpty())
     }
     fun nexusGalleryBannerSubjectBounds(context:Context,imageId:Int,sourceUri:String,size:Long,
                                         modified:Long,checksum:String):List<NexusGallerySubjectBounds.Bounds> =
         NexusGallerySubjectBounds.retained(libraryDatabase(context).readableDatabase,imageId,sourceUri,size,modified,checksum)
 
+    fun nexusGalleryInferredRevision(context:Context):Long=libraryDatabase(context).readableDatabase.rawQuery("SELECT epoch FROM nx_e08_inferred_epoch WHERE slot=1",null).use{if(it.moveToFirst())it.getLong(0)else 0L}
     fun nexusGallerySeriesRevision(context:Context):String {
         val db=libraryDatabase(context).readableDatabase
         return FusionCollectionRevision.seriesStamp(db)+":"+FusionCollectionRevision.stamp(db)
@@ -1383,7 +1386,8 @@ object StandaloneRuntime {
                 }
             }}
         val selected = retainedOwnerArtworkEvidence(db,imageId,sourceUri)
-        val provenance=if(current) "Recorded E08 identification" else if(selected?.abstained==true)"E08 abstained" else "Awaiting current E08 identification"
+        val inferred=readNexusRatingSource(db,imageId)?.sha256?.let{sha->CoreE08InferredImageObservations.retained(db,imageId,sha)}.orEmpty()
+        val provenance=if(current) "Recorded E08 identification" else if(inferred.isNotEmpty()) "E08 inferred image observations; identity uncertain" else if(selected?.abstained==true)"E08 abstained" else "Awaiting current E08 identification"
         fun labels(scope:String)=observations.filter{it.scope==scope}.map{it.label}.distinct()
         return RetainedArtworkEvidence(subjects.map{it.first}.distinct(),
             observations.map{it.label}.distinct(),provenance,
@@ -1392,7 +1396,7 @@ object StandaloneRuntime {
             illustrationTags=labels("illustration"),
             contentClassification=labels("content_rating"),
             otherObservations=observations.filter{it.scope !in setOf("character_observed","illustration","content_rating")}
-                .map{it.label}.distinct(),
+                .map{it.label}.distinct()+inferred.map{"${it.name} (inferred image association; conservative lift ${(it.confidence*100).toInt()} pp)"},
             analysisSuggestions=selected?.suggestions.orEmpty().distinct())
     }
 
@@ -4092,7 +4096,8 @@ object StandaloneRuntime {
         val identity=facts?.memberships?.mapNotNull{m->listOfNotNull(m.characterName,m.seriesName)
             .filter(String::isNotBlank).joinToString(" · ").takeIf(String::isNotBlank)}
             ?.distinct()?.joinToString(" / ").orEmpty()
-        return NexusAutomationActivityJournal.Detail(identity=identity,tags=tags)
+        val inferred=source.sha256?.let{sha->CoreE08InferredImageObservations.retained(database.readableDatabase,imageId,sha)}.orEmpty()
+        return NexusAutomationActivityJournal.Detail(identity=identity,tags=tags+inferred.map{"${it.name} (inferred)"})
     }
     private fun activitySource(pin:NexusRatingSource)=NexusAutomationActivityJournal.Source(
         pin.uri,pin.path?:android.net.Uri.parse(pin.uri).lastPathSegment?:pin.uri,

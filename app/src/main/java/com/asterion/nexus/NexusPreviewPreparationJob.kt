@@ -81,7 +81,7 @@ internal object NexusPreviewPreparation {
     private val visibleRequests=android.util.LruCache<String,Long>(512)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,15){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,16){
         init {setWriteAheadLoggingEnabled(true)}
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
@@ -95,6 +95,16 @@ internal object NexusPreviewPreparation {
             createBookCoverage(db,false)
             createQualityAgenda(db,false)
             createBannerAdoption(db)
+            createIntegrityFrontiers(db)
+        }
+        private fun createIntegrityFrontiers(db:SQLiteDatabase){
+            // Integrity checking is an independent local cursor, never a
+            // reset of catalogue coverage or download/preview generation.
+            db.execSQL("CREATE TABLE IF NOT EXISTS preview_integrity_frontier(scope TEXT NOT NULL,folder TEXT NOT NULL,epoch TEXT NOT NULL,path TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS preview_integrity_ready ON preview_results(scope,folder,epoch,path) WHERE ready=1")
+            db.execSQL("CREATE TABLE IF NOT EXISTS registry_preview_integrity(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("INSERT OR IGNORE INTO registry_preview_integrity(id) VALUES(1)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS registry_preview_integrity_ready ON registry_preview_results(location) WHERE ready=1")
         }
         private fun createBannerAdoption(db:SQLiteDatabase){
             // A positive hint from an actual durable cache hit. Separate
@@ -190,6 +200,7 @@ internal object NexusPreviewPreparation {
             if(old<13)db.execSQL("ALTER TABLE jobs ADD COLUMN preview_lane INTEGER NOT NULL DEFAULT 0")
             if(old<14)db.execSQL("CREATE INDEX IF NOT EXISTS preview_banner_ready ON preview_results(scope,path) WHERE ready=1")
             if(old<15)createBannerAdoption(db)
+            if(old<16)createIntegrityFrontiers(db)
         }
     }
     /** Only previously verified durable results participate in the ordinary
@@ -452,7 +463,7 @@ internal object NexusPreviewPreparation {
         if(again)schedule(c,NOW,1000L)
         else{
             val next=Db(c).use{h->h.readableDatabase.rawQuery(
-                "SELECT MIN(wake) FROM (SELECT next_at AS wake FROM jobs WHERE enabled=1 AND state IN ('queued','preparing','previews awaiting retry','waiting for source','storage pressure') UNION ALL SELECT retry_at FROM registry_retries)",null
+                "SELECT MIN(wake) FROM (SELECT next_at AS wake FROM jobs WHERE enabled=1 AND state IN ('queued','preparing','previews awaiting retry','waiting for source','storage pressure') UNION ALL SELECT retry_at FROM registry_retries UNION ALL SELECT next_at FROM registry_preview_integrity WHERE id=1 UNION ALL SELECT MAX(i.next_at,j.next_at) FROM preview_integrity_frontier i JOIN jobs j USING(scope,folder) WHERE j.enabled=1)",null
             ).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}
             if(next==null)scheduler.cancel(RETRY)
             else schedule(c,RETRY,next-System.currentTimeMillis())
@@ -604,6 +615,73 @@ internal object NexusPreviewPreparation {
         }
         if(rows.size<32){finished();return false}
         return true
+    }
+    /**
+     * The ordinary watermark cannot discover an unchanged file whose local
+     * derived payload disappeared or was corrupted after preparation.
+     * Inspect only the exact ready ledger, using a local keyset and a
+     * persisted cursor. Never read remote originals in this lane. Re-admit
+     * losses to the ordinary retry queue atomically with removing readiness.
+     *
+     * A slice is a resource budget, not an inventory ceiling. At the end
+     * of a sweep cool down; while incomplete allow a future activation to
+     * continue, without occupying the producer's retry or catalogue lane.
+     */
+    private fun integritySlice(c:Context,db:SQLiteDatabase,index:FgTeraboxSearchIndex,j:Job,deadline:Long,stop:()->Boolean):Boolean{
+        val now=System.currentTimeMillis()
+        val frontier=db.rawQuery("SELECT epoch,path,next_at FROM preview_integrity_frontier WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder)).use{
+            if(it.moveToFirst())Triple(it.getString(0),it.getString(1),it.getLong(2)) else null
+        }?.takeIf{it.first==j.epoch}
+        if(frontier!=null&&frontier.third>now)return false
+        var after=frontier?.second.orEmpty()
+        val sliceDeadline=minOf(deadline,SystemClock.elapsedRealtime()+2_000L)
+        var repaired=false
+        fun save(path:String,next:Long){
+            db.execSQL("INSERT OR REPLACE INTO preview_integrity_frontier VALUES(?,?,?,?,?)",arrayOf(j.scope,j.folder,j.epoch,path,next))
+        }
+        while(SystemClock.elapsedRealtime()<sliceDeadline){
+            checkActive(db,j,stop)
+            val rows=db.rawQuery("""SELECT path,revision FROM preview_results WHERE scope=? AND folder=? AND epoch=? AND ready=1 AND path>? ORDER BY path LIMIT 64""",
+                arrayOf(j.scope,j.folder,j.epoch,after)).use{q->buildList{while(q.moveToNext())add(q.getString(0) to q.getLong(1))}}
+            if(rows.isEmpty()){
+                save("",now+24*60*60_000L)
+                return repaired
+            }
+            for((path,revision) in rows){
+                checkActive(db,j,stop)
+                if(SystemClock.elapsedRealtime()>=sliceDeadline)break
+                val item=index.previewExact(j.generation,path)
+                // Directory mutations/new exact revisions are owned by the
+                // catalogue delta and explicit removal lanes.
+                var missing=false
+                if(item!=null&&item.revision==revision){
+                    val source=source(item)
+                    if(source!=null){
+                        missing=try{!source.hasDurable(c)}
+                        catch(e:InterruptedException){throw e}
+                        catch(e:InterruptedIOException){throw e}
+                        catch(_:Exception){false} // transient inability to inspect is not disappearance
+                    }
+                }
+                checkActive(db,j,stop)
+                db.beginTransactionNonExclusive()
+                try{
+                    if(missing&&item!=null&&index.previewExact(j.generation,path)?.revision==revision){
+                        db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,0,0,'persistent preview integrity repair')",
+                            arrayOf(j.scope,j.folder,path,revision))
+                        outcome(db,j,path,revision,false)
+                        db.execSQL("DELETE FROM banner_adoptions WHERE scope=? AND path=?",arrayOf(j.scope,path))
+                        repaired=true
+                    }
+                    // If interrupted before this commit the exact row is
+                    // inspected again, not silently skipped.
+                    save(path,now+60_000L)
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+                after=path
+            }
+        }
+        return repaired
     }
     private fun queueQuality(c:Context,db:SQLiteDatabase,item:FgTeraboxSearchIndex.PreviewItem){
         val s=source(item)?:return
@@ -809,18 +887,51 @@ internal object NexusPreviewPreparation {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
+        fun integrityRegistry(){
+            val (cursor,next)=db.rawQuery("SELECT cursor,next_at FROM registry_preview_integrity WHERE id=1",null).use{
+                it.moveToFirst();it.getLong(0) to it.getLong(1)
+            }
+            val now=System.currentTimeMillis()
+            if(next>now)return
+            val rows=db.rawQuery("SELECT location,sha FROM registry_preview_results WHERE ready=1 AND location>? ORDER BY location LIMIT 64",arrayOf(cursor.toString())).use{
+                q->buildList{while(q.moveToNext())add(q.getLong(0) to q.getString(1))}
+            }
+            if(rows.isEmpty()){
+                db.execSQL("UPDATE registry_preview_integrity SET cursor=0,next_at=? WHERE id=1",arrayOf(now+24*60*60_000L))
+                return
+            }
+            val sliceDeadline=minOf(deadline,SystemClock.elapsedRealtime()+2_000L)
+            for((location,sha) in rows){
+                if(paused(stop)||SystemClock.elapsedRealtime()>=sliceDeadline)return
+                val item=registry.findLocation(location,sha)
+                val missing=item!=null&&try{!ready(item)}
+                    catch(e:InterruptedException){throw e}
+                    catch(e:InterruptedIOException){throw e}
+                    catch(_:Exception){false}
+                if(paused(stop))return
+                db.beginTransactionNonExclusive()
+                try{
+                    if(missing&&item!=null){
+                        db.execSQL("INSERT OR IGNORE INTO registry_retries VALUES(?,?,0,0)",arrayOf(location,sha))
+                        registryOutcome(db,item,false)
+                    }
+                    db.execSQL("UPDATE registry_preview_integrity SET cursor=?,next_at=? WHERE id=1",arrayOf(location,now+60_000L))
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+        }
         // Rotate retry, targeted historical gap and ordinary frontier so
         // a single genuinely long preview from one lane cannot indefinitely
         // starve other indexed content. Persist the next start before work;
         // a process/worker interruption never needs an in-memory epoch.
         val first=db.rawQuery("SELECT next_lane FROM registry_added_preview_frontier WHERE id=1",null)
             .use{it.moveToFirst();it.getInt(0)}
-        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%5))
+        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%6))
         var more=false
-        for(offset in 0..4){
+        for(offset in 0..5){
             if(stop()||Thread.currentThread().isInterrupted)return false
             if(SystemClock.elapsedRealtime()>=deadline)return true
-            when((first+offset)%5){
+            when((first+offset)%6){
                 0->{
                     val due=db.rawQuery("SELECT location,sha,attempt FROM registry_retries WHERE retry_at<=? ORDER BY retry_at,location LIMIT 4",
                         arrayOf(System.currentTimeMillis().toString())).use{rows->
@@ -881,6 +992,7 @@ internal object NexusPreviewPreparation {
                     db.execSQL("UPDATE registry_book_preview_gap SET cursor=? WHERE id=1",arrayOf(page.cursor))
                     more=more||page.more
                 }
+                4->{integrityRegistry()}
                 else->{
                     val cursor=db.rawQuery("SELECT cursor FROM registry_frontier WHERE id=1",null).use{it.moveToFirst();it.getLong(0)}
                     val page=registry.previewCandidatesAfter(cursor,16)
@@ -965,6 +1077,11 @@ internal object NexusPreviewPreparation {
                     val gapMore=proofGapSlice(c,db,index,j,deadline,stop)
                     if(gapMore)more=true
                     if(removalSlice(db,index,j,stop))more=true
+                    // Reserve a small local integrity slice before potentially
+                    // long remote decodes. New originals still have the
+                    // ordinary worker budget and independently durable cursor.
+                    val integrityMore=if(SystemClock.elapsedRealtime()<deadline)integritySlice(c,db,index,j,deadline,stop)else false
+                    if(integrityMore)more=true
                     val dirty=index.dirtyModelPreviews()
                     if(dirty.size==16)more=true
                     for(event in dirty){
@@ -1080,17 +1197,19 @@ internal object NexusPreviewPreparation {
                         error?.let{if(it is FgProviderRateGate.RateLimitedException||it is FgDerivedPreviewCache.StoragePressure)throw it}
                     }
                     val qualityMore=if(SystemClock.elapsedRealtime()<deadline)qualitySlice(c,db,index,cloud,j,deadline,stop)else false
-                    if(rows.isNotEmpty()||gapMore||qualityMore){more=true;state(db,j,"preparing",0)}
+                    if(rows.isNotEmpty()||gapMore||qualityMore||integrityMore){more=true;state(db,j,"preparing",0)}
                     else{
                         val retries=db.rawQuery("SELECT COUNT(*),COALESCE(MIN(retry_at),0) FROM retries WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder)).use{it.moveToFirst();it.getLong(0) to it.getLong(1)}
                         val now=System.currentTimeMillis()
                         val qualityDue=db.rawQuery("SELECT MIN(retry_at) FROM preview_quality_agenda WHERE scope=? AND done=0",
                             arrayOf(j.scope)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getLong(0)else Long.MAX_VALUE}
+                        val auditDue=db.rawQuery("SELECT next_at FROM preview_integrity_frontier WHERE scope=? AND folder=? AND epoch=?",
+                            arrayOf(j.scope,j.folder,j.epoch)).use{r->if(r.moveToFirst())r.getLong(0)else now+60_000L}
                         state(db,j,when{
                             retries.first>0->"previews awaiting retry"
                             frontier.complete->"indexed previews prepared"
                             else->"waiting for catalogue"
-                        },minOf(if(retries.first>0)retries.second else now+60_000L,qualityDue))
+                        },minOf(if(retries.first>0)retries.second else now+60_000L,qualityDue,auditDue.coerceAtLeast(now+1000L)))
                     }
                 }
             }catch(e:InterruptedException){Thread.currentThread().interrupt();return@use false}

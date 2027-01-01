@@ -15,6 +15,7 @@ internal object CoreOwnerArtworkEvidence {
 
     fun ensureSchema(db: SQLiteDatabase) {
         CoreE08Junk.ensureSchema(db)
+        CoreE08InferredImageObservations.schema(db)
         NexusCharacterNeeds.ensureOriginalCorrections(db)
         db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_e08_gallery_projection(
             image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
@@ -697,7 +698,7 @@ internal object CoreOwnerArtworkEvidence {
             val bounds=row.optJSONArray("sourceBounds")?:continue
             if(bounds.length()!=4||row.optString("scope")!="local-candidate"||row.opt("canonicalWrite")!=false)continue
             result.add("Held-qualified local proposal · "+row.optString("name",row.getString("concept"))+" · original "+
-                bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3)+" · Review only")
+                bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3)+(if(row.optString("taxonomyScope")=="image")" · Inferred image observation; region uncertain" else " · Review only"))
         }
         val ordinaryAttributes=evidence.optJSONObject("ordinaryAttributeCandidates")?.takeIf{
             it.optString("schema")=="nexus.e08-ordinary-attribute-candidates/1"&&it.opt("sourceLevelOnly")==true&&
@@ -1050,6 +1051,7 @@ internal object CoreOwnerArtworkEvidence {
                     db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1");bank=null
                 }
             }
+            CoreE08InferredImageObservations.replace(db,imageId,result.sourceSha,result.receiptSha,evidence.optJSONObject("ordinarySemanticCandidates"))
             // Weak publisher-positive / unlabeled regional qualification does
             // not erase prior signed observations or verified identity.
             if(!evidence.optBoolean("ordinaryWeakSemanticOnly")){

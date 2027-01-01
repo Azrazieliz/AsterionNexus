@@ -97,6 +97,7 @@ internal object NexusPreferencePeer {
                 out.put(JSONObject().put("sha256",candidate.sourceSha).put("domain",candidate.domain).put("context",JSONObject(candidate.context))
                     .put("observations",candidate.observations).put("distinctSessions",candidate.distinctSessions)
                     .put("observedAt",candidate.lastObservedAt).put("prompt",candidate.prompt)
+                    .put("displayName",candidate.displayName?:JSONObject.NULL)
                     .put("optional",true).put("appreciationEstablished",false))
             }
         }

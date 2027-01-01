@@ -77,7 +77,7 @@ internal data class NexusCloudPreviewSource(
                 // rejected poster. Use the same real frame predicate as the
                 // original producer; invalid derived pixels cannot close
                 // pending coverage merely because their hash is intact.
-                FgDerivedPreviewCache.loadDurable(c,identity){valid(it)}!=null
+                FgDerivedPreviewCache.hasVerifiedDurable(c,identity)&&FgDerivedPreviewCache.loadDurable(c,identity){valid(it)}!=null
             }else FgDerivedPreviewCache.hasVerifiedDurable(c,identity)
         }
     }

@@ -465,6 +465,13 @@ internal object NexusIntegratedExecutables {
     }
     fun interventionSelection(c:Context,profile:String):JSONObject?=retryBasis(c,profile)
         ?.takeIf{it.optString("schema")=="nexus.independent-intervention-selection/1"}?.let(p::copy)
+    /** Local owner selection only; exclude candidates/trials and never activate
+     * a revision just because it was selected for portable review. */
+    internal fun portableRevisions(c:Context,profile:String,offset:Int,limit:Int):Pair<List<NexusPrivateReviewSource.Binding>,Boolean> = locked(c,profile){dir->
+        require(offset>=0&&limit in 1..128);val snapshot=state(dir,profile);val accepted=snapshot.getJSONArray("revisions")
+        val first=(accepted.length()-offset-1);if(first<0)return@locked emptyList<NexusPrivateReviewSource.Binding>() to false
+        (first downTo maxOf(0,first-limit+1)).mapNotNull{index->runCatching{revision(dir,accepted.getString(index),profile,snapshot).takeUnless{it.candidate}?.binding}.getOrNull()} to (first>=limit)
+    }
     fun retainedBinding(c:Context,profile:String,sha:String):NexusPrivateReviewSource.Binding=locked(c,profile){dir->
         require(p.sha.matches(sha));val s=state(dir,profile)
         require(listOf("revisions","candidates","retainedTrials").any{key->s.optJSONArray(key)?.let{rows->

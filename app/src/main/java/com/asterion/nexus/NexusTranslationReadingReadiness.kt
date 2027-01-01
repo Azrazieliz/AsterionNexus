@@ -39,7 +39,7 @@ internal object NexusTranslationReadingReadiness {
         if(!standaloneBook(c,item))return
         NexusTranslationQueue.DB(c).use{h->
             h.writableDatabase.execSQL("""UPDATE reading_readiness SET state='pending',updated=?,error=NULL
-                WHERE source=? AND source_location=? AND state='ready' AND release_sha IS NULL
+                WHERE source=? AND source_location=? AND state='ready' AND release_sha IS NULL AND revision NOT LIKE 'mixed-certified-v1:%'
                 AND EXISTS(SELECT 1 FROM jobs j WHERE j.sha=reading_readiness.source AND j.source_location=reading_readiness.source_location
                     AND j.model=reading_readiness.revision AND j.output=reading_readiness.draft AND j.state='draft_verified')""",
                 arrayOf(System.currentTimeMillis(),item.sha256,item.locationId))
@@ -62,6 +62,20 @@ internal object NexusTranslationReadingReadiness {
         require(db.inTransaction())
         db.execSQL("""INSERT OR IGNORE INTO reading_readiness(source,revision,draft,source_location,draft_location,state,updated)
             VALUES(?,?,?,?,?,'pending',?)""",arrayOf(source,revision,draft,locations.source,locations.draft,System.currentTimeMillis()))
+    }
+    /** The acquisition staging path has already independently reopened
+     * the entire EPUB and certified its exact reading-member inventory.
+     * This is not a private editable draft and does not invent an owner
+     * acceptance or an old monolingual passage ledger. */
+    fun enqueueCertifiedMixed(db:SQLiteDatabase,source:String,revision:String,output:String,
+                            locations:NexusTranslationQueue.Locations,mime:String,parts:Int,certificate:JSONObject){
+        require(db.inTransaction()&&revision.startsWith("mixed-certified-v1:")&&parts>0)
+        require(certificate.getString("sourceSha256")==source&&certificate.getString("outputSha256")==output&&
+            certificate.getInt("readerUnits")==parts&&certificate.getBoolean("completeRetainedSourceCoverage"))
+        val w=Work(source,revision,output,locations.source,locations.draft,parts,"mul",mime,parts)
+        val ready=proof(w,parts,certificate)
+        db.execSQL("""INSERT OR REPLACE INTO reading_readiness(source,revision,draft,source_location,draft_location,state,next,proof,updated)
+            VALUES(?,?,?,?,?,'ready',?,?,?)""",arrayOf(source,revision,output,locations.source,locations.draft,parts,p.canonical(ready),System.currentTimeMillis()))
     }
     fun pending(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM reading_readiness WHERE state='pending' LIMIT 1",null).use{it.moveToFirst()}
     private data class Work(val source:String,val revision:String,val draft:String,val sourceLocation:Long,val draftLocation:Long,
@@ -87,6 +101,10 @@ internal object NexusTranslationReadingReadiness {
             val epoch=NexusComicDialogueHistory.epoch(db,w.source,w.language)
             val changed=if(epoch>0)!w.revision.endsWith(":owner-order-v1:$epoch")else w.revision.contains(":owner-order-v1:")
             return rejected||withdrawn||changed
+        }
+        if(w.revision.startsWith("mixed-certified-v1:")){
+            if(w.language!="mul")return true
+            if(db.rawQuery("SELECT 1 FROM prose_edits WHERE source_sha=? LIMIT 1",arrayOf(w.source)).use{it.moveToFirst()})return true
         }
         val run=NexusProseReview.run(w.source,w.revision)
         return !w.revision.endsWith(":passages-v1:${w.language}:"+NexusProseReview.epoch(db,w.source,w.language))||
@@ -239,6 +257,17 @@ internal object NexusTranslationReadingReadiness {
             atomic.finishWrite(out)
         }catch(e:Throwable){atomic.failWrite(out);throw e}
         return file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}
+    }
+    internal fun retainMixedCertificate(c:Context,revision:String,certificate:JSONObject,stop:()->Boolean):JSONObject{
+        require(revision.startsWith("mixed-certified-v1:")&&certificate.getString("schema")==NexusBookEnglishStaging.SCHEMA&&
+            certificate.getString("mime")=="application/epub+zip"&&certificate.getBoolean("completeReadingCoverage")&&
+            certificate.getBoolean("independentTechnicalReadiness")&&!certificate.getBoolean("ownerAccepted")&&
+            certificate.getJSONObject("englishLanguageAuthority").optBoolean("qualifiedSourceOrTargetAuthority"))
+        val digest=retainCanonicalProof(c,revision,certificate,stop)
+        return JSONObject().put("mixedCertificateSha256",digest).put("sourceSha256",certificate.getString("sourceSha256"))
+            .put("sourceBytes",certificate.getLong("sourceBytes")).put("outputSha256",certificate.getString("outputSha256"))
+            .put("outputBytes",certificate.getLong("outputBytes")).put("readerUnits",certificate.getInt("readerUnits"))
+            .put("completeRetainedSourceCoverage",true).put("externalPublisherCompletenessInferred",false)
     }
     private fun canonicalProse(c:Context,w:Work,original:NexusRegistry.Item,draft:NexusRegistry.Item,
                                checked:JSONObject,stop:()->Boolean):Pair<NexusRegistry.Item,JSONObject>{
@@ -459,7 +488,14 @@ internal object NexusTranslationReadingReadiness {
             if(proof.getJSONObject("evidence").getLong("outputBytes")!=item.length)return false
             return runCatching{
                 val (original,draft)=currentDraft(c,w)
-                draft.locationId==item.locationId&&!standaloneBook(c,original)
+                if(w.revision.startsWith("mixed-certified-v1:")){
+                    val e=proof.getJSONObject("evidence")
+                    draft.locationId==item.locationId&&(original.mime=="application/epub+zip"||standaloneBook(c,original))&&item.mime=="application/epub+zip"&&
+                        e.optString("sourceSha256")==original.sha256&&e.optLong("sourceBytes")==original.length&&
+                        e.optString("outputSha256")==item.sha256&&e.optLong("outputBytes")==item.length&&
+                        e.optInt("readerUnits")==w.total&&e.optBoolean("completeRetainedSourceCoverage")&&
+                        canonicalProofFile(c,w.revision).inputStream().use{NexusTranslationCheckpoint.sha(it){false}}==e.optString("mixedCertificateSha256")
+                }else draft.locationId==item.locationId&&!standaloneBook(c,original)
             }.getOrDefault(false)
         }
         if(item.mime!="application/epub+zip")return false

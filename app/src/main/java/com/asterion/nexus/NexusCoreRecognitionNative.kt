@@ -327,7 +327,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             return (installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).singleOrNull()
         }
         val pin=catalog()?:return evidence
-        val names=hashMapOf<String,String>()
+        val names=hashMapOf<String,JSONObject>()
         openCatalog(pin,signal).use{reader->
             for(i in 0 until rows.length()){
                 signal.throwIfCanceled()
@@ -335,15 +335,19 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 if(term in names)continue
                 val family=Regex("^[A-Z]{2}").find(term)?.value?:continue
                 if(family in setOf("CH","SE","RT"))continue
-                val current=semanticTerm(reader,pin,family,term,signal,signal::throwIfCanceled)
-                val name=current?.takeIf{it.optString("lifecycle")=="active"}?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:continue
-                names[term]=name
+                val current=semanticTerm(reader,pin,family,term,signal,signal::throwIfCanceled)?:continue
+                val name=current.takeIf{it.optString("lifecycle")=="active"}?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:continue
+                names[term]=JSONObject().put("name",name).put("taxonomyScope",current.optString("taxonomyScope"))
+                if(current.optString("taxonomyScope")=="image"&&p.sha.matches(current.optString("entryDigest")))
+                    names.getValue(term).put("taxonomyPin",JSONObject().put("schema","nexus.signed-k07-image-term/1").put("namespace",pin.namespace)
+                        .put("revision",pin.revision).put("sha256",pin.sha).put("entryDigest",current.getString("entryDigest"))
+                        .put("term",term).put("family",family).put("name",name).put("scope","image").put("canonicalWrite",false))
             }
         }
         require(catalog()==pin)
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
-            names[row.getString("concept")]?.let{row.put("name",it)}
+            names[row.getString("concept")]?.let{row.put("name",it.getString("name")).put("taxonomyScope",it.getString("taxonomyScope"));it.optJSONObject("taxonomyPin")?.let{pin->row.put("taxonomyPin",pin)}}
         }
         return evidence
     }

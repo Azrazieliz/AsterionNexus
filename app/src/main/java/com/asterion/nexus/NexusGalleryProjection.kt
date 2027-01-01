@@ -45,7 +45,7 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
         fun test(t:NexusGalleryTerm,subject:Set<String>?=null)=when(t.kind){
             "series"->t.id in facts.series
             "character"->t.id in facts.characters
-            "tag"->t.id in (if(subject!=null&&t.id in facts.subjectAttributeTags)subject else facts.tags)
+            "tag"->t.id in (if(subject!=null&&t.id in facts.subjectAttributeTags)subject else facts.tags+facts.inferredImageTags)
             else->false
         }
         fun accepts(subject:Set<String>?):Boolean {
@@ -300,7 +300,7 @@ internal object NexusGalleryProjection {
         prune(c)
         val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
         val preferenceRevision=if(order.startsWith("Rating"))NexusPersonalUnderstanding.revision(c) else 0L
-        val signature=JSONArray(listOf("provider-listing-rank-v2",scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,if(order.startsWith("Rating"))NexusPreferencePredictionJournal.currentStamp(c) else "",if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
+        val signature=JSONArray(listOf("provider-listing-rank-v2",scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,if(filter.active)StandaloneRuntime.nexusGalleryInferredRevision(c) else 0L,preferenceRevision,if(order.startsWith("Rating"))NexusPreferencePredictionJournal.currentStamp(c) else "",if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
         if(!series)snapshots[signature]?.let{cached->if(file(c,cached).isFile)return cached}
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
@@ -324,7 +324,7 @@ internal object NexusGalleryProjection {
                             val artwork=if(!folder&&(series||filter.active||order.startsWith("Rating")))bound(c,row)else null
                             val currentFacts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri,includeTags=filter.active)}
                             val facts=if(!folder&&row.kind=="image"&&(series||filter.active)&&
-                                (currentFacts==null||!currentFacts.currentlyAnalysed&&currentFacts.memberships.isEmpty()&&currentFacts.tags.isEmpty())){
+                                (currentFacts==null||!currentFacts.currentlyAnalysed&&currentFacts.memberships.isEmpty()&&currentFacts.tags.isEmpty()&&currentFacts.inferredImageTags.isEmpty())){
                                 val md5=row.checksum;val objectId=row.objectId.toLongOrNull()
                                 if(md5!=null&&objectId!=null&&objectId>0&&row.size>0)NexusCloudIdentity.knownForSelected(c,row.uri(),
                                     NexusCloudOperations.Remote(row.scope,objectId,row.path,row.size,md5),allowLocalRead=false)

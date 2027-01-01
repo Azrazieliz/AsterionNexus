@@ -196,7 +196,7 @@ internal object NexusUsageEvidence {
         }
     }
     data class Candidate(val sourceSha:String,val domain:String,val context:Map<String,String>,val observations:Int,
-                         val distinctSessions:Int,val lastObservedAt:Long,val prompt:String)
+                         val distinctSessions:Int,val lastObservedAt:Long,val prompt:String,val displayName:String?=null)
     /** Deliberate repeat engagement can justify asking what it meant,
      * never inferring appreciation. Unknown identities are reconsidered
      * after ordinary verified-original intake; no extra media acquisition. */
@@ -381,8 +381,16 @@ internal object NexusUsageEvidence {
                     if(row.sha in excludedSha||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha))continue
                     val w=currentWork(c,row.sha)?:continue
                     if(NexusPersonalUnderstanding.ownerRating(c,w)!=null||pendingOwnerDecision(c,db,row.sha))continue
+                    // Exact registered original has just passed currentWork's local or
+                    // active verified-cloud proof. Release only its existing display label,
+                    // not path, locator, credentials, preview or original bytes.
+                    val name=NexusRegistry(c).let{registry->registry.find(row.sha)?.takeIf{item->
+                        registry.localPresent(item)||registry.exactVerifiedCloudLocation(item)?.let{
+                            com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
+                        }==true
+                    }?.displayName?.takeIf{it.isNotBlank()&&it.length<=240&&it.none{ch->ch.code<32||ch=='/'||ch=='\\'}&&!it.contains("://")}}
                     picked.add(Candidate(row.sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
-                        "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?"))
+                        "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?",name))
                     if(picked.size>=limit)return picked
                 }
             }while(page.size==96)

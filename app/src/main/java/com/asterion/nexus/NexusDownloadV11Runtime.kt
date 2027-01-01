@@ -114,9 +114,17 @@ internal object NexusDownloadV11Runtime {
         NexusDownloadV11Store(c).use{db->db.resetPosition(source.id,source.module,Scope.OBJECTIVE,query)}
         kick(c,source.module)
     }
+    private fun publicSearchTerm(term:String)=com.azrael.pixivdumpsync.AsterionSearchHub.publicWebQuery(term)
+    private fun exactSearchAddress(term:String):String?=
+        KeywordSources.generalPublisherUrl(term)?.takeIf{it==term&&NexusControlDownloadAuthority.publicExact(it)}
+
     fun searchCanContinue(context:Context,module:String?,sourceId:String?,query:String):Boolean{
         val term=query.trim()
         if(term.isBlank())return false
+        if(!publicSearchTerm(term)){
+            if(sourceId!=null||exactSearchAddress(term)==null)return false
+            return NexusDownloadV11Store(context.applicationContext).use{it.pendingSearchProbes(module,term,1,false).isNotEmpty()}
+        }
         return NexusDownloadV11Store(context.applicationContext).use{db->
             val sitePending=db.sources(module).any{s->
                 s.enabled&&!json(s.metadata).optBoolean("gameMaintenanceOnly")&&(sourceId==null||s.id==sourceId)&&!db.position(s.id,s.module,Scope.SEARCH,term).complete
@@ -131,6 +139,10 @@ internal object NexusDownloadV11Runtime {
     }
     fun searchHasReadyWork(context:Context,module:String?,sourceId:String?,query:String):Boolean{
         val term=query.trim();if(term.isBlank())return false
+        if(!publicSearchTerm(term)){
+            if(sourceId!=null||exactSearchAddress(term)==null)return false
+            return NexusDownloadV11Store(context.applicationContext).use{it.pendingSearchProbes(module,term,1).isNotEmpty()}
+        }
         val now=System.currentTimeMillis()
         return NexusDownloadV11Store(context.applicationContext).use{db->
             if(db.sources(module).any{s->
@@ -320,18 +332,32 @@ internal object NexusDownloadV11Runtime {
         return raw.copy(id=digest(if(variant==null)prefix else prefix+"\u0000"+variant),
             metadata=json(raw.metadata).put("searchProbe",true).put("entryUrl",url).put("queryVariant",variant).toString())
     }
-    private fun searchAlias(module:String,variant:String):Source {
+    private fun searchAlias(module:String,variant:String,qualification:String=variant):Source {
         val raw=transient("https://www.bing.com/search?q="+java.net.URLEncoder.encode(variant,"UTF-8"),module,"Search alias")
-        return raw.copy(metadata=json(raw.metadata).put("searchAlias",true).put("queryVariant",variant).toString())
+        // The public query is not always an identity alias: media-directed
+        // discovery words only help the index find candidates. Keep their
+        // frontier independent and qualify returned works by the owner term.
+        val id=if(qualification==variant)raw.id else digest(raw.id+"\u0000qualification:"+qualification)
+        return raw.copy(id=id,metadata=json(raw.metadata).put("searchAlias",true).put("queryVariant",variant)
+            .put("qualificationTerm",qualification).toString())
     }
     private fun retainAliases(db:NexusDownloadV11Store,module:String,retainedQuery:String,variants:Iterable<String>){
-        for(variant in variants.filter(String::isNotBlank).distinct()){
+        for(variant in variants.filter(::publicSearchTerm).distinct()){
             val alias=searchAlias(module,variant)
             if(db.searchProbeUnseen(alias,retainedQuery))
                 db.recordPage(alias,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
         }
     }
 
+
+    private fun retainMediaProbes(db:NexusDownloadV11Store,module:String?,retainedQuery:String,term:String){
+        for(probe in NexusDownloadSearchRelevance.mediaProbeVariants(term,module)){
+            if(!com.azrael.pixivdumpsync.AsterionSearchHub.publicWebQuery(probe.retrieval))continue
+            val source=searchAlias(module?:"Unassigned",probe.retrieval,probe.qualification)
+            if(db.searchProbeUnseen(source,retainedQuery))
+                db.recordPage(source,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
+        }
+    }
 
     private fun observedSearchAliases(term:String,facts:JSONObject):List<String>{
         val arr=facts.optJSONArray("searchIdentityAliases")?:return emptyList()
@@ -348,7 +374,7 @@ internal object NexusDownloadV11Runtime {
         NexusDownloadObservedCatalogue.classify(w)?.compatibleModule
 
     private fun discoverPublicIndex(c:Context,store:NexusDownloadV11Store,searchSource:Source,module:String?,
-                                    term:String,retainedQuery:String,primaryTerm:String,externalOnly:Boolean,stop:()->Boolean){
+                                    term:String,retainedQuery:String,primaryTerm:String,externalOnly:Boolean,stop:()->Boolean,qualificationTerm:String=term){
         val excludedHosts=if(externalOnly)NexusSourceScope.registeredHosts(c)+store.sources().map{SiteControls.key(it.url)} else emptySet()
         val prior=store.position(searchSource.id,searchSource.module,Scope.SEARCH,retainedQuery)
         if(prior.complete||prior.updated>System.currentTimeMillis())return
@@ -360,12 +386,17 @@ internal object NexusDownloadV11Runtime {
             store.deferSearch(searchSource,retainedQuery,Math.addExact(prior.generation,1),60_000L)
             return
         }
-        for(hit in page.hits.sortedByDescending{NexusDownloadSearchRelevance.publisher(term,it.title,it.description,it.url)}){
+        // An unrelated successful HTTP response is not a useful media
+        // search. Open exact-identity alternate retrieval without promoting
+        // its added category words into work qualification.
+        if(term==primaryTerm&&page.hits.none{NexusDownloadSearchRelevance.publisher(qualificationTerm,it.title,it.description,it.url)>0})
+            retainMediaProbes(store,module,retainedQuery,primaryTerm)
+        for(hit in page.hits.sortedByDescending{NexusDownloadSearchRelevance.publisher(qualificationTerm,it.title,it.description,it.url)}){
             checkActive(stop)
             if(KeywordSources.generalPublisherUrl(hit.url)==null||
                 externalOnly&&NexusSourceScope.covered(excludedHosts,hit.url))continue
             val m=module?:detectModule(hit.url)?:"Unassigned"
-            val probe=searchProbe(hit.url,m,hit.title,term.takeUnless{it==primaryTerm})
+            val probe=searchProbe(hit.url,m,hit.title,qualificationTerm.takeUnless{it==primaryTerm})
             if(store.searchProbeUnseen(probe,retainedQuery))
                 store.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
             else if(NexusDownloadV11WatchPolicy.isResultKey(retainedQuery)&&
@@ -383,7 +414,17 @@ internal object NexusDownloadV11Runtime {
     private fun searchPass(context:Context,module:String?,sourceId:String?,query:String,retainedQuery:String,externalOnly:Boolean,stop:()->Boolean):List<Work>{
         val c=context.applicationContext;val term=query.trim();require(term.isNotBlank()&&retainedQuery.isNotBlank())
         checkActive(stop)
+        val direct=if(!publicSearchTerm(term)&&sourceId==null)exactSearchAddress(term)else null
+        // Do not turn a private pasted URL or credentials into normalized
+        // words and send them to unrelated publishers or search providers.
+        if(!publicSearchTerm(term)&&direct==null)return emptyList()
         val sources=NexusDownloadV11Store(c).use{store->
+            if(direct!=null){
+                val probe=searchProbe(direct,module?:detectModule(direct)?:"Unassigned","Selected public publisher")
+                if(store.searchProbeUnseen(probe,retainedQuery))
+                    store.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
+                return@use emptyList<Source>()
+            }
             if(sourceId==null)retainAliases(store,module?:"Unassigned",retainedQuery,NexusDownloadSearchRelevance.normalizedVariants(term))
             if(sourceId==null)for(old in store.legacySearchProbes(module,retainedQuery,32)){
                 val url=KeywordSources.generalPublisherUrl(json(old.metadata).optString("workUrl"))
@@ -405,7 +446,7 @@ internal object NexusDownloadV11Runtime {
         val completion=java.util.concurrent.ExecutorCompletionService<Unit>(pool)
         val futures=mutableListOf<java.util.concurrent.Future<Unit>>()
         try{
-            if(sourceId==null){
+            if(sourceId==null&&direct==null){
                 futures+=completion.submit{
                     checkActive(stop)
                     NexusDownloadV11Store(c).use{store->
@@ -418,7 +459,10 @@ internal object NexusDownloadV11Runtime {
                 for(alias in aliases)futures+=completion.submit{
                     checkActive(stop)
                     NexusDownloadV11Store(c).use{store->
-                        discoverPublicIndex(c,store,alias,module,json(alias.metadata).getString("queryVariant"),retainedQuery,term,externalOnly,stop)
+                        val facts=json(alias.metadata)
+                        val variant=facts.getString("queryVariant")
+                        val qualification=facts.optString("qualificationTerm").ifBlank{variant}
+                        discoverPublicIndex(c,store,alias,module,variant,retainedQuery,term,externalOnly,stop,qualification)
                     }
                     changed(c)
                 }
@@ -516,7 +560,22 @@ internal object NexusDownloadV11Runtime {
                 runCatching{f.get()}
             }
         }finally{futures.forEach{if(!it.isDone)it.cancel(true)};pool.shutdownNow()}
-        return NexusDownloadV11Store(c).use{it.searchWorks(module,sourceId,retainedQuery,100,0)}.distinctBy{it.identity to it.edition}
+        return NexusDownloadV11Store(c).use{store->
+            val matches=store.searchWorks(module,sourceId,retainedQuery,100,0)
+            // Even a query with plausible page hits can fail to resolve any
+            // complete original. Continue through media-directed index
+            // variants once the ordinary primary search has closed. Existing
+            // persisted alias positions prevent repeat traffic.
+            if(sourceId==null&&direct==null&&matches.isEmpty()){
+                val public=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
+                if(store.position(public.id,public.module,Scope.SEARCH,retainedQuery).complete)
+                    retainMediaProbes(store,module,retainedQuery,term)
+            }
+            // Store already consolidates exact equivalent identity/edition
+            // within a receiving module. Do not collapse distinct modules or
+            // independent publisher identities a second time here.
+            matches
+        }
     }
     /** The legacy index has a public, retained observation, not an
      * acquisition receipt. Restore its exact selectable discovery route. */

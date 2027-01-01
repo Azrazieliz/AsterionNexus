@@ -80,7 +80,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setResult(Activity.RESULT_CANCELED)
         val mode = intent?.action
-        if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_ORIGINAL, NexusControlLibraryProvider.APPROVE_WRITE,
+        if (mode !in setOf(NexusControlLibraryProvider.APPROVE_READ, NexusControlLibraryProvider.APPROVE_ORIGINAL, "asterion.control.library.v1.request_native_revision", NexusControlLibraryProvider.APPROVE_WRITE,
                 NexusControlCreativeBrief.SUBMIT, NexusControlCreativeBrief.RESULT, NexusControlAssets.ACTION) ||
             callingPackage != NexusControlCaller.PACKAGE) {
             finish()
@@ -99,6 +99,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             when (mode) {
                 NexusControlLibraryProvider.APPROVE_READ -> ReadConsent()
                 NexusControlLibraryProvider.APPROVE_ORIGINAL -> OriginalConsent()
+                "asterion.control.library.v1.request_native_revision" -> ControlPortableRevisionConsent(applicationContext,{finish()}){pin->
+                    deliver{expiry->grants.issueRead(principal,listOf(ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())),expiry)}
+                }
                 NexusControlLibraryProvider.APPROVE_WRITE -> WriteConsent()
                 NexusControlAssets.ACTION -> AssetConsent()
                 NexusControlCreativeBrief.SUBMIT -> AnimationConsent(false)

@@ -42,6 +42,22 @@ class NexusControlSourcesTest {
     }
     private fun file() = folder.newFile().also { it.writeBytes(bytes) }
 
+    @Test fun portableRevisionGrantCannotBeMixedOrReinterpreted(){
+        val ns="b9bd433b-9211-4746-856b-d11247350ade"
+        val binding=NexusPrivateReviewSource.Binding("knowledge",sha,ns,"K02",p.digest("revision"),sha,bytes.size.toLong())
+        val origin=NexusControlPortableRevision.Origin(binding,"860fb910-0796-4f41-81f0-282e1a632003",p.digest("closure"))
+        val exported=Pin(binding.revision,"native.K02",bytes.size.toLong(),sha,NexusAsterionPackage.MIME,"fixture",origin.locator,p.digest("manifest"),portable=origin)
+        assertEquals(exported,source.parse(exported.json()));assertFalse(exported.descriptor().has("portable"))
+        assertThrows(IllegalArgumentException::class.java){exported.copy(type="native.E01")}
+        val item=ControlItem(exported.itemId,exported.revision,exported.sha256,exported.bytes,exported.type,exported.json().toString())
+        val character=ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())
+        val grants=NexusControlGrants(folder.root);val expiry=System.currentTimeMillis()+60000
+        val token=grants.issueRead(NexusControlGrants.OWNER,listOf(item),expiry)
+        assertThrows(ControlDenied::class.java){grants.issueRead(NexusControlGrants.OWNER,listOf(item,character),expiry)}
+        assertEquals(item,grants.requireRead(NexusControlGrants.OWNER,token,item.itemId,item.revision))
+        grants.revoke(token)
+    }
+
     @Test fun independentlySelectedOriginalDoesNotClaimCharacterOrBroadScope(){
         val direct=Pin(NexusRegisteredSource.revision(73,sha,pin.bytes),"library.original",pin.bytes,sha,"image/png","fixture.png","73",p.digest("origin"))
         assertEquals(direct,source.parse(direct.json()))

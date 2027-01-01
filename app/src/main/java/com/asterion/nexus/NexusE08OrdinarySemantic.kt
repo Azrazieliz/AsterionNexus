@@ -59,6 +59,11 @@ internal object NexusE08OrdinarySemantic {
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_model_source_image ON nx_e08_semantic_model_source(scope,basis,image,concept,id)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_candidate(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
             epoch INTEGER NOT NULL,diagnostics TEXT NOT NULL,PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_inferred_epoch(slot INTEGER PRIMARY KEY,epoch INTEGER NOT NULL)")
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_inferred_epoch VALUES(1,0)")
+        for(table in listOf("nx_e08_semantic_model","nx_e08_semantic_taxonomy"))for(event in listOf("INSERT","UPDATE","DELETE"))
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS ${table}_inference_$event AFTER $event ON $table
+                BEGIN UPDATE nx_e08_inferred_epoch SET epoch=epoch+1 WHERE slot=1; END""")
         for(event in listOf("INSERT","UPDATE","DELETE")){
             val side=if(event=="DELETE")"OLD" else "NEW"
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_e08_semantic_projection_$event AFTER $event ON nx_e08_raw_motif_projection BEGIN
@@ -246,6 +251,10 @@ internal object NexusE08OrdinarySemantic {
             .use{r->if(r.moveToFirst())r.getString(0)else null}
         if(old==current)return
         db.beginTransactionNonExclusive();try{
+            // Every bank of this account used the same taxonomy authority.
+            // Old inferences stop matching immediately, while only the currently
+            // trained bank resumes compact contributor validation.
+            db.execSQL("UPDATE nx_e08_semantic_taxonomy SET head='' WHERE scope=? AND basis<>?",arrayOf(scope,basis))
             db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_taxonomy VALUES(?,?,?)",arrayOf(scope,basis,current))
             // Source evidence digests include signed K07. Re-admit the
             // earlier compact source roster through its durable frontier.
@@ -262,6 +271,14 @@ internal object NexusE08OrdinarySemantic {
         db.beginTransactionNonExclusive();try{
             for((seq,sha) in page){
                 require(seq>after&&p.sha.matches(sha))
+                // Immediately invalidate the affected models across frozen bases
+                // before the per-basis source refresh can finish.
+                db.execSQL("""UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND EXISTS(
+                    SELECT 1 FROM nx_e08_semantic_model_source k JOIN nx_e08_raw_motif_sample s ON s.scope=k.scope AND s.image=k.image
+                    WHERE k.scope=nx_e08_semantic_work.scope AND k.basis=nx_e08_semantic_work.basis AND k.concept=nx_e08_semantic_work.concept AND s.sha=?)""",arrayOf(scope,sha))
+                db.execSQL("""DELETE FROM nx_e08_semantic_model WHERE scope=? AND EXISTS (
+                    SELECT 1 FROM nx_e08_semantic_model_source k JOIN nx_e08_raw_motif_sample s ON s.scope=k.scope AND s.image=k.image
+                    WHERE k.scope=nx_e08_semantic_model.scope AND k.basis=nx_e08_semantic_model.basis AND k.id=nx_e08_semantic_model.id AND s.sha=?)""",arrayOf(scope,sha))
                 db.execSQL("""INSERT OR REPLACE INTO nx_e08_semantic_pending(scope,basis,image,due)
                     SELECT p.scope,p.basis,p.image,0 FROM nx_e08_raw_motif_projection p
                     JOIN nx_e08_raw_motif_sample s ON s.image=p.image AND s.scope=p.scope
@@ -416,7 +433,7 @@ internal object NexusE08OrdinarySemantic {
             if(!complete)break
         }
         return JSONObject().put("schema","nexus.e08-ordinary-semantic-candidates/1").put("source",query.sha)
-            .put("basis",basis).put("testedModels",tested).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
+            .put("bankScope",scope).put("basis",basis).put("testedModels",tested).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
             .put("canonicalWrite",false).put("automaticFilingAuthority",false).put("semanticLabelEstablished",false)
     }
 }

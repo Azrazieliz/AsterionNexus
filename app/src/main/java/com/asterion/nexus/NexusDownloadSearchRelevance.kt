@@ -102,12 +102,21 @@ internal object NexusDownloadSearchRelevance {
      * an account does not authorize unrelated quoted/replied media. */
     fun providerSelection(url:String,row:JSONObject):Boolean = runCatching {
         val uri=URI(url);val host=uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+        if(!uri.scheme.equals("https",true)||uri.userInfo!=null||uri.port !in setOf(-1,443))return@runCatching false
         val parts=uri.path.orEmpty().trim('/').split('/').filter(String::isNotBlank)
         when(host){
-            "pixiv.net"->row.optString("site")=="Pixiv"&&parts.size>=2&&when(parts[0]){
-                "users"->row.optString("artistId")==parts[1]&&parts[1].matches(Regex("[1-9][0-9]*"))
-                "artworks"->row.optString("postId")==parts[1]&&parts[1].matches(Regex("[1-9][0-9]*"))
-                else->false
+            "pixiv.net"->{
+                // Pixiv's actual public profiles and posts are frequently
+                // published under /en, /ja or /zh-cn. The locale is not a
+                // different creator or publication and must not defeat an
+                // exact ID match. Do not equate another account's roster
+                // or an unrelated quoted post with this selected identity.
+                val path=if(parts.firstOrNull()?.matches(Regex("[a-z]{2}(?:-[a-z]{2})?",RegexOption.IGNORE_CASE))==true)parts.drop(1)else parts
+                row.optString("site")=="Pixiv"&&path.size>=2&&path[1].matches(Regex("[1-9][0-9]*"))&&when(path[0]){
+                    "users"->row.optString("artistId")==path[1]&&(path.size==2||path.size==3&&path[2] in setOf("artworks","illustrations","manga"))
+                    "artworks"->row.optString("postId")==path[1]&&path.size==2
+                    else->false
+                }
             }
             "x.com","twitter.com"->row.optString("site")=="X"&&when {
                 parts.size==1->row.optString("artist").equals(parts[0],true)&&parts[0].matches(Regex("[A-Za-z0-9_]{1,15}"))
@@ -130,9 +139,40 @@ internal object NexusDownloadSearchRelevance {
     /** Only lexical forms of the same requested spelling. No speculative
      * unrelated interests or fixed per-site name lists. */
     fun normalizedVariants(query:String):List<String>{
+        if(isLocator(query.trim())||query.trim().startsWith("www.",true)||query.contains("://"))return emptyList()
         val n=normalize(query).trim()
         return listOf(n,tokens(query).joinToString(" "),compact(query))
             .filter{it.isNotBlank()&&it!=query.trim()}.distinct()
+    }
+    /** Alternative retrieval wording for an index that returned no
+     * positively corresponding publishers or qualified media. The identity
+     * term remains unchanged when evaluating a discovered work. No site,
+     * creator, language of content, or unobserved alias is presumed. */
+    data class MediaProbe(val retrieval:String,val qualification:String)
+    fun mediaProbeVariants(query:String,module:String?):List<MediaProbe>{
+        val identity=query.trim()
+        if(identity.isEmpty()||isLocator(identity)||identity.startsWith("www.",true)||identity.contains("://")||
+            tokens(identity).isEmpty())return emptyList()
+        val literal=identity.replace('\\',' ').replace('"',' ').trim().replace(Regex("\\s+")," ")
+        if(literal.isEmpty())return emptyList()
+        val quoted='"'+literal+'"'
+        val hints=when(module){
+            "Artworks"->listOf("illustrator artwork","イラスト")
+            "Cosplays"->listOf("cosplay photography")
+            "Books"->listOf("novel manga","chapters")
+            "Audio"->listOf("music recording","artist")
+            "3D Assets"->listOf("3D model","character model")
+            "Games"->listOf("game release")
+            "Torrents"->listOf("torrent")
+            "Hentai"->listOf("animation episodes")
+            "Porn"->listOf("performer video")
+            else->listOf("creator gallery","original media")
+        }
+        // The Bing public-query interface already enforces a 180-character
+        // privacy/transport extent. Longer hints are omitted, not truncated
+        // into a different owner identity.
+        return (listOf(quoted)+hints.map{"$quoted $it"}).distinct()
+            .filter{it!=identity&&it.length<=180}.map{MediaProbe(it,identity)}
     }
     /** The path of an actual selected creator profile is identity evidence,
      * unlike an arbitrary transport or media URL. The caller must pass the
