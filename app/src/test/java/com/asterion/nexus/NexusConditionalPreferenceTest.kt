@@ -63,4 +63,33 @@ class NexusConditionalPreferenceTest {
         val unknown=NexusPersonalUnderstanding.Transfer.predict(work(502,"backlit","new-character"),rows,10L)
         assertFalse(unknown?.family?.contains("factorial-conditional")==true)
     }
+    @Test fun independentlyObservedHigherOrderInteractionSurvivesVanishingMarginals(){
+        val c=NexusConditionalPreference.Axis("environment",true)
+        val axes=listOf(a,b,c)
+        val samples=(0 until 96).map{i->
+            val cell=i%8
+            val values=axes.mapIndexed{j,axis->axis to if(cell and (1 shl j)==0)"A" else "B"}.toMap()
+            NexusConditionalPreference.Observation("original-$i","rating-$i",
+                if(Integer.bitCount(cell)%2==0)83 else -37,values)
+        }
+        // Three-way interaction disappears in every pairwise marginal.
+        val training=samples.take(72)
+        val held=samples.drop(72)
+        assertTrue(held.all{row->axes.indices.all{index->
+            NexusConditionalPreference.estimate(row.axes.filterKeys{it!=axes[index]},training)==null
+        }})
+        val predicted=held.map{row->
+            val result=NexusConditionalPreference.estimate(row.axes,training)!!
+            assertEquals(3,result.axes.size)
+            assertEquals(72,result.support)
+            kotlin.math.abs(result.score-row.score)
+        }.average()
+        val baseline=held.map{kotlin.math.abs(training.map{r->r.score}.average()-it.score)}.average()
+        assertEquals(60.0,baseline,0.0)
+        assertEquals(0.0,predicted,0.0)
+        val incomplete=training.filter{it.axes.values.any{v->v!="B"}}
+        assertFalse(NexusConditionalPreference.estimate(held[0].axes,incomplete)?.axes?.size==3)
+        val duplicated=training.mapIndexed{i,row->row.copy(cohort="only-eight-"+(i%8))}
+        assertFalse(NexusConditionalPreference.estimate(held[0].axes,duplicated)?.axes?.size==3)
+    }
 }

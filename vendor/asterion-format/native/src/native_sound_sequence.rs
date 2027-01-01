@@ -8,6 +8,7 @@ use super::*;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 #[path="sound_goal_draw.rs"]mod goal_draw;
+#[path="sound_form_memory.rs"]mod form_memory;
 #[path="sound_ensemble_goal.rs"]mod ensemble_goal;
 #[path="sound_role_context.rs"]pub(crate) mod role_context;
 #[path="sound_goal_return.rs"]mod goal_return;
@@ -477,6 +478,10 @@ impl NativeSession{
             let expressive=harmonic||q["goalVocabularyPolicy"]==acoustic_goal::EXTENDED_POLICY;
             if q.get("goalVocabularyPolicy").is_some()&&!expressive{return Err("E_SCOPE: exact acquired expressive Sound goal vocabulary".into())}
             let original_draw=goal_draw::Draw::open(q,previous.len())?;
+            if q.get("goalFormMemory").is_some(){
+                b.charge((previous.len()as u64).checked_mul(64).and_then(|n|n.checked_add(1800)).ok_or("E_LIMIT: original direction history")?,0)?;
+            }
+            let form_memory=form_memory::Memory::open(q,&previous,original_draw.is_some())?;
             let companion=ensemble_goal::Companion::open(q,previous.len())?;
             let lookahead=phrase_lookahead::Request::open(q,rate as u64,previous.len())?;
             if lookahead.is_some()&&(!harmonic||original_draw.is_none()){return Err("E_SCOPE: acquired whole-form original phrase lookahead".into());}
@@ -519,6 +524,9 @@ impl NativeSession{
                 let mut proof=json!({"prefixDigest":operative::digest("acoustic-goal-branch",&json!(prefix))?,"logits":candidates});
                 let adjusted=if let Some(companion)=&companion{let (adjusted,receipt)=companion.adjust(options,&candidates)?;
                     if let Some(receipt)=receipt{proof["ensembleCompanion"]=receipt;}adjusted}else{candidates.clone()};
+                let adjusted=if let Some((values,receipt))=form_memory.as_ref().and_then(|m|m.adjust(prefix,options,&adjusted)){
+                    proof["originalDirectionMemory"]=receipt;values
+                }else{adjusted};
                 let selected=if let Some(draw)=&original_draw{
                     let (selected,receipt)=draw.choose(prefix,options,&adjusted,expressive&&options==["","\n",","])?;
                     proof["acquiredDraw"]=receipt;selected
@@ -563,6 +571,7 @@ impl NativeSession{
             }
             drop(choice);
             if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
+            if let Some(memory)=&form_memory{result["goalFormMemory"]=memory.receipt();}
             if let Some(companion)=&companion{result["ensembleCompanion"]=companion.receipt();}
             let mut lookahead_measured=false;
             if let Some(request)=&lookahead{

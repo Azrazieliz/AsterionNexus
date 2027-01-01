@@ -82,8 +82,8 @@ internal object NexusWritingMemory {
      * passage is selected only when it adds evidence the prior choice lacks.
      * Return chronological order for the actual native continuation. */
     fun select(query:Profile,passages:List<Passage>,available:Long,semantic:Map<Int,Map<String,Double>> = emptyMap(),
-               learned:Map<Int,Double> = emptyMap()):List<Passage>{
-        if(passages.isEmpty()||(query.length==0&&semantic.isEmpty()&&learned.isEmpty())||available<=0)return emptyList()
+               learned:Map<Int,Double> = emptyMap(), contextual:Map<Int,Map<String,Double>> = emptyMap()):List<Passage>{
+        if(passages.isEmpty()||(query.length==0&&semantic.isEmpty()&&learned.isEmpty()&&contextual.isEmpty())||available<=0)return emptyList()
         val df=mutableMapOf<String,Int>()
         for(p in passages)for(key in p.profile.frequencies.keys)if(key in query.frequencies)df[key]=(df[key]?:0)+1
         val mean=passages.map{it.profile.length.toDouble()}.average().coerceAtLeast(1.0)
@@ -108,7 +108,7 @@ internal object NexusWritingMemory {
         // new story events. Legacy lexical ordering remains byte-for-byte.
         val lexicalScale=lexical.maxOfOrNull{(_,e)->e.values.sum()}?.coerceAtLeast(1e-12)?:1.0
         val candidates=lexical.mapNotNull{(passage,e)->
-            if(semantic.isEmpty()&&learned.isEmpty()){if(e.isEmpty())null else passage to e.toMap()}
+            if(semantic.isEmpty()&&learned.isEmpty()&&contextual.isEmpty()){if(e.isEmpty())null else passage to e.toMap()}
             else{
                 val merged=linkedMapOf<String,Double>()
                 for((key,weight)in e)merged["lex:$key"]=weight/lexicalScale
@@ -117,6 +117,7 @@ internal object NexusWritingMemory {
                 // the prior exact lexical/typed evidence. Duplicate similar
                 // latent contexts do not consume the whole actual grant.
                 learned[passage.section]?.takeIf{it.isFinite()&&it>0}?.let{merged["acquired:context-contrast"]=it}
+                for((term,weight)in contextual[passage.section].orEmpty())if(weight.isFinite()&&weight>0)merged["literal:$term"]=weight
                 if(merged.isEmpty())null else passage to merged.toMap()
             }
         }.toMutableList()
@@ -126,7 +127,7 @@ internal object NexusWritingMemory {
         while(true){
             val best=candidates.filter{it.first.bytes in 1..remaining}.maxWithOrNull(compareBy<Pair<Passage,Map<String,Double>>>{pair->
                 val novelty=pair.second.filterKeys{it !in covered}.values.sum()
-                if(semantic.isEmpty()&&learned.isEmpty())novelty else novelty/kotlin.math.sqrt(pair.first.bytes.toDouble())
+                if(semantic.isEmpty()&&learned.isEmpty()&&contextual.isEmpty())novelty else novelty/kotlin.math.sqrt(pair.first.bytes.toDouble())
             }.thenBy{it.first.section})?:break
             if(best.second.keys.all{it in covered})break
             selected+=best.first;covered+=best.second.keys;remaining-=best.first.bytes;candidates.remove(best)

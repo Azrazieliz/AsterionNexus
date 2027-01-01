@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import kotlin.math.*
+import java.util.BitSet
 
 /**
  * Observational, factorial treatment study. A combination is not inferred by
@@ -14,7 +15,8 @@ internal object NexusConditionalPreference {
     data class Axis(val key:String,val treatment:Boolean)
     data class Observation(val cohort:String,val event:String,val score:Int,val axes:Map<Axis,String>)
     data class Fit(val score:Double,val support:Int,val weight:Double,val variance:Double,
-                   val references:List<String>,val axisPair:Pair<Axis,Axis>,val effect:Double)
+                   val references:List<String>,val axisPair:Pair<Axis,Axis>,val effect:Double,
+                   val axes:List<Axis> = listOf(axisPair.first,axisPair.second))
     private data class Cell(val first:String,val second:String)
     private data class CohortScore(val rating:Double,val event:String)
     private data class Stats(val rows:List<CohortScore>){
@@ -86,6 +88,118 @@ internal object NexusConditionalPreference {
                     strength==previous.strength&&minimum>previous.minimum)winner=next
             }
         }
+        // Pure higher-order interactions may be invisible in every
+        // marginal pair (a three-way depiction exception is one example).
+        // Keep the entire independent factorial cell roster, not a sum of
+        // individual inferred preferences. Held-out admission still occurs
+        // in PersonalUnderstanding for the unchanged candidate family.
+        val higher=higherOrder(query,observed,axes)
+        if(higher!=null){
+            val previous=winner
+            if(previous==null||higher.strength>previous.strength||
+                higher.strength==previous.strength&&higher.minimum>previous.minimum)winner=higher
+        }
         return winner?.fit
+    }
+
+    private fun higherOrder(query:Map<Axis,String>,observed:List<Observation>,axes:List<Axis>):Candidate?{
+        if(axes.size<3)return null
+        data class Cohort(val score:CohortScore,val exact:Map<Axis,String>)
+        val cohorts=observed.groupBy{it.cohort}.toSortedMap().values.map{rows->
+            // A multi-valued or missing axis cannot provide a fabricated
+            // cell: all evidence in this exact original cohort must agree.
+            val exact=axes.mapNotNull{axis->
+                rows.map{it.axes[axis]}.distinct().singleOrNull()?.let{axis to it}
+            }.toMap()
+            Cohort(CohortScore(rows.map{it.score}.average(),rows.minOf{it.event}),exact)
+        }
+        if(cohorts.size<16)return null // 2 independent cohorts in every one of 8 cells.
+        val postings=axes.associateWith{axis->
+            val result=linkedMapOf<String,BitSet>()
+            cohorts.forEachIndexed{i,row->row.exact[axis]?.let{value->result.getOrPut(value){BitSet(cohorts.size)}.set(i)}}
+            result.filterValues{it.cardinality()>=2}
+        }
+        val ordered=axes.filter{axis->
+            val states=postings.getValue(axis)
+            states.containsKey(query.getValue(axis))&&states.size>1
+        }.sortedWith(compareByDescending<Axis>{axis->
+            val states=postings.getValue(axis)
+            minOf(states.getValue(query.getValue(axis)).cardinality(),
+                states.filterKeys{it!=query.getValue(axis)}.values.maxOf{it.cardinality()})
+        }.thenBy{it.key})
+        if(ordered.size<3)return null
+        val all=BitSet(cohorts.size).apply{set(0,cohorts.size)}
+        // Work scales with the observed roster and actual posting count,
+        // not an order/feature cap. Keep ordinary leave-one-cohort-out
+        // validation practical even for a very wide taxonomy. Every
+        // completed cube still has full evidence if exploration ends early.
+        val depthAllowance=32-Integer.numberOfLeadingZeros(cohorts.size)
+        val postingCount=ordered.sumOf{postings.getValue(it).size.toLong()}
+        val admittedWork=cohorts.size.toDouble()*postingCount*depthAllowance*16.0
+        var work=0.0
+        val words=(cohorts.size.toLong()+63L)/64L
+        var winner:Candidate?=null
+        fun stat(bits:BitSet):Stats{
+            val rows=mutableListOf<CohortScore>()
+            var i=bits.nextSetBit(0)
+            while(i>=0){rows+=cohorts[i].score;i=bits.nextSetBit(i+1)}
+            return Stats(rows)
+        }
+        fun candidate(selected:List<Axis>,cells:List<BitSet>){
+            if(selected.size<3||selected.none{it.treatment})return
+            val stats=cells.map(::stat)
+            val effect=stats.indices.sumOf{i->(if(Integer.bitCount(i)%2==0)1.0 else -1.0)*stats[i].mean}
+            val error=sqrt(stats.sumOf{it.meanVariance})
+            // Normalize to the independent number of contrast cells so
+            // higher order does not win simply by adding signed terms.
+            val materialFloor=5.0*sqrt(stats.size/4.0)
+            if(abs(effect)<=max(materialFloor,2.0*error))return
+            val strength=abs(effect)/sqrt(materialFloor.pow(2)+error.pow(2))
+            val minimum=stats.minOf{it.rows.size}
+            val references=buildList{
+                // Preserve witnesses for every measured cell, interleaving
+                // extra observations only after full factorial coverage.
+                for(k in 0 until 3)for(cell in stats)cell.rows.sortedBy{it.event}.getOrNull(k)?.let{add(it.event)}
+            }
+            val fit=Fit(stats[0].mean,stats.sumOf{it.rows.size},minimum.toDouble(),stats[0].variance,
+                references,selected[0] to selected[1],effect,selected.toList())
+            val next=Candidate(fit,strength,minimum)
+            val previous=winner
+            if(previous==null||strength>previous.strength||
+                strength==previous.strength&&minimum>previous.minimum)winner=next
+        }
+        fun extend(start:Int,selected:List<Axis>,cells:List<BitSet>){
+            // Exact disjoint cohorts determine maximum learnable order:
+            // each extension doubles the number of cells and requires two
+            // genuine originals per cell. No configured order ceiling.
+            if(cells.size>cohorts.size/4||work>=admittedWork)return
+            for(i in start until ordered.size){
+                val axis=ordered[i];val target=query.getValue(axis)
+                val values=postings.getValue(axis)
+                val positive=values.getValue(target)
+                for((other,negative) in values.toSortedMap()){
+                    if(other==target)continue
+                    // Charge the actual worst-case intersection and cell
+                    // rating reduction before allocating this frontier.
+                    val charge=cells.size.toDouble()*words*4.0+cohorts.size
+                    if(work+charge>admittedWork)return
+                    work+=charge
+                    val next=ArrayList<BitSet>(cells.size*2)
+                    var complete=true
+                    for(cell in cells){
+                        val a=(cell.clone() as BitSet).apply{and(positive)}
+                        val b=(cell.clone() as BitSet).apply{and(negative)}
+                        if(a.cardinality()<2||b.cardinality()<2){complete=false;break}
+                        next+=a;next+=b
+                    }
+                    if(!complete)continue
+                    val terms=selected+axis
+                    candidate(terms,next)
+                    extend(i+1,terms,next)
+                }
+            }
+        }
+        extend(0,emptyList(),listOf(all))
+        return winner
     }
 }

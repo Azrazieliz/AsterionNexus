@@ -76,30 +76,47 @@ def sign_reopen(library, which, literal):
         for _ in range(2):
             with provider.open(path,trustedKeys=trust,compute=True,budget=budget) as session:
                 assert session.request({"method":"derivativeValidate"})["state"]=="structurally-admissible"
-                if which=="character":
-                    method=authored_method(which)
-                    active=method["taxonomy"]["nodes"][method["taxonomy"]["roots"][0]]["leaves"]
-                    if not active:
-                        active=[entry for entry,data in method["taxonomy"]["entries"].items()
-                            if data.get("delegatedEligible",True)]
-                    selections=[{"kind":"fixed","value":active[0]},{"kind":"fixed","value":active[1]}]
-                    inputs={"selections":selections,"count":5,"seed":"owner-source-reopen-test"}
-                else:
-                    inputs={"selections":[],"count":5,"seed":"owner-source-reopen-test"}
+                method=authored_method(which)
+                policy=method["selectionPolicy"]
+                active=[entry for entry,data in method["taxonomy"]["entries"].items()
+                    if data.get("delegatedEligible",True)]
+                selections=[] if which in ("theme","feminisation") else [
+                    {"kind":"fixed","value":identity} for identity in active[:max(1,policy.get("minimumTerms",1))]]
+                count=policy.get("fixedCount",policy["defaultPopulation"])
+                inputs={"selections":selections,"count":count,"seed":"owner-source-reopen-test"}
                 selected=session.request({"method":"nativeInvoke","operation":"methodology.select","inputs":inputs})["result"]
-                assert len(selected["candidates"])==5
+                assert len(selected["candidates"])==count
                 observed=[]
                 for index,row in enumerate(selected["candidates"]):
                     assert row["index"]==index and row["frozen"]
                     ids=[binding["identity"] for binding in row["bindings"]]
-                    if which=="character":
-                        assert ids==[choice["value"] for choice in selections]
-                    else:
+                    if which=="theme":
                         assert 6<=len(ids)<=15 and len(set(ids))==len(ids)
+                    else:
+                        assert ids==[choice["value"] for choice in selections]
                     observed.append(ids)
                 if which=="theme":assert len({tuple(ids) for ids in observed})==5
                 if last is not None:assert last==selected
                 last=selected
+                for identity,control in method["controls"].items():
+                    for score in [control["minimum"],0,control["maximum"],"X"]:
+                        # Signed range and explicit zero survive signing.
+                        value=session.request({"method":"nativeInvoke","operation":"methodology.controls",
+                            "inputs":{"control":identity,"score":score}})["result"]
+                        assert value["input"]==score or (score=="X" and value["input"] is None)
+                # Exercise the actual owned concept activation/constructor
+                # on one frozen selection. This is native source realization,
+                # not the external image producer or an artistic qualification.
+                if which in ("character","outfit","weapon","creature","theme"):
+                    chosen=selected["candidates"][0]["bindings"]
+                    construction=session.request({"method":"nativeInvoke","operation":"methodology.specialist-construct",
+                        "inputs":{"state":{"selectedBindings":chosen,"seed":{"seed":"owner-source-reopen-test","candidate":0,"repair":0},
+                            "controls":{},"frozenSlots":[row["slot"] for row in chosen]}}})["result"]
+                    assert construction["receiverModified"] is False
+                    assert construction["native"]["conceptOccurrences"]==[
+                        {"slot":row["slot"],"identity":row["identity"]} for row in chosen]
+                    assert construction["native"]["output"]==method["taskContext"]["output"]
+                    print(which,"native owned concept activation and construction",flush=True)
                 if which=="theme":
                     revision=session.request({"method":"capabilities"})["revision"]
                     request={"method":"themeCreationPlan","expected":revision,"seed":97,
@@ -121,8 +138,9 @@ def sign_reopen(library, which, literal):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native-library",help="Optional actual signed native runtime; without this only source/bundle integrity is checked.")
+    parser.add_argument("--method", choices=list(NAMESPACES), action="append")
     args=parser.parse_args()
-    for which in NAMESPACES:
+    for which in args.method or NAMESPACES:
         literal=bundle(which)
         if args.native_library:sign_reopen(args.native_library,which,literal)
 

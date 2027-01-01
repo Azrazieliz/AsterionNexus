@@ -112,11 +112,88 @@ internal object NexusMixedReadablePassages {
         return out
     }
 
+    /** Learn a passage-local source boundary from recurring exact original
+     * fragments, without consulting generated translations. Only clauses
+     * containing one decisive script are observations; an undelimited mixed
+     * clause cannot teach itself. Distinct original clauses must support
+     * the same anchored fragment, and contradictory assignments abstain.
+     * The vocabulary is derived from the current source, not a token list. */
+    private class BoundaryEvidence(text:String){
+        private val clauses=linkedMapOf<String,MutableSet<String>>()
+        init{
+            for(clause in text.split(Regex("[。！？!?；;\\r\\n]+"))){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                val scripts=mutableSetOf<String>()
+                val points=clause.codePoints().iterator()
+                while(points.hasNext())decisive(points.nextInt())?.let{scripts.add(it)}
+                if(scripts.size==1){
+                    val script=scripts.single()
+                    val literal=clause.trim()
+                    if(literal.isNotEmpty())clauses.getOrPut(script){linkedSetOf()}.add(literal)
+                }
+            }
+        }
+        // A probe that stops inside a shared-script run isn't independent
+        // evidence for a lexical boundary. The adjacent glyph itself must
+        // be a definite script anchor or a genuine separator.
+        private fun boundary(cp:Int)=decisive(cp)!=null||(!Character.isLetterOrDigit(cp)&&!extension(cp))
+        private fun supports(language:String,probe:String,left:Boolean):Boolean{
+            if(probe.isEmpty())return false
+            var supporting=0
+            for(clause in clauses[language].orEmpty()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                var at=clause.indexOf(probe)
+                while(at>=0){
+                    val end=at+probe.length
+                    val outside=if(left){end==clause.length||boundary(clause.codePointAt(end))}
+                        else{at==0||boundary(clause.codePointBefore(at))}
+                    if(outside){supporting++;break}
+                    at=clause.indexOf(probe,at+1)
+                }
+                if(supporting>=2)return true
+            }
+            return false
+        }
+        fun cut(text:String,leftAnchor:Int,afterLeft:Int,rightAnchor:Int,leftLanguage:String,rightLanguage:String,protected:BitSet):Int?{
+            if(leftAnchor<0||afterLeft>rightAnchor)return null
+            val afterRight=rightAnchor+Character.charCount(text.codePointAt(rightAnchor))
+            val shared=text.substring(afterLeft,rightAnchor)
+            // This evidence only resolves a real shared-script interval;
+            // names, ASCII numbers and other foreign words require a
+            // different source authority.
+            if(shared.codePoints().anyMatch{cp->Character.isLetterOrDigit(cp)&&Character.UnicodeScript.of(cp)!=Character.UnicodeScript.HAN})return null
+            var selected:Int?=null
+            var candidate=afterLeft
+            while(candidate<=rightAnchor){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                if(!protected.get(candidate)&&!extension(text.codePointAt(candidate))){
+                    val left=text.substring(afterLeft,candidate);val right=text.substring(candidate,rightAnchor)
+                    val leftHas=left.codePoints().anyMatch{Character.UnicodeScript.of(it)==Character.UnicodeScript.HAN}
+                    val rightHas=right.codePoints().anyMatch{Character.UnicodeScript.of(it)==Character.UnicodeScript.HAN}
+                    val leftOK=!leftHas||supports(leftLanguage,text.substring(leftAnchor,candidate),true)
+                    val rightOK=!rightHas||supports(rightLanguage,text.substring(candidate,afterRight),false)
+                    if(leftOK&&rightOK){
+                        // Ignore a mere movement of punctuation/space;
+                        // different ownership of readable glyphs is a real
+                        // competing interpretation and must be withheld.
+                        val prior=selected
+                        if(prior!=null&&text.substring(prior,candidate).codePoints().anyMatch{Character.isLetterOrDigit(it)})return null
+                        selected=candidate
+                    }
+                }
+                if(candidate==rightAnchor)break
+                candidate+=Character.charCount(text.codePointAt(candidate))
+            }
+            return selected
+        }
+    }
+
     fun plan(text:String,inline:String?,edition:String?,terms:Map<String,String>):List<Span>? {
         if(!NexusTranslationQueue.scriptEvidence(text).mixed)return null
         val protected=BitSet()
         NexusLorePolicy.occurrences(text,terms){start,end,_->protected.set(start+1,end)}
         val spans=ArrayList<Span>()
+        val evidence by lazy{BoundaryEvidence(text)}
         var start=0
         fun emit(end:Int):Boolean {
             if(end<=start)return true
@@ -133,6 +210,7 @@ internal object NexusMixedReadablePassages {
             if(!NexusTranslationQueue.scriptEvidence(text.substring(start,end)).mixed)return emit(end)
             var priorLanguage:String?=null
             var priorEnd=start
+            var priorAnchor=-1
             var cursor=start
             while(cursor<end){
                 val cp=text.codePointAt(cursor)
@@ -143,9 +221,12 @@ internal object NexusMixedReadablePassages {
                         // only separator/format glyphs. Do not assign shared
                         // Han words by proximity or consult a prior predicted
                         // translation as if it were source-language evidence.
-                        if(!bridgeIsBounded(text,priorEnd,cursor)||!emit(cursor))return false
+                        val cut=if(bridgeIsBounded(text,priorEnd,cursor))cursor else
+                            evidence.cut(text,priorAnchor,priorEnd,cursor,priorLanguage,lang,protected)?:return false
+                        if(!emit(cut))return false
                     }
                     priorLanguage=lang
+                    priorAnchor=cursor
                     priorEnd=cursor+Character.charCount(cp)
                 }
                 cursor+=Character.charCount(cp)

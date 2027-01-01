@@ -31,11 +31,71 @@ internal object NexusComicHistoricalCorrespondence {
     }
     fun bind(current:List<Region>,edits:List<Edit>,orders:List<Pair<Long,List<Region>>>):Binding?{
         if(current.distinctBy{it.key}.size!=current.size||current.distinctBy{it.dialogue}.size!=current.size)return null
-        fun match(old:Region):Region?{
+        fun matches(old:Region):List<Region>{
             val exact=current.filter{it.key==old.key&&it.source==old.source&&it.bounds==old.bounds}
-            if(exact.size==1)return exact.single()
-            return current.filter{sameWording(it.source,old.source)&&overlaps(old.bounds,it.bounds)}.singleOrNull()
+            if(exact.size==1)return exact
+            return current.filter{sameWording(it.source,old.source)&&overlaps(old.bounds,it.bounds)}
         }
+        // A complete historical source roster supplies a stronger invariant
+        // than individual nearest neighbours. Require one UNIQUE perfect
+        // matching of compatible source text + overlapping original ink.
+        // Never use the historical reading order itself as geometric proof.
+        fun complete(old:List<Region>):Map<Region,Region>?{
+            val lookup=current.mapIndexed{i,r->r.key to i}.toMap()
+            val edges=old.map{source->matches(source).map{lookup.getValue(it.key)}}
+            val targetOwner=IntArray(current.size){-1}
+            val sourceTarget=IntArray(old.size){-1}
+            for(source in old.indices){
+                // Iterative augmenting paths avoid stack growth on dense pages.
+                val parent=IntArray(current.size){-1}
+                val visited=BooleanArray(old.size);visited[source]=true
+                val queue=java.util.ArrayDeque<Int>();queue.add(source)
+                var end=-1
+                while(queue.isNotEmpty()&&end<0){
+                    val candidate=queue.removeFirst()
+                    for(target in edges[candidate]){
+                        if(parent[target]>=0)continue
+                        parent[target]=candidate
+                        val incumbent=targetOwner[target]
+                        if(incumbent<0){end=target;break}
+                        if(!visited[incumbent]){visited[incumbent]=true;queue.add(incumbent)}
+                    }
+                }
+                if(end<0)return null
+                while(end>=0){
+                    val candidate=parent[end]
+                    val previous=sourceTarget[candidate]
+                    sourceTarget[candidate]=end;targetOwner[end]=candidate
+                    end=previous
+                }
+            }
+            // Any alternating cycle permits a different perfect matching.
+            // Reject the whole roster rather than selecting one arbitrarily.
+            val links=old.indices.map{i->edges[i].filter{it!=sourceTarget[i]}.map{targetOwner[it]}}
+            val indegree=IntArray(old.size)
+            links.forEach{row->row.forEach{indegree[it]++}}
+            val ready=java.util.ArrayDeque<Int>()
+            old.indices.filter{indegree[it]==0}.forEach(ready::add)
+            var visited=0
+            while(ready.isNotEmpty()){
+                val candidate=ready.removeFirst();visited++
+                links[candidate].forEach{if(--indegree[it]==0)ready.add(it)}
+            }
+            if(visited!=old.size)return null
+            return old.indices.associate{old[it] to current[sourceTarget[it]]}
+        }
+        val rosterBindings=linkedMapOf<Region,Region>()
+        val choices=orders.map{(event,old)->
+            if(event<=0L||old.size!=current.size||old.size<2||old.distinctBy{it.dialogue}.size!=old.size)return null
+            val mapping=complete(old)?:return null
+            for((source,target) in mapping){
+                val previous=rosterBindings.put(source,target)
+                if(previous!=null&&previous!=target)return null
+            }
+            NexusComicDialogue.Choice(event,old.map{mapping.getValue(it).dialogue})
+        }
+        if(choices.map{it.keys}.distinct().size>1)return null
+        fun match(old:Region):Region?=rosterBindings[old]?:matches(old).singleOrNull()
         val mapped=linkedMapOf<String,String>()
         if(edits.distinctBy{it.historical.key}.size!=edits.size)return null
         for(edit in edits){
@@ -47,13 +107,6 @@ internal object NexusComicHistoricalCorrespondence {
             val prior=mapped.put(target.key,edit.english)
             if(prior!=null&&prior!=edit.english)return null
         }
-        val choices=orders.map{(event,old)->
-            if(event<=0L||old.size!=current.size||old.size<2||old.distinctBy{it.dialogue}.size!=old.size)return null
-            val keys=old.map{match(it)?.dialogue?:return null}
-            if(keys.distinct().size!=keys.size||keys.toSet()!=current.map{it.dialogue}.toSet())return null
-            NexusComicDialogue.Choice(event,keys)
-        }
-        if(choices.map{it.keys}.distinct().size>1)return null
         return Binding(mapped,choices.maxByOrNull{it.event},edits.size,orders.size)
     }
 }

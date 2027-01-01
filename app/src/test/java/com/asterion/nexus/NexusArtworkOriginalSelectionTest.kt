@@ -50,6 +50,26 @@ class NexusArtworkOriginalSelectionTest {
         assertTrue(selector.admission(true,emptyList(),missing,missing,false,false).allowed)
         assertEquals("unreviewed",selector.admission(true,emptyList(),missing,missing,false,false).wire().getString("artisticAcceptance"))
     }
+    @Test fun localRelativeObservationCannotBeComparedAsAnAbsoluteColor(){
+        fun observed(distance:Double,kind:String?,visible:Boolean=true):JSONArray{
+            val row=subject("character",.3)
+            val item=JSONObject().put("index",12).put("channel",3).put("confidence",.8)
+                .put("support",1.0).put("distance",distance)
+            if(kind!=null)item.put("observation",kind)
+            row.put("localObservedAppearance",JSONObject().put("sourceCells",1)
+                .put("cells",if(visible)JSONArray().put(item) else JSONArray()))
+            return JSONArray().put(row)
+        }
+        val parent=observed(.4,"source-ring-contrast/1")
+        assertEquals(NexusArtworkOriginalSelection.Relation.IMPROVED,
+            selector.identity(observed(.2,"source-ring-contrast/1"),parent))
+        assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
+            selector.identity(observed(.1,null),parent))
+        assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
+            selector.identity(observed(.1,"source-ring-contrast/1",false),parent))
+        assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
+            selector.identity(observed(.1,"unknown"),observed(.4,"unknown")))
+    }
     @Test fun physicalDetailTradeoffAndTechnicalLossRemainIndependent(){
         val parent=physical(.4,.6)
         assertTrue(selector.observedPhysical(parent))

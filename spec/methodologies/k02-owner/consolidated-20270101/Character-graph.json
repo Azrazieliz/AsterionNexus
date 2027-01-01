@@ -1,0 +1,2808 @@
+{
+  "nodes": {
+    "BC01": {
+      "id": "BC01",
+      "name": "Plant / Fungus",
+      "description": "Canonical broad category: Plant / Fungus. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF021",
+        "SF1003"
+      ],
+      "activeCount": 41
+    },
+    "BC02": {
+      "id": "BC02",
+      "name": "Animal",
+      "description": "Canonical broad category: Animal. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF1004",
+        "SF1010"
+      ],
+      "activeCount": 104
+    },
+    "BC03": {
+      "id": "BC03",
+      "name": "Mythical Beast",
+      "description": "Canonical broad category: Mythical Beast. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF005"
+      ],
+      "activeCount": 31
+    },
+    "BC04": {
+      "id": "BC04",
+      "name": "Monster",
+      "description": "Canonical broad category: Monster. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF041"
+      ],
+      "activeCount": 34
+    },
+    "BC05": {
+      "id": "BC05",
+      "name": "Supernatural Being",
+      "description": "Canonical broad category: Supernatural Being. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF004"
+      ],
+      "activeCount": 38
+    },
+    "BC06": {
+      "id": "BC06",
+      "name": "Mineral / Gemstone",
+      "description": "Canonical broad category: Mineral / Gemstone. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF013"
+      ],
+      "activeCount": 20
+    },
+    "BC07": {
+      "id": "BC07",
+      "name": "Metal",
+      "description": "Canonical broad category: Metal. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF014"
+      ],
+      "activeCount": 4
+    },
+    "BC08": {
+      "id": "BC08",
+      "name": "Material / Substance",
+      "description": "Canonical broad category: Material / Substance. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF015",
+        "SF016",
+        "SF017",
+        "SF019",
+        "SF1042"
+      ],
+      "activeCount": 31
+    },
+    "BC09": {
+      "id": "BC09",
+      "name": "Textile / Fiber",
+      "description": "Canonical broad category: Textile / Fiber. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF018"
+      ],
+      "activeCount": 13
+    },
+    "BC10": {
+      "id": "BC10",
+      "name": "Element / Energy",
+      "description": "Canonical broad category: Element / Energy. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF023"
+      ],
+      "activeCount": 11
+    },
+    "BC11": {
+      "id": "BC11",
+      "name": "Physical / Environmental",
+      "description": "Canonical broad category: Physical / Environmental. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF024"
+      ],
+      "activeCount": 41
+    },
+    "BC12": {
+      "id": "BC12",
+      "name": "Spatial / Topological",
+      "description": "Canonical broad category: Spatial / Topological. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF025"
+      ],
+      "activeCount": 4
+    },
+    "BC13": {
+      "id": "BC13",
+      "name": "Transformation / State",
+      "description": "Canonical broad category: Transformation / State. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF026"
+      ],
+      "activeCount": 6
+    },
+    "BC14": {
+      "id": "BC14",
+      "name": "Celestial / Cosmic",
+      "description": "Canonical broad category: Celestial / Cosmic. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF027"
+      ],
+      "activeCount": 21
+    },
+    "BC15": {
+      "id": "BC15",
+      "name": "Artificial / Technology",
+      "description": "Canonical broad category: Artificial / Technology. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF028"
+      ],
+      "activeCount": 20
+    },
+    "BC16": {
+      "id": "BC16",
+      "name": "Semantic / Aesthetic",
+      "description": "Canonical broad category: Semantic / Aesthetic. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF030",
+        "SF031"
+      ],
+      "activeCount": 42
+    },
+    "BC17": {
+      "id": "BC17",
+      "name": "Anatomy / Morphology",
+      "description": "Canonical broad category: Anatomy / Morphology. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF032"
+      ],
+      "activeCount": 2
+    },
+    "BC18": {
+      "id": "BC18",
+      "name": "Social Role / Status",
+      "description": "Canonical broad category: Social Role / Status. Membership is defined by each current leaf's canonical broad-category field.",
+      "leaves": [],
+      "children": [
+        "SF1027"
+      ],
+      "activeCount": 19
+    },
+    "SF021": {
+      "id": "SF021",
+      "name": "Plants",
+      "description": "Botanical organisms and botanical mythic identities; flowers and trees are child branches; fungal identities remain separate.",
+      "leaves": [
+        "SC091",
+        "SC092",
+        "SC093",
+        "SC096",
+        "SC243",
+        "SC244",
+        "SC245",
+        "SC592",
+        "SC594",
+        "SC712",
+        "SC744"
+      ],
+      "children": [
+        "SF020",
+        "SF1001",
+        "SF1002",
+        "SF1035"
+      ],
+      "activeCount": 38
+    },
+    "SF020": {
+      "id": "SF020",
+      "name": "Flowers",
+      "description": "Flowers identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC084",
+        "SC085",
+        "SC086",
+        "SC087",
+        "SC088",
+        "SC089",
+        "SC090",
+        "SC236",
+        "SC237",
+        "SC238",
+        "SC239",
+        "SC240",
+        "SC241",
+        "SC242",
+        "SC709",
+        "SC714",
+        "SC715",
+        "SC743"
+      ],
+      "children": [],
+      "activeCount": 18
+    },
+    "SF1001": {
+      "id": "SF1001",
+      "name": "Trees",
+      "description": "Trees identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC098",
+        "SC249",
+        "SC595",
+        "SC716",
+        "SC742"
+      ],
+      "children": [],
+      "activeCount": 5
+    },
+    "SF1002": {
+      "id": "SF1002",
+      "name": "Botanical Humanoids",
+      "description": "Botanical Humanoids identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC593"
+      ],
+      "children": [],
+      "activeCount": 1
+    },
+    "SF1003": {
+      "id": "SF1003",
+      "name": "Fungi",
+      "description": "Fungal fruiting bodies and mycelial networks; excludes colonial marine animals.",
+      "leaves": [
+        "SC094",
+        "SC596",
+        "SC717"
+      ],
+      "children": [],
+      "activeCount": 3
+    },
+    "SF1004": {
+      "id": "SF1004",
+      "name": "Vertebrates",
+      "description": "Vertebrates identities, classified from canonical Core vocabulary.",
+      "leaves": [],
+      "children": [
+        "SF1005",
+        "SF012",
+        "SF008",
+        "SF036",
+        "SF1009"
+      ],
+      "activeCount": 76
+    },
+    "SF1005": {
+      "id": "SF1005",
+      "name": "Mammals",
+      "description": "Mammals identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC032",
+        "SC150",
+        "SC347",
+        "SC351",
+        "SC724",
+        "SC747"
+      ],
+      "children": [
+        "SF1006",
+        "SF1007",
+        "SF007",
+        "SF039"
+      ],
+      "activeCount": 42
+    },
+    "SF1006": {
+      "id": "SF1006",
+      "name": "Carnivorans",
+      "description": "Carnivoran mammals, including cats, canids, hyena, raccoon, red panda, bear and otter; this is not a diet filter.",
+      "leaves": [
+        "SC149",
+        "SC338",
+        "SC339",
+        "SC155",
+        "SC343"
+      ],
+      "children": [
+        "SF009",
+        "SF010"
+      ],
+      "activeCount": 18
+    },
+    "SF009": {
+      "id": "SF009",
+      "name": "Cats",
+      "description": "Domestic and wild felids, including large cats; members retain their individual identities.",
+      "leaves": [
+        "SC142"
+      ],
+      "children": [
+        "SF1033"
+      ],
+      "activeCount": 9
+    },
+    "SF010": {
+      "id": "SF010",
+      "name": "Dogs",
+      "description": "Canids: dogs, wolves, foxes, coyotes and jackals. Hyena is not a canid.",
+      "leaves": [
+        "SC148",
+        "SC031",
+        "SC147",
+        "SC334",
+        "SC335",
+        "SC336"
+      ],
+      "children": [],
+      "activeCount": 4
+    },
+    "SF1007": {
+      "id": "SF1007",
+      "name": "Hoofed Mammals",
+      "description": "Hoofed Mammals identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC346",
+        "SC350",
+        "SC357",
+        "SC360"
+      ],
+      "children": [
+        "SF011",
+        "SF033",
+        "SF034",
+        "SF035"
+      ],
+      "activeCount": 12
+    },
+    "SF011": {
+      "id": "SF011",
+      "name": "Horses",
+      "description": "Horses identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC151",
+        "SC348"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF033": {
+      "id": "SF033",
+      "name": "Deer / Moose",
+      "description": "Deer / Moose identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC035",
+        "SC349"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF034": {
+      "id": "SF034",
+      "name": "Goats / Rams",
+      "description": "Goats / Rams identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC152",
+        "SC153"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF035": {
+      "id": "SF035",
+      "name": "Cattle",
+      "description": "Cattle identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC154",
+        "SC358"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF007": {
+      "id": "SF007",
+      "name": "Whales / Dolphins",
+      "description": "Cetaceans: marine mammals rather than fish.",
+      "leaves": [
+        "SC025",
+        "SC168",
+        "SC385",
+        "SC386"
+      ],
+      "children": [],
+      "activeCount": 4
+    },
+    "SF039": {
+      "id": "SF039",
+      "name": "Rodents",
+      "description": "Rodents identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC340",
+        "SC341"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF012": {
+      "id": "SF012",
+      "name": "Birds",
+      "description": "Avian identities, including aquatic Penguin and Swan.",
+      "leaves": [
+        "SC033",
+        "SC158",
+        "SC159",
+        "SC160",
+        "SC162",
+        "SC362",
+        "SC364",
+        "SC366",
+        "SC690",
+        "SC746"
+      ],
+      "children": [],
+      "activeCount": 10
+    },
+    "SF008": {
+      "id": "SF008",
+      "name": "Reptiles",
+      "description": "Reptile identities including Dinosaur and the Snakes child branch; avian leaves retain the separate Birds organizational branch.",
+      "leaves": [
+        "SC163",
+        "SC164",
+        "SC165",
+        "SC378",
+        "SC379"
+      ],
+      "children": [
+        "SF040",
+        "SF1044"
+      ],
+      "activeCount": 11
+    },
+    "SF040": {
+      "id": "SF040",
+      "name": "Snakes",
+      "description": "Snakes identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC028",
+        "SC166"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF036": {
+      "id": "SF036",
+      "name": "Amphibians",
+      "description": "Amphibians identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC167",
+        "SC382",
+        "SC696"
+      ],
+      "children": [],
+      "activeCount": 3
+    },
+    "SF1009": {
+      "id": "SF1009",
+      "name": "Fish",
+      "description": "Cartilaginous and bony fish; freshwater Betta Fish and marine fish retain distinct leaves.",
+      "leaves": [
+        "SC024",
+        "SC037",
+        "SC170",
+        "SC172",
+        "SC393",
+        "SC396",
+        "SC700",
+        "SC748"
+      ],
+      "children": [
+        "SF1041"
+      ],
+      "activeCount": 10
+    },
+    "SF1010": {
+      "id": "SF1010",
+      "name": "Invertebrates",
+      "description": "Invertebrates identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC099",
+        "SC404",
+        "SC718",
+        "SC719",
+        "SC720",
+        "SC721",
+        "SC722"
+      ],
+      "children": [
+        "SF1011",
+        "SF1036"
+      ],
+      "activeCount": 28
+    },
+    "SF1011": {
+      "id": "SF1011",
+      "name": "Arthropods",
+      "description": "Arthropods identities, classified from canonical Core vocabulary.",
+      "leaves": [],
+      "children": [
+        "SF006",
+        "SF038",
+        "SF1040"
+      ],
+      "activeCount": 14
+    },
+    "SF006": {
+      "id": "SF006",
+      "name": "Insects",
+      "description": "Insects identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC018",
+        "SC019",
+        "SC020",
+        "SC021",
+        "SC022",
+        "SC023",
+        "SC178",
+        "SC405"
+      ],
+      "children": [],
+      "activeCount": 8
+    },
+    "SF038": {
+      "id": "SF038",
+      "name": "Spiders / Scorpions",
+      "description": "Spiders / Scorpions identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC016",
+        "SC017"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF037": {
+      "id": "SF037",
+      "name": "Octopus / Squid",
+      "description": "Octopus / Squid identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC027",
+        "SC174"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF005": {
+      "id": "SF005",
+      "name": "Mythical Beast",
+      "description": "Complete canonical Mythical Beast category, including Draconic and other mythic body plans.",
+      "leaves": [
+        "SC195",
+        "SC562",
+        "SC563",
+        "SC189",
+        "SC190",
+        "SC192",
+        "SC193",
+        "SC194",
+        "SC198",
+        "SC202",
+        "SC579",
+        "SC588",
+        "SC591"
+      ],
+      "children": [
+        "SF001",
+        "SF1013",
+        "SF1014"
+      ],
+      "activeCount": 31
+    },
+    "SF001": {
+      "id": "SF001",
+      "name": "Draconic",
+      "description": "Dragon-family identities with distinct canonical body plans; each admitted leaf retains its own anchors and invariants.",
+      "leaves": [
+        "SC001",
+        "SC181",
+        "SC182",
+        "SC183",
+        "SC184",
+        "SC185",
+        "SC186"
+      ],
+      "children": [],
+      "activeCount": 7
+    },
+    "SF1013": {
+      "id": "SF1013",
+      "name": "Mythic Equines",
+      "description": "Mythic Equines identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC188",
+        "SC196",
+        "SC197",
+        "SC630",
+        "SC631"
+      ],
+      "children": [],
+      "activeCount": 5
+    },
+    "SF1014": {
+      "id": "SF1014",
+      "name": "Mythic Avians and Winged Composites",
+      "description": "Mythic Avians and Winged Composites identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC014",
+        "SC191",
+        "SC587",
+        "SC589",
+        "SC590",
+        "SC629"
+      ],
+      "children": [],
+      "activeCount": 6
+    },
+    "SF041": {
+      "id": "SF041",
+      "name": "Monsters",
+      "description": "Complete canonical Monster category, partitioned by Core identity.",
+      "leaves": [
+        "SC013",
+        "SC187",
+        "SC201",
+        "SC313",
+        "SC319",
+        "SC320",
+        "SC321",
+        "SC323",
+        "SC325",
+        "SC565",
+        "SC566",
+        "SC578",
+        "SC309",
+        "SC310",
+        "SC570",
+        "SC571",
+        "SC577",
+        "SC573",
+        "SC574",
+        "SC575",
+        "SC576"
+      ],
+      "children": [
+        "SF003",
+        "SF1017"
+      ],
+      "activeCount": 34
+    },
+    "SF003": {
+      "id": "SF003",
+      "name": "Demonic",
+      "description": "Demonic or infernal identities. Sculptural Gargoyle remains a direct Monster leaf rather than an infernal identity.",
+      "leaves": [
+        "SC003",
+        "SC006",
+        "SC305",
+        "SC306",
+        "SC580",
+        "SC582"
+      ],
+      "children": [],
+      "activeCount": 6
+    },
+    "SF1017": {
+      "id": "SF1017",
+      "name": "Undead Monsters",
+      "description": "Undead Monsters identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC004",
+        "SC199",
+        "SC308",
+        "SC661",
+        "SC666",
+        "SC568",
+        "SC627"
+      ],
+      "children": [],
+      "activeCount": 7
+    },
+    "SF004": {
+      "id": "SF004",
+      "name": "Supernatural Being",
+      "description": "Complete canonical Supernatural Being category; Monster entries remain in their own category.",
+      "leaves": [
+        "SC008",
+        "SC311",
+        "SC584",
+        "SC585",
+        "SC624",
+        "SC625",
+        "SC626",
+        "SC010",
+        "SC569",
+        "SC572",
+        "SC621",
+        "SC324",
+        "SC581",
+        "SC583",
+        "SC619",
+        "SC632",
+        "SC634"
+      ],
+      "children": [
+        "SF002",
+        "SF1021",
+        "SF1023",
+        "SF1024"
+      ],
+      "activeCount": 38
+    },
+    "SF002": {
+      "id": "SF002",
+      "name": "Angelic",
+      "description": "Angelic beings and orders with distinct intrinsic architectures, including winged and eye-bearing wheel forms; each leaf declares its own mandatory anchors.",
+      "leaves": [
+        "SC002",
+        "SC302",
+        "SC303",
+        "SC304",
+        "SC622",
+        "SC623",
+        "SC698"
+      ],
+      "children": [],
+      "activeCount": 7
+    },
+    "SF1021": {
+      "id": "SF1021",
+      "name": "Fae and Nature Beings",
+      "description": "Fae and Nature Beings identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC005",
+        "SC007",
+        "SC307",
+        "SC586",
+        "SC701"
+      ],
+      "children": [],
+      "activeCount": 5
+    },
+    "SF1023": {
+      "id": "SF1023",
+      "name": "Avian Supernatural Beings",
+      "description": "Avian Supernatural Beings identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC009",
+        "SC011",
+        "SC312",
+        "SC564",
+        "SC633"
+      ],
+      "children": [],
+      "activeCount": 5
+    },
+    "SF1024": {
+      "id": "SF1024",
+      "name": "Spectral and Death Beings",
+      "description": "Spectral and Death Beings identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC015",
+        "SC567",
+        "SC620",
+        "SC628"
+      ],
+      "children": [],
+      "activeCount": 4
+    },
+    "SF013": {
+      "id": "SF013",
+      "name": "Mineral / Gemstone / Rock",
+      "description": "Mineral / Gemstone / Rock identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC039",
+        "SC048",
+        "SC049",
+        "SC050",
+        "SC051",
+        "SC052",
+        "SC053",
+        "SC054",
+        "SC055",
+        "SC056",
+        "SC057",
+        "SC058",
+        "SC059",
+        "SC072",
+        "SC206",
+        "SC208",
+        "SC209",
+        "SC210",
+        "SC211",
+        "SC220",
+        "SC711",
+        "SC727",
+        "SC749",
+        "SC750"
+      ],
+      "children": [],
+      "activeCount": 20
+    },
+    "SF014": {
+      "id": "SF014",
+      "name": "Metal",
+      "description": "Metal identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC040",
+        "SC041",
+        "SC042",
+        "SC043",
+        "SC044",
+        "SC045",
+        "SC205",
+        "SC207",
+        "SC713"
+      ],
+      "children": [],
+      "activeCount": 4
+    },
+    "SF015": {
+      "id": "SF015",
+      "name": "Rigid Material",
+      "description": "Rigid Material identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC046",
+        "SC047",
+        "SC073",
+        "SC074",
+        "SC216",
+        "SC728",
+        "SC731"
+      ],
+      "children": [],
+      "activeCount": 7
+    },
+    "SF016": {
+      "id": "SF016",
+      "name": "Biological Material",
+      "description": "Biological Material identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC060",
+        "SC062",
+        "SC080"
+      ],
+      "children": [],
+      "activeCount": 3
+    },
+    "SF017": {
+      "id": "SF017",
+      "name": "Soft / Fluid Material",
+      "description": "Soft / Fluid Material identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC065",
+        "SC066",
+        "SC069",
+        "SC070",
+        "SC071",
+        "SC075",
+        "SC214",
+        "SC217",
+        "SC218",
+        "SC729",
+        "SC730"
+      ],
+      "children": [],
+      "activeCount": 11
+    },
+    "SF019": {
+      "id": "SF019",
+      "name": "Edible / Organic Material",
+      "description": "Edible / Organic Material identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC227",
+        "SC228",
+        "SC229",
+        "SC230",
+        "SC231",
+        "SC232",
+        "SC233",
+        "SC234",
+        "SC235"
+      ],
+      "children": [],
+      "activeCount": 9
+    },
+    "SF018": {
+      "id": "SF018",
+      "name": "Textile / Fiber",
+      "description": "Textile / Fiber identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC076",
+        "SC077",
+        "SC078",
+        "SC079",
+        "SC081",
+        "SC082",
+        "SC222",
+        "SC223",
+        "SC224",
+        "SC225",
+        "SC226",
+        "SC732",
+        "SC733"
+      ],
+      "children": [],
+      "activeCount": 13
+    },
+    "SF023": {
+      "id": "SF023",
+      "name": "Element / Energy",
+      "description": "Element / Energy identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC100",
+        "SC101",
+        "SC104",
+        "SC107",
+        "SC117",
+        "SC118",
+        "SC119",
+        "SC283",
+        "SC519",
+        "SC520",
+        "SC663"
+      ],
+      "children": [],
+      "activeCount": 11
+    },
+    "SF024": {
+      "id": "SF024",
+      "name": "Physical / Environmental",
+      "description": "Physical / Environmental identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC102",
+        "SC103",
+        "SC105",
+        "SC106",
+        "SC108",
+        "SC109",
+        "SC110",
+        "SC111",
+        "SC112",
+        "SC113",
+        "SC115",
+        "SC511",
+        "SC512",
+        "SC514",
+        "SC515",
+        "SC516",
+        "SC517",
+        "SC518",
+        "SC598",
+        "SC599",
+        "SC600",
+        "SC601",
+        "SC602",
+        "SC603",
+        "SC604",
+        "SC605",
+        "SC635",
+        "SC636",
+        "SC637",
+        "SC638",
+        "SC639",
+        "SC640",
+        "SC642",
+        "SC643",
+        "SC644",
+        "SC645",
+        "SC646",
+        "SC647",
+        "SC648",
+        "SC734",
+        "SC751"
+      ],
+      "children": [],
+      "activeCount": 41
+    },
+    "SF025": {
+      "id": "SF025",
+      "name": "Spatial State",
+      "description": "Spatial State identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC116",
+        "SC664",
+        "SC735",
+        "SC736"
+      ],
+      "children": [],
+      "activeCount": 4
+    },
+    "SF026": {
+      "id": "SF026",
+      "name": "Transformation / State",
+      "description": "Transformation / State identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC120",
+        "SC121",
+        "SC122",
+        "SC123",
+        "SC219",
+        "SC522"
+      ],
+      "children": [],
+      "activeCount": 6
+    },
+    "SF027": {
+      "id": "SF027",
+      "name": "Cosmic",
+      "description": "Cosmic identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC124",
+        "SC125",
+        "SC126",
+        "SC127",
+        "SC128",
+        "SC129",
+        "SC130",
+        "SC131",
+        "SC132",
+        "SC284",
+        "SC509",
+        "SC510",
+        "SC606",
+        "SC607",
+        "SC608",
+        "SC641",
+        "SC649",
+        "SC650",
+        "SC651",
+        "SC652"
+      ],
+      "children": [
+        "SF1043"
+      ],
+      "activeCount": 21
+    },
+    "SF028": {
+      "id": "SF028",
+      "name": "Constructed / Artificial",
+      "description": "Constructed / Artificial identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC133",
+        "SC134",
+        "SC136",
+        "SC137",
+        "SC138",
+        "SC139",
+        "SC263",
+        "SC264",
+        "SC266",
+        "SC267",
+        "SC268",
+        "SC269",
+        "SC270",
+        "SC706",
+        "SC737",
+        "SC738",
+        "SC739",
+        "SC740",
+        "SC752",
+        "SC753"
+      ],
+      "children": [],
+      "activeCount": 20
+    },
+    "SF032": {
+      "id": "SF032",
+      "name": "Morphology",
+      "description": "Morphology identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC250",
+        "SC741"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF030": {
+      "id": "SF030",
+      "name": "Aesthetic",
+      "description": "Aesthetic identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC140",
+        "SC141"
+      ],
+      "children": [],
+      "activeCount": 2
+    },
+    "SF031": {
+      "id": "SF031",
+      "name": "Strong Abstract / Identity",
+      "description": "Strong Abstract / Identity identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC271",
+        "SC272",
+        "SC273",
+        "SC274",
+        "SC275",
+        "SC276",
+        "SC277",
+        "SC278",
+        "SC279",
+        "SC280",
+        "SC282",
+        "SC287",
+        "SC288",
+        "SC294",
+        "SC296",
+        "SC662",
+        "SC665",
+        "SC609",
+        "SC610",
+        "SC611",
+        "SC612",
+        "SC613",
+        "SC614",
+        "SC615",
+        "SC616",
+        "SC617",
+        "SC618",
+        "SC653",
+        "SC654",
+        "SC655",
+        "SC656",
+        "SC657",
+        "SC658",
+        "SC659",
+        "SC660",
+        "SC667",
+        "SC668",
+        "SC669",
+        "SC670",
+        "SC710"
+      ],
+      "children": [],
+      "activeCount": 40
+    },
+    "SF1027": {
+      "id": "SF1027",
+      "name": "Social Roles and Status",
+      "description": "All canonical social-role and status leaves; intrinsic identity, never occupation staging.",
+      "leaves": [
+        "SC679",
+        "SC685",
+        "SC680",
+        "SC681",
+        "SC686",
+        "SC687"
+      ],
+      "children": [
+        "SF1028",
+        "SF1029",
+        "SF1032"
+      ],
+      "activeCount": 19
+    },
+    "SF1028": {
+      "id": "SF1028",
+      "name": "Rulership and Authority",
+      "description": "Rulership and Authority identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC671",
+        "SC672",
+        "SC673",
+        "SC674",
+        "SC675",
+        "SC676",
+        "SC688",
+        "SC689"
+      ],
+      "children": [],
+      "activeCount": 8
+    },
+    "SF1029": {
+      "id": "SF1029",
+      "name": "Pursuit and Combat Roles",
+      "description": "Pursuit and Combat Roles identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC677",
+        "SC678",
+        "SC683",
+        "SC684"
+      ],
+      "children": [],
+      "activeCount": 4
+    },
+    "SF1032": {
+      "id": "SF1032",
+      "name": "Ritual Authority",
+      "description": "Ritual Authority identities, classified from canonical Core vocabulary.",
+      "leaves": [
+        "SC682"
+      ],
+      "children": [],
+      "activeCount": 1
+    },
+    "SF1033": {
+      "id": "SF1033",
+      "name": "Wild Cats",
+      "description": "Non-domestic felid identities, including the Large Cats child branch.",
+      "leaves": [
+        "SC145",
+        "SC330",
+        "SC331"
+      ],
+      "children": [
+        "SF1034"
+      ],
+      "activeCount": 9
+    },
+    "SF1034": {
+      "id": "SF1034",
+      "name": "Large Cats",
+      "description": "Large-bodied wild felids: leopard, tiger, lion, jaguar, cheetah, puma, snow leopard and saber-toothed cat.",
+      "leaves": [
+        "SC029",
+        "SC030",
+        "SC143",
+        "SC144",
+        "SC146",
+        "SC329",
+        "SC332",
+        "SC333"
+      ],
+      "children": [],
+      "activeCount": 6
+    },
+    "SF1035": {
+      "name": "Carnivorous Plants",
+      "description": "Plants whose specialized leaves form intrinsic capture or retention structures; each SC preserves its own mechanism.",
+      "children": [],
+      "leaves": [
+        "SC692",
+        "SC693",
+        "SC248"
+      ],
+      "activeCount": 3
+    },
+    "SF1036": {
+      "name": "Molluscs",
+      "description": "Molluscan animal identities, including gastropods and cephalopods; descendants retain distinct body plans.",
+      "children": [
+        "SF1037",
+        "SF1039"
+      ],
+      "leaves": [],
+      "activeCount": 7
+    },
+    "SF1037": {
+      "name": "Gastropods",
+      "description": "Gastropod animals with their own mantle, foot-derived and sensory anatomy.",
+      "children": [
+        "SF1038"
+      ],
+      "leaves": [
+        "SC691"
+      ],
+      "activeCount": 2
+    },
+    "SF1038": {
+      "name": "Pteropods",
+      "description": "Swimming gastropods with foot-derived parapodia; no supernatural angelic membership.",
+      "children": [],
+      "leaves": [
+        "SC702"
+      ],
+      "activeCount": 1
+    },
+    "SF1039": {
+      "name": "Cephalopods",
+      "description": "Cephalopod mantle and arm identities, including true octopus/squid and distinct vampire squid.",
+      "children": [
+        "SF037"
+      ],
+      "leaves": [
+        "SC707",
+        "SC726",
+        "SC745"
+      ],
+      "activeCount": 5
+    },
+    "SF1040": {
+      "name": "Crustaceans",
+      "description": "Articulated crustacean animals; distinct from insect Mantis.",
+      "children": [],
+      "leaves": [
+        "SC697",
+        "SC038",
+        "SC723",
+        "SC725"
+      ],
+      "activeCount": 4
+    },
+    "SF1041": {
+      "name": "Syngnathids",
+      "description": "Plated tubular-snouted fish such as seahorses and seadragons; preserves their different tail and appendage plans.",
+      "children": [],
+      "leaves": [
+        "SC695",
+        "SC699"
+      ],
+      "activeCount": 2
+    },
+    "SF1042": {
+      "name": "Responsive Materials",
+      "description": "Materials whose defining intrinsic form responds to a physical field or stimulus; response must construct the substrate.",
+      "children": [],
+      "leaves": [
+        "SC694"
+      ],
+      "activeCount": 1
+    },
+    "SF1043": {
+      "name": "Compact Stellar Remnants",
+      "description": "Dense stellar remnants with concept-specific core, crust, rotation or magnetic organization.",
+      "children": [],
+      "leaves": [
+        "SC703",
+        "SC300",
+        "SC301"
+      ],
+      "activeCount": 1
+    },
+    "SF1044": {
+      "name": "Dinosaur Forms",
+      "description": "Dinosaur identities, including explicitly admitted extinct theropods and early avialans; each retains its canonical anatomy.",
+      "children": [
+        "SF1045"
+      ],
+      "leaves": [
+        "SC597"
+      ],
+      "activeCount": 4
+    },
+    "SF1045": {
+      "name": "Theropod Forms",
+      "description": "Theropod dinosaur identities with leaf-specific forelimb, axial and hindlimb organization.",
+      "children": [
+        "SF1046",
+        "SF1047"
+      ],
+      "leaves": [
+        "SC705"
+      ],
+      "activeCount": 3
+    },
+    "SF1046": {
+      "name": "Early Avialans",
+      "description": "Early birdlike dinosaurs retaining diagnostic feathered and reptilian structural combinations.",
+      "children": [],
+      "leaves": [
+        "SC704"
+      ],
+      "activeCount": 1
+    },
+    "SF1047": {
+      "name": "Therizinosaurs",
+      "description": "Therizinosaur body forms with distinctive manual claws, long neck and substantial trunk.",
+      "children": [],
+      "leaves": [
+        "SC708"
+      ],
+      "activeCount": 1
+    }
+  },
+  "roots": [
+    "BC01",
+    "BC02",
+    "BC03",
+    "BC04",
+    "BC05",
+    "BC06",
+    "BC07",
+    "BC08",
+    "BC09",
+    "BC10",
+    "BC11",
+    "BC12",
+    "BC13",
+    "BC14",
+    "BC15",
+    "BC16",
+    "BC17",
+    "BC18"
+  ],
+  "domains": {
+    "D01": {
+      "name": "Mythic / Supernatural",
+      "targets": [
+        "BC03",
+        "BC04",
+        "BC05"
+      ],
+      "eligibleCanonicalCount": 103
+    },
+    "D02": {
+      "name": "Creature / Zoological",
+      "targets": [
+        "BC02"
+      ],
+      "eligibleCanonicalCount": 104
+    },
+    "D03": {
+      "name": "Material / Substance",
+      "targets": [
+        "BC06",
+        "BC07",
+        "BC08",
+        "BC09"
+      ],
+      "eligibleCanonicalCount": 68
+    },
+    "D04": {
+      "name": "Botanical / Floral / Fungal",
+      "targets": [
+        "BC01"
+      ],
+      "eligibleCanonicalCount": 41
+    },
+    "D05": {
+      "name": "Elemental / Environmental / Physical",
+      "targets": [
+        "BC10",
+        "BC11"
+      ],
+      "eligibleCanonicalCount": 52
+    },
+    "D06": {
+      "name": "Spatial / Topological",
+      "targets": [
+        "BC12"
+      ],
+      "eligibleCanonicalCount": 4
+    },
+    "D07": {
+      "name": "Transformation / State",
+      "targets": [
+        "BC13"
+      ],
+      "eligibleCanonicalCount": 6
+    },
+    "D08": {
+      "name": "Celestial / Cosmic",
+      "targets": [
+        "BC14"
+      ],
+      "eligibleCanonicalCount": 21
+    },
+    "D09": {
+      "name": "Constructed / Artificial / Technological",
+      "targets": [
+        "BC15"
+      ],
+      "eligibleCanonicalCount": 20
+    },
+    "D10": {
+      "name": "Semantic / Aesthetic",
+      "targets": [
+        "BC16"
+      ],
+      "eligibleCanonicalCount": 42
+    },
+    "D11": {
+      "name": "Morphological / Anatomical",
+      "targets": [
+        "BC17"
+      ],
+      "eligibleCanonicalCount": 2
+    },
+    "D12": {
+      "name": "Social Role / Status",
+      "targets": [
+        "BC18"
+      ],
+      "eligibleCanonicalCount": 19
+    }
+  },
+  "aliases": [
+    {
+      "terms": [
+        "angel",
+        "angels",
+        "angelic beings",
+        "angelic orders"
+      ],
+      "targets": [
+        "SF002"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 7
+    },
+    {
+      "terms": [
+        "dragon",
+        "dragons",
+        "dragon forms",
+        "dragon family",
+        "draconic creatures",
+        "give me something from the dragon family"
+      ],
+      "targets": [
+        "SF001"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 7
+    },
+    {
+      "terms": [
+        "big cats",
+        "large felines",
+        "a large wild feline"
+      ],
+      "targets": [
+        "SF1034"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 6
+    },
+    {
+      "terms": [
+        "felines",
+        "feline"
+      ],
+      "targets": [
+        "SF009"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 9
+    },
+    {
+      "terms": [
+        "wild cats"
+      ],
+      "targets": [
+        "SF1033"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 9
+    },
+    {
+      "terms": [
+        "canines",
+        "canids",
+        "dogs and wolves",
+        "dog family"
+      ],
+      "targets": [
+        "SF010"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "royalty or status",
+        "royalty",
+        "social roles",
+        "social status",
+        "roles and status",
+        "some kind of royal or high status role"
+      ],
+      "targets": [
+        "SF1027"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 19
+    },
+    {
+      "terms": [
+        "marine animals",
+        "sea animals",
+        "ocean animals",
+        "animals that live in the ocean"
+      ],
+      "targets": [
+        "SF007",
+        "SC024",
+        "SC037",
+        "SC170",
+        "SC393",
+        "SC396",
+        "SC099",
+        "SC404",
+        "SC366",
+        "SF1036",
+        "SF1040",
+        "SF1041",
+        "SC700",
+        "SC748"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 27
+    },
+    {
+      "terms": [
+        "aquatic animals",
+        "water animals"
+      ],
+      "targets": [
+        "SF007",
+        "SF1009",
+        "SC099",
+        "SC404",
+        "SC366",
+        "SC343",
+        "SC160",
+        "SC163",
+        "SC164",
+        "SF036",
+        "SF1036",
+        "SF1040"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 35
+    },
+    {
+      "terms": [
+        "fungi",
+        "fungus",
+        "mushrooms and mycelium"
+      ],
+      "targets": [
+        "SF1003"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 3
+    },
+    {
+      "terms": [
+        "arachnids"
+      ],
+      "targets": [
+        "SF038"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 2
+    },
+    {
+      "terms": [
+        "cetaceans",
+        "whales and dolphins"
+      ],
+      "targets": [
+        "SF007"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "octopuses and squids"
+      ],
+      "targets": [
+        "SF037"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 2
+    },
+    {
+      "terms": [
+        "gemstones",
+        "gems",
+        "minerals",
+        "rocks"
+      ],
+      "targets": [
+        "SF013"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 20
+    },
+    {
+      "terms": [
+        "metals"
+      ],
+      "targets": [
+        "SF014"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "plants and fungi",
+        "botanical concepts"
+      ],
+      "targets": [
+        "BC01"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 41
+    },
+    {
+      "terms": [
+        "mythical creatures",
+        "mythic beasts"
+      ],
+      "targets": [
+        "SF005"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 31
+    },
+    {
+      "terms": [
+        "supernatural beings"
+      ],
+      "targets": [
+        "SF004"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 38
+    },
+    {
+      "terms": [
+        "monsters"
+      ],
+      "targets": [
+        "SF041"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 34
+    },
+    {
+      "terms": [
+        "demons",
+        "demonic beings"
+      ],
+      "targets": [
+        "SF003"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 6
+    },
+    {
+      "terms": [
+        "animals",
+        "creatures from nature"
+      ],
+      "targets": [
+        "BC02"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 104
+    },
+    {
+      "terms": [
+        "technology",
+        "artificial concepts"
+      ],
+      "targets": [
+        "SF028"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 20
+    },
+    {
+      "terms": [
+        "space concepts",
+        "cosmic concepts"
+      ],
+      "targets": [
+        "SF027"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 21
+    },
+    {
+      "terms": [
+        "spatial concepts",
+        "topology concepts"
+      ],
+      "targets": [
+        "SF025"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "Puma",
+        "Cougar"
+      ],
+      "targets": [
+        "SC329"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Satyr",
+        "Faun"
+      ],
+      "targets": [
+        "SC189"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Qilin",
+        "Kirin"
+      ],
+      "targets": [
+        "SC194"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Wool",
+        "Fleece"
+      ],
+      "targets": [
+        "SC222"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Cunning",
+        "Slyness"
+      ],
+      "targets": [
+        "SC274"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Madness",
+        "Craziness"
+      ],
+      "targets": [
+        "SC275"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Voracity",
+        "Gluttony"
+      ],
+      "targets": [
+        "SC282"
+      ],
+      "kind": "leaf",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "marine invertebrates",
+        "ocean invertebrates"
+      ],
+      "targets": [
+        "SF1036",
+        "SF1040",
+        "SC099",
+        "SC404"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 13
+    },
+    {
+      "terms": [
+        "sea slugs",
+        "marine gastropods"
+      ],
+      "targets": [
+        "SF1037"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 2
+    },
+    {
+      "terms": [
+        "seahorses and seadragons",
+        "syngnathid fish"
+      ],
+      "targets": [
+        "SF1041"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 2
+    },
+    {
+      "terms": [
+        "carnivorous plants",
+        "insect eating plants",
+        "plants that catch insects",
+        "plants that trap insects",
+        "insect trapping plants",
+        "insect-trapping plants",
+        "plants that eat insects"
+      ],
+      "targets": [
+        "SF1035"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 3
+    },
+    {
+      "terms": [
+        "responsive substances",
+        "field responsive materials"
+      ],
+      "targets": [
+        "SF1042"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "stellar remnants",
+        "compact stars"
+      ],
+      "targets": [
+        "SF1043"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "dinosaurs",
+        "dinosaur"
+      ],
+      "targets": [
+        "SF1044"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "extinct animals",
+        "prehistoric animals",
+        "animals from prehistory"
+      ],
+      "targets": [
+        "SF1044",
+        "SC333"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 5
+    },
+    {
+      "terms": [
+        "early birds",
+        "early avialan"
+      ],
+      "targets": [
+        "SF1046"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "therizinosaurs",
+        "therizinosaur"
+      ],
+      "targets": [
+        "SF1047"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "regulation",
+        "active regulation",
+        "command and feedback"
+      ],
+      "targets": [
+        "SC710"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "tensioned wire structures"
+      ],
+      "targets": [
+        "SC706"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Other Mammal Orders"
+      ],
+      "targets": [
+        "SC032",
+        "SC150",
+        "SC347",
+        "SC351"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "Colonial and Porous Marine Animals"
+      ],
+      "targets": [
+        "SC099",
+        "SC404"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 2
+    },
+    {
+      "terms": [
+        "Mythic Serpents and Sea Beasts"
+      ],
+      "targets": [
+        "SC195",
+        "SC562",
+        "SC563"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 3
+    },
+    {
+      "terms": [
+        "Terrestrial and Composite Mythic Beasts"
+      ],
+      "targets": [
+        "SC189",
+        "SC190",
+        "SC192",
+        "SC193",
+        "SC194",
+        "SC198",
+        "SC202",
+        "SC579",
+        "SC588",
+        "SC591"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 10
+    },
+    {
+      "terms": [
+        "Monstrous Humanoids and Hybrids"
+      ],
+      "targets": [
+        "SC013",
+        "SC187",
+        "SC201",
+        "SC313",
+        "SC319",
+        "SC320",
+        "SC321",
+        "SC323",
+        "SC325",
+        "SC565",
+        "SC566",
+        "SC578"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 12
+    },
+    {
+      "terms": [
+        "Constructed and Adaptive Monsters"
+      ],
+      "targets": [
+        "SC309",
+        "SC310",
+        "SC570",
+        "SC571",
+        "SC577"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 5
+    },
+    {
+      "terms": [
+        "Anomalous and Colossal Monsters"
+      ],
+      "targets": [
+        "SC573",
+        "SC574",
+        "SC575",
+        "SC576"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "Aquatic and Elemental Beings"
+      ],
+      "targets": [
+        "SC008",
+        "SC311",
+        "SC584",
+        "SC585",
+        "SC624",
+        "SC625",
+        "SC626"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 7
+    },
+    {
+      "terms": [
+        "Transformative Beings"
+      ],
+      "targets": [
+        "SC010",
+        "SC569",
+        "SC572",
+        "SC621"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "Empowered and Celestial Humanoids"
+      ],
+      "targets": [
+        "SC324",
+        "SC581",
+        "SC583",
+        "SC619",
+        "SC632",
+        "SC634"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 6
+    },
+    {
+      "terms": [
+        "Imposed and Nonconforming Status"
+      ],
+      "targets": [
+        "SC679",
+        "SC685"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 2
+    },
+    {
+      "terms": [
+        "Social and Performance Roles"
+      ],
+      "targets": [
+        "SC680",
+        "SC681",
+        "SC686",
+        "SC687"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 4
+    },
+    {
+      "terms": [
+        "Tensioned Structures"
+      ],
+      "targets": [
+        "SC706"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "Regulation and Agency"
+      ],
+      "targets": [
+        "SC710"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "swimming snails"
+      ],
+      "targets": [
+        "SF1038"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    },
+    {
+      "terms": [
+        "a material that responds to fields"
+      ],
+      "targets": [
+        "SF1042"
+      ],
+      "kind": "view",
+      "eligibleCanonicalCount": 1
+    }
+  ],
+  "qualifiers": [
+    {
+      "terms": [
+        "animals with backbones",
+        "with backbones",
+        "backboned animals",
+        "vertebrate",
+        "vertebrates"
+      ],
+      "targets": [
+        "SF1004"
+      ],
+      "eligibleCanonicalCount": 76
+    },
+    {
+      "terms": [
+        "mammal",
+        "mammals",
+        "mammalian"
+      ],
+      "targets": [
+        "SF1005"
+      ],
+      "eligibleCanonicalCount": 42
+    },
+    {
+      "terms": [
+        "ocean dwelling",
+        "ocean-dwelling",
+        "sea dwelling",
+        "sea-dwelling",
+        "marine",
+        "oceanic"
+      ],
+      "targets": [
+        "SF007",
+        "SC024",
+        "SC037",
+        "SC170",
+        "SC393",
+        "SC396",
+        "SC099",
+        "SC404",
+        "SC366",
+        "SF1036",
+        "SF1040",
+        "SF1041",
+        "SC700",
+        "SC748"
+      ],
+      "eligibleCanonicalCount": 27
+    }
+  ],
+  "fixedVariantMap": {
+    "SC051": "SC711",
+    "SC054": "SC711",
+    "SC055": "SC711",
+    "SC053": "SC050",
+    "SC040": "SC713",
+    "SC041": "SC713",
+    "SC042": "SC713",
+    "SC043": "SC713",
+    "SC044": "SC713",
+    "SC144": "SC029",
+    "SC332": "SC029",
+    "SC329": "SC142",
+    "SC334": "SC031",
+    "SC335": "SC031",
+    "SC301": "SC300",
+    "SC703": "SC300"
+  },
+  "activeIds": [
+    "SC001",
+    "SC002",
+    "SC003",
+    "SC004",
+    "SC005",
+    "SC006",
+    "SC007",
+    "SC008",
+    "SC009",
+    "SC010",
+    "SC011",
+    "SC013",
+    "SC014",
+    "SC015",
+    "SC016",
+    "SC017",
+    "SC018",
+    "SC019",
+    "SC020",
+    "SC021",
+    "SC022",
+    "SC023",
+    "SC024",
+    "SC025",
+    "SC027",
+    "SC028",
+    "SC029",
+    "SC030",
+    "SC031",
+    "SC032",
+    "SC033",
+    "SC035",
+    "SC037",
+    "SC038",
+    "SC039",
+    "SC045",
+    "SC046",
+    "SC047",
+    "SC048",
+    "SC049",
+    "SC050",
+    "SC052",
+    "SC056",
+    "SC057",
+    "SC058",
+    "SC059",
+    "SC060",
+    "SC062",
+    "SC065",
+    "SC066",
+    "SC069",
+    "SC070",
+    "SC071",
+    "SC072",
+    "SC073",
+    "SC074",
+    "SC075",
+    "SC076",
+    "SC077",
+    "SC078",
+    "SC079",
+    "SC080",
+    "SC081",
+    "SC082",
+    "SC084",
+    "SC085",
+    "SC086",
+    "SC087",
+    "SC088",
+    "SC089",
+    "SC090",
+    "SC091",
+    "SC092",
+    "SC093",
+    "SC094",
+    "SC096",
+    "SC098",
+    "SC099",
+    "SC100",
+    "SC101",
+    "SC102",
+    "SC103",
+    "SC104",
+    "SC105",
+    "SC106",
+    "SC107",
+    "SC108",
+    "SC109",
+    "SC110",
+    "SC111",
+    "SC112",
+    "SC113",
+    "SC115",
+    "SC116",
+    "SC117",
+    "SC118",
+    "SC119",
+    "SC120",
+    "SC121",
+    "SC122",
+    "SC123",
+    "SC124",
+    "SC125",
+    "SC126",
+    "SC127",
+    "SC128",
+    "SC129",
+    "SC130",
+    "SC131",
+    "SC132",
+    "SC133",
+    "SC134",
+    "SC136",
+    "SC137",
+    "SC138",
+    "SC139",
+    "SC140",
+    "SC141",
+    "SC142",
+    "SC143",
+    "SC145",
+    "SC146",
+    "SC147",
+    "SC148",
+    "SC149",
+    "SC150",
+    "SC151",
+    "SC152",
+    "SC153",
+    "SC154",
+    "SC155",
+    "SC158",
+    "SC159",
+    "SC160",
+    "SC162",
+    "SC163",
+    "SC164",
+    "SC165",
+    "SC166",
+    "SC167",
+    "SC168",
+    "SC170",
+    "SC172",
+    "SC174",
+    "SC178",
+    "SC181",
+    "SC182",
+    "SC183",
+    "SC184",
+    "SC185",
+    "SC186",
+    "SC187",
+    "SC188",
+    "SC189",
+    "SC190",
+    "SC191",
+    "SC192",
+    "SC193",
+    "SC194",
+    "SC195",
+    "SC196",
+    "SC197",
+    "SC198",
+    "SC199",
+    "SC201",
+    "SC202",
+    "SC205",
+    "SC206",
+    "SC207",
+    "SC208",
+    "SC209",
+    "SC210",
+    "SC211",
+    "SC214",
+    "SC216",
+    "SC217",
+    "SC218",
+    "SC219",
+    "SC220",
+    "SC222",
+    "SC223",
+    "SC224",
+    "SC225",
+    "SC226",
+    "SC227",
+    "SC228",
+    "SC229",
+    "SC230",
+    "SC231",
+    "SC232",
+    "SC233",
+    "SC234",
+    "SC235",
+    "SC236",
+    "SC237",
+    "SC238",
+    "SC239",
+    "SC240",
+    "SC241",
+    "SC242",
+    "SC243",
+    "SC244",
+    "SC245",
+    "SC248",
+    "SC249",
+    "SC250",
+    "SC263",
+    "SC264",
+    "SC266",
+    "SC267",
+    "SC268",
+    "SC269",
+    "SC270",
+    "SC271",
+    "SC272",
+    "SC273",
+    "SC274",
+    "SC275",
+    "SC276",
+    "SC277",
+    "SC278",
+    "SC279",
+    "SC280",
+    "SC282",
+    "SC283",
+    "SC284",
+    "SC287",
+    "SC288",
+    "SC294",
+    "SC296",
+    "SC300",
+    "SC302",
+    "SC303",
+    "SC304",
+    "SC305",
+    "SC306",
+    "SC307",
+    "SC308",
+    "SC309",
+    "SC310",
+    "SC311",
+    "SC312",
+    "SC313",
+    "SC319",
+    "SC320",
+    "SC321",
+    "SC323",
+    "SC324",
+    "SC325",
+    "SC330",
+    "SC331",
+    "SC333",
+    "SC336",
+    "SC338",
+    "SC339",
+    "SC340",
+    "SC341",
+    "SC343",
+    "SC346",
+    "SC347",
+    "SC348",
+    "SC349",
+    "SC350",
+    "SC351",
+    "SC357",
+    "SC358",
+    "SC360",
+    "SC362",
+    "SC364",
+    "SC366",
+    "SC378",
+    "SC379",
+    "SC382",
+    "SC385",
+    "SC386",
+    "SC393",
+    "SC396",
+    "SC404",
+    "SC405",
+    "SC509",
+    "SC510",
+    "SC511",
+    "SC512",
+    "SC514",
+    "SC515",
+    "SC516",
+    "SC517",
+    "SC518",
+    "SC519",
+    "SC520",
+    "SC522",
+    "SC562",
+    "SC563",
+    "SC564",
+    "SC565",
+    "SC566",
+    "SC567",
+    "SC568",
+    "SC569",
+    "SC570",
+    "SC571",
+    "SC572",
+    "SC573",
+    "SC574",
+    "SC575",
+    "SC576",
+    "SC577",
+    "SC578",
+    "SC579",
+    "SC580",
+    "SC581",
+    "SC582",
+    "SC583",
+    "SC584",
+    "SC585",
+    "SC586",
+    "SC587",
+    "SC588",
+    "SC589",
+    "SC590",
+    "SC591",
+    "SC592",
+    "SC593",
+    "SC594",
+    "SC595",
+    "SC596",
+    "SC597",
+    "SC598",
+    "SC599",
+    "SC600",
+    "SC601",
+    "SC602",
+    "SC603",
+    "SC604",
+    "SC605",
+    "SC606",
+    "SC607",
+    "SC608",
+    "SC609",
+    "SC610",
+    "SC611",
+    "SC612",
+    "SC613",
+    "SC614",
+    "SC615",
+    "SC616",
+    "SC617",
+    "SC618",
+    "SC619",
+    "SC620",
+    "SC621",
+    "SC622",
+    "SC623",
+    "SC624",
+    "SC625",
+    "SC626",
+    "SC627",
+    "SC628",
+    "SC629",
+    "SC630",
+    "SC631",
+    "SC632",
+    "SC633",
+    "SC634",
+    "SC635",
+    "SC636",
+    "SC637",
+    "SC638",
+    "SC639",
+    "SC640",
+    "SC641",
+    "SC642",
+    "SC643",
+    "SC644",
+    "SC645",
+    "SC646",
+    "SC647",
+    "SC648",
+    "SC649",
+    "SC650",
+    "SC651",
+    "SC652",
+    "SC653",
+    "SC654",
+    "SC655",
+    "SC656",
+    "SC657",
+    "SC658",
+    "SC659",
+    "SC660",
+    "SC661",
+    "SC662",
+    "SC663",
+    "SC664",
+    "SC665",
+    "SC666",
+    "SC667",
+    "SC668",
+    "SC669",
+    "SC670",
+    "SC671",
+    "SC672",
+    "SC673",
+    "SC674",
+    "SC675",
+    "SC676",
+    "SC677",
+    "SC678",
+    "SC679",
+    "SC680",
+    "SC681",
+    "SC682",
+    "SC683",
+    "SC684",
+    "SC685",
+    "SC686",
+    "SC687",
+    "SC688",
+    "SC689",
+    "SC690",
+    "SC691",
+    "SC692",
+    "SC693",
+    "SC694",
+    "SC695",
+    "SC696",
+    "SC697",
+    "SC698",
+    "SC699",
+    "SC700",
+    "SC701",
+    "SC702",
+    "SC704",
+    "SC705",
+    "SC706",
+    "SC707",
+    "SC708",
+    "SC709",
+    "SC710",
+    "SC711",
+    "SC712",
+    "SC713",
+    "SC714",
+    "SC715",
+    "SC716",
+    "SC717",
+    "SC718",
+    "SC719",
+    "SC720",
+    "SC721",
+    "SC722",
+    "SC723",
+    "SC724",
+    "SC725",
+    "SC726",
+    "SC727",
+    "SC728",
+    "SC729",
+    "SC730",
+    "SC731",
+    "SC732",
+    "SC733",
+    "SC734",
+    "SC735",
+    "SC736",
+    "SC737",
+    "SC738",
+    "SC739",
+    "SC740",
+    "SC741",
+    "SC742",
+    "SC743",
+    "SC744",
+    "SC745",
+    "SC746",
+    "SC747",
+    "SC748",
+    "SC749",
+    "SC750",
+    "SC751",
+    "SC752",
+    "SC753"
+  ]
+}

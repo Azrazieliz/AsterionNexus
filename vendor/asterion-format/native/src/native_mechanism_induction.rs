@@ -14,6 +14,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_composition.rs"]mod composition;
 #[path="native_mechanism_row_laws.rs"]mod row_laws;
 #[path="native_mechanism_affine.rs"]mod affine;
+#[path="native_mechanism_sparse.rs"]mod sparse;
 #[path="native_mechanism_reuse.rs"]mod reuse;
 #[path="native_mechanism_derived.rs"]mod derived;
 #[path="native_mechanism_regimes.rs"]mod regimes;
@@ -273,7 +274,7 @@ fn measured_terms(features:&[MeasuredNumeric],unit:&Value,samples:&[Sample<'_>],
 // already have the measured target unit. Each added term is selected by
 // its independent residual direction, not by a fixed variable priority.
 // Retain the successive fitted native expressions as distinct alternatives.
-fn joint_affine(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],budget:&mut Budget<'_>)->Result<Vec<Candidate>>{
+fn greedy_joint_affine(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],budget:&mut Budget<'_>)->Result<Vec<Candidate>>{
     let fit=samples.iter().enumerate().filter(|(_,s)|!s.selection).map(|(i,_)|i).collect::<Vec<_>>();
     if fit.len()<3||base.len()<2{return Ok(Vec::new());}
     let mean=|values:&[f64]|fit.iter().enumerate().fold(0.0,|m,(n,i)|m+(values[*i]-m)/(n+1)as f64);
@@ -334,6 +335,15 @@ fn joint_affine(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],bud
         }
         let fit_error=error(&predictions,target,samples,false);
         if fit_error.is_finite(){result.push(Candidate{expr:ar("add",args),values:predictions,fit:fit_error,complexity:3*n+1});}
+    }
+    Ok(result)
+}
+fn joint_affine(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],budget:&mut Budget<'_>)->Result<Vec<Candidate>>{
+    // Greedy orthogonal fitting remains the incumbent. Separately retain
+    // complementary measured supports that it may never visit.
+    let mut result=greedy_joint_affine(target,samples,base,budget)?;
+    for alternative in sparse::complementary_pairs(target,samples,base,budget)?{
+        if !result.iter().any(|c|c.expr==alternative.expr){result.push(alternative);}
     }
     Ok(result)
 }

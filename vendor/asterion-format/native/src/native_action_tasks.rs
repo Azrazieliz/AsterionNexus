@@ -1010,7 +1010,7 @@ impl NativeSession{
                 let mode=&method["integration"]["mode"];
                 if mode=="authored-validation"||mode=="authored-validation-population"{
                     let count=supplied.get("count").and_then(Value::as_u64).filter(|n|*n>0);
-                    if count.is_none()||policy["fixedCount"].as_u64().is_some_and(|fixed|count!=Some(fixed))||
+                    if count.is_none()||policy["allowedCounts"].as_array().is_some_and(|allowed|!allowed.iter().any(|n|n.as_u64()==count))||policy["fixedCount"].as_u64().is_some_and(|fixed|count!=Some(fixed))||
                         mode=="authored-validation"&&count!=Some(1)||supplied.get("maximumRepairs").and_then(Value::as_u64)!=Some(0){
                         return Err("E_SCOPE: this Methodology authors independently validated construction without population repair".into());
                     }

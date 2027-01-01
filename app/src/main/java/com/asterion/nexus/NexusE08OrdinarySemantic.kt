@@ -428,14 +428,16 @@ internal object NexusE08OrdinarySemantic {
      * formerly wire-limited concepts without touching original media or
      * erasing qualified historical models or the saved source frontier.
      * Version 2 also reconsiders the existing stored projection cohorts for
-     * the contextual descriptor family; no unchanged original is restreamed. */
+     * the contextual descriptor family. Version 3 admits the separate
+     * learned discriminative local candidate on existing stored projections;
+     * neither transition invalidates old qualified banks or restreams originals. */
     private fun pagedTransport(db:SQLiteDatabase,scope:String,basis:String){
-        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=2",arrayOf(scope,basis)).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=3",arrayOf(scope,basis)).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
             db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET finished=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
-            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,2)",arrayOf(scope,basis))
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,3)",arrayOf(scope,basis))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

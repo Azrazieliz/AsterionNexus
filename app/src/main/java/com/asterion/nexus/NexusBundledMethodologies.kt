@@ -43,12 +43,17 @@ internal object NexusBundledMethodologies {
             // A successful installation or explicit deletion is not an
             // instruction to recreate this file at every subsequent launch.
             val existing=NexusKnowledgeFiles.ownerMethodologyHead(c,namespace)
-            if(existing!=null){
-                rows.add(existing)
+            val retained=NexusKnowledgeFiles.ownerMethodologySource(c,namespace,digest)
+            if(existing!=null&&retained!=null){
+                val previousSource=source.optString("previousSourceSha256").takeIf(p.sha::matches)
+                rows.add(NexusKnowledgeFiles.recoverOwnerMethodologyPromotion(c,namespace,digest,previousSource)?:existing)
                 require(prefs.edit().putBoolean(namespace,true).commit())
                 continue
             }
-            if(prefs.getBoolean(namespace,false))continue
+            // Only a missing head after prior installation means deliberate
+            // removal; a newly supplied signed revision can be retained
+            // beside an evolved head without replacing that head.
+            if(existing==null&&prefs.getBoolean(namespace,false))continue
             try{
                 val installed=NexusPhoneBudget.exclusive(c,signal){install(c,source,signal)}
                 rows.add(installed)
@@ -69,6 +74,7 @@ internal object NexusBundledMethodologies {
         val namespace=source.getString("namespace")
         val digest=source.getString("sha256")
         val bytes=source.getLong("bytes")
+        val previousSource=source.optString("previousSourceSha256").takeIf(p.sha::matches)
         val directory=File(c.noBackupFilesDir.canonicalFile,STAGING)
         require(directory.canonicalFile==directory&&(directory.isDirectory||directory.mkdirs()||directory.isDirectory))
         val stage=File(directory,"$namespace-$digest.asterion")
@@ -91,7 +97,7 @@ internal object NexusBundledMethodologies {
         // candidate is in a filename fenced by exact compiled source SHA.
         if(stage.isFile){
             try{
-                val retained=NexusKnowledgeFiles.importOwnerMethodology(c,stage,namespace,digest,admission,signal)
+                val retained=NexusKnowledgeFiles.importOwnerMethodology(c,stage,namespace,digest,admission,signal,previousSource)
                 require(stage.delete()||!stage.exists());return retained
             }catch(cancel:OperationCanceledException){throw cancel}
             catch(failure:Exception){
@@ -151,7 +157,7 @@ internal object NexusBundledMethodologies {
         require(receipt.getBoolean("nativeProfileValid")&&receipt.getBoolean("closureVerified")&&!receipt.getBoolean("published")&&
             receipt.getString("namespace")==namespace&&receipt.getString("profile")=="K02"&&receipt.getString("candidateFile")==stage.path&&
             stage.isFile&&stage.length()==receipt.getLong("candidateBytes")&&p.sha.matches(receipt.getString("candidateSha256")))
-        val retained=NexusKnowledgeFiles.importOwnerMethodology(c,stage,namespace,digest,admission,signal)
+        val retained=NexusKnowledgeFiles.importOwnerMethodology(c,stage,namespace,digest,admission,signal,previousSource)
         require(retained.getString("namespace")==namespace)
         require(stage.delete()||!stage.exists())
         return retained

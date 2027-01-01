@@ -1435,7 +1435,10 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
     }else{(None,None)};
     let skin=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
     let subjects=subject_roots::Roots::read(&rig,&doc,b,c)?;
-    let contact=contact_stage::Stage::read(&rig,&doc,bin,subjects.as_ref(),b,c)?;
+    // The static contact bank may retain the source's actual default
+    // morphs, but never pretend those are the dynamically synthesized
+    // morph geometry. The latter is checked by its combined pose bank.
+    let contact=if morph.is_none(){contact_stage::Stage::read(&rig,&doc,bin,subjects.as_ref(),b,c)?}else{None};
     let permit_interpolation=responsive.is_none(); // the exact authored responsive route retains STEP
     let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),terminal.as_ref(),morph.as_ref(),b,c)?;
     let converted=tracks.iter().filter(|t|t.path!="weights"&&t.node<rig.locals.len()&&!json["nodes"][t.node]["matrix"].is_null()).map(|t|t.node).collect::<BTreeSet<_>>();
@@ -1964,6 +1967,106 @@ mod tests{
         assert_eq!(meta["skins"],j["skins"]);assert_eq!(meta["meshes"],j["meshes"]);
         let animation=doc.animations().last().unwrap();assert_eq!(animation.channels().count(),2);
         assert!(animation.channels().all(|v|v.sampler().interpolation()==gltf::animation::Interpolation::Linear));Ok(())
+    }
+    #[test]fn actual_static_morph_surface_participates_in_body_contact_before_skinning()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        let mut b=Numeric::new(1<<28,1<<29);
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,&bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&meta,&bin,&mut b,&cancel)?;
+        let stage=contact_stage::Stage::read_complete(&rig,&doc,&bin,None,&mut b,&cancel)?.ok_or("E_TEST: complete original contact surface")?;
+        let base=stage.interpolation_geometry(&rig,&vec![QID;rig.joints.len()],&mut b,&cancel)?;
+        let offset=bin.len();for value in [0f32,0.,0.,0.,0.,0.,0.,0.,0.4]{bin.extend(value.to_le_bytes());}
+        let view=rows(&j["bufferViews"])?.len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+        let acc=rows(&j["accessors"])?.len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0.,0.,0.4]}));
+        for primitive in j["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!([{"POSITION":acc}]);}
+        j["meshes"][0]["weights"]=json!([0.75]);j["nodes"][0]["weights"]=json!([0.5]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let target=crate::owned_codec::pack_glb(&j,&bin,&mut b,&cancel)?;
+        let encoded=gltf::binary::Glb::from_slice(&target)?;let bytes=encoded.bin.as_deref().unwrap();
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&target,&encoded.json,bytes,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&meta,bytes,&mut b,&cancel)?;
+        let stage=contact_stage::Stage::read_complete(&rig,&doc,bytes,None,&mut b,&cancel)?.ok_or("E_TEST: contact admits actual constant morph basis")?;
+        let observed=stage.interpolation_geometry(&rig,&vec![QID;rig.joints.len()],&mut b,&cancel)?;
+        assert_eq!(base.len(),observed.len());
+        for (a,z) in base.iter().zip(&observed){
+            assert!(norm(sub(a[0],z[0]))<1e-6&&norm(sub(a[1],z[1]))<1e-6);
+            assert!((z[2][2]-a[2][2]-0.2).abs()<2e-6);
+        }
+        assert_eq!(meta["nodes"][0]["weights"],json!([0.5]));assert_eq!(meta["meshes"][0]["weights"],json!([0.75]));
+        Ok(())
+    }
+    #[test]fn unlabeled_remeshed_surface_recovers_actual_motion_field_and_rejects_misleading_interior()->Result<()>{
+        use gltf::animation::util::ReadOutputs;
+        fn surface(points:&[[f32;3]],indices:&[u32],fields:&[Vec<[f32;3]>],weights:&[f32],transform:Value,b:&mut Numeric,c:&AtomicBool)->Result<Vec<u8>>{
+            let mut bin=Vec::<u8>::new();let mut views=Vec::<Value>::new();let mut access=Vec::<Value>::new();
+            fn triples(rows:&[[f32;3]],bin:&mut Vec<u8>,views:&mut Vec<Value>,access:&mut Vec<Value>)->usize{
+                let offset=bin.len();
+                for r in rows{for v in r{bin.extend(v.to_le_bytes());}}
+                let low=std::array::from_fn::<_,3,_>(|k|rows.iter().map(|p|p[k]).fold(f32::INFINITY,f32::min));
+                let high=std::array::from_fn::<_,3,_>(|k|rows.iter().map(|p|p[k]).fold(f32::NEG_INFINITY,f32::max));
+                views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":bin.len()-offset}));
+                access.push(json!({"bufferView":views.len()-1,"componentType":5126,"count":rows.len(),"type":"VEC3","min":low,"max":high}));
+                access.len()-1
+            }
+            let pos=triples(points,&mut bin,&mut views,&mut access);
+            let normal=triples(&vec![[0.,0.,1.];points.len()],&mut bin,&mut views,&mut access);
+            let targets=fields.iter().map(|f|json!({"POSITION":triples(f,&mut bin,&mut views,&mut access)})).collect::<Vec<_>>();
+            let offset=bin.len();for i in indices{bin.extend(i.to_le_bytes());}
+            views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":bin.len()-offset}));
+            let index=access.len();access.push(json!({"bufferView":views.len()-1,"componentType":5125,"count":indices.len(),"type":"SCALAR"}));
+            let mut node=transform;node["mesh"]=json!(0);
+            let j=json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[node],
+                "meshes":[{"weights":weights,"primitives":[{"attributes":{"POSITION":pos,"NORMAL":normal},"indices":index,"targets":targets,"material":0,"mode":4}]}],
+                "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.4,0.8,1.]}}],
+                "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
+            crate::owned_codec::pack_glb(&j,&bin,b,c)
+        }
+        let cancel=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);
+        let source_points=[[0f32,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        let target_points=[[0f32,1.,0.],[0.25,0.25,0.],[0.,0.,0.],[1.,0.,0.]];
+        let field=|points:&[[f32;3]],gain:f32|points.iter().map(|p|[0.,0.,gain*(0.1*p[0]+0.2*p[1])]).collect::<Vec<_>>();
+        let distractor=|points:&[[f32;3]]|points.iter().map(|p|[0.12*p[0],0.,0.]).collect::<Vec<_>>();
+        let source=surface(&source_points,&[0,1,2],&[field(&source_points,1.),distractor(&source_points)],&[0.1,0.2],json!({}),&mut b,&cancel)?;
+        let glb=gltf::binary::Glb::from_slice(&source)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&source,&glb.json,bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancel)?;
+        let motion=Track{node:0,path:"weights",times:vec![0.,1.],values:vec![0.1,0.2,0.6,0.2],width:2};
+        let donor=append_tracks_checked(&source,&doc,&j,bin,&rig,vec![motion],&BTreeSet::from([(0,"weights")]),&mut b,&cancel,|_,_,_,_|Ok(()))?;
+        let target_fields=[distractor(&target_points),field(&target_points,2.)];
+        let target_indices=[2,3,1,3,0,1,0,2,1];
+        let transform=json!({"translation":[4.,-2.,1.],"scale":[2.,2.,2.]});
+        let target=surface(&target_points,&target_indices,&target_fields,&[0.2,0.1],transform.clone(),&mut b,&cancel)?;
+        let(out,proof)=retarget::produce(&target,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+        let witness=&proof["motion"]["transferredChannels"][0];
+        assert_eq!(witness["surfaceCorrespondence"],"reciprocal-sampled-original-surface");
+        assert!(witness["reciprocalVertexEdgeInteriorFieldWitnesses"].as_u64().unwrap_or(0)>20);
+        let law=&witness["actualMorphBasisCorrespondence"][0];
+        assert_eq!(law["sourceBasis"],0);assert_eq!(law["targetBasis"],1);
+        assert!((law["coefficientScale"].as_f64().unwrap()-0.5).abs()<2e-6);
+        let original=gltf::binary::Glb::from_slice(&target)?;let actual=gltf::binary::Glb::from_slice(&out)?;
+        let actual_bin=actual.bin.as_deref().unwrap();assert!(actual_bin.starts_with(original.bin.as_deref().unwrap()));
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&out,&actual.json,actual_bin,None,&mut b,&cancel)?;
+        let source_meta:Value=serde_json::from_slice(&original.json)?;
+        assert_eq!(meta["meshes"],source_meta["meshes"]);assert_eq!(meta["materials"],source_meta["materials"]);
+        let channel=doc.animations().last().unwrap().channels().next().unwrap();
+        let reader=channel.reader(|_|Some(actual_bin));
+        let values=match reader.read_outputs().unwrap(){ReadOutputs::MorphTargetWeights(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("expected retained morph weights")};
+        let end=&values[values.len()-2..];assert!((end[0]-0.2).abs()<2e-6);assert!((end[1]-0.35).abs()<2e-6);
+        // A differently oriented scene has no shared world-axis roster.
+        // Recover the independent physical frame from area moments, not
+        // target metadata, and still verify actual speech/morph weights.
+        let rotated_transform=json!({"translation":[-3.,6.,2.],"scale":[1.4,1.4,1.4],"rotation":qstep([1.,2.,3.],0.7)});
+        let rotated=surface(&target_points,&target_indices,&target_fields,&[0.2,0.1],rotated_transform,&mut b,&cancel)?;
+        let(_,rotated_proof)=retarget::produce(&rotated,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+        let witness=&rotated_proof["motion"]["transferredChannels"][0];
+        assert_eq!(witness["surfaceCorrespondence"],"reciprocal-principal-frame-sampled-surface");
+        assert!((witness["actualMorphBasisCorrespondence"][0]["coefficientScale"].as_f64().unwrap()-0.5).abs()<2e-6);
+        // Same exterior and still-unlabeled target: a misleading field on
+        // a genuinely unseen interior vertex cannot inherit the old law.
+        let mut bad=target_fields;bad[1][1][2]+=0.12;
+        let invalid=surface(&target_points,&target_indices,&bad,&[0.2,0.1],transform,&mut b,&cancel)?;
+        assert!(retarget::produce(&invalid,&donor,Some(0),3,2,false,&mut b,&cancel).is_err());
+        Ok(())
     }
     #[test]fn positional_morph_only_original_transfers_reordered_actual_basis_with_target_defaults()->Result<()>{
         let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;

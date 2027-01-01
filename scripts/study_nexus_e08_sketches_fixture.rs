@@ -9,15 +9,15 @@ fn class(i:usize)->&'static str{["foot","hand","shoe","sock"][i]}
 fn choice(domain:&str,group:&str,modulus:u32)->bool{
     let b=Sha256::digest(format!("{domain}:{group}").as_bytes());u32::from_be_bytes(b[..4].try_into().unwrap())%modulus==0
 }
-#[test]
-fn actual_human_sketch_region_association()->Result<()>{
+type Operation=fn(&Value,&mut Budget,&AtomicBool)->Result<Value>;
+fn actual_study(project_fn:Operation,fit_fn:Operation,observe_fn:Operation,discriminative:bool)->Result<Value>{
     let c=AtomicBool::new(false);let data:Value=serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/sketch-study-data.json"))?)?;
     let(mut sources,mut query)=(Vec::new(),Vec::new());let mut used=BTreeSet::new();let mut counts=[[0usize;3];4];
     for r in data.as_array().unwrap(){
         for component in r["components"].as_array().unwrap(){assert!(used.insert(component.as_str().unwrap().to_owned()));}
         let labels=r["labels"].as_array().unwrap().iter().map(|x|x.as_u64().unwrap()as usize).collect::<Vec<_>>();
         let mut b=Budget::new(1_000_000,100_000);
-        let mut p=project(&json!({"features":{"shape":[1,2,64],"values":r["features"]}}),&mut b,&c)?;
+        let mut p=project_fn(&json!({"features":{"shape":[1,2,64],"values":r["features"]}}),&mut b,&c)?;
         assert_eq!(p["regions"].as_array().unwrap().len(),2);
         p["sourceExtent"]=json!([56,28]);p["regions"][0]["sourceBounds"]=json!([0,0,28,28]);p["regions"][1]["sourceBounds"]=json!([28,0,28,28]);
         let pd=hash(crate::operative::canonical(&p)?);
@@ -33,7 +33,7 @@ fn actual_human_sketch_region_association()->Result<()>{
     let(mut models,mut fit)=(Vec::new(),Vec::new());
     for i in 0..4{
         let mut b=Budget::new(1_500_000_000,10_000_000_000);
-        let result=semantic_fit(&json!({"concept":class(i),"sources":sources,"allowImageScope":false}),&mut b,&c)?;
+        let result=fit_fn(&json!({"concept":class(i),"sources":sources,"allowImageScope":false,"allowDiscriminativeFit":discriminative}),&mut b,&c)?;
         let mut qualified=0;
         for m in result["models"].as_array().unwrap(){
             if m["qualification"]["admitted"]==true{
@@ -48,7 +48,7 @@ fn actual_human_sketch_region_association()->Result<()>{
     let(mut exact,mut abstained,mut changed)=(0,0,0);
     for(labels,source)in &query{
         let run=|source:&Value|{let mut b=Budget::new(512_000_000,500_000_000);
-            semantic_observe(&json!({"source":source,"models":models,"returnGeometry":false}),&mut b,&c)};
+            observe_fn(&json!({"source":source,"models":models,"returnGeometry":false}),&mut b,&c)};
         let clean=run(source)?;
         let mut misleading=source.clone();misleading["topics"]=json!(["intentionally-misleading"]);misleading["description"]=json!("incorrect class metadata");
         let wrong=run(&misleading)?;if clean!=wrong{changed+=1;}
@@ -72,6 +72,23 @@ fn actual_human_sketch_region_association()->Result<()>{
         "class_role_counts":counts,"qualified_local_models":models.len(),"fits":fit,"exact_two_region_composites":exact,
         "abstained_composites":abstained,"misleading_metadata_changed":changed,"regional_precision":div(t,t+f),"regional_recall":div(t,t+n),
         "tp":tp,"fp":fp,"fn":fn_,"independent_artist_ids_available":false,"actual_acquired_encoder":false});
-    println!("RESULT {}",result);std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"),"/sketch-study-result.json"),serde_json::to_vec_pretty(&result)?)?;
-    assert_eq!(changed,0);Ok(())
+    println!("RESULT {}",result);
+    assert_eq!(changed,0);Ok(result)
+}
+#[test]
+fn actual_human_sketch_region_association()->Result<()>{
+    let result=actual_study(project,semantic_fit,semantic_observe,true)?;
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"),"/sketch-study-result.json"),serde_json::to_vec_pretty(&result)?)?;Ok(())
+}
+#[cfg(feature="baseline")]
+#[test]
+fn exact_human_sketch_baseline_and_discriminative_comparison()->Result<()>{
+    use crate::baseline_ordinary as baseline;
+    let old=actual_study(baseline::project,baseline::semantic_fit,baseline::semantic_observe,false)?;
+    let new=actual_study(project,semantic_fit,semantic_observe,true)?;
+    assert_eq!(old["class_role_counts"],new["class_role_counts"]);
+    assert_eq!(old["external_pairs"],new["external_pairs"]);
+    let result=json!({"baseline":old,"discriminative":new});
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"),"/sketch-study-comparison.json"),serde_json::to_vec_pretty(&result)?)?;
+    Ok(())
 }

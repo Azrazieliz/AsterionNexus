@@ -373,13 +373,20 @@ internal object NexusRawOrdinaryE08Motifs {
         // autonomous fitting, not a separate user-labelled curriculum.
         // Retain the old appearance-only productive path when the additional
         // representation exceeds an actual current device grant.
-        fun fit(context:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context),signal,pages=pages,preparePage=prepare).also{
+        fun fit(context:Boolean,discriminative:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context).put("allowDiscriminativeFit",discriminative),signal,pages=pages,preparePage=prepare).also{
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
         }.getJSONObject("ordinarySemantic")
-        return try{fit(true)}catch(cancel:OperationCanceledException){throw cancel}catch(failure:Exception){
+        // The extra fit uses actual measured interaction features. Preserve
+        // the previously admitted contextual path on a genuine device grant
+        // refusal, without shrinking or restreaming the original source.
+        return try{fit(true,true)}catch(cancel:OperationCanceledException){throw cancel}catch(failure:Exception){
             signal.throwIfCanceled()
             if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(failure))throw failure
-            fit(false)
+            try{fit(true,false)}catch(cancel:OperationCanceledException){throw cancel}catch(fallback:Exception){
+                signal.throwIfCanceled()
+                if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(fallback))throw fallback
+                fit(false,false)
+            }
         }
     }
     private data class Observed(val hits:List<JSONObject>,val tested:Set<String>)

@@ -359,6 +359,7 @@ internal object NexusKnowledgeFiles {
         entries(c,signal).mapNotNull{row->
             signal.throwIfCanceled()
             if(row.optString("profile")!="K01"||row.optBoolean("provisionalUnresolvedCharacter")||
+                row.optBoolean("authoredMethodologyDerivative")||
                 NexusKnowledgeAutonomy.contradicted(c,row,signal))return@mapNotNull null
             val pin=binding(row)
             if(row.optJSONObject("originalProjectIdentity")?.optBoolean("unnamedOriginal")==true){
@@ -388,6 +389,21 @@ internal object NexusKnowledgeFiles {
             catch(_:Exception){signal.throwIfCanceled();return@mapNotNull null}
             p.copy(registration).put("title",NexusCharacterReceipt.name(row))
         }.sortedBy{it.getString("localIdentity")}
+
+    /** Locate an immutable source revision within its own namespace.
+     * A derivative must not retarget to the current head. */
+    internal fun exactRevision(c:Context,namespace:String,revision:String,profile:String):JSONObject{
+        require(p.uuid.matches(namespace)&&p.sha.matches(revision))
+        val directory=folder(c,namespace)
+        val rows=directory.listFiles().orEmpty().filter{
+            it.extension=="json"&&p.sha.matches(it.nameWithoutExtension)&&it.canonicalFile==it
+        }.mapNotNull{entry->
+            runCatching{binding(read(entry))}.getOrNull()?.takeIf{
+                it.namespace==namespace&&it.revision==revision&&it.profile==profile&&it.sha==entry.nameWithoutExtension
+            }
+        }
+        return metadata(c,rows.single())
+    }
 
     /** Each retained file owns its immutable row. Only the selection pointer
      * is mutable. Unselected successors survive cancellation and restart. */
@@ -914,17 +930,53 @@ internal object NexusKnowledgeFiles {
 
     internal fun ownerMethodologyHead(c:Context,namespace:String):JSONObject?=selected(c,folder(c,namespace))
 
-    internal fun importOwnerMethodology(c:Context,file:File,namespace:String,sourceSha:String,admission:NexusNativeTaskOptions.Admission,
-                               signal:CancellationSignal):JSONObject{
+    /** Exact immutable bundle revision; never identify by a title or a current head. */
+    internal fun ownerMethodologySource(c:Context,namespace:String,sourceSha:String):JSONObject?{
         require(p.sha.matches(sourceSha))
+        val directory=folder(c,namespace)
+        return directory.listFiles().orEmpty().asSequence().filter{
+            it.isFile&&p.sha.matches(it.name.removeSuffix(".json"))&&it.name.endsWith(".json")
+        }.mapNotNull{file->
+            runCatching{
+                val row=JSONObject(file.readText())
+                if(row.optString("bundledSourceSha256")!=sourceSha||row.optString("namespace")!=namespace)null
+                else metadata(c,NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),namespace,"K02",
+                    row.getString("revision"),row.getString("sha256"),row.getLong("bytes")))
+            }.getOrNull()
+        }.firstOrNull()
+    }
+
+    /** Recover the exact predecessor-to-bundle head swap after a crash.
+     * A newer owner-authored or evolved head never changes implicitly. */
+    internal fun recoverOwnerMethodologyPromotion(c:Context,namespace:String,sourceSha:String,previousSourceSha:String?):JSONObject?{
+        require((previousSourceSha==null||p.sha.matches(previousSourceSha))&&p.sha.matches(sourceSha))
+        val directory=folder(c,namespace)
+        RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is already being revised")).use{
+                val previous=selected(c,directory)?:return null
+                val retained=ownerMethodologySource(c,namespace,sourceSha)?:return previous
+                val promote=previousSourceSha!=null&&previous.optString("bundledSourceSha256")==previousSourceSha
+                if(promote)save(c,File(directory,"head.json"),retained)
+                // Receipt indexing is repeatable and publication keyed to the
+                // exact immutable carrier, not a mutable head locator.
+                NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(retained))}
+                return if(promote)retained else previous
+            }
+        }
+    }
+
+    internal fun importOwnerMethodology(c:Context,file:File,namespace:String,sourceSha:String,admission:NexusNativeTaskOptions.Admission,
+                               signal:CancellationSignal,previousSourceSha:String?=null):JSONObject{
+        require(p.sha.matches(sourceSha))
+        require(previousSourceSha==null||p.sha.matches(previousSourceSha))
         return NexusSignedCarrierStage.bundledMethodology(c,file,admission,signal).use{stage->
             require(stage.descriptor().getString("namespace")==namespace)
-            retainMethodologyCarrier(c,stage,admission,signal,sourceSha)
+            retainMethodologyCarrier(c,stage,admission,signal,sourceSha,previousSourceSha)
         }
     }
 
     private fun retainMethodologyCarrier(c:Context,stage:NexusSignedCarrierStage,admission:NexusNativeTaskOptions.Admission,
-                                signal:CancellationSignal,bundledSourceSha:String?):JSONObject=run{
+                                signal:CancellationSignal,bundledSourceSha:String?,previousSourceSha:String?=null):JSONObject=run{
             stage.requireCurrent(c)
             val source=stage.file();val descriptor=stage.descriptor()
             val namespace=descriptor.getString("namespace");val revision=descriptor.getString("revision")
@@ -997,7 +1049,15 @@ internal object NexusKnowledgeFiles {
                     require(target.canonicalFile==target&&rowFile.canonicalFile==rowFile)
                     val previous=selected(c,directory)
                     require(previous==null||previous.getString("profile")=="K02")
-                    if(bundledSourceSha!=null&&previous!=null)return@run previous
+                    val promoteBundle=bundledSourceSha!=null&&previousSourceSha!=null&&
+                        previous?.optString("bundledSourceSha256")==previousSourceSha
+                    if(bundledSourceSha!=null){
+                        ownerMethodologySource(c,namespace,bundledSourceSha)?.let{retained->
+                            if(previous==null||promoteBundle)save(c,File(directory,"head.json"),retained)
+                            NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(retained))}
+                            return@run retained
+                        }
+                    }
                     val existing=if(rowFile.exists())metadata(c,pin).also{
                         require(it.getString("manifestChunk")==manifest)
                     }else null
@@ -1031,7 +1091,7 @@ internal object NexusKnowledgeFiles {
                         NexusKnowledgeCapabilities.apply(row,observed.getJSONObject("signedCapabilities"))
                         signal.throwIfCanceled()
                         save(c,rowFile,row)
-                        if(previous==null)save(c,File(directory,"head.json"),row)
+                        if(previous==null||promoteBundle)save(c,File(directory,"head.json"),row)
                         NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                         row
                     }catch(failure:Throwable){
@@ -1468,7 +1528,7 @@ internal object NexusKnowledgeFiles {
                             (0 until proof.getJSONArray("sources").length()).map{proof.getJSONArray("sources").getJSONObject(it).getString("sha256")}.toSet()==
                                 referenceSources.evidence.map{it.sha}.toSet())
                     }
-                    if(referenceSources.originalDesign!=null||referenceSources.publicRosterProof!=null){
+                    if(referenceSources.originalDesign!=null||referenceSources.publicRosterProof!=null||referenceSources.derivedDesign!=null){
                         val declared=identity.opt("series")
                         val series=when(declared){
                             is String->declared
@@ -1598,6 +1658,11 @@ internal object NexusKnowledgeFiles {
                     referenceSources?.originalDesign?.let{proof->
                         require(profile=="K01"&&!proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted"))
                         discovery.put("autonomousOriginalCharacter",p.copy(proof))
+                    }
+                    referenceSources?.derivedDesign?.let{proof->
+                        require(profile=="K01"&&proof.getString("schema")==NexusMethodologyDerivative.SCHEMA&&
+                            !proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted")&&!proof.getBoolean("canonicalMutation"))
+                        discovery.put("authoredMethodologyDerivative",p.copy(proof))
                     }
                     route?.mark(discovery)
                     signedCreator?.let{discovery.put("signedCreator",it.task.receipt())}
@@ -1835,6 +1900,12 @@ internal object NexusKnowledgeFiles {
                         source.originalDesign?.let{proof->
                             row.put("authoredOriginalDesign",true).put("originalProjectIdentity",p.copy(proof))
                                 .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
+                        }
+                        source.derivedDesign?.let{proof->
+                            row.put("authoredMethodologyDerivative",true).put("methodologyDerivativeLineage",p.copy(proof))
+                                .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
+                                .put("independentCreatorAdmitted",false).put("collectionIndependentlyAdmitted",false)
+                                .remove("identificationRegistration")
                         }
                         if(artistReferenceDynamics)row.put("artistReferenceDynamics",true)
                         if(artistAcquiredDescriptions)row.put("artistAcquiredDescriptions",true)

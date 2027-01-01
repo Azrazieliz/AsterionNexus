@@ -178,6 +178,15 @@ internal object NexusArrangement {
             listOf(maximumWave,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE).none{maximum->NexusSoundArrangementLookup.read(c,
                 NexusSoundWorkIdentity.legacyLookup(checkNotNull(priorPhrase),project,search,maximum))!=null}
         if(phraseLookahead)record.put("automaticPhraseLookaheadPolicy",phrasePolicy)
+        // New work identities learn original form relations across complete
+        // earlier direction summaries. Keep previous pinned/in-flight work exact.
+        val memoryPolicy="asterion.sound-original-direction-memory/1"
+        val formerMemoryBasis=if(seededGoals&&autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
+        val formMemory=formerMemoryBasis!=null&&!NexusSoundGoalPin.has(c,formerMemoryBasis)&&
+            NexusSoundArrangementLookup.read(c,formerMemoryBasis)==null&&
+            listOf(maximumWave,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE).none{maximum->
+                NexusSoundArrangementLookup.read(c,NexusSoundWorkIdentity.legacyLookup(p.copy(record),project,search,maximum))!=null}
+        if(formMemory)record.put("automaticDirectionMemoryPolicy",memoryPolicy)
 
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
@@ -370,7 +379,7 @@ internal object NexusArrangement {
             if(autoGoal){
                 require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
                 ensembleCompanions?.let{require(it.length()==renderCount&&seededGoals&&harmonicVocabulary&&globalForm){"Ensemble requires the acquired complete-form and seeded harmonic goal route."}}
-                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null,learnedReturn){previous->
+                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null,learnedReturn,formMemory){previous->
                     progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
                         if(expressiveVocabulary)put("goalVocabularyPolicy",vocabulary)
@@ -378,6 +387,7 @@ internal object NexusArrangement {
                         originalRoleContexts?.let{put("originalRoleContext",it.getJSONObject(previous.size))}
                         if(globalForm)put("wholeForm",wholeClock(end(previous.size)))
                         if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
+                        if(formMemory)put("goalFormMemory",JSONObject().put("policy",memoryPolicy).put("section",previous.size))
                         if(phraseLookahead&&previous.size+1<renderCount){
                             // The next authored section boundary and actual
                             // already retained companion roles are context,

@@ -541,6 +541,7 @@ pub(crate) fn methodology_select_bounded(snapshot:&Value,q:&Value,b:&mut crate::
     let count=usize::try_from(q["count"].as_u64().filter(|n|*n>0).ok_or("E_LIMIT: candidate count")?)?;
     let fixed=policy.get("fixedCount").map(|n|n.as_u64().filter(|v|*v>0)
         .ok_or("E_TYPE: signed Methodology population")).transpose()?;
+    if policy.get("allowedCounts").and_then(Value::as_array).is_some_and(|allowed|!allowed.iter().any(|n|n.as_u64()==Some(count as u64))){return Err("E_POPULATION: signed allowed Methodology populations".into())}
     if fixed.is_some_and(|n|n!=count as u64){return Err("E_POPULATION: signed Methodology population".into())}
     if methodology["selectionPolicy"]["phaseOnePopulation"]==15&&q["phase"].as_u64().unwrap_or(1)==1&&count!=15{
         return Err("E_POPULATION: this native methodology requires fifteen Phase-1 candidates".into());

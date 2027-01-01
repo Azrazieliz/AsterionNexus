@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the two source-authorized owner K02 files into native writer inputs.
+"""Compile the nine owner-authorized K02 files into native writer inputs.
 
 No private image/PDF source, signing key, model download, or generated output
 is bundled. The device signs and reopens these exact compiled records under its
@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import uuid
+from functools import lru_cache
 from copy import deepcopy
 from pathlib import Path
 
@@ -34,7 +35,14 @@ PINS = {
 }
 # Independent stable identities, not part of the creator's creative vocabulary.
 NAMESPACES = {"character": "526907ae-5640-49d5-94c1-10ae1cf28836",
-              "theme": "898739a6-7dc7-478f-937a-a1eeadd4d047"}
+              "theme": "898739a6-7dc7-478f-937a-a1eeadd4d047",
+              "outfit":"6b8713b3-5fc0-432a-adbc-d69377db0985",
+              "weapon":"f2252233-c3f2-4c36-a86b-826f7c12fca0",
+              "creature":"d660abdf-381e-43bc-9b6b-d7b620ed4992",
+              "transformation":"64c58f23-65e0-4370-80a7-9842ba960e6c",
+              "mutation":"6c822019-0b27-44f7-9743-85e27fd945c4",
+              "alternateuniverse":"cc63fb42-8897-4a2d-b1ef-d14f455883aa",
+              "feminisation":"620d1126-b8a5-4ebf-bf64-787c2241bdb5"}
 SOURCE_PROVENANCE = {
     "character": {"repository": "Azrazieliz/AsterionArt",
         "revision": "27bf07f996cb5c5031080c47415a1351d7e838f0",
@@ -54,7 +62,7 @@ def read(name):
     return value
 
 
-def character_taxonomy():
+def legacy_character_taxonomy():
     graph = json.loads(read("CC-graph.json"))
     document = read("CC-taxonomy.md").decode("utf-8")
     headings = list(re.finditer(r"^#### ((?:SC|MK|T)\d+) · (.*?) · (.*?)\s*$", document, re.M))
@@ -108,7 +116,7 @@ def character_taxonomy():
     return taxonomy
 
 
-def theme_taxonomy():
+def legacy_theme_taxonomy():
     rows=list(csv.DictReader(read("TC-atoms.tsv").decode("utf-8").splitlines(),delimiter="\t"))
     if len(rows)!=2400 or len({r["id"] for r in rows})!=2400 or len({r["atom"] for r in rows})!=2400:
         raise ValueError("The ordered exact Theme vocabulary is missing")
@@ -144,10 +152,10 @@ def theme_taxonomy():
 # not through magic Kotlin title matching. These constraints are input
 # contracts for acquired production; they do not claim a finished drawing,
 # artistic competence, or an inferred identity.
-def authored_method(which):
+def legacy_authored_method(which):
     ns=NAMESPACES[which]
     if which=="character":
-        taxonomy=character_taxonomy()
+        taxonomy=legacy_character_taxonomy()
         title="Character Creation"
         output={"kind":"integrated-character-board","boardsPerIndividual":1,
             "femaleOriginal":True,"background":"white","views":[
@@ -171,7 +179,7 @@ def authored_method(which):
                "identity":"Different faces and builds even after hair colour, costumes and concept cues are removed. Retain the original as K01 without invented personal history."}
         interpretation=None
     else:
-        taxonomy=theme_taxonomy();title="Theme Creation"
+        taxonomy=legacy_theme_taxonomy();title="Theme Creation"
         policy={"allowedKinds":[],"minimumTerms":0,"maximumTerms":0,"fixedCount":5,"defaultPopulation":5,
             "maximumRepairs":0,"automaticDraw":{"minimumAtoms":6,"maximumAtoms":15,"population":5},
             "variationScope":"visible-composition"}
@@ -217,6 +225,264 @@ def authored_method(which):
             Q("eq",G(I("/native"),"/output"),C(output)))}}
     return method
 
+# Exact authoring archive, not a reference document or generated design.
+CONSOLIDATED = SOURCE / "consolidated-20270101"
+ARCHIVE_SHA="d78577d33f8159622e3892ebe1164f8adf609ac635fe9d8b6ba347699bc6ba05"
+CONSOLIDATED_PINS={
+    "Character-graph.json":"8b860f6cd53f0e2d6b7acb0f1452eabe75689c8aafdd7294f6fd23728707dcef",
+    "Theme-atoms.tsv":"b875d5616dd670b2fe75a76e569bcc6f99d822b30ad69f3bedce2c8d60f489f4",
+    "Methods.json":"177ae0dee454ffb5d7e2e1ed7f05cf10205801b91fc076fb16d9c3d65f6d2f46",
+    "Records.json.gz":"68540c5869fe0762fc3a849a0e2106ea22bfeef65b6f29650542adbf2bea6bae",
+    "Method-sections.json":"79461ed789af1f103e80fe05c494e752db549e94072993692b72601e6185269e",
+    "Inventory.tsv":"652120955903a637598cbfc873af668a03a3d5f764b640a7b7cf4d785c8fd83c",
+}
+PRIOR_PACKAGES={
+    "character":"157979a936b5c9795a75a4c896d2182e1b258c847cc359d640818f6d06103fd9",
+    "theme":"065b5123251e2bb6f9edd4ccdbfe75fbc69cb0b15286c0f8867da4ad331624a9",
+}
+METHOD_NAMES={"character":"Character","outfit":"Outfit","weapon":"Weapon","creature":"Creature",
+    "transformation":"Transformation","mutation":"Mutation","alternateuniverse":"Alternate Universe","feminisation":"Feminisation","theme":"Theme"}
+SECTION_KEYS={k:(v.lower().replace(" ","-")+"-creation" if k!="feminisation" else "feminisation") for k,v in METHOD_NAMES.items()}
+COUNTS={"character":498,"outfit":901,"weapon":713,"creature":424,"transformation":427,"mutation":101,
+    "alternateuniverse":325,"feminisation":0,"theme":2592}
+
+@lru_cache(maxsize=None)
+def consolidated_bytes(name):
+    raw=(CONSOLIDATED/name).read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=CONSOLIDATED_PINS[name]:
+        raise ValueError(f"{name}: consolidated authored source changed")
+    return raw
+
+@lru_cache(maxsize=1)
+def source_records():
+    raw=gzip.decompress(consolidated_bytes("Records.json.gz"))
+    expected=""+hashlib.sha256(raw).hexdigest()
+    if expected!=RECORDS_EXACT_SHA:
+        raise ValueError("Exact consolidated original definitions changed")
+    return json.loads(raw)
+
+RECORDS_EXACT_SHA="6f355e0dbf866e8a0f9fba66937e25c1670586ba92e49ae7f54f4e6442e0fc0a"
+
+def authored_entries(which):
+    all_records=source_records()
+    membership=json.loads(consolidated_bytes("Methods.json"))[METHOD_NAMES[which]]["members"]
+    if len(set(membership))!=len(membership):
+        raise ValueError(f"{which}: duplicate membership")
+    selected={identity:all_records[identity] for identity in membership}
+    if any(METHOD_NAMES[which] not in r["methods"] or r["id"]!=identity for identity,r in selected.items()):
+        raise ValueError(f"{which}: unregistered authored membership")
+    return selected
+
+def definition_entry(rec):
+    identity=rec["id"];body=rec["body"];related=rec["related"]
+    original=source_records()[related] if related else None
+    if original is not None and (original["id"]!=related or original["kind"]=="Linked"):
+        raise ValueError(f"{identity}: related record is not an exact source identity")
+    source_hash=hashlib.sha256(body.encode()).hexdigest()
+    fragment={"id":identity,"name":rec["name"],"semanticDefinition":body,"definitionSha256":source_hash,
+        "authoredPath":rec["path"],"definitionKind":rec["kind"]}
+    if original:
+        # A linked application is not another base identity. Carry the exact
+        # shared definition AND the authored local consequence. Never resolve
+        # through a display name, fuzzy search, or an accidental same-name leaf.
+        fragment["relatedDefinition"]={"id":related,"name":original["name"],"sourceBody":original["body"],
+            "definitionSha256":hashlib.sha256(original["body"].encode()).hexdigest()}
+        fragment["localApplication"]=body
+    return {"id":identity,"name":rec["name"],"sourceBody":body,"sourceSha256":RECORDS_EXACT_SHA,
+        "definitionSha256":source_hash,"authoredPath":rec["path"],"authoredKind":rec["kind"],"related":related,
+        **({"core":rec["core"]} if "core" in rec else {}),
+        "kind":"leaf","canonical":True,"selectable":True,"fragment":fragment,"constructionOperations":["methodology.bind-concept"]}
+
+def character_taxonomy():
+    old=legacy_character_taxonomy()
+    graph=json.loads(consolidated_bytes("Character-graph.json"))
+    records=authored_entries("character")
+    active=set(graph["activeIds"]);variants=set(graph["fixedVariantMap"])
+    if (len(active),len(variants),len(graph["roots"]),len(graph["nodes"])-len(graph["roots"]),
+            len(graph["domains"]),len(graph["aliases"]),len(graph["qualifiers"]))!=(482,16,18,74,12,59,3):
+        raise ValueError("Expanded Character graph inventory")
+    if set(old["entries"])-active-variants or graph["fixedVariantMap"]!=old["fixedVariantMap"]:
+        raise ValueError("Historic Character identity removed or changed")
+    entries={}
+    for identity in sorted(active|variants):
+        record=records[identity]
+        if identity in old["entries"]:
+            prior=old["entries"][identity]
+            if prior["sourceBody"]!=record["body"] or prior["name"]!=record["name"]:
+                raise ValueError(f"{identity}: old definition was changed")
+            entries[identity]=deepcopy(prior)
+            # Keep the existing definition and digest; the complete original
+            # definition (not just the opening paragraph) enters construction.
+            entries[identity]["fragment"]["semanticDefinition"]=record["body"]
+        else:
+            entries[identity]=definition_entry(record)
+        entries[identity]["delegatedEligible"]=identity in active
+    for toolset in old["internalTools"].values():
+        for identity,prior in toolset.items():
+            if prior["sourceBody"]!=records[identity]["body"] or prior["name"]!=records[identity]["name"]:
+                raise ValueError(f"{identity}: internal construction tool changed")
+    if set(records)!=active|variants|{i for t in old["internalTools"].values() for i in t}:
+        raise ValueError("Unexpected Character membership")
+    out={**old,"roots":graph["roots"],"nodes":graph["nodes"],"entries":entries,
+        "domains":[{"id":i,**row,"kind":"view"} for i,row in graph["domains"].items()],
+        "aliases":[{"id":f"alias-{n+1:03d}",**row} for n,row in enumerate(graph["aliases"])],
+        "qualifiers":graph["qualifiers"],"fixedVariantMap":graph["fixedVariantMap"],
+        "source":{**old["source"],"consolidatedArchiveSha256":ARCHIVE_SHA,"graphSha256":CONSOLIDATED_PINS["Character-graph.json"],
+            "consolidatedRecordsSha256":RECORDS_EXACT_SHA}}
+    validate_taxonomy(out)
+    if set(pools_for_taxonomy(out)["all"])!=active:
+        raise ValueError("Expanded Character selected pool changed")
+    return out
+
+def theme_taxonomy():
+    rows=list(csv.DictReader(consolidated_bytes("Theme-atoms.tsv").decode().splitlines(),delimiter="	"))
+    historic=list(csv.DictReader(read("TC-atoms.tsv").decode().splitlines(),delimiter="	"))
+    if rows[:len(historic)]!=historic:
+        raise ValueError("Historic Theme atom sequence changed")
+    old=legacy_theme_taxonomy()
+    roots=deepcopy(old["roots"]);nodes=deepcopy(old["nodes"]);entries=deepcopy(old["entries"])
+    domains={nodes[i]["name"]:i for i in roots}
+    families={(nodes[i]["name"],nodes[j]["name"]):j for i in roots for j in nodes[i]["children"]}
+    for n,row in enumerate(rows[len(historic):],len(historic)+1):
+        atom,identity,domain,family=row["atom"],row["id"],row["domain"],row["family"]
+        if identity!=f"TA-{n:04d}" or len(atom.split())!=1 or domain not in domains:
+            raise ValueError("Consolidated Theme identity/order")
+        did=domains[domain]
+        if (domain,family) not in families:
+            fid=f"family-{len(families)+1:03d}"
+            families[(domain,family)]=fid;nodes[fid]={"name":family,"children":[],"leaves":[]};nodes[did]["children"].append(fid)
+        nodes[families[(domain,family)]]["leaves"].append(identity)
+        entries[identity]={"id":identity,"name":atom,"domain":domain,"family":family,
+            "kind":"leaf","canonical":True,"selectable":True,"fragment":{"id":identity,"name":atom},
+            "constructionOperations":["methodology.bind-concept"]}
+    if (len(entries),len({x["name"] for x in entries.values()}),len(domains),len(families))!=(2592,2592,21,117):
+        raise ValueError("Consolidated Theme inventory")
+    out={**old,"nodes":nodes,"entries":entries,"source":{**old["source"],"consolidatedArchiveSha256":ARCHIVE_SHA,
+        "orderedVocabularySha256":CONSOLIDATED_PINS["Theme-atoms.tsv"]}}
+    validate_taxonomy(out)
+    return out
+
+def ordinary_taxonomy(which):
+    records=authored_entries(which)
+    roots=[];nodes={};paths={};entries={}
+    for identity,rec in records.items():
+        parent=None
+        for component in rec["path"].split(" / "):
+            path=(parent,component)
+            if path not in paths:
+                # Name-independent object identity remains stable when new
+                # siblings are added; full path defines this scoped view.
+                key="branch-"+hashlib.sha256(json.dumps(path,ensure_ascii=False).encode()).hexdigest()[:24]
+                paths[path]=key;nodes[key]={"name":component,"children":[],"leaves":[]}
+                if parent is None:roots.append(key)
+                else:nodes[parent]["children"].append(key)
+            parent=paths[path]
+        nodes[parent]["leaves"].append(identity);entries[identity]=definition_entry(rec)
+    out={"roots":roots,"nodes":nodes,"entries":entries,"source":{"consolidatedArchiveSha256":ARCHIVE_SHA,
+        "recordsSha256":RECORDS_EXACT_SHA,"methodMembershipSha256":CONSOLIDATED_PINS["Methods.json"]}}
+    validate_taxonomy(out)
+    return out
+
+def source_slot(identity,label,required=False,multiple=False):
+    contract=ordinary_contract("character","correspondence",["feature","representation"],
+        ["feature","correspondences","receiverModified","authority"],nullable=["representation"])
+    return {"id":identity,"label":label,"required":required,"multiple":multiple,"profileObject":True,
+        "requiresQuery":True,"semanticRole":"asterion:character/feature","requiredProfile":"K01",
+        "requiredOperation":"character.correspondence","requiredContract":contract,
+        "sourcePointer":"/payload/data/character"}
+
+def authored_method(which):
+    sections=json.loads(consolidated_bytes("Method-sections.json"))[SECTION_KEYS[which]]
+    spec=json.loads(consolidated_bytes("Methods.json"))[METHOD_NAMES[which]]
+    authority=NAMESPACES[which]
+    if which in ("character","theme"):
+        method=legacy_authored_method(which)
+        method["taxonomy"]=character_taxonomy() if which=="character" else theme_taxonomy()
+    else:
+        population=10 if which in ("outfit","weapon") else 1 if which in ("feminisation","transformation","mutation") else 5
+        selection_minimum=0 if which in ("feminisation","transformation","outfit","alternateuniverse") else 1
+        allowed=[] if which=="feminisation" else ["fixed","constrained"]
+        policy={"allowedKinds":allowed,"minimumTerms":selection_minimum,"defaultPopulation":population,
+            "maximumRepairs":0,"variationScope":"source-authored independently realized visual design"}
+        if which in ("transformation","mutation"):
+            policy["allowedCounts"]=[1,5]
+        else:
+            policy["fixedCount"]=population
+        if which=="feminisation":policy["maximumTerms"]=0
+        # Distinguish the authored typed creative direction from an art-quality
+        # weighting. The native producer receives the exact raw control value;
+        # no universal artistic response curve is manufactured.
+        controls={key:{"name":key,"minimum":c["minimum"],"maximum":c["maximum"],"default":"X","autonomous":True,
+            "calibration":{"kind":"source-polynomial","coefficients":[0,1,0],"sourceRevision":sections["sha256"]}}
+            for key,c in spec["controls"].items()}
+        title=spec["title"][0].upper()+spec["title"][1:]
+        kinds={"outfit":"integrated-outfit-board","weapon":"fictional-visual-prop-board","creature":"nonhumanoid-creature-board",
+            "transformation":"linked-character-form","mutation":"linked-character-derivative","alternateuniverse":"alternate-world-character-design",
+            "feminisation":"human-feminine-reinterpretation"}
+        output={"kind":kinds[which],"background":"white" if which=="feminisation" else "neutral",
+            "boardsPerIndividual":1,"retention":{"profile":"K01","classification":"Derivative"} if which in ("transformation","mutation","alternateuniverse","feminisation") else
+            {"profile":"K01","classification":"Original"} if which=="creature" else {"profile":"Gallery","classification":"VisualAsset"},
+            "actualRealizationRequired":True,"independentVisualEvaluationRequired":True,
+            "semanticConstraints":sections["purpose"],"laboratoryChecks":sections["laboratory"].split("### Study",1)[0].strip()}
+        # Weapon is a purely fictional illustrative prop. No physical
+        # engineering, functional build specification or weapon operation.
+        if which=="weapon":output["scope"]="nonfunctional fictional visual object design only"
+        if which in ("transformation","mutation","alternateuniverse","feminisation"):
+            output["retention"]["primarySourceSlot"]={"transformation":"parent","mutation":"parent","alternateuniverse":"characters","feminisation":"source"}[which]
+        if which=="feminisation":
+            output["canvas"]={"orientation":"portrait","aspect":[9,16],"alternate":"approved multiview"};output["refinementTarget"]=4.5
+        source_slots={
+            "outfit":[source_slot("wearer","Optional exact wearer and selected form")],
+            "weapon":[source_slot("wearer","Optional exact character source")],
+            "creature":[source_slot("characterRelationship","Optional exact character relationship")],
+            "transformation":[source_slot("parent","Exact starting character form",True),source_slot("contributingForms","Optional existing contributing forms",False,True)],
+            "mutation":[source_slot("parent","Exact immediate parent",True),source_slot("original","Exact retention reference",True)],
+            "alternateuniverse":[source_slot("characters","Exact original characters",True,True)],
+            "feminisation":[source_slot("source","Exact source entity or transformation",True)]
+        }[which]
+        method={"authority":authority,"purpose":{"title":title,"description":output["kind"]},"taxonomy":ordinary_taxonomy(which),
+            "selectionPolicy":policy,"controls":controls,"integration":{"mode":"authored-validation-population"},
+            "differentiation":{},"rules":{},"taskContext":{"output":output},"laboratoryInputs":[],
+            "sourceSlots":source_slots,"laboratory":{"title":title,"hideInstruction":True,"onlyCreationAction":True,
+            "producerRole":"asterion:native/construction","producerProfile":"E01","producerOperation":"produce/image",
+            "presentation":"independent-native-production"}}
+        if which in ("transformation","mutation"):
+            method["laboratory"]["parameterControls"]=[{"id":"count","label":"Production","type":"choice",
+                "options":[{"label":"Directed (one)","value":1},{"label":"Explore (five)","value":5}],"default":1}]
+        if which=="transformation":
+            method["sourceRequirements"]={"selectedGroup":{"identities":["TF001","TF002","TF003","TF004","TF005"],"minimum":1,"maximum":1},
+                "conditionalFamily":{"identity":"TF004","slot":"contributingForms","familyPath":"/identity/baseIdentity",
+                    "formPath":"/identity/form","identityPath":"/identity/canonicalForm","requiredForms":["Base","Alter","Awakened","Berserker"]}}
+        if which=="mutation":
+            method["sourceRequirements"]={"lineage":{"parent":"parent","original":"original",
+                "familyPath":"/identity/baseIdentity","identityPath":"/identity/canonicalForm"}}
+        method["invariants"]={}
+    if len(method["taxonomy"]["entries"])!=COUNTS[which]:
+        raise ValueError(f"{which}: exact authored leaf count")
+    source={"consolidatedArchiveSha256":ARCHIVE_SHA,"authoredMethodSha256":sections["sha256"],"recordsSha256":RECORDS_EXACT_SHA,
+        "methodologyRevision":20270101}
+    method["purpose"]["source"]={**method["purpose"].get("source",{}),**source}
+    method["purpose"]["authoredPurposeAndRules"]=sections["purpose"]
+    method["purpose"]["laboratoryChecks"]=sections["laboratory"]
+    method["purpose"]["sourceDefinedTaxonomy"]=sections["sourceDefinedTaxonomy"]
+    method["rules"]["owner-consolidated-purpose"]={"title":"Purpose and rules","description":sections["purpose"]}
+    method["rules"]["owner-consolidated-laboratory"]={"title":"Laboratory checks","description":sections["laboratory"]}
+    method["taskContext"]["output"]["authoredProcedureSha256"]=sections["sha256"]
+    # Rules are producer inputs, not an external prompt, prebuilt design,
+    # claimed score or hallucinated native quality evaluation.
+    method["taskContext"]["output"]["authoredProcedure"]=sections["purpose"]
+    method["taskContext"]["output"]["authoredValidation"]=sections["laboratory"].split("### Study",1)[0].strip()
+    if which=="theme":
+        for key,row in method["controls"].items():
+            row["calibration"]["sourceRevision"]=sections["sha256"]
+    # Preserve the old exact construction predicate while rebinding it to
+    # the expanded signed output; this checks closure, not artistry.
+    expected=Map(G(I("/context"),"/bindings"),R(slot=G(V("item"),"/slot"),identity=G(V("item"),"/identity")))
+    method["invariants"]["exact-inputs"]={"scope":"authored-native-construction","authority":authority,
+        "evidence":[sections["sha256"]],"predicate":Both(Q("eq",G(I("/native"),"/conceptOccurrences"),expected),
+            Q("eq",G(I("/native"),"/output"),C(method["taskContext"]["output"])))}
+    return method
+
 
 class OwnerAssembly(Assembly):
     def identity(self, label):
@@ -247,6 +513,7 @@ def compile_method(which):
         conceptMaterialization=Map(selected,G(V("item"),"/native/fragment")),
         output=C(method["taskContext"]["output"]), seed=G(I("/state"),"/seed"),
         exactPreviousIndividuals=G(I("/state"),"/populationHistory",C([])),
+        sourceEvidence=G(I("/state"),"/sourceEvidence",C({})),
         authoredControls=G(I("/state"),"/controls",C({})),
         creativeRealizationRequired=C(True))
     assembly.program("methodology.construct",Program(R(native=complete,receiverModified=C(False))),
@@ -270,7 +537,7 @@ def main():
             method=authored_method(which);print(which,len(method["taxonomy"]["entries"]))
         return
     args.output.mkdir(parents=True,exist_ok=True)
-    manifest={"schema":"nexus.owner-methodology-bundle/1","sources":PINS,"packages":[]}
+    manifest={"schema":"nexus.owner-methodology-bundle/1","sources":PINS,"consolidatedSources":CONSOLIDATED_PINS,"archiveSha256":ARCHIVE_SHA,"packages":[]}
     for which in NAMESPACES:
         value=compile_method(which)
         raw=json.dumps(value,ensure_ascii=False,separators=(",",":"),sort_keys=True).encode()
@@ -284,6 +551,7 @@ def main():
             (args.output/filename).write_bytes(data)
             chunks.append({"asset":filename,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()})
         manifest["packages"].append({"source":which,"namespace":NAMESPACES[which],"chunks":chunks,
+            **({"previousSourceSha256":PRIOR_PACKAGES[which]} if which in PRIOR_PACKAGES else {}),
             "compressedBytes":len(compressed),"compressedSha256":hashlib.sha256(compressed).hexdigest(),
             "bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()})
         print(which,"native writer input",len(raw),"bytes", "compressed",len(compressed),"chunks",len(chunks))

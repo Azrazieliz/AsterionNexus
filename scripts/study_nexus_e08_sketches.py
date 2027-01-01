@@ -41,15 +41,23 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs",type=Path)
     parser.add_argument("--out",type=Path)
+    parser.add_argument("--baseline",help="exact repository revision to compare on the identical frozen source groups")
+    parser.add_argument("--skip-rows",type=int,default=0,help="exclude these first rows per class and any related near-feature group")
+    parser.add_argument("--limit-rows",type=int,help="fixed subsequent count per class")
     args=parser.parse_args()
     out=(args.out or Path(tempfile.mkdtemp(prefix="nexus-sketch-study-"))).resolve()
     if out.is_relative_to(ROOT) or (out.exists() and any(out.iterdir())):parser.error("fresh external study directory required")
     out.mkdir(parents=True,exist_ok=True)
-    pixels=[];labels=[];manifests={}
+    if args.skip_rows<0 or (args.limit_rows is not None and args.limit_rows<1):parser.error("valid fixed source bounds required")
+    pixels=[];labels=[];forbidden=[];manifests={}
     for i,label in enumerate(LABELS):
-        f=args.inputs/(label+".npy");x=load_prefix(f)
-        pixels.extend(x);labels.extend([i]*len(x))
-        manifests[label]={"provided_bytes":f.stat().st_size,"provided_sha256":sha(f.read_bytes()),"complete_rows":len(x)}
+        f=args.inputs/(label+".npy");provided=load_prefix(f)
+        stop=len(provided) if args.limit_rows is None else min(len(provided),args.skip_rows+args.limit_rows)
+        x=provided[:stop]
+        if len(x)<=args.skip_rows:parser.error(f"no later source rows for {label}")
+        pixels.extend(x);labels.extend([i]*len(x));forbidden.extend([j<args.skip_rows for j in range(len(x))])
+        manifests[label]={"provided_bytes":f.stat().st_size,"provided_sha256":sha(f.read_bytes()),"complete_rows":len(provided),
+            "excluded_prior_rows":args.skip_rows,"candidate_later_rows":len(x)-args.skip_rows}
     # Fixed pixel resampling; no labels, metadata or evaluation performance
     # choose the feature basis. Group exact and near raster directions first.
     features=np.stack([np.asarray(Image.fromarray(x).resize((8,8),Image.Resampling.BOX),dtype=np.float64).ravel() for x in pixels])
@@ -67,8 +75,9 @@ def main():
     groups={}
     for i in range(len(pixels)):
         if valid[i]:groups.setdefault(root(i),[]).append(i)
-    choices=[];excluded=0
+    choices=[];excluded=0;prior_group_excluded=0
     for members in groups.values():
+        if any(forbidden[i] for i in members):prior_group_excluded+=sum(not forbidden[i] for i in members);continue
         if len({labels[i] for i in members})!=1:excluded+=len(members);continue
         choice=min(members,key=lambda i:sha(pixels[i].tobytes()))
         choices.append(choice)
@@ -89,9 +98,9 @@ def main():
     inp.write_text(json.dumps(pairs,separators=(",",":")),encoding="utf-8")
     spec=importlib.util.spec_from_file_location("digit_harness",ROOT/"scripts/study_nexus_e08_digits.py")
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-    native=mod.make_harness(out,None)
+    native=mod.make_harness(out,args.baseline)
     shutil.copyfile(ROOT/"scripts/study_nexus_e08_sketches_fixture.rs",out/"src/digits_study.rs")
-    info={"classes":manifests,"original_rows":len(pixels),"near_feature_groups":len(groups),"mixed_label_group_rows_excluded":excluded,
+    info={"classes":manifests,"original_rows":len(pixels),"near_feature_groups":len(groups),"mixed_label_group_rows_excluded":excluded,"later_rows_excluded_by_prior_near_family":prior_group_excluded,
           "pairs":len(pairs),"data_sha256":sha(inp.read_bytes()),"artist_identity_available":False,
           "source":"Google Quick, Draw! CC BY 4.0; supplied bitmap prefixes, unique component custody","production":native}
     # Override the digit harness's descriptive feature metadata, not its
@@ -100,8 +109,12 @@ def main():
     native["split"]="component groups unique across composites; SHA256 sketch-independent-test/1 modulus 5; remaining native e08-weak-held/1 modulus 4"
     (out/"study-manifest.json").write_text(json.dumps(info,indent=2),encoding="utf-8")
     print("STUDY",json.dumps(info),flush=True)
-    mod.run_test(out,"actual_human_sketch_region_association")
-    result=out/"sketch-study-result.json"
+    if args.baseline:
+        mod.run_test(out,"exact_human_sketch_baseline_and_discriminative_comparison",baseline=True)
+        result=out/"sketch-study-comparison.json"
+    else:
+        mod.run_test(out,"actual_human_sketch_region_association")
+        result=out/"sketch-study-result.json"
     print("RESULT_SHA256",sha(result.read_bytes()),"workspace",out,flush=True)
 
 if __name__=="__main__":main()

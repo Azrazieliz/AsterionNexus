@@ -130,7 +130,8 @@ def _stages(methodology, operation_ids):
     bindings = methodology_literal_bindings(invoke) if "methodology.literal" in operation_ids else Require(
         Q("eq", Len(Filter(V("bindings"), Q("ne", G(V("item"), "/native", C(None)), C(None)))), Len(V("bindings"))),
         V("bindings"), "all-selected-concepts-have-owned-native-fragments")
-    native_context = Merge(I("/context"), R(instruction=I("/instruction"), selectedBindings=V("bindings"), controls=G(state, "/controls"),
+    from .knowledge_methodology_concepts import methodology_source_evidence
+    native_context = Merge(I("/context"), R(sourceEvidence=methodology_source_evidence(methodology), instruction=I("/instruction"), selectedBindings=V("bindings"), controls=G(state, "/controls"),
         seed=seed, frozenSlots=Map(V("bindings"), G(V("item"), "/slot")), previousNative=C(None), counterexamples=C([]),
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
     # History is exact previous native designs, never a scalar score, preset
@@ -215,6 +216,8 @@ def direct_count_constraint(methodology):
     policy=methodology["selectionPolicy"]
     fixed=policy.get("fixedCount")
     count=Q("eq", I("/count"), C(fixed)) if fixed is not None else Q("gt",I("/count"),C(0))
+    if policy.get("allowedCounts") is not None:
+        count=Both(count,Q("in",I("/count"),C(policy["allowedCounts"])))
     if policy.get("selectionOnly") is True:
         return Both(count,Q("eq",I("/instruction"),C("")),Q("eq",I("/controls"),C({})))
     return count

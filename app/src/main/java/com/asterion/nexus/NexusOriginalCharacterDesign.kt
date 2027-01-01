@@ -57,6 +57,23 @@ internal object NexusOriginalCharacterDesign {
     /** The row metadata is only an index. Reopen the signed original definition
      * and actual operative native identity before returning a study selection. */
     private fun verify(c:Context,row:JSONObject,project:String,key:String,signal:CancellationSignal):JSONObject{
+        if(row.optBoolean("authoredMethodologyDerivative")){
+            val proof=row.getJSONObject("methodologyDerivativeLineage")
+            val local=NexusMethodologyDerivative.localIdentity(proof)
+            require(row.getString("project")==project&&row.getString("profile")=="K01"&&
+                proof.getString("identityKey")==key&&proof.getString("project")==project&&
+                row.getString("directReferenceIdentity")==local&&row.getString("directReferenceSeries")==proof.getString("series"))
+            NexusMethodologyDerivative.verifyParent(c,proof,signal)
+            val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+            NexusVisualKnowledge.read(c,pin,signal){native->
+                val info=JSONObject(native.request("{\"method\":\"inspect\"}"))
+                require(info.getString("namespace")==pin.namespace&&info.getString("revision")==pin.revision&&info.getString("profile")=="K01")
+                require(p.same(info.getJSONObject("discovery").getJSONObject("authoredMethodologyDerivative"),proof))
+            }
+            val descriptor=NexusK01IdentificationIntake.inspect(c,row,signal).getJSONObject("identity")
+            require(descriptor.getString("canonicalForm")==local)
+            return row
+        }
         val proof=row.getJSONObject("originalProjectIdentity")
         require(row.getString("project")==project&&row.getString("profile")=="K01"&&
             row.getBoolean("authoredOriginalDesign")&&proof.getString("identityKey")==key&&
@@ -112,7 +129,8 @@ internal object NexusOriginalCharacterDesign {
             val page=NexusResultIndex.page(c,filter,cursor,32)
             for(item in page.items){
                 val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
-                if(row.optJSONObject("originalProjectIdentity")?.optString("identityKey")==key)
+                if(row.optJSONObject("originalProjectIdentity")?.optString("identityKey")==key||
+                    row.optJSONObject("methodologyDerivativeLineage")?.optString("identityKey")==key)
                     return verify(c,row,project,key,signal)
             }
             // An incomplete index cannot establish absence safely.
@@ -153,7 +171,8 @@ internal object NexusOriginalCharacterDesign {
             val proof=NexusOriginalInitiative.characterDesignReceipt(c,work,signal)
                 ?:NexusMethodologyCharacterRetention.receipt(c,work,signal)
                 ?:throw IllegalStateException("Exact authored design receipt is not yet available")
-            require(proof.getString("schema")=="nexus.original-character-design/1"&&proof.getString("work")==work&&
+            val derived=proof.getString("schema")==NexusMethodologyDerivative.SCHEMA
+            require((derived||proof.getString("schema")=="nexus.original-character-design/1")&&proof.getString("work")==work&&
                 proof.getString("profile") in setOf("E01","E02")&&proof.getString("outputMime").startsWith("image/")&&
                 !proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted"))
             val project=proof.getString("project");val key=proof.getString("identityKey");val title=proof.getString("identity")
@@ -179,13 +198,20 @@ internal object NexusOriginalCharacterDesign {
                 val fresh=checkNotNull(NexusOriginalInitiative.characterDesignReceipt(c,work,signal)?:NexusMethodologyCharacterRetention.receipt(c,work,signal))
                 require(p.same(fresh,proof)){"Original design receipt changed"}
             }
-            val row=NexusDirectReferenceCreator.run(c,"K01",title,
+            val row=if(derived){
+                NexusMethodologyDerivative.verifyParent(c,proof,signal)
+                NexusDirectReferenceCreator.run(c,"K01",title,
+                    "Retain the actual authored visual derivative of the exact signed parent. Preserve the source lineage; no claim of canonical identity or independent resemblance.",
+                    proof.getString("series"),NexusMethodologyDerivative.localIdentity(proof),listOf(source),null,null,project,signal,
+                    libraryRoots=mapOf(source to proof.getString("outputSha")),derivedDesign=proof,recheck=::recheck)
+            }else NexusDirectReferenceCreator.run(c,"K01",title,
                 "Working original project character definition. "+proof.getString("designInstruction"),
                 localSeries(project),localIdentity(proof),listOf(source),null,null,project,signal,
                 libraryRoots=mapOf(source to proof.getString("outputSha")),originalDesign=proof,recheck=::recheck)
             verify(c,row,project,key,signal)
             remember(c,project,key,work,row)
-            complete(c,work,"issued","Signed working authored Character; independent visual acceptance not established")
+            complete(c,work,"issued",if(derived)"Signed working derivative; exact parent retained without canonical mutation"
+                else "Signed working authored Character; independent visual acceptance not established")
             return true
         }catch(cancel:OperationCanceledException){throw cancel}
         catch(failure:Exception){

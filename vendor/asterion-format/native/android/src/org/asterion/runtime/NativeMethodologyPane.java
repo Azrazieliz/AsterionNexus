@@ -60,13 +60,13 @@ final class NativeMethodologyPane {
             if(row.getInt("eligibleCount")==0||!"constrained".equals(row.getString("kind"))||!allowedKinds.contains("constrained"))continue;
             choices.add(new Choice(row.getString("id"),"constrained",row.getString("name")+" · scoped view"));
         }
-        TextView heading=new TextView(context);heading.setText(descriptor.optBoolean("directConstruction",descriptor.optBoolean("singleConstruction"))?"Concepts":"Concepts for this study");root.addView(heading);
+        TextView heading=new TextView(context);heading.setText(descriptor.optBoolean("directConstruction",descriptor.optBoolean("singleConstruction"))?"Concepts":"Concepts for this study");if(!allowedKinds.isEmpty())root.addView(heading);
         TextView guidance=new TextView(context);
         guidance.setText((!descriptor.optBoolean("singleConstruction")&&!descriptor.isNull("fixedCount")?descriptor.getLong("fixedCount")+" results. ":"")+
             (distinct?"Each candidate needs distinct concepts. ":"")+
             (fixedSelections?"This operation fixes the selections.":(allowedKinds.contains("constrained")?"A branch draws from its eligible leaves. ":"")+
                 (allowedKinds.contains("wildcard")?"X can draw from any branch.":"")));
-        root.addView(guidance);
+        if(!allowedKinds.isEmpty())root.addView(guidance);
         search=new EditText(context);search.setSingleLine(true);search.setHint(allowedKinds.contains("constrained")?"Find a branch or leaf":"Find a concept");
         picker=new Spinner(context);picker.setContentDescription("Select a Methodology branch or leaf");
         Button add=new Button(context);add.setAllCaps(false);add.setText("Add selected concept or branch");

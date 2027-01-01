@@ -1761,12 +1761,12 @@ internal object NexusPersonalUnderstanding {
                 NexusConditionalPreference.Observation(it.work.cohort,it.event,it.score,interactionAxes(it.work))
             })?:return null
             val axes=interactionAxes(query)
-            val pair=listOf(fit.axisPair.first,fit.axisPair.second).joinToString(" and "){axis->
+            val pair=fit.axes.joinToString(" and "){axis->
                 val roleKey=JSONArray(axis.key.removePrefix("family:"))
                 roleKey.getString(1)+"="+axes.getValue(axis)
             }
             return Fitted(fit.score,fit.support,fit.weight,fit.variance,fit.references,
-                "observed combination %s (difference-in-differences %+.1f; noncausal)".format(Locale.ROOT,pair,fit.effect))
+                "observed combination %s (%d-way independent factorial contrast %+.1f; noncausal)".format(Locale.ROOT,pair,fit.axes.size,fit.effect))
         }
         private fun predictionFit(query:Work,rows:List<Example>,mode:Int,metric:Map<Space,Metric>):Fitted? =
             if(mode==CONDITIONAL_MODE)conditionalFit(query,rows)

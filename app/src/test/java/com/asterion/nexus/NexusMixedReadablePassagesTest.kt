@@ -59,4 +59,19 @@ class NexusMixedReadablePassagesTest {
         assertNull(NexusMixedReadablePassages.plan("雪が降る。눈이 온다。","ja","mul",emptyMap()))
         assertNull(NexusMixedReadablePassages.plan("雪が降る。눈이 온다。",null,"mul",mapOf("降る。눈이" to "exact combined term")))
     }
+    @Test fun independentlyRecurringOriginalAnchorsResolveHeldMixedHanInterval(){
+        // Two separate Japanese originals establish the complete anchored
+        // phrase, while a third mixed clause is the withheld query.
+        val text="この物語に出てくる東京。描かれる東京。紹介される東京서울을 걸었다。"
+        val spans=checkNotNull(NexusMixedReadablePassages.plan(text,null,"mul",emptyMap()))
+        assertEquals(text,spans.joinToString(""){text.substring(it.start,it.end)})
+        assertEquals(listOf("ja","ja","ja","ko"),spans.map{it.language})
+        assertEquals("紹介される東京",text.substring(spans[2].start,spans[2].end))
+        assertEquals("서울을 걸었다。",text.substring(spans[3].start,spans[3].end))
+        // Repeated identical clauses are not independent support.
+        assertNull(NexusMixedReadablePassages.plan("描かれる東京。描かれる東京。紹介される東京서울。",null,"mul",emptyMap()))
+        // A competing Korean original correspondence forbids forcing one cut.
+        assertNull(NexusMixedReadablePassages.plan(text+"東京서울을 비교한다。東京서울은 두 도시다。",null,"mul",emptyMap()))
+        assertNull(NexusMixedReadablePassages.plan(text,null,"mul",mapOf("東京서울" to "preserved term")))
+    }
 }

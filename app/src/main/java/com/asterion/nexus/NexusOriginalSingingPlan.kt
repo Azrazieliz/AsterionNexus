@@ -13,6 +13,7 @@ internal object NexusOriginalSingingPlan{
     private const val SCHEMA="nexus.original-singing-plan/1"
     private const val FORM_POLICY="asterion.voice-original-form-continuity/1"
     private const val CUMULATIVE_FORM_POLICY="asterion.voice-original-form-continuity/2"
+    private const val RELATIONAL_FORM_POLICY="asterion.voice-original-form-continuity/3"
     private val p=NexusCorpusProtocol
     private fun covers(script:String,phrases:List<String>):Boolean{
         var at=0
@@ -37,7 +38,7 @@ internal object NexusOriginalSingingPlan{
         require(covers(script,evidence.map{it.getString("text")})){"The retained singing plan changed the original words."}
         if(row.has("originalFormPolicy")){
             val formPolicy=row.getString("originalFormPolicy")
-            require(formPolicy in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY))
+            require(formPolicy in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY,RELATIONAL_FORM_POLICY))
             var prior:Any=JSONObject.NULL
             for((i,entry)in evidence.withIndex()){
                 val form=entry.getJSONObject("originalForm")
@@ -48,7 +49,7 @@ internal object NexusOriginalSingingPlan{
                 val next=form.getJSONObject("next");val body=next.getJSONObject("body")
                 require(p.sha.matches(next.getString("digest"))&&body.getString("policy")==formPolicy&&body.getString("revision")==revision&&
                     body.getInt("through")==i+1&&body.getJSONArray("summary").length()==4)
-                if(formPolicy==CUMULATIVE_FORM_POLICY){
+                if(formPolicy==CUMULATIVE_FORM_POLICY||formPolicy==RELATIONAL_FORM_POLICY){
                     val memory=body.getJSONObject("musical")
                     require(memory.getLong("phrases")==i+1L&&memory.getLong("notes")>=i+1L)
                     val maximum=Math.multiplyExact(i+1L,1024L)
@@ -59,6 +60,7 @@ internal object NexusOriginalSingingPlan{
                         require(mass<=maximum&&mass%1024L==0L&&(key!="pitch"||mass==maximum))
                     }
                 }
+                if(formPolicy==RELATIONAL_FORM_POLICY)validateRelational(body.getJSONObject("relational"),i+1L)
                 prior=next
             }
         }else require(evidence.none{it.has("originalForm")})
@@ -99,6 +101,36 @@ internal object NexusOriginalSingingPlan{
             }
         }
         return Plan(result,renderedEvidence,p.digest(row),evidence.map{it.getString("text")},pauses,phraseBoundary)
+    }
+    /** Exact bounded state counters in the versioned native own-score memory.
+     * This is retained production context, never a personal appreciation
+     * rating or raw score. Its native digest is independently reopened. */
+    internal fun validateRelational(memory:JSONObject,through:Long){
+        require(memory.length()==7&&memory.has("last")&&memory.getLong("through")==through)
+        val phrases=memory.getLong("observedPhrases");val events=memory.getLong("events")
+        require(phrases in 0..through&&events>=phrases)
+        val states=memory.getJSONArray("states");require(states.length()==25)
+        val counts=LongArray(25){states.getLong(it).also{n->require(n>=0)}}
+        require(counts.fold(0L){a,n->Math.addExact(a,n)}==events)
+        val incoming=LongArray(25);val outgoing=LongArray(25)
+        fun edges(key:String):Long{
+            val rows=memory.getJSONArray(key);require(rows.length()<=625)
+            var prior=-1;var total=0L
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONArray(i);require(row.length()==2)
+                val index=row.getInt(0);val count=row.getLong(1)
+                require(index in 0..624&&index>prior&&count>0L);prior=index
+                total=Math.addExact(total,count)
+                outgoing[index/25]=Math.addExact(outgoing[index/25],count)
+                incoming[index%25]=Math.addExact(incoming[index%25],count)
+            }
+            return total
+        }
+        require(edges("local")==events-phrases&&edges("boundary")<=maxOf(0L,phrases-1))
+        require(counts.indices.all{incoming[it]<=counts[it]&&outgoing[it]<=counts[it]})
+        if(!memory.isNull("last")){
+            val last=memory.getInt("last");require(last in counts.indices&&counts[last]>0L&&through>0L)
+        }
     }
     fun harmony(source:Plan,policy:String,check:()->Unit):Plan{
         require(policy in setOf(NexusOriginalHarmony.POLICY,NexusOriginalHarmony.LEGACY_POLICY))
@@ -223,7 +255,7 @@ internal object NexusOriginalSingingPlan{
             val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
             val acquired=info.optJSONObject("originalEnsembleContext")
             val form=info.optString("originalFormPolicy")
-            if(acquired?.optString("policy")!=NexusOriginalParallelSong.ACQUIRED_POLICY||form !in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY))return@paired null
+            if(acquired?.optString("policy")!=NexusOriginalParallelSong.ACQUIRED_POLICY||form !in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY,RELATIONAL_FORM_POLICY))return@paired null
             val annotation=checkNotNull(acquired).getString("enrolledAnnotation")
             require(p.sha.matches(annotation)&&!acquired.getBoolean("independentMusicalQualityAccepted"))
             val original=JSONObject(first).getJSONArray("phrases")
@@ -256,7 +288,7 @@ internal object NexusOriginalSingingPlan{
         val inspect=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
         val inventory=NexusVoiceInventory.read(inspect,pin.revision);require(inventory.automaticSinging){"The current Voice edition has no acquired original singing planner."}
         val accepted=ArrayList<JSONObject>();val bindings=JSONArray();var attempted=0
-        val formPolicy=inspect.optString("originalFormPolicy").takeIf{it in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY)}
+        val formPolicy=inspect.optString("originalFormPolicy").takeIf{it in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY,RELATIONAL_FORM_POLICY)}
         if(duet!=null)require(formPolicy!=null){"No acquired joint original vocal form continuity"}
         NexusVoicePhrasePlan.measuredDraftByLine(script,signal::throwIfCanceled){line,text->
             progress("Planning original sung phrases · ${++attempted} measured segments")

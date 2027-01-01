@@ -411,6 +411,15 @@ internal object NexusWritingSequence {
                 policy
             }else if(!olderPlan){current();NexusPhoneReview.save(file,expected(NexusWritingLearnedRecall.RANGED_POLICY));NexusWritingLearnedRecall.RANGED_POLICY}else null
         }else null
+        // A separate frozen policy preserves old plans and journals exactly.
+        val literalContextRecall=if(semanticRecall&&signed==null&&route==null&&plan.creative!=null){
+            val file=AtomicFile(File(base,"$id.literal-context-policy"))
+            val expected=JSONObject().put("schema",NexusWritingContextualRecall.POLICY)
+                .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         // Freeze verified native Methodology retakes before the first
         // ordinary creative section. Existing/signed plans keep their exact
         // historical requests, and a missing scratch replay must reproduce
@@ -635,7 +644,13 @@ internal object NexusWritingSequence {
                             if(bytes<=remaining)passage.copy(bytes=bytes)else null
                         }
                     }
-                    return NexusWritingMemory.select(query,eligible,remaining,typed,learned).map{it.section}.also{chosen->
+                    val contextual=if(literalContextRecall){
+                        val admitted=eligible.asSequence().filter{resolved(it.section).getLong("bytes")<=minOf(remaining,free/32)}
+                        NexusWritingContextualRecall.evidence(direction+"\n"+preceding,admitted.map{candidate->
+                            NexusWritingContextualRecall.Source(candidate.section,literal(resolved(candidate.section)))
+                        },free/32){signal.throwIfCanceled()}
+                    }else emptyMap()
+                    return NexusWritingMemory.select(query,eligible,remaining,typed,learned,contextual).map{it.section}.also{chosen->
                         if(rangePolicy)for(number in chosen)if(resolved(number).getLong("bytes")>remaining)ranged+=number
                     }
                 }
@@ -646,7 +661,7 @@ internal object NexusWritingSequence {
                     sourcePin(1,resolved(1));for((number,row)in candidates)sourcePin(number,row);sourcePin(index,resolved(index))
                     val descriptor=p.digest(JSONObject().put("plan",id).put("section",index+1).put("direction",direction).put("preceding",p.digest(preceding)).put("priorRoster",p.hex(roster.digest()))
                         .apply{if(narrativeTrajectories)put("trajectoryPolicy","source-state-trajectories/1");if(narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"))put("perspectivePolicy",narrativeAgenda)
-                            learnedRecallPolicy?.let{put("learnedPolicy",it)}})
+                            learnedRecallPolicy?.let{put("learnedPolicy",it)};if(literalContextRecall)put("literalContextPolicy",NexusWritingContextualRecall.POLICY)})
                     val journal=AtomicFile(File(base,"$id.$index.$descriptor.recall"))
                     fun journalBudget()=((vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/12).coerceIn(1,Int.MAX_VALUE.toLong()).toInt()
                     val saved=NexusPhoneReview.load(journal,(journalBudget().toLong()+512).coerceAtMost(Int.MAX_VALUE.toLong()),checkCapacity=true)

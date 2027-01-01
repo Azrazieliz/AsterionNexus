@@ -1783,6 +1783,11 @@ def compile_selection(methodology):
         if type(fixed) is not int or fixed <= 0 or broad and fixed != 15:
             fail("invalid_selection_limit", "Signed fixed population must be positive and preserve historical phase-one policy")
         main = Require(Q("eq", I("/count"), C(fixed)), main, "owned-methodology-fixed-population")
+    if "allowedCounts" in policy:
+        counts=policy["allowedCounts"]
+        if not isinstance(counts,list) or not counts or len(counts)!=len(set(counts)) or any(type(n) is not int or n<=0 for n in counts):
+            fail("invalid_selection_limit","Allowed populations must be distinct positive counts")
+        main=Require(Q("in",I("/count"),C(counts)),main,"owned-methodology-allowed-populations")
     if "minimumTerms" in policy or minimum==0:
         main = Require(Both(Q("gt", I("/count"), C(0)), Q("ge", Len(I("/selections")), C(minimum))), main, "owned-methodology-minimum-concepts")
     else:
@@ -4767,9 +4772,10 @@ class KnowledgeProvider:
                 fail("unacquired_concept", "A Methodology leaf has no operative body-materialization knowledge", leaf=identity)
             if any(not assembly.has_operation(name) for name in entry["constructionOperations"]):
                 fail("unacquired_concept", "A Methodology leaf references absent owned construction intelligence", leaf=identity)
-        from .knowledge_methodology_concepts import compile_concept_materialization, compile_specialist_constructor, predecessor_slots
-        sources = predecessor_slots(method)
+        from .knowledge_methodology_concepts import compile_concept_materialization, compile_specialist_constructor, methodology_source_slots, predecessor_slots
+        sources = methodology_source_slots(method)
         source_inputs = [slot["id"] for slot in sources]
+        optional_sources = [slot["id"] for slot in sources if not slot["required"]]
         cooperation = {"cooperationSlots": sources} if sources else {}
         leaf_names = sorted({name for entry in method["taxonomy"]["entries"].values() for name in entry["constructionOperations"]})
         leaf_operations = {name: (assembly.operation(name), assembly.operation_contract(name)) for name in leaf_names}
@@ -4803,7 +4809,7 @@ class KnowledgeProvider:
         # The existing core constructor remains independently owned. The full
         # specialist route invokes every selected leaf before using that core.
         method["specialistConstructionOperation"] = "methodology.specialist-construct"
-        assembly.program("methodology.select", compile_selection(method), ordinary_contract("methodology", "select", ["selections", "count", "seed", *source_inputs],
+        assembly.program("methodology.select", compile_selection(method), ordinary_contract("methodology", "select", ["selections", "count", "seed", *[slot["id"] for slot in predecessor_slots(method)]],
             ["state", "candidates", "seed", "replacementAcrossCandidates", "taxonomyUnchanged", "producedArtwork", "selections"]), creative=True)
         assembly.program("methodology.controls", compile_controls(method["controls"]), ordinary_contract("methodology", "controls", ["control", "score"],
             ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"]))
@@ -4863,7 +4869,7 @@ class KnowledgeProvider:
             assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
         assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed", *source_inputs],
-            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True,
+            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"], nullable=optional_sources), creative=True,
                 dependencies=[profile_id, *operation_ids.values()])
         assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),
             ordinary_contract("methodology", "produce-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
@@ -4873,8 +4879,9 @@ class KnowledgeProvider:
             "maximumRepairs": 0 if direct else method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps, "instruction": ""}
         if sources:
             defaults["selections"] = []
+            defaults.update({slot["id"]: [] if slot["multiple"] else None for slot in sources if not slot["required"]})
         request_contract = ordinary_contract("methodology", "produce-request", [*REQUEST_INPUTS, *source_inputs],
-            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"])
+            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"], nullable=optional_sources)
         assembly.records["mechanisms"][laboratory_task]["payload"].update(continuationProtocol="asterion.continuation/1",
             creativeInputPolicy="asterion.methodology-creative-input/1",
             requestDefaults=defaults, requestContract=request_contract)

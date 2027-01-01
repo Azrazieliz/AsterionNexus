@@ -7,6 +7,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use super::Moments;
 #[path="artwork_identity_projective.rs"]mod projective;
 #[path="artwork_identity_curved.rs"]mod curved;
+#[path="artwork_identity_context.rs"]mod context;
 pub(super) const SCHEMA:&str="asterion.artwork-k01-local-latent-consensus/1";
 #[derive(Clone,Debug)]
 pub(crate) struct LocalMap{c:usize,w:usize,h:usize,values:Vec<f64>,support:Vec<f64>,moments:Moments}
@@ -323,6 +324,28 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
 
         }
     }
+    // Independent context closes reference cycles across actual views.
+    // Keep ordinary consensus, its already affordable assessment and
+    // output work reserved. Optional local evidence may not starve
+    // existing observation or alter an independently held chart.
+    let base=estimate.unwrap().1;
+    let core=visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?))
+        .and_then(|n|n.checked_add(base.checked_mul(3)?));
+    let available=b.limits.work.saturating_sub(b.work);
+    let mut contextual=BTreeSet::new();
+    if let Some(core)=core.filter(|n|*n<=available){
+        let evaluation=if recovery{core}else{estimate.unwrap().0};
+        let reserve=if assess{evaluation.checked_add(visible.saturating_mul(1024)).filter(|n|*n<=available).unwrap_or(core).max(core)}else{core};
+        let limit=b.limits.work;b.limits.work=limit-reserve;
+        let result=(||->Result<()>{
+            if let Some(context)=context::consensus(parent,references,b)?{
+                let protected=recovered.keys().copied().collect::<BTreeSet<_>>();
+                contextual=context::reconcile(&mut correspondence,&context,&protected,b)?;
+            }
+            Ok(())
+        })();
+        b.limits.work=limit;result?;
+    }
     let mut cells=Vec::new();let mut intervals=Vec::new();let mut recovery_proof=Vec::new();
     let recovery_bytes=if recovery{(recovered.len()as u64).saturating_mul(512)}else{0};
     let retain=assess&&if recovery{
@@ -330,6 +353,15 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
     }else{
         estimate.is_some_and(|(work,bytes)|visible.checked_mul(768).and_then(|n|bytes.checked_add(n)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&work.checked_add(visible.saturating_mul(1024)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)))
     };
+    // Source-relative appearance is an additional material observation,
+    // available only after independent context cycles close. Admit its
+    // complete per-cell/channel/ring work without consuming the original
+    // measured consensus or optional assessment grant.
+    let relative_work=(contextual.len()as u64).checked_mul(views.saturating_add(1)).and_then(|n|n.checked_mul(c)).and_then(|n|n.checked_mul(64));
+    let relative_enabled=relative_work.zip(core).is_some_and(|(work,ordinary)|{
+        let needed=if retain{ordinary.checked_add(visible.saturating_mul(1024))}else{Some(ordinary)};
+        needed.and_then(|n|n.checked_add(work)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work))
+    });
     for i in 0..parent.support.len(){b.check()?;
         let agreed=correspondence.iter().enumerate().filter_map(|(view,rows)|rows[i].map(|(cell,confidence)|(view,cell,confidence))).collect::<Vec<_>>();
         if agreed.len()<2{continue;}
@@ -343,14 +375,36 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
             let scale=(spread[(spread.len()-1)/2]+spread[spread.len()/2])*0.5;
             let p=parent.value(k,i);if ![low,high,scale,p].iter().all(|v|v.is_finite())||scale<0.{return Err("E_NUMERIC: local K01 source envelope".into());}
             let range=high-low;
-            let d=if scale>0.&&range<=scale{(p.clamp(low,high)-p).clamp(-scale,scale)*0.35*(1.-range/scale)*confidence}else{0.};
-            direction.push(d);
-            if retain&&scale>0.&&range<scale{
-                let trust=confidence*(1.-range/scale)*agreed.iter().map(|(v,j,_)|references[*v].support[*j]).fold(parent.support[i],f64::min);
-                if trust>0.&&strongest.as_ref().is_none_or(|(old,_)|trust>*old){
-                    strongest=Some((trust,json!({"index":i,"channel":k,"low":low,"high":high,"scale":scale,"confidence":trust,"witnesses":agreed.iter().map(|(v,j,_)|[*v,*j]).collect::<Vec<_>>()})));
+            let mut d=if scale>0.&&range<=scale{(p.clamp(low,high)-p).clamp(-scale,scale)*0.35*(1.-range/scale)*confidence}else{0.};
+            let mut interval=(scale>0.&&range<scale).then_some((low,high,scale,false));
+            if interval.is_none()&&relative_enabled&&contextual.contains(&i){
+                // If independent raw appearance disagrees (for instance
+                // due to lighting, color grade or style), transfer only
+                // measured relative structure from the corroborated ring.
+                // No absolute reference value or invented hidden geometry.
+                b.charge((agreed.len()as u64+1).checked_mul(64).ok_or("E_LIMIT: local contrast appearance work")?,0)?;
+                if let Some((observed,parent_scale))=context::center_contrast(parent,k,i){
+                    let contrast=agreed.iter().map(|(v,j,_)|context::center_contrast(&references[*v],k,*j).map(|p|p.0)).collect::<Option<Vec<_>>>();
+                    if let Some(contrast)=contrast{
+                        let lo=contrast.iter().copied().fold(f64::INFINITY,f64::min);
+                        let hi=contrast.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+                        if hi-lo<1.{
+                            d=(observed.clamp(lo,hi)-observed).clamp(-1.,1.)*parent_scale*0.35*(1.-(hi-lo))*confidence;
+                            if !d.is_finite(){return Err("E_NUMERIC: relative K01 appearance direction".into());}
+                            interval=Some((lo,hi,1.,true));
+                        }
+                    }
                 }
             }
+            direction.push(d);
+            if retain{if let Some((lo,hi,scale,relative))=interval{
+                let trust=confidence*(1.-(hi-lo)/scale)*agreed.iter().map(|(v,j,_)|references[*v].support[*j]).fold(parent.support[i],f64::min);
+                if trust>0.&&strongest.as_ref().is_none_or(|(old,_)|trust>*old){
+                    let mut row=json!({"index":i,"channel":k,"low":lo,"high":hi,"scale":scale,"confidence":trust,"witnesses":agreed.iter().map(|(v,j,_)|[*v,*j]).collect::<Vec<_>>()});
+                    if relative{row["observation"]=json!("source-ring-contrast/1");}
+                    strongest=Some((trust,row));
+                }
+            }}
         }
         let has_interval=strongest.is_some();let has_direction=direction.iter().any(|d|*d!=0.);
         if has_interval||has_direction{for (view,_,_) in &agreed{if let Some(row)=recovered.get(&(i,*view)){
@@ -446,7 +500,7 @@ impl Field{
     }
 }
 
-fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f64,f64,f64,f64)>>{
+fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f64,f64,f64,f64,bool)>>{
     let [w,h]:[usize;2]=serde_json::from_value(raw["grid"].clone())?;
     let n=w.checked_mul(h).ok_or("E_LIMIT: actual local evidence grid")?;
     let a=&raw["assessment"];
@@ -458,8 +512,10 @@ fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f
         let f=|key:&str|row[key].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: source interval");
         let(lo,hi,scale,trust)=(f("low")?,f("high")?,f("scale")?,f("confidence")?);
         let witnesses:Vec<[usize;2]>=serde_json::from_value(row["witnesses"].clone())?;let mut distinct=BTreeSet::new();
-        if row.as_object().is_none_or(|m|m.len()!=7)||lo>hi||scale<=0.||hi-lo>=scale||trust<=0.||trust>1.||witnesses.len()<2||witnesses.iter().any(|[v,j]|*v>=views||*j>=n||!distinct.insert(*v)){return Err("E_EVIDENCE: independent stable local source interval".into());}
-        out.push((i,k,lo,hi,scale,trust));
+        let relative=row.get("observation").is_some();
+        if row.as_object().is_none_or(|m|m.len()!=7+usize::from(relative))||relative&&(row["observation"]!="source-ring-contrast/1"||scale!=1.)||
+            lo>hi||scale<=0.||hi-lo>=scale||trust<=0.||trust>1.||witnesses.len()<2||witnesses.iter().any(|[v,j]|*v>=views||*j>=n||!distinct.insert(*v)){return Err("E_EVIDENCE: independent stable local source interval".into());}
+        out.push((i,k,lo,hi,scale,trust,relative));
     }Ok(out)
 }
 pub(super) fn assess(raw:&Value,observed:&LocalMap,views:usize,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -467,11 +523,17 @@ pub(super) fn assess(raw:&Value,observed:&LocalMap,views:usize,b:&mut Budget<'_>
     if raw["grid"]!=json!([observed.w,observed.h]){return Err("E_SHAPE: actual candidate local grid".into())}
     let intervals=validate_intervals(raw,observed.c,views)?;
     let mut measured=Vec::new();
-    for &(i,k,lo,hi,scale,trust) in &intervals{
+    for &(i,k,lo,hi,scale,trust,relative) in &intervals{
         b.branch()?;if observed.support[i]<=0.{continue}
-        let v=observed.value(k,i);let distance=(v-v.clamp(lo,hi)).abs()/scale;
+        let v=if relative{
+            b.charge(64,0)?;
+            let Some((v,_))=context::center_contrast(observed,k,i)else{continue};v
+        }else{observed.value(k,i)};
+        let distance=(v-v.clamp(lo,hi)).abs()/scale;
         if !distance.is_finite(){return Err("E_NUMERIC: local source residual".into())}
-        measured.push(json!({"index":i,"channel":k,"support":observed.support[i],"confidence":trust,"distance":distance}));
+        let mut row=json!({"index":i,"channel":k,"support":observed.support[i],"confidence":trust,"distance":distance});
+        if relative{row["observation"]=json!("source-ring-contrast/1");}
+        measured.push(row);
     }
     Ok(Some(json!({"schema":"asterion.artwork-k01-local-appearance/1","sourceCells":intervals.len(),"cells":measured,"claimsIdentity":false,"claimsNamedPart":false})))
 }

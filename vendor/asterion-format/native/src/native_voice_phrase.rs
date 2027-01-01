@@ -644,7 +644,7 @@ impl NativeSession{
                     result["actorGeneralizationPolicy"]=json!(actor_performance::GENERALIZATION);
                 }
             }
-            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::CUMULATIVE_POLICY);result["originalPairedScorePolicy"]=json!(singing::PARTNER_POLICY);}
+            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::RELATIONAL_POLICY);result["originalPairedScorePolicy"]=json!(singing::PARTNER_POLICY);}
             if config["automaticSinging"]["ensembleContext"]["policy"]==crate::voice_ensemble_context::POLICY{
                 result["originalEnsembleContext"]=config["automaticSinging"]["ensembleContext"].clone();
             }

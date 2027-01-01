@@ -255,6 +255,83 @@ def predecessor_slots(methodology):
             for role in PREDECESSORS]
 
 
+def methodology_source_slots(methodology):
+    """Signed generic exact-profile inputs, distinct from taxonomy occurrences."""
+    declared = methodology.get("sourceSlots", [])
+    if not isinstance(declared, list):
+        fail("invalid_source_slots", "Source slots must be an ordered list")
+    slots = predecessor_slots(methodology) + deepcopy(declared)
+    identities = [slot.get("id") for slot in slots]
+    if any(not isinstance(i, str) or not i or not i.isalnum() for i in identities) or len(identities) != len(set(identities)):
+        fail("invalid_source_slots", "Source slot identities must be unique alphanumeric input names")
+    if set(identities) & {"instruction","selections","controls","count","context","producer","maximumRepairs","seed"}:
+        fail("invalid_source_slots", "Source slot cannot shadow a production input")
+    for slot in declared:
+        if (not slot.get("label") or type(slot.get("required")) is not bool or type(slot.get("multiple")) is not bool
+                or slot.get("requiredProfile") != "K01" or slot.get("requiredOperation") != "character.correspondence"
+                or slot.get("profileObject") is not True or slot.get("requiresQuery") is not True
+                or slot.get("sourcePointer") != "/payload/data/character"):
+            fail("invalid_source_slot", "Exact source profiles require an authenticated native query")
+    return slots
+
+
+def methodology_source_evidence(methodology):
+    """Dereference the signed exact profile, not caller-provided identity text."""
+    from .knowledge_providers import native_request_scope
+    def read(slot, handle):
+        query = {"op": "native.query", "request": Merge(native_request_scope(handle, required=("namespace","revision")),
+            R(operation=C("get"), kind=C("objects"), id=G(handle,"/object"), limit=C(1)))}
+        page=V("sourcePage")
+        record=V("sourceRecord")
+        return L([("sourcePage",query),("sourceRecord",At(Require(Both(
+            Q("eq",G(page,"/namespace"),G(handle,"/namespace")),Q("eq",G(page,"/revision"),G(handle,"/revision")),
+            Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),"read-pinned-profile"),C(0)))],
+            Require(Both(Q("eq",G(record,"/id"),G(handle,"/object")),Q("eq",G(record,"/type"),C("asterion:profile")),
+                Q("eq",G(handle,"/operation"),C(slot["requiredOperation"])),
+                Q("ne",G(record,slot["sourcePointer"],C(None)),C(None))),
+                R(source=R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),object=G(handle,"/object"),operation=G(handle,"/operation")),
+                    profile=C(slot["requiredProfile"]),character=G(record,slot["sourcePointer"])), "exact-source-profile-required"))
+    values={}
+    for slot in methodology.get("sourceSlots",[]):
+        source=G(I(""),"/"+slot["id"],C(None))
+        if slot["multiple"]:
+            source=T(Q("eq",source,C(None)),C([]),source)
+            resolved=Map(source,read(slot,V("sourceHandle")),"sourceHandle")
+            values[slot["id"]]=Require(Q("gt",Len(source),C(0)),resolved,"required-source-profiles") if slot["required"] else resolved
+        else:
+            resolved=read(slot,source)
+            values[slot["id"]]=Require(Q("ne",source,C(None)),resolved,"required-source-profile") if slot["required"] else T(Q("eq",source,C(None)),C(None),resolved)
+    evidence=R(**values)
+    requirements=methodology.get("sourceRequirements",{})
+    conditions=[]
+    selected=Map(V("bindings"),G(V("item"),"/identity"))
+    if "selectedGroup" in requirements:
+        group=requirements["selectedGroup"]
+        length=Len(Filter(selected,Q("in",V("item"),C(group["identities"]))))
+        conditions.append(Both(Q("ge",length,C(group["minimum"])),Q("le",length,C(group["maximum"]))))
+    if "conditionalFamily" in requirements:
+        rule=requirements["conditionalFamily"]
+        forms=G(V("verifiedSourceEvidence"),"/"+rule["slot"])
+        family=G(At(forms,C(0)),"/character"+rule["familyPath"])
+        distinct=Len({"op":"unique","value":Map(forms,G(V("item"),"/character"+rule["identityPath"]))})
+        roles=Map(forms,G(V("item"),"/character"+rule["formPath"]))
+        required=rule["requiredForms"]
+        validated=Both(Q("eq",Len(forms),C(len(required))),Q("eq",distinct,C(len(required))),
+            Q("gt",Len(family),C(0)),Q("eq",Len(Filter(forms,Q("eq",G(V("item"),"/character"+rule["familyPath"]),family))),C(len(required))),
+            *[Q("in",C(role),roles) for role in required])
+        conditions.append(T(Q("in",C(rule["identity"]),selected),
+            T(Q("eq",Len(forms),C(len(required))),validated,C(False)),C(True)))
+    if "lineage" in requirements:
+        rule=requirements["lineage"]
+        parent=G(V("verifiedSourceEvidence"),"/"+rule["parent"]+"/character")
+        original=G(V("verifiedSourceEvidence"),"/"+rule["original"]+"/character")
+        parent_id=G(parent,rule["identityPath"]);original_id=G(original,rule["identityPath"])
+        conditions.append(T(Q("eq",parent_id,original_id),C(True),
+            Q("eq",G(parent,rule["familyPath"],C(None)),original_id)))
+    return L([("verifiedSourceEvidence",evidence)],Require(Both(*conditions),V("verifiedSourceEvidence"),
+        "signed-source-relationship-requirements")) if conditions else evidence
+
+
 def selection_inputs(methodology):
     return R(selections=I("/selections"), count=I("/count"), seed=I("/seed"),
              **{slot["id"]: I("/" + slot["id"]) for slot in predecessor_slots(methodology)})

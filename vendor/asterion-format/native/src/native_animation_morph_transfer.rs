@@ -2,6 +2,7 @@
 //! POSITION displacement fields. Names are secondary disambiguation only;
 //! no face, expression, muscle, or other semantic morph basis is invented.
 use super::*;
+#[path="native_animation_surface_correspondence.rs"]mod correspondence;
 
 const EPS:f64=32.*f32::EPSILON as f64;
 fn point(m:Matrix,p:Vec3)->Vec3{std::array::from_fn(|r|m[r][3]+(0..3).map(|k|m[r][k]*p[k]).sum::<f64>())}
@@ -123,6 +124,17 @@ fn coefficient(a:&Shape,z:&Shape,s:usize,t:usize,b:&mut Numeric,c:&AtomicBool)->
     }}
     Ok(Some(factor))
 }
+fn correspond_bases(a:&Shape,z:&Shape,active:&BTreeSet<usize>,relation:Option<&correspondence::Relation>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Vec<(usize,usize,f64)>>>{
+    let mut rows=Vec::new();let mut used=BTreeSet::new();
+    for &s in active{let mut choices=Vec::new();for t in 0..z.default.len(){
+        let ratio=if let Some(relation)=relation{relation.coefficient(a,z,s,t,b,c)?}else{coefficient(a,z,s,t,b,c)?};
+        if let Some(ratio)=ratio{choices.push((t,ratio));}
+    }
+        if choices.len()!=1||!used.insert(choices[0].0){return Ok(None);}
+        rows.push((s,choices[0].0,choices[0].1));
+    }
+    Ok(Some(rows))
+}
 fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->Vec<f64>{
     let factor=if scheme=="CUBICSPLINE"{3}else{1};let at=|i:usize,k:usize|f64::from(values[(i*factor+usize::from(factor==3))*width+k]);
     let upper=times.partition_point(|v|f64::from(*v)<=time);
@@ -139,6 +151,7 @@ fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->V
 }
 pub(super) struct Motion{
     source:usize,target:usize,source_default:Vec<f32>,target_default:Vec<f32>,mapping:Vec<(usize,usize,f64)>,
+    surface_witnesses:usize,oriented_surface:bool,
     times:Vec<f32>,values:Vec<f32>,scheme:&'static str,baseline:Vec<Vec<f64>>,pub(super) track:Track,
 }
 impl Motion{
@@ -155,23 +168,42 @@ impl Motion{
         if active.is_empty(){return Ok(None);}
         let mut possible=Vec::new();
         for (index,z)in target.shapes.iter().enumerate(){
-            if !same_surface(a,z,b,c)?{continue;}
-            let mut rows=Vec::new();let mut used=BTreeSet::new();let mut valid=true;
-            for &s in &active{let mut choices=Vec::new();for t in 0..z.default.len(){
-                if let Some(ratio)=coefficient(a,z,s,t,b,c)?{choices.push((t,ratio));}
-            }
-                if choices.len()!=1||!used.insert(choices[0].0){valid=false;break;}
-                rows.push((s,choices[0].0,choices[0].1));
-            }
-            if valid{possible.push((index,rows));}
+            let result=b.with_live_scope(|b|->Result<Option<(usize,Vec<(usize,usize,f64)>,usize,bool)>>{
+                if same_surface(a,z,b,c)?{
+                    return Ok(correspond_bases(a,z,&active,None,b,c)?.map(|rows|(index,rows,0,false)));
+                }
+                let direct=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize)>>{
+                    let Some(relation)=correspondence::Relation::build(a,z,b,c)?else{return Ok(None)};
+                    Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len())))
+                })?;
+                if let Some((rows,count))=direct{return Ok(Some((index,rows,count,false)))}
+                let Some((source,targets))=correspondence::oriented_frames(a,z,b,c)?else{return Ok(None)};
+                let mut selected:Option<(Vec<(usize,usize,f64)>,usize)>=None;
+                for target in targets{
+                    let measured=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize)>>{
+                        let Some(relation)=correspondence::Relation::build_in_frames(a,z,[source,target],b,c)?else{return Ok(None)};
+                        Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len())))
+                    })?;
+                    if let Some((rows,count))=measured{
+                        // Unresolved orientation signs are only harmless
+                        // when they imply identical actual coefficient laws.
+                        if let Some((old,_))=&selected{
+                            if old.len()!=rows.len()||old.iter().zip(&rows).any(|(a,z)|a.0!=z.0||a.1!=z.1||
+                                (a.2-z.2).abs()>EPS*(a.2.abs().max(z.2.abs()))){return Ok(None)}
+                        }else{selected=Some((rows,count))}
+                    }
+                }
+                Ok(selected.map(|(rows,count)|(index,rows,count,true)))
+            })?;
+            if let Some(result)=result{possible.push(result);}
         }
         if possible.len()>1{
             // Name may resolve duplicate physical instances only after each
             // candidate independently proves its vertex and basis law.
-            possible.retain(|(i,_)|a.name.is_some()&&a.name==target.shapes[*i].name);
+            possible.retain(|(i,_,_,_)|a.name.is_some()&&a.name==target.shapes[*i].name);
         }
         if possible.len()!=1{return Ok(None);}
-        let (target_index,mapping)=possible.pop().unwrap();let z=&target.shapes[target_index];
+        let (target_index,mapping,surface_witnesses,oriented_surface)=possible.pop().unwrap();let z=&target.shapes[target_index];
         let mut baseline=Vec::new();
         for part in &z.parts{
             let faces=b.with_live_scope(|b|->Result<Vec<f64>>{
@@ -183,7 +215,7 @@ impl Motion{
             b.reserve(faces.len()as u64*8)?;baseline.push(faces);
         }
         Ok(Some(Self{source:source_node,target:target_index,source_default:a.default.clone(),target_default:z.default.clone(),
-            mapping,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
+            mapping,surface_witnesses,oriented_surface,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
     }
     pub(super) fn target_node(&self)->usize{self.track.node}
     pub(super) fn agrees(&self,a:&[f32],z:&[f32])->bool{
@@ -267,7 +299,9 @@ impl Motion{
         json!({"sourceNode":self.source,"targetNode":self.track.node,"path":"weights",
             "originalInterpolation":self.scheme,"exportedInterpolation":scheme,"originalCurveClockQualified":qualified,"originalKeyCount":self.times.len(),
             "actualMorphBasisCorrespondence":self.mapping.iter().map(|(s,t,r)|json!({"sourceBasis":s,"targetBasis":t,"coefficientScale":r})).collect::<Vec<_>>(),
-            "relativeToOriginalTargetRestWeights":true,"independentUnseenMorphMeaningClaimed":false})
+            "relativeToOriginalTargetRestWeights":true,"independentUnseenMorphMeaningClaimed":false,
+            "surfaceCorrespondence":if self.oriented_surface{"reciprocal-principal-frame-sampled-surface"}else if self.surface_witnesses>0{"reciprocal-sampled-original-surface"}else{"exact-original-vertex-incidence"},
+            "reciprocalVertexEdgeInteriorFieldWitnesses":self.surface_witnesses})
     }
 }
 impl Part{

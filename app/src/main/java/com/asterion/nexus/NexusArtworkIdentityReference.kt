@@ -282,6 +282,8 @@ internal object NexusArtworkIdentityReference {
             for(i in 0 until measured.length()){
                 val row=measured.getJSONObject(i);val index=row.getInt("index");val source=checkNotNull(byIndex[index])
                 require(index>previous&&row.getInt("channel")==source.getInt("channel")&&row.getDouble("confidence")==source.getDouble("confidence")&&
+                    row.optString("observation","absolute")==source.optString("observation","absolute")&&
+                    source.optString("observation","absolute") in setOf("absolute","source-ring-contrast/1")&&
                     row.getDouble("support") in 0.0..1.0&&row.getDouble("support")>0&&row.getDouble("distance").let{it.isFinite()&&it>=0})
                 previous=index
             }

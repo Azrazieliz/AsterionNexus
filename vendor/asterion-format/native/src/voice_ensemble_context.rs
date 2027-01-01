@@ -82,20 +82,46 @@ pub(crate) fn independent_target(peer:&Value,score:&Value,rate:usize,cap:usize,m
 pub(crate) fn admitted(src:&Value)->Result<Option<String>>{
     if src["voiceSingingPlanner"]!="asterion.voice-acquired-original-singing-plan/1"{return Ok(None)}
     let Some(rows)=src["ownedAssets"]["initialVoice"]["observations"].as_object()else{return Ok(None)};
-    let mut selected=None;
+    let mut selected=Vec::<String>::new();
     for (digest,raw) in rows.iter().filter_map(|(k,v)|v.as_str().map(|s|(k,s))){
         if !raw.contains("\"component\":\"singing-score\""){continue}
         let row:Value=serde_json::from_str(raw)?;
         if row["component"]!="singing-score"||row["captured_context"].get("ensembleContext").is_none(){continue}
-        if format!("{:x}",Sha256::digest(raw.as_bytes()))!=*digest||selected.is_some(){return Err("E_INTEGRITY: exact acquired ensemble annotation".into())}
+        if format!("{:x}",Sha256::digest(raw.as_bytes()))!=*digest{return Err("E_INTEGRITY: exact acquired ensemble annotation".into())}
         let rate=uint(&src["ownedArchitecture"]["sample_rate"])?;let cap=uint(&src["voiceProfile"]["phone_capacity"])?;let maximum=uint(&src["voiceProfile"]["extent"][0])?;
         independent_target(&row["captured_context"]["ensembleContext"],&row["value"],rate,cap,maximum)?;
-        selected=Some(digest.clone());
+        selected.push(digest.clone());
     }
-    Ok(selected)
+    // Retain the previous exact single-observation identity. Further
+    // independent validated training observations contribute to a stable
+    // set commitment, rather than being rejected as a second annotation.
+    selected.sort_unstable();
+    Ok(match selected.len(){
+        0=>None,1=>selected.pop(),_=>{
+            let mut h=Sha256::new();h.update(b"asterion.voice-ensemble-annotation-set/1");
+            h.update((selected.len()as u64).to_le_bytes());
+            for digest in selected{h.update(digest.as_bytes());}
+            Some(format!("{:x}",h.finalize()))
+        }
+    })
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn cumulative_ensemble_admission_keeps_single_receipts_and_rejects_leaked_targets()->Result<()>{
+        let score=|f:f64|json!({"kind":"singing","notes":[{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":100},"frequency_hz":f,"effort":0.2,"dynamics":0.3}]});
+        let record=|a:f64,b:f64|->Result<(String,String)>{
+            let raw=serde_json::to_string(&json!({"component":"singing-score","captured_context":{"ensembleContext":project_score(&score(a),48000,8,48000)?},"value":score(b)}))?;
+            Ok((format!("{:x}",Sha256::digest(raw.as_bytes())),raw))
+        };
+        let(a,raw)=record(177.3,219.8)?;let(b,second)=record(188.4,238.1)?;
+        let mut source=json!({"voiceSingingPlanner":"asterion.voice-acquired-original-singing-plan/1","ownedArchitecture":{"sample_rate":48000},"voiceProfile":{"phone_capacity":8,"extent":[48000]},"ownedAssets":{"initialVoice":{"observations":{}}}});
+        let path=&mut source["ownedAssets"]["initialVoice"]["observations"];path[&a]=json!(raw);
+        assert_eq!(admitted(&source)?,Some(a.clone()));
+        source["ownedAssets"]["initialVoice"]["observations"][&b]=json!(second);
+        let committed=admitted(&source)?.unwrap();assert_ne!(committed,a);assert_ne!(committed,b);assert_eq!(committed,admitted(&source)?.unwrap());
+        let(c,leaked)=record(219.8,219.8)?;source["ownedAssets"]["initialVoice"]["observations"][&c]=json!(leaked);
+        assert!(admitted(&source).is_err());Ok(())
+    }
     #[test]fn arbitrary_continuous_pitch_and_exact_clock_context_is_not_target() -> Result<()>{
         // Scalar structural fixtures only. No audio or composition.
         let score=|f:f64|json!({"kind":"singing","notes":[{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":100},"frequency_hz":f,"effort":0.2,"dynamics":0.3}]});

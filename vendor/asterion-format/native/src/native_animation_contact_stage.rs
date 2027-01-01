@@ -35,17 +35,24 @@ impl Stage{
     fn read_impl(rig:&Rig,doc:&gltf::Document,bin:&[u8],subjects:Option<&subject_roots::Roots>,require_multiple_domains:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
         let active=rig.order.iter().copied().collect::<BTreeSet<_>>();
         // Entire active source triangle roster; no arbitrary face subset.
-        // The validated optional checker defers if a morph/nontriangle source
-        // needs a different evaluator or the actual physical grant is too low.
+        // The validated optional checker admits constant source morphs
+        // before skinning. Dynamic morph trajectories use the combined
+        // evaluator; nontriangle geometry or insufficient grants defer.
         let mut estimated=0u64;
         for node in doc.nodes().filter(|n|active.contains(&n.index())){
             if let Some(mesh)=node.mesh(){for p in mesh.primitives(){
-                if p.mode()!=gltf::mesh::Mode::Triangles||p.morph_targets().len()>0{return Ok(None);}
+                if p.mode()!=gltf::mesh::Mode::Triangles{return Ok(None);}
+                let morphs=p.morph_targets().len() as u64;
+                let defaults=node.weights().or_else(||mesh.weights());
+                if defaults.is_some_and(|r|r.len()as u64!=morphs||r.iter().any(|v|!v.is_finite())){return Ok(None);}
+                b.charge(morphs.checked_mul(16).ok_or("E_LIMIT: actual constant morph roster")?,c)?;
+                let active_morphs=defaults.map_or(0,|r|r.iter().filter(|v|**v!=0.).count())as u64;
+
                 let n=p.get(&gltf::Semantic::Positions).map_or(0,|a|a.count())as u64;
                 let sets=p.attributes().filter(|(a,_)|matches!(a,gltf::Semantic::Joints(_))).count()as u64;
                 let ids=p.indices().map_or(n,|a|a.count()as u64);
                 let joints=node.skin().map_or(0,|s|s.joints().len())as u64;
-                estimated=estimated.checked_add(n.checked_mul(128+sets*128).and_then(|v|v.checked_add(ids.checked_mul(64)?)).and_then(|v|v.checked_add(joints.checked_mul(256)?)).ok_or("E_LIMIT: actual contact stage roster")?).ok_or("E_LIMIT: actual contact stage roster")?;
+                estimated=estimated.checked_add(n.checked_mul(128+sets*128).and_then(|v|v.checked_add(n.checked_mul(active_morphs.checked_mul(32)?)?)).and_then(|v|v.checked_add(ids.checked_mul(64)?)).and_then(|v|v.checked_add(joints.checked_mul(256)?)).ok_or("E_LIMIT: actual contact stage roster")?).ok_or("E_LIMIT: actual contact stage roster")?;
             }}
         }
         if estimated==0||estimated>b.max_bytes.saturating_sub(b.live_bytes)/4||estimated>b.max_work.saturating_sub(b.work)/4{return Ok(None);}
@@ -65,6 +72,29 @@ impl Stage{
                     let Some(raw)=reader.read_positions()else{return Ok(None)};
                     let mut vertices=raw.map(|p|Vertex{point:p.map(f64::from),influences:Vec::new()}).collect::<Vec<_>>();
                     let n=vertices.len();
+                    // A model's ordinary base/rest expression is part of
+                    // its actual contact surface. Static glTF morph weights
+                    // apply before the inherited skin, so a face or shape
+                    // roster no longer disables unrelated body contact.
+                    // Dynamic morph production uses its own combined
+                    // geometry checker; this stage only sees fixed weights.
+                    let defaults=node.weights().or_else(||mesh.weights());
+                    let targets=primitive.morph_targets().len();
+                    if defaults.is_some_and(|v|v.len()!=targets){return Ok(None)}
+                    for (target,(positions,_,_)) in reader.read_morph_targets().enumerate(){
+                        b.charge(16,c)?;
+                        let weight=defaults.map_or(0.,|w|f64::from(w[target]));
+                        if !weight.is_finite(){return Ok(None)}
+                        if weight==0.{continue}
+                        if let Some(positions)=positions{
+                            if positions.len()!=n{return Ok(None)}
+                            for (v,d) in vertices.iter_mut().zip(positions){
+                                b.charge(32,c)?;
+                                v.point=add(v.point,scale(d.map(f64::from),weight));
+                                if v.point.iter().any(|x|!x.is_finite()){return Ok(None)}
+                            }
+                        }
+                    }
                     if !palette.is_empty(){
                         let sets=primitive.attributes().filter_map(|(semantic,_)|if let gltf::Semantic::Joints(set)=semantic{Some(set)}else{None}).collect::<BTreeSet<_>>();
                         if sets.is_empty(){return Ok(None);}
