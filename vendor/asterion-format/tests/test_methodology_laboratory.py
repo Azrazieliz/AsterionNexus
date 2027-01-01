@@ -163,12 +163,32 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             ordinary_contract("methodology", "laboratory-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile, *operations.values()])
         assembly.records["mechanisms"][laboratory]["payload"]["continuationProtocol"] = "asterion.continuation/1"
-        artifacts = [{"id": assembly.identity("byte-result/" + str(index)), "mime": "application/octet-stream",
-            "bytes": {"nativeBytes": [7, 11]}, "sha256": sha256(bytes([7, 11])).hexdigest(), "construction": {"kind": "authored-byte-fixture"}} for index in range(2)]
-        assembly.program("realize", Program(R(objects=List(R(id=C(assembly.identity("numeric-result")), kind=C("native:arithmetic-fixture"),
-            payload=G(I("/construction"), "/native"))), artifacts=List(At(C(artifacts), G(I("/seed"), "/candidate"))))),
+        # Outputs are newly minted by the operative constructor. A literal
+        # unmaterialized semantic ID in a signed source is rightly rejected
+        # by native closure admission as a dangling dependency.
+        def output_identity(stream):
+            return {"op": "identity", "namespace": C(self.namespace), "seed": I("/seed"), "stream": stream}
+        assembly.program("realize", Program(R(objects=List(R(id=output_identity("numeric-result"), kind=C("Object"),
+            type=C("native:arithmetic-fixture"), authority=C(self.namespace), payload=G(I("/construction"), "/native"))),
+            artifacts=List(R(id=output_identity("byte-result"), mime=C("application/octet-stream"),
+                bytes=C({"nativeBytes": [7, 11]}), sha256=C(sha256(bytes([7, 11])).hexdigest()),
+                construction=C({"kind": "authored-byte-fixture"}))))),
             ordinary_contract("regression", "actual-result", ["construction", "seed", "revision", "instruction"], ["objects", "artifacts"]))
-        assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": {"methodology": methodology}, "operations": assembly.operations})
+        if direct:
+            # The regression must admit as a complete K02, not borrow an
+            # unrelated profile. Roles point to actual signed native source
+            # definitions and the task operating on them.
+            assembly.object("methodology/purpose", "methodology:purpose", {"title": "Authored finite arithmetic",
+                "actions": {"Create": "methodology.produce"}}, role="methodology.purpose")
+            assembly.object("methodology/rule", "methodology:production", {"mechanism": assembly.operation("methodology.construct"),
+                "predicate": validation, "actions": {"Validate": "methodology.validate"}}, role="methodology.rules")
+            assembly.object("methodology/controls", "methodology:controls", {"controls": methodology["controls"],
+                "actions": {"Apply controls": "methodology.controls"}}, role="methodology.controls")
+            assembly.object("methodology/taxonomy", "methodology:taxonomy", {**taxonomy,
+                "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy")
+            assembly.object("methodology/laboratory", "methodology:laboratory", {"selectionPolicy": methodology["selectionPolicy"],
+                "actions": {"Create": {"operation": "methodology.produce", "taskOperation": "methodology.produce-task"}}}, role="methodology.laboratory")
+        assembly.object("asterion.profile", "asterion:profile", {"content": assembly.content, "data": {"methodology": methodology}, "operations": assembly.operations})
         native = assembly.finish()
         exports = {**native["exports"], "asterion.profile": {"object": profile, "contract": ordinary_contract("regression", "profile", [], ["native"]),
             "policy": {}, "closureRoots": [{"table": "objects", "id": profile}]}}
