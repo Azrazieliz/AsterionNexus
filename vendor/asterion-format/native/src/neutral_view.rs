@@ -86,6 +86,12 @@ fn atlas_role(tab:&str,role:&str)->bool{
     }
 }
 fn atlas_tab(tab:&str)->&str{match tab{"model"=>"identity","studies"=>"illustrations",other=>other}}
+fn reveal_section(left:f32,cell:f32,width:f32,offset:f32,extent:f32)->f32{
+    let desired=if left<8.{offset+left-8.}
+        else if left+cell>width-8.{offset+left+cell-width+8.}
+        else{offset};
+    desired.clamp(0.,extent)
+}
 
 /// Disposable decoded image cache. Pins and exact native content are part of
 /// every key; eviction never changes a file-owned representation or authority.
@@ -1063,8 +1069,8 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],gran
 // K01's atlas is a media workspace, not a row of derivative administration
 // cards. All drawing, picking, palette/legend navigation and correspondence
 // still use the same exact native objects and revision-bound actions.
-fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,r:[f32;4],_tab:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
-    grant.charge(1)?;if !visible(f,r){return Ok(());}check(c)?;
+fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,mut r:[f32;4],_tab:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<f32>{
+    grant.charge(1)?;check(c)?;
     let ui=Ui{session:s,grant,held,cancel:c};
     let id=value["id"].as_str().ok_or("E_TYPE: Character atlas object")?;
     let title=value["title"].as_str().unwrap_or("");
@@ -1072,12 +1078,16 @@ fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,r:[f
     let identity=role=="character.identity";
     let model=role=="character.model";
     let mut q=select_action(snapshot,id);if identity{q["pane"]=json!("knowledge");}
+    // Native typography measures the complete wrapped title; extend the
+    // scrollable row instead of stealing image or model viewport height.
+    let title_height=if model{0.}else{
+        (ui.paragraph(f,[r[0]+8.,r[1]+4.,r[2]-16.,f32::MAX],title,17.,INK)?+8.).max(36.)
+    };
+    if !model{r[3]+=(title_height-36.).max(0.);}
+    if !visible(f,r){return Ok(r[3]);}
     ui.interaction(f,r,q.clone(),Some(("group",title)))?;
     let mut media=r;
-    if !model{
-        ui.text(f,r[0]+8.,r[1]+24.,17.,title,INK,r[2]-16.,Face::Sans)?;
-        media=[r[0]+8.,r[1]+36.,r[2]-16.,(r[3]-36.).max(1.)];
-    }
+    if !model{media=[r[0]+8.,r[1]+title_height,r[2]-16.,(r[3]-title_height).max(1.)];}
     if identity{
         ui.interaction(f,[media[0],media[1],media[2],36.],q,Some(("button","Character information")))?;
         ui.text(f,media[0],media[1]+22.,14.,"Character information  ›",ACCENT,media[2],Face::Sans)?;
@@ -1089,7 +1099,7 @@ fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,r:[f
     if let Err(e)=draw_content(s,snapshot,value,f,media,!model&&!identity,grant,held,c){
         if c.load(Ordering::Acquire){return Err(e);}ui.error(f,media,&e.to_string())?;
     }
-    Ok(())
+    Ok(r[3])
 }
 
 fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],state:&Value,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
@@ -1325,8 +1335,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
                     let row=if role=="character.model"{((height-footer-98.)*0.63).max(140.)}
                             else if role=="character.identity"{(height-footer-98.).max(300.)}
                             else{(height-footer-155.).max(200.)};
-                    atlas_surface(s,&snapshot,value,&mut f,[8.,y,width-16.,row],tab,&grant,held,c)?;
-                    y+=row+12.;shown+=1;
+                    let actual=atlas_surface(s,&snapshot,value,&mut f,[8.,y,width-16.,row],tab,&grant,held,c)?;
+                    y+=actual+12.;shown+=1;
                 }
             }
             if tab=="illustrations"&&clinical&&section["privateClinicalPanel"].is_object(){
@@ -1437,6 +1447,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
             let clipped_left=left.max(0.);let right=(left+cell).min(width);let visible_width=(right-clipped_left).max(0.);
             if visible_width>0.{
                 let mut request=action(&snapshot,"viewSection");request["section"]=json!("atlas");request["atlasTab"]=json!(id);
+                request["atlasMenuScroll"]=json!(reveal_section(left,cell,width,offset,extent));
+                request["atlasMenuExtent"]=json!(extent);
                 ui.interaction(&mut f,[clipped_left,40.,visible_width,54.],request,Some(("button",*label)))?;
                 let active=s.view_state["atlasTab"]==*id;
                 if left>=0.{ui.text(&mut f,left+10.,70.,13.,label,if active{INK}else{MUTED},(right-left-10.).max(0.),Face::Sans)?;}
@@ -1456,6 +1468,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
             let label=section["title"].as_str().unwrap_or("");
             if visible_width>0.{
                 let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();
+                q["atlasMenuScroll"]=json!(reveal_section(left,cell,width,offset,extent));
+                q["atlasMenuExtent"]=json!(extent);
                 ui.interaction(&mut f,[clipped,40.,visible_width,54.],q,Some(("button",label)))?;
                 if left>=0.{ui.text(&mut f,left+8.,70.,13.,label,if i==current{INK}else{MUTED},(right-left-8.).max(0.),Face::Sans)?;}
                 if i==current{ui.fill(&mut f,[clipped+4.,88.,(visible_width-8.).max(1.),1.],ACCENT)?;}
@@ -1712,6 +1726,14 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
             let id=q["section"].as_str().ok_or("E_TYPE: section")?;
             let id=if profile=="K05"&&id=="voice"{"grammar"}else{id};work.charge(4096,0)?;
             if !definition["sections"].as_array().is_some_and(|sections|sections.iter().any(|value|value["id"]==id)){return Err("E_SCOPE: derivative section".into());}
+            // A tap on an exact rendered tab carries the viewport-derived
+            // reveal offset. This is separate from viewScroll, which must
+            // remain freely browsable without snapping to active selection.
+            if let Some(value)=q.get("atlasMenuScroll"){
+                let maximum=q["atlasMenuExtent"].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<=10_000_000.).ok_or("E_RANGE: section menu extent")?;
+                let offset=value.as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<=maximum).ok_or("E_RANGE: section menu reveal offset")?;
+                state["atlasMenuScroll"]=json!(offset);
+            }
             if let Some(tab)=q.get("atlasTab"){
                 let tab=atlas_tab(tab.as_str().ok_or("E_TYPE: Character atlas tab")?);
                 if profile!="K01"||id!="atlas"||!ATLAS_TABS.iter().any(|entry|entry.0==tab){return Err("E_SCOPE: Character atlas tab".into());}
@@ -1737,7 +1759,7 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
                 }
             }else{
                 if let Some(previous)=state["section"].as_str().map(str::to_owned){
-                    if previous==id{return Ok(Some(s.view_state.clone()));}
+                    if previous==id{check(c)?;let response=state.clone();work.output(&response)?;s.view_state=state;return Ok(Some(response));}
                     let mut presentation=serde_json::Map::new();
                     for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","authoredCameraNode","authoredCameraObject","studyOwner","studyIndex","studyMode","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
                         presentation.insert(key.to_owned(),state[key].clone());
@@ -2133,8 +2155,15 @@ mod gallery_atlas_tests {
             }
             Ok(())
         };
-        capture(&session,"atlas-model-portrait",396,858)?;
+        capture(&session,"atlas-scrolled-menu-portrait",396,858)?;
         session.request(&identity_tab.action,cancel.clone())?;
+        let restored=session.request(&json!({"method":"viewState"}),cancel.clone())?;
+        assert_eq!(restored["atlasMenuScroll"].as_f64(),Some(0.));
+        let portrait=render(&session,396,858,&cancel)?;
+        let identity=portrait.hits.iter().find(|h|h.action["atlasTab"]=="identity").ok_or("visible restored Identity")?;
+        assert!(identity.rect[0]>=7.&&identity.rect[2]>=identity_tab.rect[2]-0.5);
+        assert!(session.request(&json!({"method":"viewSection","section":"atlas","atlasTab":"identity",
+            "atlasMenuScroll":11.,"atlasMenuExtent":10.}),cancel.clone()).is_err());
         capture(&session,"atlas-identity-portrait",396,858)?;
         capture(&session,"atlas-identity-landscape",858,396)?;
         let result=session.request(&json!({"method":"viewSelect","object":authored.to_string()}),cancel.clone())?;

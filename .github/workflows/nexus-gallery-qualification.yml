@@ -132,6 +132,7 @@ jobs:
             physical_and_whole_parent_conditioning_require_same_exact_parent_and_fine_stage \
             selected_knowledge_proves_actual_acquired_pitch_and_spectral_controller_chain \
             gallery_atlas_tabs_preserve_exact_native_selection_and_bottom_navigation \
+            picked_native_face_selectors_do_not_leak_into_the_other_sheet \
             owned_geometry_expression_preserves_source_identity_without_a_domain_callback
           do
             log="$(mktemp)"
