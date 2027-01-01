@@ -271,6 +271,13 @@ internal object NexusRawOrdinaryE08Motifs {
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
         }
     }
+    private fun fitSemantic(c:Context,b:Basis,concept:String,pages:List<JSONObject>,prepare:(JSONObject)->JSONObject,signal:CancellationSignal):JSONObject{
+        val payload=JSONObject().put("schema","asterion.e08-raw-ordinary-semantic-paged-fit/1").put("canonicalWrite",false)
+            .put("concept",concept).put("originals",JSONArray())
+        return NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload,signal,pages=pages,preparePage=prepare).also{
+            require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
+        }.getJSONObject("ordinarySemantic")
+    }
     private data class Observed(val hits:List<JSONObject>,val tested:Set<String>)
     private fun observe(c:Context,b:Basis,source:JSONObject,phase:String,models:List<Mode>,signal:CancellationSignal):Observed{
         if(models.isEmpty())return Observed(emptyList(),emptySet())
@@ -536,8 +543,8 @@ internal object NexusRawOrdinaryE08Motifs {
         db.execSQL("UPDATE nx_e08_raw_mode_seed SET turn=? WHERE scope=? AND basis=?",arrayOf((turn+1)%3,scope,b.key))
         if(turn==2){
             val semantic=NexusPhoneBudget.exclusive(c,signal){
-                NexusE08OrdinarySemantic.runSlice(c,db,scope,b.key,signal,{id->semanticSource(db,scope,b.key,id)}){concept,sources->
-                    run(c,b,"semantic-fit",sources,signal){it.put("concept",concept)}.getJSONObject("ordinarySemantic")
+                NexusE08OrdinarySemantic.runSlice(c,db,scope,b.key,signal,{id->semanticSource(db,scope,b.key,id)},{NexusCreatorTraining.rawSemanticPageRoom(c,b.head,signal)}){concept,pages,prepare->
+                    fitSemantic(c,b,concept,pages,prepare,signal)
                 }
             }
             if(semantic)return@use true
@@ -547,8 +554,8 @@ internal object NexusRawOrdinaryE08Motifs {
             arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:return@use (try{if(turn!=1&&modeContrastBackfill(c,db,scope,b,signal))true else contrastBackfill(c,db,scope,b,signal)}
             catch(cancel:OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();false})||recovered||NexusPhoneBudget.exclusive(c,signal){
-                NexusE08OrdinarySemantic.runSlice(c,db,scope,b.key,signal,{id->semanticSource(db,scope,b.key,id)}){concept,sources->
-                    run(c,b,"semantic-fit",sources,signal){it.put("concept",concept)}.getJSONObject("ordinarySemantic")
+                NexusE08OrdinarySemantic.runSlice(c,db,scope,b.key,signal,{id->semanticSource(db,scope,b.key,id)},{NexusCreatorTraining.rawSemanticPageRoom(c,b.head,signal)}){concept,pages,prepare->
+                    fitSemantic(c,b,concept,pages,prepare,signal)
                 }
             }
         fun finish(){

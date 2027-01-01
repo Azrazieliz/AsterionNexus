@@ -215,10 +215,11 @@ class NexusControlGrantsTest {
         val invalid = listOf(emptyList(), listOf(character, character.copy(revision = resource.revision)),
             List(65) { character }, listOf(character.copy(itemId = "*")), listOf(character.copy(sha256 = "x".repeat(64))),
             listOf(character.copy(revision = "")), listOf(character.copy(size = 199)),
-            listOf(resource.copy(size = 0)), listOf(resource.copy(size = 512L * 1024 * 1024 + 1)),
+            listOf(resource.copy(size = 0)), listOf(resource.copy(size = -1)),
             listOf(character.copy(sourcePin = "")), listOf(resource.copy(sourcePin = "é".repeat(2049))),
             listOf(character.copy(type = "E09")))
         for (scope in invalid) denied("INVALID_SCOPE") { store().issueRead(owner, scope, now + 1) }
+        val extended=resource.copy(size=4L shl 30);val extendedToken=store().issueRead(owner,listOf(character,extended),now+1000);assertEquals(extended,store().requireRead(owner,extendedToken,extended.itemId,extended.revision))
         val largest = List(64) { resource.copy(itemId = it.toString(16).padStart(64, '0'), sourcePin = "x".repeat(4096)) }
         val token = store().issueRead(owner, largest, now + NexusControlGrants.MAX_AGE_MS)
         assertEquals(largest, store().list(owner, token))

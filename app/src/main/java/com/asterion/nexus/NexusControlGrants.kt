@@ -198,7 +198,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
     private fun validItems(items: List<ControlItem>): Boolean {
         if (items.size !in 1..MAX_ITEMS || items.distinctBy { it.itemId }.size != items.size || !items.all {
                 hex.matches(it.itemId) && hex.matches(it.revision) && hex.matches(it.sha256) &&
-                    it.size in 1..(512L * 1024 * 1024) && validText(it.sourcePin, MAX_PIN_BYTES)
+                    it.size>0 && validText(it.sourcePin, MAX_PIN_BYTES)
             }) return false
         if(items.any{it.type.startsWith(NexusControlPortableRevision.TYPE_PREFIX)})return items.size==1&&
             runCatching{NexusControlLibraryProvider.matched(items.single()).portable!=null}.getOrDefault(false)

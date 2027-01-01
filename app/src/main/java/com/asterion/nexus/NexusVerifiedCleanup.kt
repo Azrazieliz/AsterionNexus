@@ -98,9 +98,20 @@ internal object NexusVerifiedCleanup {
             if(!NexusGalleryEditionFacts.stage(c,old.account,rev,newRev,hash,successor,operation))return false
             val method=evidence.getString("method")
             val lossless=method in setOf("flac-exact","wav-flac-exact")
-            val packetAudio=method=="m4a-exact-packets"
+            val retainedMp3=method=="mp3-exact-elementary-retained-metadata/1"
+            val packetAudio=method=="m4a-exact-packets"||retainedMp3
+            if(retainedMp3){
+                val body=evidence.getJSONObject("evidence")
+                val a=body.getJSONObject("prior");val b=body.getJSONObject("successor")
+                if(a.getLong("bytes")!=old.bytes||b.getLong("bytes")!=next.bytes||
+                    !a.getString("framesSha256").matches(Regex("[0-9a-f]{64}"))||
+                    listOf("framesSha256","frames","samples","rate","channels").any{a.get(it).toString()!=b.get(it).toString()}||
+                    listOf("id3v2","id3v1").any{!a.isNull(it)&&a.optString(it)!=b.optString(it)}||
+                    body.getLong("priorDurationUs")!=evidence.getLong("durationUs")||
+                    kotlin.math.abs(body.getLong("priorDurationUs")-body.getLong("survivorDurationUs"))>1000L)return false
+            }
             return registry.preserveMediaEditionState(old.account,old.fsId,next.fsId,hash,successor,rev,newRev,
-                evidence.getLong("durationUs"),operation,lossless,method=="wav-flac-exact",packetAudio)
+                evidence.getLong("durationUs"),operation,lossless,method=="wav-flac-exact",packetAudio,retainedMp3)
         }
         if(proof.reason=="visual-duplicate"){
             val evidence=org.json.JSONObject(checkNotNull(proof.visualEvidence))

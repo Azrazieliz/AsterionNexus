@@ -139,13 +139,12 @@ internal object NexusControlKnowledge {
     }
 
     private fun <T> read(c:Context,source:Source,file:File,sha:String,allowance:Long,signal:CancellationSignal?,
-                         block:(NativePackage)->T):T{
+                         materialize:Boolean=false,block:(NativePackage)->T):T{
         signal?.throwIfCanceled()
         val grant=source.grant
         val policy=NexusNativeTaskOptions.sessionBudget(grant)
         fun cap(name:String,n:Long){policy.put(name,minOf(n,policy.getLong(name)))}
-        cap("work",1_000_000_000L);cap("read_bytes",NexusControlSources.MAX_BYTES)
-        cap("memory_bytes",128L shl 20);cap("output_bytes",allowance)
+        cap("memory_bytes",128L shl 20);if(materialize)policy.put("output_bytes",allowance)else cap("output_bytes",allowance)
         val opening=p.copy(grant.trust).put("preservedBaselineSha256",sha)
             .put("compute",false).put("edit",false).put("budget",policy)
         NexusNativeHost.initialize(c)
@@ -202,15 +201,14 @@ internal object NexusControlKnowledge {
             }
         }
         val scratch=requireNotNull(NexusNativeTaskOptions.scratchGrant(source.grant,NexusPhoneBudget.spendable(dir)))
-        val maximum=minOf(scratch.storageBytes,scratch.writeBytes,NexusControlSources.MAX_BYTES,
-            source.grant.resources.getLong("output_bytes")-PAD)
+        val maximum=minOf(scratch.storageBytes,scratch.writeBytes)-PAD
         require(maximum>=200)
         val temporaryId=UUID.randomUUID().toString()
         val file=temporary(base,temporaryId)
         require(!file.exists())
         var prepared=false
         try{
-            val summary=read(c,source,source.file,selected.sha,maximum+PAD,signal){native->
+            val summary=read(c,source,source.file,selected.sha,maximum+PAD,signal,materialize=true){native->
                 val facts=inspect(native,source.row,selected.sha,selected.bytes,signal::throwIfCanceled)
                 NexusPhoneBudget.ready(c,signal)
                 val q=JSONObject().put("method","nativeMaterializePortable")
@@ -252,7 +250,7 @@ internal object NexusControlKnowledge {
         current()
         require(digest(source.file,check)==ref.source)
         check()
-        return NexusControlSources.Session.openCharacter(file.inputStream(),pin,check,::current){
+        return NexusControlSources.Session.openCharacter(file.inputStream(),pin,check,NexusControlSources.hashStorage(c),::current){
             portable(file,source.row.getString("manifestChunk"))
             read(c,source,file,pin.sha256,16L shl 20,null){native->
                 require(inspect(native,source.row,pin.sha256,pin.bytes,check).closure==ref.closure)

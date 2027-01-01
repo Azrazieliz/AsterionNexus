@@ -76,7 +76,7 @@ internal object NexusPreferencePeerContract {
     data class WorkFeatureRating(val eventId:String,val scope:Scope,val sha:String,val role:String,val key:String,val value:String,
         val featureSource:String,val score:Int?,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
-    data class ImprovementReceipt(val profile:String,val reportId:String,val disposition:String)
+    data class ImprovementReceipt(val profile:String,val reportId:String,val disposition:String,val result:JSONObject?=null,val receiptSha:String?=null)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
     fun parse(raw:String):JSONObject{
         require(raw.toByteArray(Charsets.UTF_8).size in 1..REQUEST_BYTES)
@@ -276,11 +276,34 @@ internal object NexusPreferencePeerContract {
             if(row.has("limit"))integer(row,"limit",1,50).toInt()else 20)
     }
     fun improvementReceipt(row:JSONObject):ImprovementReceipt {
-        expect(row,setOf("schema","profile","reportId","disposition"))
         val profile=text(row,"profile",3).also{require(it.matches(Regex("E0[1-9]")))}
         val id=text(row,"reportId",64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
-        val disposition=text(row,"disposition",20).also{require(it in setOf("presented","dismissed"))}
-        return ImprovementReceipt(profile,id,disposition)
+        val disposition=text(row,"disposition",24)
+        if(disposition in setOf("presented","dismissed")){
+            expect(row,setOf("schema","profile","reportId","disposition"))
+            return ImprovementReceipt(profile,id,disposition)
+        }
+        require(disposition=="investigation-result")
+        expect(row,setOf("schema","profile","reportId","disposition","result","receiptSha256"))
+        val result=row.getJSONObject("result")
+        expect(result,setOf("schema","profile","reportId","project","repositoryId","repositoryRevision","sourceSnapshotDigest","indexTaskId",
+            "authorizationId","jobId","resultDigest","resultState","outcome","ownerConfirmed","sourceModified","publicationAuthorized","behaviorQualified"),setOf("candidateDigest"))
+        require(result.getString("schema")=="asterion.control.nexus-improvement-result/1"&&result.getString("profile")==profile&&result.getString("reportId")==id)
+        for(key in listOf("project","repositoryId","repositoryRevision"))text(result,key,512)
+        fun hash(key:String)=text(result,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        hash("sourceSnapshotDigest");hash("resultDigest")
+        for(key in listOf("indexTaskId","jobId"))text(result,key,200).also{require(it.matches(Regex("[A-Za-z0-9._:-]+")))}
+        text(result,"authorizationId",36).also{require(UUID.fromString(it).toString()==it)}
+        require(result.getString("indexTaskId")!=result.getString("jobId"))
+        text(result,"resultState",128).also{require(it.matches(Regex("[a-z0-9_-]+"))&&it !in setOf("queued","running","accepted","pending","in_progress"))}
+        val outcome=text(result,"outcome",40)
+        require(outcome in setOf("investigation-unresolved","isolated-candidate-verified"))
+        require(result.has("candidateDigest")== (outcome=="isolated-candidate-verified"))
+        if(result.has("candidateDigest"))hash("candidateDigest")
+        require(result.get("ownerConfirmed")==true&&result.get("sourceModified")==false&&result.get("publicationAuthorized")==false&&result.get("behaviorQualified")==false)
+        val receiptSha=text(row,"receiptSha256",64)
+        require(receiptSha==NexusCorpusProtocol.digest(result))
+        return ImprovementReceipt(profile,id,disposition,result,receiptSha)
     }
     fun receipt(row:JSONObject):Receipt{
         expect(row,setOf("schema","candidateId","domain","disposition","revision"),setOf("context","expectedAuthority"))

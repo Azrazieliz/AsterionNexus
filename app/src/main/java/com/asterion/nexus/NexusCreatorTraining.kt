@@ -2165,6 +2165,28 @@ internal object NexusCreatorTraining {
     /** Partial semantics can observe the actual signed raw pyramid without
      * manufacturing a full production E08 edition. No update to its weights,
      * training journal, signature approval or canonical filing occurs. */
+    /** Sizing-only estimate: immutable fit page custody is separately
+     * verified under the exact raw job lock when the pages are written. */
+    internal fun rawSemanticPageRoom(c:Context,parent:JSONObject,signal:CancellationSignal):Long{
+        val id=parent.getString("job")
+        return NexusCreatorDrafts(c,id).exclusive{
+            val journal=Journal(c,id,signal=signal)
+            val request=journal.read(0)
+            val last=journal.read(STEPS)
+            require(sha(request.raw)==parent.getString("requestSha256")&&sha(last.raw)==parent.getString("checkpointSha256"))
+            var occupied=0L
+            val disposable=Regex("e08-raw-fit-[a-f0-9]{64}\\.json")
+            java.nio.file.Files.newDirectoryStream(journal.spans.toPath()).use{entries->
+                for(entry in entries){
+                    signal.throwIfCanceled()
+                    require(java.nio.file.Files.isRegularFile(entry,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    if(!disposable.matches(entry.fileName.toString()))occupied=Math.addExact(occupied,java.nio.file.Files.size(entry))
+                }
+            }
+            minOf((NexusCreatorSpans.maximum(request.json())-occupied).coerceAtLeast(0L),NexusPhoneBudget.spendable(journal.spans))
+        }
+    }
+
     internal fun rawRecognitionApertures(c:Context,parent:JSONObject,observation:JSONObject,signal:CancellationSignal,
                                         pages:List<JSONObject>?=null,originalFile:File?=null,preparePage:((JSONObject)->JSONObject)?=null):JSONObject{
         val id=parent.getString("job")
@@ -2174,11 +2196,12 @@ internal object NexusCreatorTraining {
             require(actual.getString("requestSha256")==parent.getString("requestSha256")&&
                 actual.getString("checkpointSha256")==parent.getString("checkpointSha256"))
             val journal=Journal(c,id,signal=signal);val request=journal.read(0);val last=journal.read(STEPS)
-            val paged=observation.optString("schema") in setOf("asterion.e08-raw-aperture-paged-fit/1","asterion.e08-raw-unlabeled-paged-study/1","asterion.e08-grounded-open-concept-fit/1")
+            val semanticPaged=observation.optString("schema")=="asterion.e08-raw-ordinary-semantic-paged-fit/1"
+            val paged=semanticPaged||observation.optString("schema") in setOf("asterion.e08-raw-aperture-paged-fit/1","asterion.e08-raw-unlabeled-paged-study/1","asterion.e08-grounded-open-concept-fit/1")
             require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-local-review/1","asterion.e08-raw-unlabeled-paged-study/1",
                 "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1","asterion.e08-grounded-open-concept-fit/1",
                 "asterion.e08-raw-ordinary-project/1","asterion.e08-raw-ordinary-fit/1","asterion.e08-raw-ordinary-observe/1",
-                "asterion.e08-raw-ordinary-semantic-fit/1","asterion.e08-raw-ordinary-semantic-observe/1")&&
+                "asterion.e08-raw-ordinary-semantic-fit/1","asterion.e08-raw-ordinary-semantic-paged-fit/1","asterion.e08-raw-ordinary-semantic-observe/1")&&
                 observation.get("canonicalWrite")==false&&paged==(pages!=null&&preparePage!=null))
             val maximum=NexusCreatorSpans.maximum(request.json())
             val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))
@@ -2249,8 +2272,11 @@ internal object NexusCreatorTraining {
                         signal.throwIfCanceled()
                         val page=checkNotNull(preparePage)(metadata)
                         require(page.getString("source")==metadata.getString("source")&&
-                            page.getString("qualificationGroup")==metadata.getString("qualificationGroup")&&
-                            page.getString("partition")==metadata.getString("partition")&&page.has("cachedField")&&!page.has("recognition"))
+                            page.getString("partition")==metadata.getString("partition")&&!page.has("recognition"))
+                        if(semanticPaged){
+                            require(page.getString("group")==metadata.getString("group")&&page.getString("projectionDigest")==metadata.getString("projectionDigest")&&
+                                p.digest(page.getJSONObject("projection"))==page.getString("projectionDigest")&&page.has("topics")&&!page.has("cachedField"))
+                        }else require(page.getString("qualificationGroup")==metadata.getString("qualificationGroup")&&page.has("cachedField"))
                         val bytes=p.utf8(page.toString())
                         require(bytes.isNotEmpty())
                         val size=bytes.size.toLong()
@@ -2268,8 +2294,11 @@ internal object NexusCreatorTraining {
                             channel.force(true)
                         }
                         occupied=Math.addExact(occupied,size)
-                        manifest.put(JSONObject().put("source",metadata.getString("source")).put("qualificationGroup",metadata.getString("qualificationGroup"))
-                            .put("partition",metadata.getString("partition")).put("pageSha256",digest).put("pageBytes",size))
+                        val entry=JSONObject().put("source",metadata.getString("source"))
+                            .put("partition",metadata.getString("partition")).put("pageSha256",digest).put("pageBytes",size)
+                        if(semanticPaged)entry.put("group",metadata.getString("group")).put("projectionDigest",metadata.getString("projectionDigest"))
+                        else entry.put("qualificationGroup",metadata.getString("qualificationGroup"))
+                        manifest.put(entry)
                     }
                     require(manifest.length()>0)
                     payload.put("originals",manifest)

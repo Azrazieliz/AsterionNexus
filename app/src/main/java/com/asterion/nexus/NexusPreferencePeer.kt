@@ -194,7 +194,10 @@ internal object NexusPreferencePeer {
             p.OBJECTIVE_QUERY->NexusPersistentIntent.query(c,NexusIntentContract.query(request))
             p.OBJECTIVE_MUTATE->NexusPersistentIntent.mutate(c,NexusIntentContract.mutation(request))
             p.IMPROVEMENT_QUERY->p.improvement(request).let{NexusSpecialistImprovement.query(c,it.profile,it.offset,it.limit)}
-            p.IMPROVEMENT_RECEIPT->p.improvementReceipt(request).let{NexusSpecialistImprovement.acknowledge(c,it.profile,it.reportId,it.disposition)}
+            p.IMPROVEMENT_RECEIPT->p.improvementReceipt(request).let{
+                if(it.result!=null)NexusSpecialistImprovement.retainControlResult(c,it.profile,it.reportId,it.result,checkNotNull(it.receiptSha))
+                else NexusSpecialistImprovement.acknowledge(c,it.profile,it.reportId,it.disposition)
+            }
             p.COMPARISON->{
                 val command=p.comparison(request,System.currentTimeMillis())
                 val revision=model.recordEvidenceComparison(c,command.scope.domain,command.scope.context,command.preferred,command.other,

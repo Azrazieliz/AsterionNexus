@@ -75,25 +75,47 @@ class NexusControlSourcesTest {
         assertThrows(ControlDenied::class.java){grants.requireRead(NexusControlGrants.OWNER,token,item.itemId,item.revision)}
     }
 
-    @Test fun inspectionScalesOnlyAfterTheSmallFileThresholdAndNeverBeyondHostCaps() {
-        val maximum = source.MAX_BYTES
-        for (size in listOf(200L, 1_000_000L, 12_500_000L)) assertNull(source.inspectionBudget(size, maximum))
-        for (size in listOf(12_500_001L, 31_767_000L, 32L shl 20, 64L shl 20, 128L shl 20, maximum)) {
-            val b = requireNotNull(source.inspectionBudget(size, maximum))
-            assertEquals(setOf("work", "read_bytes", "memory_bytes", "output_bytes", "depth", "branches"),
-                b.keys().asSequence().toSet())
-            assertEquals(minOf(1_000_000_000L, 8 * size), b.getLong("work"))
-            assertEquals((2 * size).coerceIn(64L shl 20, maximum), b.getLong("read_bytes"))
-            assertEquals(128L shl 20, b.getLong("memory_bytes"))
-            assertEquals(16L shl 20, b.getLong("output_bytes"))
-            assertEquals(128, b.getInt("depth"))
-            assertEquals(100_000, b.getInt("branches"))
+    @Test fun compactAuthenticatedBlockIndexReusesVerifiedSourceWithoutPrematureWholeRead(){
+        val selected=file();val cache=folder.newFolder("verified-index");val exact=original()
+        class Counting(file:java.io.File):java.io.FileInputStream(file){
+            var loaded=0L
+            override fun read(b:ByteArray,off:Int,len:Int):Int=super.read(b,off,len).also{if(it>0)loaded+=it}
         }
-        for (size in listOf(0L, 199L, maximum + 1, Long.MIN_VALUE, Long.MAX_VALUE)) {
-            assertThrows(IllegalArgumentException::class.java) { source.inspectionBudget(size, maximum) }
+        val first=Counting(selected)
+        Session.open(first,exact,{},cache,{}).use{assertEquals(bytes.size.toLong(),first.loaded)}
+        val index=cache.listFiles()!!.single();assertEquals(NexusControlBlockIndex.storage(bytes.size.toLong()),index.length())
+        val reopened=Counting(selected)
+        Session.open(reopened,exact,{},cache,{}).use{reader->
+            assertEquals(0L,reopened.loaded)
+            assertArrayEquals(bytes.copyOfRange(4,29),reader.read(4,25));assertEquals(block.toLong(),reopened.loaded)
+            RandomAccessFile(selected,"rw").use{edit->edit.seek(block.toLong()+7);edit.write((bytes[block+7].toInt() xor 1) and 255)}
+            refused("STALE"){reader.read(block.toLong()+7,1)}
         }
-        assertThrows(IllegalArgumentException::class.java) { source.inspectionBudget(200, Long.MAX_VALUE) }
-        assertThrows(IllegalArgumentException::class.java) { source.inspectionBudget((32L shl 20) + 1, 32L shl 20) }
+        // A corrupt cache never authorizes altered original bytes. A newly
+        // sealed valid original repairs the index without an extra copy.
+        selected.writeBytes(bytes)
+        RandomAccessFile(index,"rw").use{edit->edit.seek(index.length()-1);val value=edit.read();edit.seek(index.length()-1);edit.write(value xor 1)}
+        val repaired=Counting(selected)
+        Session.open(repaired,exact,{},cache,{}).use{assertEquals(bytes.size.toLong(),repaired.loaded)}
+        val final=Counting(selected)
+        Session.open(final,exact,{},cache,{}).use{assertEquals(0L,final.loaded);assertArrayEquals(bytes.copyOfRange(bytes.size-10,bytes.size),it.read(bytes.size.toLong()-10,10))}
+    }
+
+    @Test fun inspectionScalesWithExactExtentAndKeepsBoundedWorkingMemory() {
+        val maximum=Long.MAX_VALUE
+        for(size in listOf(200L,1_000_000L,12_500_000L))assertNull(source.inspectionBudget(size,maximum))
+        for(size in listOf(12_500_001L,31_767_000L,128L shl 20,512L shl 20,4L shl 30,maximum)){
+            val b=requireNotNull(source.inspectionBudget(size,maximum))
+            assertEquals(setOf("work","read_bytes","memory_bytes","output_bytes","depth","branches"),b.keys().asSequence().toSet())
+            assertEquals(if(size>Long.MAX_VALUE/8)Long.MAX_VALUE else size*8,b.getLong("work"))
+            assertEquals((if(size>Long.MAX_VALUE/2)Long.MAX_VALUE else size*2).coerceAtLeast(64L shl 20),b.getLong("read_bytes"))
+            assertEquals(128L shl 20,b.getLong("memory_bytes"));assertEquals(16L shl 20,b.getLong("output_bytes"))
+            assertEquals(128,b.getInt("depth"));assertEquals(100_000,b.getInt("branches"))
+        }
+        for(size in listOf(0L,199L,Long.MIN_VALUE))assertThrows(IllegalArgumentException::class.java){source.inspectionBudget(size,maximum)}
+        assertThrows(IllegalArgumentException::class.java){source.inspectionBudget((32L shl 20)+1,32L shl 20)}
+        val large=pin.copy(bytes=4L shl 30);assertEquals(4L shl 30,source.parse(large.json()).bytes)
+        assertEquals(65536L,NexusControlBlockIndex.count(4L shl 30));assertTrue(NexusControlBlockIndex.storage(4L shl 30)<(3L shl 20))
     }
 
     @Test fun signedInspectionIsBehindTheExactFileSealAndClosesOnFailureOrRevocation() {
@@ -132,7 +154,7 @@ class NexusControlSourcesTest {
             { it.put("profile", "K02") }, { it.put("profile", "E09") }, { it.put("incomplete", true) },
             { it.put("key", p.digest("wrong owner")) }, { it.put("published", true) },
             { it.put("qualityAccepted", true) }, { it.put("bytes", "1200") }, { it.put("bytes", 199) },
-            { it.put("bytes", source.MAX_BYTES + 1) }, { it.put("sha256", "not a digest") },
+            { it.put("bytes", -1L) }, { it.put("sha256", "not a digest") },
             { it.getJSONObject("binding").put("previous", JSONObject()) },
             { it.getJSONObject("trust").getJSONObject("trustedKeys").getJSONArray(owner).put(0, p.digest("new")) }
         )

@@ -410,6 +410,11 @@ internal object NexusSpecialistImprovement {
                 if(it.moveToFirst()&&!it.isNull(0))it.getString(0)else null
             }
             row.put("reportId",id).put("communicationReceipt",acknowledgment?:JSONObject.NULL)
+            if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_work_result'",null).use{it.moveToFirst()}){
+                val result=db.rawQuery("SELECT body FROM control_work_result WHERE profile=? AND report=? ORDER BY received DESC LIMIT 1",arrayOf(profile,id)).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
+                if(result!=null)row.put("controlInvestigationResult",result)
+            }
+            row
         }
         val unavailable=db.rawQuery("SELECT state,COUNT(*) FROM unreadable WHERE profile=? GROUP BY state",arrayOf(profile)).use{r->buildMap{while(r.moveToNext())put(r.getString(0),r.getLong(1))}}
         val unreadable=listOf("unreadable","missing","live").sumOf{unavailable[it]?:0L}
@@ -420,6 +425,23 @@ internal object NexusSpecialistImprovement {
             .put("noLongerRetainedReceipts",unavailable["not-retained"]?:0L)
             .put("nextOffset",if(rows.size>limit)offset+limit else JSONObject.NULL)
         }
+    }
+    /** Authenticated Control delivery of its exact retained isolated source
+     * investigation. This is partner-reported candidate provenance, not
+     * proof that the phone runtime changed or that an improvement succeeded. */
+    fun retainControlResult(c:Context,profile:String,id:String,result:JSONObject,digest:String):JSONObject=write(c){db->
+        require(profile in store.profiles&&p.sha.matches(id)&&p.digest(result)==digest)
+        require(db.rawQuery("SELECT 1 FROM control_report WHERE profile=? AND id=?",arrayOf(profile,id)).use{it.moveToFirst()}){"Unknown offered report"}
+        db.execSQL("""CREATE TABLE IF NOT EXISTS control_work_result(profile TEXT NOT NULL,report TEXT NOT NULL,job TEXT NOT NULL,
+            digest TEXT NOT NULL,body TEXT NOT NULL,received INTEGER NOT NULL,PRIMARY KEY(profile,report,job)) WITHOUT ROWID""")
+        val job=result.getString("jobId")
+        val prior=db.rawQuery("SELECT digest FROM control_work_result WHERE profile=? AND report=? AND job=?",arrayOf(profile,id,job)).use{if(it.moveToFirst())it.getString(0)else null}
+        require(prior==null||prior==digest){"Conflicting exact Control Work result"}
+        if(prior==null)db.insertOrThrow("control_work_result",null,ContentValues().apply{
+            put("profile",profile);put("report",id);put("job",job);put("digest",digest);put("body",p.canonical(result));put("received",System.currentTimeMillis())
+        })
+        JSONObject().put("profile",profile).put("reportId",id).put("jobId",job).put("resultDigest",result.getString("resultDigest"))
+            .put("receiptSha256",digest).put("authenticatedControlResultRetained",true).put("softwareChangeAuthorized",false).put("behaviorQualified",false)
     }
     /** A communication receipt is not a diagnosis acceptance, completed
      * change or authorization to perform new work. Acknowledge only a report

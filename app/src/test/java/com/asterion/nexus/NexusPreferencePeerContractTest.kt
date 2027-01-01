@@ -180,4 +180,25 @@ class NexusPreferencePeerContractTest{
         val actual=JSONObject(requireNotNull(p.agenda(row).after).scope)
         assertEquals("reading",actual.getString("purpose"));assertEquals("evening",actual.getString("situation"))
     }
+    @Test fun delegatedInvestigationReceiptRequiresExactReviewedSourceAndActualResult(){
+        val report="a".repeat(64)
+        val result=JSONObject().put("schema","asterion.control.nexus-improvement-result/1")
+            .put("profile","E03").put("reportId",report).put("project","fixture-project").put("repositoryId","fixture-repository").put("repositoryRevision","fixture-revision")
+            .put("sourceSnapshotDigest","b".repeat(64)).put("indexTaskId","index-1").put("authorizationId","123e4567-e89b-12d3-a456-426614174000")
+            .put("jobId","job-1").put("resultDigest","c".repeat(64)).put("resultState","isolated-source-candidate")
+            .put("outcome","isolated-candidate-verified").put("candidateDigest","d".repeat(64)).put("ownerConfirmed",true)
+            .put("sourceModified",false).put("publicationAuthorized",false).put("behaviorQualified",false)
+        fun wire(body:JSONObject)=JSONObject().put("schema",p.SCHEMA).put("profile","E03").put("reportId",report)
+            .put("disposition","investigation-result").put("result",body).put("receiptSha256",NexusCorpusProtocol.digest(body))
+        assertEquals(result.getString("resultDigest"),p.improvementReceipt(wire(result)).result!!.getString("resultDigest"))
+        assertTrue(runCatching{p.improvementReceipt(wire(result).put("receiptSha256","0".repeat(64)))}.isFailure)
+        for(bad in listOf(JSONObject(result.toString()).put("ownerConfirmed",false),JSONObject(result.toString()).put("behaviorQualified",true),
+            JSONObject(result.toString()).put("publicationAuthorized",true),JSONObject(result.toString()).put("reportId","e".repeat(64)),
+            JSONObject(result.toString()).apply{remove("candidateDigest")},JSONObject(result.toString()).apply{remove("resultDigest")},
+            JSONObject(result.toString()).put("outcome","queued")))assertTrue(runCatching{p.improvementReceipt(wire(bad))}.isFailure)
+        val unresolved=JSONObject(result.toString()).put("outcome","investigation-unresolved").apply{remove("candidateDigest")}
+        assertEquals("investigation-unresolved",p.improvementReceipt(wire(unresolved)).result!!.getString("outcome"))
+        assertNull(p.improvementReceipt(JSONObject().put("schema",p.SCHEMA).put("profile","E03").put("reportId",report).put("disposition","presented")).result)
+    }
+
 }

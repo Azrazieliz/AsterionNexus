@@ -46,10 +46,10 @@ internal object NexusControlPortableRevision {
         val edition=NexusIntegratedExecutables.retained(c,pin);require(!edition.candidate)
         return Source(pin,NexusIntegratedExecutables.file(c,pin,signal?:CancellationSignal()),edition.manifest,edition.admission)
     }
-    private fun <T> read(c:Context,s:Source,f:File,sha:String,output:Long,signal:CancellationSignal?,body:(NativePackage)->T):T{
+    private fun <T> read(c:Context,s:Source,f:File,sha:String,output:Long,signal:CancellationSignal?,materialize:Boolean=false,body:(NativePackage)->T):T{
         signal?.throwIfCanceled();val budget=NexusNativeTaskOptions.sessionBudget(s.grant)
         fun cap(key:String,value:Long){budget.put(key,minOf(value,budget.getLong(key)))}
-        cap("work",1_000_000_000L);cap("memory_bytes",128L shl 20);cap("read_bytes",NexusControlSources.MAX_BYTES);cap("output_bytes",output)
+        cap("memory_bytes",128L shl 20);if(materialize)budget.put("output_bytes",output)else cap("output_bytes",output)
         val options=p.copy(s.grant.trust).put("preservedBaselineSha256",sha).put("revision",s.pin.revision)
             .put("compute",false).put("edit",false).put("budget",budget)
         NexusNativeHost.initialize(c);NexusResidentBudget.requireOpening(c,options)
@@ -86,10 +86,10 @@ internal object NexusControlPortableRevision {
         val before=System.currentTimeMillis()-2*NexusControlGrants.MAX_AGE_MS
         java.nio.file.Files.newDirectoryStream(dir.toPath(),"*.asterion").use{entries->for(entry in entries){val old=entry.toFile();if(p.uuid.matches(old.nameWithoutExtension)&&old.canonicalFile==old&&old.lastModified() in 1L until before)remove(base,old.nameWithoutExtension)}}
         val scratch=requireNotNull(NexusNativeTaskOptions.scratchGrant(s.grant,NexusPhoneBudget.spendable(dir)))
-        val maximum=minOf(scratch.storageBytes,scratch.writeBytes,NexusControlSources.MAX_BYTES,s.grant.resources.getLong("output_bytes")-PAD)
+        val maximum=minOf(scratch.storageBytes,scratch.writeBytes)-PAD
         require(maximum>=200);val id=UUID.randomUUID().toString();val out=temporary(base,id);require(!out.exists());var prepared=false
         try{
-            val summary=read(c,s,s.file,pin.sha,maximum+PAD,signal){native->
+            val summary=read(c,s,s.file,pin.sha,maximum+PAD,signal,materialize=true){native->
                 val facts=inspect(native,s,pin.sha,pin.bytes,false,signal::throwIfCanceled)
                 val request=JSONObject().put("method","nativeMaterializePortable").put("namespace",pin.namespace).put("revision",pin.revision)
                     .put("materializationGrant",true).put("materializationRoot",dir.path).put("path",out.path).put("maximumPortableBytes",maximum)
@@ -110,6 +110,6 @@ internal object NexusControlPortableRevision {
         fun current(){require(file.canonicalFile==file&&file.isFile&&file.length()==pin.bytes&&s.file.canonicalFile==s.file&&s.file.isFile&&s.file.length()==bytes&&s.file.lastModified()==stamp)}
         current();require(digest(s.file,check)==s.pin.sha);check();first(file,s.manifest)
         read(c,s,file,pin.sha256,16L shl 20,null){require(inspect(it,s,pin.sha256,pin.bytes,true,check).closure==origin.closure)}
-        check();return NexusControlSources.Session.open(file.inputStream(),pin,check,::current)
+        check();return NexusControlSources.Session.open(file.inputStream(),pin,check,NexusControlSources.hashStorage(c),::current)
     }
 }

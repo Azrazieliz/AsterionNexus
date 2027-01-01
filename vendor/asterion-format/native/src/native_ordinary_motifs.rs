@@ -470,22 +470,55 @@ impl SemanticBag {
 fn same_optional(a:&Option<String>,z:&Option<String>)->bool{a.as_ref().zip(z.as_ref()).is_some_and(|(x,y)|x==y)}
 fn semantic_bags(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<SemanticBag>>{
     let rows=q["sources"].as_array().ok_or("E_SHAPE: semantic evidence bags")?;
+    semantic_bags_from(rows,b,c,|row,b,c|SemanticBag::read(row,b,c))
+}
+fn semantic_bags_from(rows:&[Value],b:&mut Budget,c:&AtomicBool,
+    mut read:impl FnMut(&Value,&mut Budget,&AtomicBool)->Result<SemanticBag>)->Result<Vec<SemanticBag>>{
     let mut result:Vec<SemanticBag>=Vec::new();
+    let mut exact=std::collections::BTreeMap::<(&str,String),bool>::new();
+    let mut fingerprints=Vec::<usize>::new();
     for row in rows{
-        let bag=SemanticBag::read(row,b,c)?;
+        let prior_bytes=b.live_bytes;
+        let bag=read(row,b,c)?;
         if bag.pin["partition"]=="query"{return Err("E_SCOPE: a query cannot teach semantic fit".into())}
         // Retain distinct originals. A near-duplicate or reused projection
         // is not another evidence vote; cross-partition aliases invalidate
         // the intended independent examination.
         let mut alias=false;
-        for previous in &result{
-            b.charge(1,c)?;
-            if !bag.distinct_original(previous){
-                if bag.held()!=previous.held(){return Err("E_EVIDENCE: source/duplicate alias crosses semantic holdout".into())}
-                alias=true;break;
+        // Exact aliases are indexed (same group alone is not an alias).
+        // Check every encountered alias before discarding, so a duplicate
+        // that is linked indirectly cannot cross the held boundary.
+        for key in ["source","raster","location","projectionDigest","duplicateGroup"]{
+            if let Some(value)=bag.pin[key].as_str(){
+                b.charge(1,c)?;
+                if let Some(held)=exact.get(&(key,value.to_owned())){
+                    if bag.held()!=*held{return Err("E_EVIDENCE: source/duplicate alias crosses semantic holdout".into())}
+                    alias=true;
+                }
             }
         }
-        if !alias{result.push(bag);}
+        if bag.pin["perceptualHash"].is_string(){
+            for i in &fingerprints{
+                b.charge(1,c)?;
+                let previous=&result[*i];
+                if !bag.distinct_original(previous){
+                    if bag.held()!=previous.held(){return Err("E_EVIDENCE: source/duplicate alias crosses semantic holdout".into())}
+                    alias=true;
+                }
+            }
+        }
+        if alias{b.live_bytes=prior_bytes;}
+        for key in ["source","raster","location","projectionDigest","duplicateGroup"]{
+            if let Some(value)=bag.pin[key].as_str(){
+                let entry=(key,value.to_owned());
+                if !exact.contains_key(&entry){b.reserve(value.len()as u64+128)?;exact.insert(entry,bag.held());}
+            }
+        }
+        if !alias{
+            if bag.pin["perceptualHash"].is_string(){fingerprints.push(result.len());}
+            b.reserve(crate::operative::canonical(&bag.pin)?.len()as u64+256)?;
+            result.push(bag);
+        }
     }
     if result.iter().any(|r|r.rows.d!=result.first().map_or(r.rows.d,|z|z.rows.d)){
         return Err("E_SHAPE: shared semantic region encoder".into())
@@ -632,8 +665,30 @@ fn confounders(rows:&[(String,bool,f64,BTreeSet<String>)],concept:&str,cutoff:f6
     Ok(unresolved)
 }
 pub(crate) fn semantic_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let concept=q["concept"].as_str().filter(|s|!s.trim().is_empty()&&!s.chars().any(char::is_control)).ok_or("E_TYPE: semantic target")?;
+    let concept=semantic_concept(q)?;
     let bags=semantic_bags(q,b,c)?;
+    semantic_fit_bags(concept,bags,b,c)
+}
+fn semantic_concept(q:&Value)->Result<&str>{
+    Ok(q["concept"].as_str().filter(|s|!s.trim().is_empty()&&!s.chars().any(char::is_control)).ok_or("E_TYPE: semantic target")?)
+}
+/// Read one exact native projection page at a time, retaining only decoded
+/// numerical bags for the same cohort fit. The caller must attest the page
+/// before supplying it; no page becomes a separate independently fit model.
+pub(crate) fn semantic_fit_paged(q:&Value,b:&mut Budget,c:&AtomicBool,
+    mut read:impl FnMut(&Value,&mut Budget)->Result<(Value,u64)>)->Result<Value>{
+    let concept=semantic_concept(q)?;
+    let pages=q["sources"].as_array().ok_or("E_SHAPE: semantic evidence pages")?;
+    let bags=semantic_bags_from(pages,b,c,|descriptor,b,c|{
+        let (page,bytes)=read(descriptor,b)?;
+        b.reserve(bytes)?;
+        let bag=SemanticBag::read(&page,b,c);
+        b.release(bytes);
+        bag
+    })?;
+    semantic_fit_bags(concept,bags,b,c)
+}
+fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let study=bags.iter().filter(|v|!v.held()).collect::<Vec<_>>();
     // Independently witnessed artists cannot cross the held boundary.
     // Unknown artist provenance is not invented. It is reported separately.
@@ -865,6 +920,28 @@ mod tests{
         // Study and held original custody cannot reappear as novel query.
         let mut duplicate=sources[0].clone();duplicate["partition"]=json!("query");
         assert!(semantic_observe(&json!({"source":duplicate,"models":models}),&mut b,&c)?["observations"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]fn weak_semantic_paged_fit_is_joint_and_exact_after_reopen()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(32_000_000,20_000_000);
+        let sources=semantic_fixture(false,&mut b,&c)?;
+        let ordinary=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        let manifest=sources.iter().enumerate().map(|(i,row)|json!({"index":i,"source":row["source"]})).collect::<Vec<_>>();
+        let q=json!({"concept":"concept-local","sources":manifest});
+        let mut budget=Budget::new(32_000_000,20_000_000);
+        let mut opened=0;
+        let paged=semantic_fit_paged(&q,&mut budget,&c,|descriptor,_|{
+            let index=n(&descriptor["index"])?;let row=sources[index].clone();
+            assert_eq!(row["source"],descriptor["source"]);opened+=1;
+            let bytes=crate::operative::canonical(&row)?.len()as u64*4;
+            Ok((row,bytes))
+        })?;
+        assert_eq!(opened,sources.len());assert_eq!(ordinary,paged);
+        let mut interrupted=Budget::new(32_000_000,20_000_000);
+        assert!(semantic_fit_paged(&q,&mut interrupted,&c,|descriptor,_|{
+            let i=n(&descriptor["index"])?;if i==sources.len()/2{return Err("E_CANCELLED: page interrupted".into())}
+            Ok((sources[i].clone(),4096))
+        }).is_err());
         Ok(())
     }
     #[test]fn weak_semantic_does_not_invent_identifiability_or_use_held_to_fit()->Result<()>{

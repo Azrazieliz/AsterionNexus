@@ -48,7 +48,7 @@ pub(super) fn decode_field(page:&Value,extent:[u64;2],sha:&str,edition:&str,shap
 /// Read one exact enrolled host-signed manifest member under the existing
 /// raw checkpoint's private journal grant. Neither a caller-supplied path
 /// nor a lossy independently fitted cohort crosses the ABI.
-pub(super) fn read_original_page(root:&std::path::Path,descriptor:&Value,b:&mut Budget<'_>)->Result<Value>{
+fn read_exact_page(root:&std::path::Path,descriptor:&Value,b:&mut Budget<'_>)->Result<Value>{
     use std::io::Read;
     let sha=digest(&descriptor["pageSha256"])?;
     let bytes=descriptor["pageBytes"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: exact reviewed page extent")?;
@@ -65,10 +65,28 @@ pub(super) fn read_original_page(root:&std::path::Path,descriptor:&Value,b:&mut 
     b.limits.memory_bytes=previous-bytes;
     let parsed=parse(&raw,b);
     b.limits.memory_bytes=b.limits.memory_bytes.checked_add(bytes).ok_or("E_LIMIT: reviewed page buffer release")?;
-    let value=parsed?;
+    parsed
+}
+pub(super) fn read_original_page(root:&std::path::Path,descriptor:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let value=read_exact_page(root,descriptor,b)?;
     if value["source"]!=descriptor["source"]||value["qualificationGroup"]!=descriptor["qualificationGroup"]||
         value["partition"]!=descriptor["partition"]||value.get("cachedField").is_none()||value.get("recognition").is_some(){
         return Err("E_INTEGRITY: enrolled reviewed page scope changed".into())}
+    Ok(value)
+}
+
+
+/// Exact signed weak-semantic projection pages are a separate contract,
+/// not a reviewed-region or negative-label record. A compact manifest binds
+/// original identity, source cohort and region projection before decoding.
+pub(super) fn read_semantic_page(root:&std::path::Path,descriptor:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let value=read_exact_page(root,descriptor,b)?;
+    for key in ["source","group","partition","projectionDigest"]{
+        if value[key]!=descriptor[key]{return Err("E_INTEGRITY: enrolled semantic page scope changed".into())}
+    }
+    if value.get("projection").is_none()||value.get("cachedField").is_some()||value.get("recognition").is_some(){
+        return Err("E_SCOPE: exact weak-semantic projection page".into())
+    }
     Ok(value)
 }
 
@@ -89,6 +107,21 @@ mod tests{
         descriptor["partition"]=json!("study");
         let mut changed=raw.clone();changed[0]=b'[';std::fs::write(&path,&changed)?;
         assert!(read_original_page(folder.path(),&descriptor,&mut b).is_err());
+        Ok(())
+    }
+    #[test]fn signed_semantic_page_reopens_exact_projection_and_group()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let folder=tempfile::tempdir()?;
+        let page=json!({"source":"a".repeat(64),"group":"b".repeat(64),"partition":"study","projectionDigest":"c".repeat(64),"projection":{"regions":[]}});
+        let raw=serde_json::to_vec(&page)?;let sha=hash(&raw);
+        let path=folder.path().join(format!("e08-raw-fit-{sha}.json"));std::fs::write(&path,&raw)?;
+        let mut descriptor=json!({"source":page["source"],"group":page["group"],"partition":page["partition"],"projectionDigest":page["projectionDigest"],"pageSha256":sha,"pageBytes":raw.len()});
+        assert_eq!(read_semantic_page(folder.path(),&descriptor,&mut b)?,page);
+        descriptor["group"]=json!("d".repeat(64));
+        assert!(read_semantic_page(folder.path(),&descriptor,&mut b).is_err());
+        descriptor["group"]=page["group"].clone();
+        let mut changed=raw.clone();changed[0]=b'[';std::fs::write(path,&changed)?;
+        assert!(read_semantic_page(folder.path(),&descriptor,&mut b).is_err());
         Ok(())
     }
     #[test]fn retained_field_reuses_exact_acquired_float_bits_and_rejects_changed_source_or_edition()->Result<()>{

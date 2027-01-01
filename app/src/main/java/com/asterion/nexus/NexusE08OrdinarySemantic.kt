@@ -42,6 +42,7 @@ internal object NexusE08OrdinarySemantic {
             PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_source_change(scope TEXT NOT NULL,basis TEXT NOT NULL,after_seq INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_transport(scope TEXT NOT NULL,basis TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,epoch INTEGER NOT NULL,
             budget INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort_lane(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,lane INTEGER NOT NULL,
@@ -170,15 +171,45 @@ internal object NexusE08OrdinarySemantic {
     }&&(a.optString("partition")==b.optString("partition")||
         a.optString("artistGroup").let{x->x.isBlank()||b.optString("artistGroup").isBlank()||x!=b.optString("artistGroup")})
 
-    private data class Cohort(val epoch:Long,val members:List<Member>,val ready:Boolean)
-    private fun cohort(c:Context,db:SQLiteDatabase,scope:String,basis:String,concept:String,epoch:Long,get:(Int)->Source?,signal:CancellationSignal):Cohort{
+    private data class Page(val image:Int,val digest:String,val pin:JSONObject,val extent:Long,val lane:Int)
+    private fun Member.page(concept:String):Page{
+        val size=p.utf8(wire.toString()).size.toLong()+256L
+        val positive=wire.optJSONArray("topics")?.let{a->(0 until a.length()).any{a.getString(it)==concept}}==true
+        val lane=(if(positive)0 else 2)+(if(wire.getString("partition")=="held")1 else 0)
+        return Page(image,digest,pagePin(wire),size,lane)
+    }
+    // Page manifest and native receipt carry only exact custody pins. The
+    // real per-page bytes are metered separately from the control envelope.
+    internal fun pagePin(wire:JSONObject):JSONObject=JSONObject().also{pin->
+        wire.keys().forEach{key->if(key!="projection"&&key!="topics")pin.put(key,wire.get(key))}
+    }
+    internal fun descriptorExtent(pin:JSONObject):Long=p.utf8(pin.toString()).size.toLong()+768L
+    /** Resource refusal only: keep independent balanced partitions in a
+     * smaller trial. The native held qualification minimum is two independent
+     * groups per lane; no count substitutes for a passing statistical test. */
+    internal fun retryIndices(lanes:List<Int>):List<Int>{
+        val byLane=lanes.indices.groupBy{lanes[it]}
+        if((0..3).any{byLane[it].orEmpty().size<2})return emptyList()
+        return (0..3).flatMap{lane->byLane.getValue(lane).let{items->items.take(maxOf(2,(items.size+1)/2))}}.sorted()
+            .takeIf{it.size<lanes.size}.orEmpty()
+    }
+    private fun actualFitWindowRefusal(failure:Throwable):Boolean=generateSequence(failure){it.cause}.take(8).any{
+        it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope")
+    }
+    private data class Cohort(val epoch:Long,val members:List<Page>,val ready:Boolean)
+    private fun cohort(c:Context,db:SQLiteDatabase,scope:String,basis:String,concept:String,epoch:Long,get:(Int)->Source?,signal:CancellationSignal,pageRoom:Long):Cohort{
         val limits=Runtime.getRuntime()
-        val budget=minOf(NexusJournalWire.request.toLong()/2,(limits.maxMemory()-(limits.totalMemory()-limits.freeMemory())).coerceAtLeast(0L)/8)
+        // Only compact descriptors stay resident on Android. Source pages are
+        // read and staged one by one under native grant and disk custody.
+        val budget=minOf(NexusResidentBudget.unclaimed(c)/4L,pageRoom)
+        val descriptorBudget=minOf(NexusJournalWire.request.toLong()/2,(limits.maxMemory()-(limits.totalMemory()-limits.freeMemory())).coerceAtLeast(0L)/8)
+        require(descriptorBudget>0)
         val active=db.rawQuery("SELECT epoch,budget FROM nx_e08_semantic_cohort WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
             .use{r->if(r.moveToFirst())r.getLong(0) to r.getLong(1)else null}
         val frozen=active?.first?:epoch
-        val ceiling=active?.second?:budget
+        val ceiling=active?.second?.takeIf{it>0}?:budget
         require(ceiling>0&&budget>0)
+        if(active!=null&&active.second==0L)db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=? WHERE scope=? AND basis=? AND concept=?",arrayOf(ceiling,scope,basis,concept))
         if(active==null){
             db.beginTransactionNonExclusive();try{
                 db.execSQL("INSERT INTO nx_e08_semantic_cohort VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,frozen,ceiling))
@@ -186,8 +217,8 @@ internal object NexusE08OrdinarySemantic {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
-        val selected=ArrayList<Member>()
-        var used=0L
+        val selected=ArrayList<Page>()
+        var used=0L;var descriptorUsed=0L
         val saved=db.rawQuery("SELECT image,digest,bytes FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? ORDER BY image",arrayOf(scope,basis,concept))
             .use{r->buildList{while(r.moveToNext())add(Triple(r.getInt(0),r.getString(1),r.getLong(2)))}}
         require(saved.sumOf{it.third}<=budget){"The frozen semantic cohort awaits its original working-memory grant"}
@@ -196,7 +227,7 @@ internal object NexusE08OrdinarySemantic {
             val m=member(c,db,scope,basis,image,get,signal)
             if(m==null||m.digest!=digest){
                 db.execSQL("DELETE FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? AND image=?",arrayOf(scope,basis,concept,image))
-            }else{selected.add(m);used+=bytes}
+            }else{val page=m.page(concept);selected.add(page);used+=bytes;descriptorUsed+=descriptorExtent(page.pin);require(descriptorUsed<=descriptorBudget){"The frozen semantic manifests await working memory"}}
         }
         data class Lane(val id:Int,val after:Int,val finished:Boolean)
         val lanes=db.rawQuery("SELECT lane,after_image,finished FROM nx_e08_semantic_cohort_lane WHERE scope=? AND basis=? AND concept=? ORDER BY lane",arrayOf(scope,basis,concept))
@@ -222,15 +253,16 @@ internal object NexusE08OrdinarySemantic {
             var end=batch.isEmpty()
             for(image in batch){
                 signal.throwIfCanceled();after=image
-                val next=member(c,db,scope,basis,image,get,signal)?:continue
-                if(selected.any{!independent(it.wire,next.wire)})continue
-                val extent=p.utf8(next.wire.toString()).size.toLong()+256
-                if(used+extent>ceiling){end=true;break}
+                val next=member(c,db,scope,basis,image,get,signal)?.page(concept)?:continue
+                if(selected.any{!independent(it.pin,next.pin)})continue
+                val extent=next.extent
+                val descriptor=descriptorExtent(next.pin)
+                if(used+extent>ceiling||descriptorUsed+descriptor>descriptorBudget){end=true;break}
                 require(used+extent<=budget){"The frozen semantic cohort awaits working memory"}
                 // One source group per lane turn; positivity and held
                 // representation cannot be starved by the first wide lane.
                 db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_cohort_member VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,image,next.digest,extent))
-                used+=extent;selected.add(next);break
+                used+=extent;descriptorUsed+=descriptor;selected.add(next);break
             }
             if(end)finished++
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET after_image=?,finished=? WHERE scope=? AND basis=? AND concept=? AND lane=?",
@@ -288,10 +320,23 @@ internal object NexusE08OrdinarySemantic {
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    /** One-time upgrade from inline fitting to a paged raw roster. Retry
+     * formerly wire-limited concepts without touching original media or
+     * erasing qualified historical models or the saved source frontier. */
+    private fun pagedTransport(db:SQLiteDatabase,scope:String,basis:String){
+        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=1",arrayOf(scope,basis)).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive();try{
+            db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET finished=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,1)",arrayOf(scope,basis))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
     /** One incremental source or concept fit per independent scheduler turn. */
     fun runSlice(c:Context,db:SQLiteDatabase,scope:String,basis:String,signal:CancellationSignal,
-                 get:(Int)->Source?,fit:(String,JSONArray)->JSONObject):Boolean{
-        install(db);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
+                 get:(Int)->Source?,pageRoom:()->Long,fit:(String,List<JSONObject>,(JSONObject)->JSONObject)->JSONObject):Boolean{
+        install(db);pagedTransport(db,scope,basis);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
         // Fit and indexing are independently resumable. Alternate using the
         // persisted count parity so new arrivals cannot starve qualification.
         db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_turn(scope,basis) VALUES(?,?)",arrayOf(scope,basis))
@@ -303,13 +348,38 @@ internal object NexusE08OrdinarySemantic {
                 ORDER BY due,concept LIMIT 1""",arrayOf(scope,basis,now().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1) else null}?:return false
             val (concept,epoch)=target
             try{
-                val group=cohort(c,db,scope,basis,concept,epoch,get,signal)
+                val group=cohort(c,db,scope,basis,concept,epoch,get,signal,pageRoom())
                 if(!group.ready){
                     db.execSQL("UPDATE nx_e08_semantic_work SET due=? WHERE scope=? AND basis=? AND concept=?",arrayOf(now()+1000L,scope,basis,concept))
                     return true
                 }
-                val members=group.members
-                val result=if(members.isEmpty())JSONObject().put("models",JSONArray())else fit(concept,JSONArray(members.map{it.wire}))
+                var members=group.members
+                fun actualFit():JSONObject {
+                    if(members.isEmpty())return JSONObject().put("models",JSONArray())
+                    val bySource=members.associateBy{it.pin.getString("source")}
+                    require(bySource.size==members.size)
+                    return fit(concept,members.map{it.pin}){descriptor->
+                        signal.throwIfCanceled()
+                        val page=checkNotNull(bySource[descriptor.getString("source")])
+                        val live=checkNotNull(member(c,db,scope,basis,page.image,get,signal))
+                        require(live.digest==page.digest&&p.same(pagePin(live.wire),descriptor)){"The exact semantic source changed before page staging"}
+                        live.wire
+                    }
+                }
+                var answer:JSONObject
+                while(true){
+                    signal.throwIfCanceled()
+                    try{answer=actualFit();break}
+                    catch(cancel:OperationCanceledException){throw cancel}
+                    catch(failure:Exception){
+                        if(!actualFitWindowRefusal(failure))throw failure
+                        val indices=retryIndices(members.map{it.lane})
+                        if(indices.isEmpty())throw failure
+                        members=indices.map{members[it]}
+                    }
+                }
+                val result=answer.put("androidCohortPageCount",group.members.size).put("androidFittedPageCount",members.size)
+                    .put("androidFullCohortFit",members.size==group.members.size)
                 if(members.isNotEmpty())require(result.getString("schema")=="asterion.e08-weak-semantic-fit/1"&&result.opt("canonicalWrite")==false)
                 val qualified=rows(result.getJSONArray("models")).filter{m->
                     m.optString("schema")=="asterion.e08-weak-semantic-model/1"&&m.optString("concept")==concept&&m.optJSONObject("qualification")?.optBoolean("admitted")==true

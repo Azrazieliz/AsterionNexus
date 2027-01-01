@@ -8,7 +8,7 @@ use crate::owned_artwork_corpus::reviewed_regions::decode_observed_runs;
 #[path="initial_raw_aperture_spatial.rs"]mod spatial;
 use std::sync::Arc;
 #[path="initial_raw_aperture_cache.rs"]mod cache;
-use cache::{encode_field,decode_field,read_original_page};
+use cache::{encode_field,decode_field,read_original_page,read_semantic_page};
 
 const BASIS:&str="asterion.e08-raw-aperture-feature/1";
 fn digest(v:&Value)->Result<&str>{
@@ -260,10 +260,22 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let edition=hash(&serde_json::to_vec(&json!({"basis":BASIS,"request":hash(raw_request),"checkpoint":hash(previous),"graph":graph["outputs"],"shape":shape}))?);
     let originals=payload["originals"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact actual reviewed source population")?;
-    if matches!(payload["schema"].as_str(),Some("asterion.e08-raw-ordinary-semantic-fit/1"|"asterion.e08-raw-ordinary-semantic-observe/1")){
+    if matches!(payload["schema"].as_str(),Some("asterion.e08-raw-ordinary-semantic-fit/1"|"asterion.e08-raw-ordinary-semantic-paged-fit/1"|"asterion.e08-raw-ordinary-semantic-observe/1")){
         let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
-        let result=if payload["schema"]=="asterion.e08-raw-ordinary-semantic-fit/1"{
-            let mut result=concepts::ordinary_motifs::semantic_fit(&json!({"concept":payload["concept"],"sources":originals}),&mut numeric,c)?;
+        let paged=payload["schema"]=="asterion.e08-raw-ordinary-semantic-paged-fit/1";
+        let result=if paged||payload["schema"]=="asterion.e08-raw-ordinary-semantic-fit/1"{
+            let fit=json!({"concept":payload["concept"],"sources":originals});
+            let mut result=if paged{
+                concepts::ordinary_motifs::semantic_fit_paged(&fit,&mut numeric,c,|descriptor,numeric|{
+                    let cap=numeric.max_bytes.saturating_sub(numeric.live_bytes);
+                    let page=b.with_memory_cap(cap,|b|read_semantic_page(&work.root,descriptor,b))?;
+                    // The disk/parser work is charged by the outer budget;
+                    // reduce remaining numerical work rather than double count.
+                    numeric.max_work=b.limits.work.saturating_sub(b.work);
+                    let bytes=value_bytes(&page,cap,0)?;
+                    Ok((page,bytes))
+                })?
+            }else{concepts::ordinary_motifs::semantic_fit(&fit,&mut numeric,c)?};
             for model in result["models"].as_array_mut().ok_or("E_SHAPE: raw semantic model roster")?{
                 model["producerRevision"]=json!(hash(previous));
                 model["producerNamespace"]=json!(edition);
@@ -284,10 +296,11 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             concepts::ordinary_motifs::semantic_observe(&json!({"source":original,"models":payload["models"]}),&mut numeric,c)?
         };
         b.record_observed(numeric.work,0,false)?;
-        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+        let mut reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
             "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
             "ordinarySemantic":result,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,"automaticFilingAuthority":false,
             "heldEncoderUnseenEstablished":false});
+        if paged{reply["jointPagedOriginalCount"]=json!(originals.len());}
         b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
     }
     if matches!(payload["schema"].as_str(),Some("asterion.e08-raw-ordinary-project/1"|"asterion.e08-raw-ordinary-fit/1"|"asterion.e08-raw-ordinary-observe/1")){

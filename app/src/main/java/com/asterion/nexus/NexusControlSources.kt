@@ -18,7 +18,7 @@ import java.security.MessageDigest
  */
 internal object NexusControlSources {
     private val P = NexusCorpusProtocol
-    const val MAX_BYTES = 512L * 1024 * 1024
+    const val MAX_BYTES = Long.MAX_VALUE // extent is a signed positive Android file offset, not a content limit
     const val MAX_READ = 64 * 1024
     private val mimePattern = Regex("[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+")
     class Failure(val code: String) : IOException(code)
@@ -151,15 +151,15 @@ internal object NexusControlSources {
      * verification meters hashing, parsing and signature work separately from
      * the input extent. The default 100M work can fail below the 32 MiB UI cap.
      * Keep defaults for small inputs. Scale only work and repeat reads, under
-     * the Nexus 1B-work policy and 512 MiB read cap; memory is HALF the native
+     * the exact verified byte extent; memory is HALF the native
      * default. The runtime still admits the session against its process ledger.
      * This is not a request option or a grant for another file or operation. */
     internal fun inspectionBudget(bytes: Long, ceiling: Long): JSONObject? {
         require(ceiling in 200..MAX_BYTES && bytes in 200..ceiling)
-        val work = minOf(1_000_000_000L, bytes * 8)
+        val work = if(bytes>Long.MAX_VALUE/8)Long.MAX_VALUE else bytes*8
         if (work <= 100_000_000L) return null
         return JSONObject().put("work", work)
-            .put("read_bytes", (bytes * 2).coerceIn(64L shl 20, MAX_BYTES))
+            .put("read_bytes", (if(bytes>Long.MAX_VALUE/2)Long.MAX_VALUE else bytes*2).coerceAtLeast(64L shl 20))
             .put("memory_bytes", 128L shl 20).put("output_bytes", 16L shl 20)
             .put("depth", 128).put("branches", 100_000L)
     }
@@ -174,7 +174,7 @@ internal object NexusControlSources {
         inspectionBudget(pin.bytes, MAX_BYTES)?.let { options.put("budget", it) }
         NexusNativeHost.initialize(c)
         NativePackage(file, options.toString()).use { runtime ->
-            val observed = NexusFirstRevision.verify(file, runtime, "K01", namespace, pin.revision, pin.sha256, MAX_BYTES)
+            val observed = NexusFirstRevision.verify(file, runtime, "K01", namespace, pin.revision, pin.sha256, pin.bytes)
             require(observed.get("manifestChunk") == row.get("manifestChunk") &&
                 observed.get("closureDigest") == row.get("closureDigest"))
             val inspection = JSONObject(runtime.request("{\"method\":\"inspect\"}"))
@@ -265,7 +265,7 @@ internal object NexusControlSources {
         if (parent == null && pin.type!="library.original") {
             val (file, receipt) = first(c, pin)
             check()
-            return Session.openCharacter(source { file.inputStream() }, pin, check, { first(c, pin) }) {
+            return Session.openCharacter(source { file.inputStream() }, pin, check,hashStorage(c), { first(c, pin) }) {
                 signed(c, pin, file, receipt)
             }
         }
@@ -279,22 +279,24 @@ internal object NexusControlSources {
                 catch (e: Throwable) { fd.close(); throw e }
             } else NexusRegistry(c).original(item).inputStream()
         }
-        return Session.open(stream, pin, check) { parent?.let{first(c,it)}; exact(c, pin) }
+        return Session.open(stream, pin, check,hashStorage(c)) { parent?.let{first(c,it)}; exact(c, pin) }
     }
+
+    internal fun hashStorage(c:Context)=File(c.cacheDir.canonicalFile,"control-block-verification")
 
     /** Do not transfer a descriptor to a peer: it could outlive revocation.
      * Each returned range is verified against the full-file admission pass on
      * this same descriptor. Per-block hashes detect in-place changes even if
      * length, pathname, mtime and provider metadata have not changed. */
     class Session private constructor(
-        private val stream: FileInputStream, private val pin: Pin, private val hashes: Array<ByteArray>,
+        private val stream: FileInputStream, private val pin: Pin, private val hashes: NexusControlBlockIndex,
         private val check: () -> Unit, private val current: () -> Unit,
         private val surface: NexusCreativeSurface.Projection?
     ) : ControlRangeReader {
         @Volatile private var closed = false
         override fun close() {
             closed = true
-            stream.close()
+            try{stream.close()}finally{hashes.close()}
         }
 
         private fun live() {
@@ -303,8 +305,8 @@ internal object NexusControlSources {
             if (Thread.currentThread().isInterrupted) throw Failure("UNREADABLE")
         }
 
-        private fun block(index: Int, buffer: ByteArray): Int = source {
-            val start = index.toLong() * MAX_READ
+        private fun block(index: Long, buffer: ByteArray): Int = source {
+            val start = index * MAX_READ
             val length = minOf(MAX_READ.toLong(), pin.bytes - start).toInt()
             stream.channel.position(start)
             var copied = 0
@@ -324,19 +326,23 @@ internal object NexusControlSources {
         private fun seal() {
             live()
             extent()
+            current();live()
+            if(hashes.ready)return // expected block hashes are bound to an earlier complete verified SHA of this exact pin
             val digest = MessageDigest.getInstance("SHA-256")
             val blockHash = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(MAX_READ)
-            for (index in hashes.indices) {
-                if (index % 16 == 0) live()
+            for (index in 0L until hashes.blocks) {
+                if (index % 16L == 0L) live()
                 val n = block(index, buffer)
                 digest.update(buffer, 0, n)
                 blockHash.update(buffer, 0, n)
-                hashes[index] = blockHash.digest()
+                hashes.append(index,blockHash.digest())
             }
             if (P.hex(digest.digest()) != pin.sha256) throw Failure("STALE")
             extent()
             current()
+            live()
+            hashes.commit(::live)
             live()
         }
 
@@ -349,15 +355,17 @@ internal object NexusControlSources {
                 val result = ByteArray(count)
                 val buffer = ByteArray(MAX_READ)
                 val hash = MessageDigest.getInstance("SHA-256")
+                val expected=ByteArray(32)
                 var copied = 0
                 while (copied < count) {
                     live()
                     val at = offset + copied
-                    val index = (at / MAX_READ).toInt()
+                    val index = at / MAX_READ
                     val within = (at % MAX_READ).toInt()
                     val n = block(index, buffer)
                     hash.update(buffer, 0, n)
-                    if (!MessageDigest.isEqual(hash.digest(), hashes[index])) throw Failure("STALE")
+                    hashes.get(index,expected)
+                    if (!MessageDigest.isEqual(hash.digest(), expected)) throw Failure("STALE")
                     val take = minOf(n - within, count - copied)
                     buffer.copyInto(result, copied, within, within + take)
                     copied += take
@@ -376,8 +384,10 @@ internal object NexusControlSources {
             /** Seal the exact source before making a size-based observation
              * allowance. No read can escape a failed or revoked inspection. */
             internal fun openCharacter(stream: FileInputStream, pin: Pin, check: () -> Unit,
-                                       current: () -> Unit, inspect: () -> Unit): Session {
-                val session = open(stream, pin, check, current)
+                                       current: () -> Unit, inspect: () -> Unit): Session = openCharacter(stream,pin,check,null,current,inspect)
+            internal fun openCharacter(stream: FileInputStream, pin: Pin, check: () -> Unit,
+                                       storage:File?,current: () -> Unit, inspect: () -> Unit): Session {
+                val session = open(stream, pin, check,storage,current)
                 try {
                     if (pin.type != "K01") throw Failure("OUT_OF_SCOPE")
                     inspect()
@@ -391,11 +401,13 @@ internal object NexusControlSources {
             }
 
             internal fun open(stream: FileInputStream, pin: Pin, check: () -> Unit, current: () -> Unit): Session =
-                sealAsset(stream, pin, check, null, current = current)
+                open(stream,pin,check,null,current)
+            internal fun open(stream:FileInputStream,pin:Pin,check:()->Unit,storage:File?,current:()->Unit):Session =
+                sealAsset(stream,pin,check,null,storage=storage,current=current)
 
             internal fun sealAsset(stream: FileInputStream, pin: Pin, check: () -> Unit,
                                 projection: NexusCreativeSurface.Projection?, rig: NexusCreativeRig? = null,
-                                current: () -> Unit): Session {
+                                storage:File?=null,current: () -> Unit): Session {
                 try {
                     // Stereo always needs JSON replacement. Only an exact,
                     // separately attested direct rig admits unchanged bytes.
@@ -403,8 +415,9 @@ internal object NexusControlSources {
                         if (pin.type != "asset.E03" || projection != null || rig.sha != pin.sha256 ||
                             rig.bytes != pin.bytes) throw Failure("OUT_OF_SCOPE")
                     } else if ((projection != null) != (pin.type == "asset.E03")) throw Failure("OUT_OF_SCOPE")
-                    val chunks = ((pin.bytes + MAX_READ - 1) / MAX_READ).toInt()
-                    return Session(stream, pin, Array(chunks) { byteArrayOf() }, check, current, projection).also { it.seal() }
+                    check();val hashes=NexusControlBlockIndex.open(storage,pin.bytes,P.digest(pin.json()),pin.sha256,check)
+                    val session=Session(stream,pin,hashes,check,current,projection)
+                    try{return session.also{it.seal()}}catch(e:Throwable){session.close();throw e}
                 } catch (e: Throwable) {
                     runCatching { stream.close() }
                     throw e

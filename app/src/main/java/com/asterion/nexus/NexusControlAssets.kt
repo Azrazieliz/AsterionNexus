@@ -389,7 +389,7 @@ internal object NexusControlAssets {
                     p.same(body.getJSONObject("dependencies").getJSONObject("surface"),it.detail))
             }
         }else null
-        return NexusControlSources.Session.sealAsset(source.inputStream(),pin,check,projection,rig){
+        return NexusControlSources.Session.sealAsset(source.inputStream(),pin,check,projection,rig,NexusControlSources.hashStorage(c)){
             require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes&&
                 file.isFile&&file.canonicalFile==file&&file.length()==item.bytes)
         }

@@ -21,4 +21,19 @@ class NexusE08OrdinarySemanticTest {
         b.put("duplicateGroup",a.getString("duplicateGroup"))
         assertFalse(NexusE08OrdinarySemantic.independent(a,b))
     }
+
+    @Test fun pagedSourceRosterRetainsCustodyWithoutResidentProjectionAndBalancesActualResourceFallback(){
+        val wire=pin(1,sha(999),"study")
+            .put("projection",JSONObject().put("large", "a".repeat(1_000_000)))
+            .put("topics",org.json.JSONArray(listOf("BG001")))
+        val compact=NexusE08OrdinarySemantic.pagePin(wire)
+        assertFalse(compact.has("projection"))
+        assertFalse(compact.has("topics"))
+        assertEquals(wire.getString("projectionDigest"),compact.getString("projectionDigest"))
+        assertTrue(NexusE08OrdinarySemantic.descriptorExtent(compact)<4096)
+        val lanes=(0..3).flatMap{lane->List(10){lane}}
+        val retry=NexusE08OrdinarySemantic.retryIndices(lanes).map{lanes[it]}
+        assertEquals(mapOf(0 to 5,1 to 5,2 to 5,3 to 5),retry.groupingBy{it}.eachCount())
+        assertTrue(NexusE08OrdinarySemantic.retryIndices(listOf(0,0,1,1,2,2,3,3)).isEmpty())
+    }
 }

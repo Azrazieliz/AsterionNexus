@@ -3840,7 +3840,13 @@ public final class NexusRegistry {
     boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
             long durationUs,String operation,boolean exactLosslessAudio,boolean exactWaveFlac,boolean exactPacketAudio){
-        if(exactWaveFlac&&!exactLosslessAudio||exactPacketAudio&&exactLosslessAudio)return false;
+        return preserveMediaEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,durationUs,operation,
+            exactLosslessAudio,exactWaveFlac,exactPacketAudio,false);
+    }
+    boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
+            long durationUs,String operation,boolean exactLosslessAudio,boolean exactWaveFlac,boolean exactPacketAudio,boolean retainedMp3Metadata){
+        if(exactWaveFlac&&!exactLosslessAudio||exactPacketAudio&&exactLosslessAudio||retainedMp3Metadata&&!exactPacketAudio)return false;
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId||durationUs<=0)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
@@ -3856,8 +3862,16 @@ public final class NexusRegistry {
                  java.util.Set.of("audio/flac","audio/x-flac")).contains(before.mime)||
                !java.util.Set.of("audio/flac","audio/x-flac").contains(after.mime))return false;
         }else if(exactPacketAudio){
-            java.util.Set<String> supported=java.util.Set.of("audio/mp4","audio/x-m4a","audio/m4a");
-            if(!supported.contains(before.mime)||!supported.contains(after.mime)||newRemote.length>=oldRemote.length)return false;
+            if(retainedMp3Metadata){
+                // The exact elementary-stream witness already proves every
+                // authored predecessor tag retained; richer metadata can
+                // legitimately make the survivor larger than the donor.
+                java.util.Set<String> supported=java.util.Set.of("audio/mpeg","audio/mp3","audio/x-mp3");
+                if(!supported.contains(before.mime)||!supported.contains(after.mime))return false;
+            }else{
+                java.util.Set<String> supported=java.util.Set.of("audio/mp4","audio/x-m4a","audio/m4a");
+                if(!supported.contains(before.mime)||!supported.contains(after.mime)||newRemote.length>=oldRemote.length)return false;
+            }
         }else if(!before.mime.startsWith("video/")||!after.mime.startsWith("video/"))return false;
         String oldCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(oldId),oldRev.size,oldRev.modified/1000L);
         String newCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(newId),newRev.size,newRev.modified/1000L);

@@ -447,7 +447,7 @@ internal object NexusControlAnimation {
         require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes)
         val seal=signed.length()
         check()
-        return NexusControlSources.Session.open(source.inputStream(),pin,check){
+        return NexusControlSources.Session.open(source.inputStream(),pin,check,NexusControlSources.hashStorage(c)){
             require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes)
             require(signed.isFile&&signed.length()==seal&&signed.canonicalFile==signed&&result.file.isFile&&
                 result.file.canonicalFile==result.file&&result.file.length()==result.saved.bytes)
