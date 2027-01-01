@@ -282,16 +282,20 @@ fn flac(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>
         return Err("E_TYPE: FLAC owned PCM profile or sample extent".into());
     }
     let mut config=flacenc::config::Encoder::default();
-    config.block_size=block;config.multithread=false;
+    // The encoder allocates a minimum 32-sample working frame, while
+    // FLAC's valid fixed block size starts at 16. Fill only the requested
+    // actual samples; the frame clock and STREAMINFO continue to use block.
+    let workspace_block=block.max(32);
+    config.block_size=workspace_block;config.multithread=false;
     // The acquired export profile fixes the estimator order. It is not a
     // learned checkpoint, and does not change the decoded PCM information.
     let order=integer(program,"predictorOrder")?;
     if !(1..=32).contains(&order){return Err("E_TYPE: FLAC predictor order".into());}
     config.subframe_coding.qlpc.lpc_order=order;
     let config=config.into_verified().map_err(|error|format!("E_TYPE: FLAC encoder profile {error:?}"))?;
-    let scratch=byte_extent(&[channels,block,128])?;
+    let scratch=byte_extent(&[channels,workspace_block,128])?;
     b.reserve(u64::try_from(scratch)?)?;
-    let mut framebuf=flacenc::source::FrameBuf::with_size(channels,block)?;
+    let mut framebuf=flacenc::source::FrameBuf::with_size(channels,workspace_block)?;
     let mut context=flacenc::source::Context::new(depth,channels);
     let mut stream=flacenc::component::Stream::new(rate,channels,depth)?;
     stream.stream_info_mut().set_block_sizes(block,block)?;

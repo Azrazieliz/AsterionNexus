@@ -324,7 +324,10 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
                     if let Some(patch)=patch{paint=patch_paint(patch,original,corner_ids,weights,maximum,b,c)?;}
                 }
                 let authority=if patch.is_some(){"inferred-supported-anatomy"}else{"retained-original-measured-anatomy"};
-                let original_corners=json!({"sourceVertexIndices":corner_ids,"cornerBarycentricBounds":weights});
+                // source_chart independently checked the original corners/weights;
+                // keep the entire exact attached provenance, including the
+                // source's original-corner versus planar-child classification.
+                let original_corners=receipt["originalFaceCornerCorrespondence"].clone();
                 if let Some(paint)=paint.filter(|p|p.error.is_finite()&&p.error>=0.&&p.error<=maximum){
                     let index=materials.len();
                     b.reserve(u64::try_from(paint.controls.len())?.checked_mul(256).and_then(|v|v.checked_add(512))
