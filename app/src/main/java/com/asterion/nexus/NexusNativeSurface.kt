@@ -632,7 +632,7 @@ internal class NexusNativeSurface(
 
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
-        privateReview?.takeIf{session.durableTasks&&NexusMethodologyCharacterRetention.supported(applicationContext,it)}?.let{method->
+        privateReview?.takeIf{session.durableTasks&&NexusMethodologyCharacterRetention.eligible(it)}?.let{method->
             val outputSignal=CancellationSignal().also{retentionSignal=it}
             surface.setTaskResultObserver{native,result->
                 NexusMethodologyCharacterRetention.accept(applicationContext,method,productionProject,native,result,outputSignal)

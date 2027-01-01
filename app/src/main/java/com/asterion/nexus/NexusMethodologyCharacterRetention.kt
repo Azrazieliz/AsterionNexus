@@ -36,25 +36,49 @@ internal object NexusMethodologyCharacterRetention {
         }
     }
 
-    fun supported(c:Context,method:NexusPrivateReviewSource.Binding):Boolean{
-        if(method.profile!="K02"||method.kind!="knowledge")return false
-        val manifest=c.assets.open("nexus-owner-methodologies/manifest.json").bufferedReader().use{JSONObject(it.readText())}
-        val rows=manifest.getJSONArray("packages")
-        return (0 until rows.length()).any{ i->rows.getJSONObject(i).let{it.getString("source")=="character"&&it.getString("namespace")==method.namespace} }
+    fun eligible(method:NexusPrivateReviewSource.Binding)=method.profile=="K02"&&method.kind=="knowledge"
+
+    /** The signed file, not its name, bundled namespace or caller-supplied
+     * result, supplies the retention authority. This supports a later
+     * compatible independently authored K02 without a host title table. */
+    internal fun originalBoardPolicy(output:JSONObject?):Boolean{
+        val retention=output?.optJSONObject("retention")?:return false
+        return output.optString("kind")=="integrated-character-board"&&
+            output.optInt("boardsPerIndividual",0)==1&&retention.optString("profile")=="K01"&&
+            retention.optString("classification")=="Original"
+    }
+    private fun supported(c:Context,method:NexusPrivateReviewSource.Binding,native:NativePackage):Boolean{
+        if(!eligible(method))return false
+        val row=NexusKnowledgeFiles.metadata(c,method)
+        val manifest=row.getString("manifestChunk")
+        fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+            .put("namespace",method.namespace).put("revision",method.revision)
+        val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
+        require(metadata.getBoolean("complete")&&metadata.getString("namespace")==method.namespace&&
+            metadata.getString("revision")==method.revision&&metadata.getString("profile")=="K02"&&metadata.getString("manifestChunk")==manifest)
+        val root=metadata.getJSONObject("exports").optJSONObject("asterion.profile")?.getString("object")?:return false
+        val result=JSONObject(native.request(query("get").put("kind","objects").put("id",root)
+            .put("pointer","/payload/data/methodology/taskContext/output").put("limit",1).toString()))
+        val records=result.getJSONArray("records")
+        require(result.getBoolean("complete")&&records.length()==1&&records.getJSONObject(0).getString("id")==root)
+        val record=records.getJSONObject(0)
+        return record.getBoolean("present")&&originalBoardPolicy(record.optJSONObject("value"))
     }
 
     private fun producer(c:Context,namespace:String,revision:String):NexusPrivateReviewSource.Binding{
-        var offset=0
-        do{
-            val (items,more)=NexusIntegratedExecutables.portableRevisions(c,"E01",offset,32)
-            items.singleOrNull{it.namespace==namespace&&it.revision==revision}?.let{return it}
-            offset+=32
-        }while(more)
-        error("The exact authorized E01 Character producer revision is unavailable.")
+        for(profile in listOf("E01","E02")){
+            var offset=0
+            do{
+                val (items,more)=NexusIntegratedExecutables.portableRevisions(c,profile,offset,32)
+                items.singleOrNull{it.namespace==namespace&&it.revision==revision}?.let{return it}
+                offset=Math.addExact(offset,32)
+            }while(more)
+        }
+        error("The exact authorized artwork producer revision is unavailable.")
     }
 
     @Synchronized fun accept(c:Context,method:NexusPrivateReviewSource.Binding,project:String?,native:NativePackage,raw:String,signal:CancellationSignal){
-        if(!supported(c,method))return
+        if(!supported(c,method,native))return
         // This is invoked only on the native-owned result of a completed
         // derivativeTask result call. Its nested production handles carry
         // native receipt and retention proof, not owner-supplied JSON.
@@ -119,9 +143,12 @@ internal object NexusMethodologyCharacterRetention {
      * Original K01 worker; a private identity locator is not a name. */
     fun receipt(c:Context,work:String,signal:CancellationSignal):JSONObject?{
         if(!p.uuid.matches(work))return null
-        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
-            .appendPath("E01").appendPath(work).appendPath("output-0.png").build()
-        val resolved=runCatching{NexusIntegratedResults.resolve(c,uri)}.getOrNull()?:return null
+        val resolutions=listOf("E01","E02").mapNotNull{profile->
+            val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+                .appendPath(profile).appendPath(work).appendPath("output-0.png").build()
+            runCatching{NexusIntegratedResults.resolve(c,uri)}.getOrNull()
+        }.distinct()
+        val resolved=resolutions.singleOrNull()?:return null
         val (saved,file)=resolved
         val receiptFile=File(file.parentFile,"receipt.json")
         require(receiptFile.canonicalFile==receiptFile&&NexusJournalWire.admitLocal(receiptFile.length()))
@@ -151,7 +178,7 @@ internal object NexusMethodologyCharacterRetention {
             .put("originKind","explicit-methodology-character-creation").put("originWork",work)
             .put("originIntentSha",p.digest(intent)).put("designRole","primary").put("unnamedOriginal",true)
             .put("designInstruction","Preserve the actual independently authored unnamed character design from the retained image. No name or fictional biography is assigned.")
-            .put("profile","E01").put("producer",saved.producer).put("producerRevision",saved.revision)
+            .put("profile",saved.profile).put("producer",saved.producer).put("producerRevision",saved.revision)
             .put("outputId",saved.id).put("outputFile",saved.file).put("outputSha",saved.sha)
             .put("outputBytes",saved.bytes).put("outputMime",saved.mime).put("nativeReceiptSha",receiptSha)
             .put("methodologyOrigin",intent).put("ownerAccepted",false).put("independentIdentityAccepted",false)

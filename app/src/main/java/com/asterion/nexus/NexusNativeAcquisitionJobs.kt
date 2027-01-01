@@ -1132,7 +1132,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     outcome.receipt.optJSONObject("task")?.optString("status")=="completed"&&
                     opening.profile=="K02"&&opening.source.authority==c.packageName+".native-review"){
                     val pin=NexusPrivateReviewSource.parse(c,opening.source)
-                    if(NexusMethodologyCharacterRetention.supported(c,pin))
+                    if(NexusMethodologyCharacterRetention.eligible(pin))
                         NexusMethodologyCharacterRetention.accept(c,pin,opening.project,session.runtime,request("result").toString(),signal)
                 }
                 outcome
