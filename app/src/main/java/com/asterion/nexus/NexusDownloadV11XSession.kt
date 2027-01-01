@@ -42,6 +42,7 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
     init{
         require(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)){"Android WebView cannot observe authenticated X catalogue metadata"}
         main{
+            NexusDownloadWorkerTraffic.install()
             CookieManager.getInstance().setAcceptCookie(true)
             val web=WebView(app.applicationContext)
             view=web

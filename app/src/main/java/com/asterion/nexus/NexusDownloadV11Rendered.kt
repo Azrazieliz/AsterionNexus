@@ -335,6 +335,7 @@ internal object NexusDownloadV11Rendered {
         main.post{
             if(done.count==0L)return@post
             try{
+                NexusDownloadWorkerTraffic.install()
                 val browser=WebView(app);view.set(browser)
                 if(!connected){
                     // Must precede even settings and WebViewClient assignment.

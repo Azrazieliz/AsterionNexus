@@ -40,6 +40,7 @@ internal class NexusDownloadWebviewGuard private constructor(
     },::onLoss)
     @Volatile private var view:WebView?=null
     private var registered=false
+    @Volatile private var workerLease:java.io.Closeable?=null
     private var watcher:java.util.concurrent.ScheduledFuture<*>?=null
     private val callback=object:ConnectivityManager.NetworkCallback(){
         override fun onLost(n:Network){if(n==network)attempt.invalidate()}
@@ -53,6 +54,7 @@ internal class NexusDownloadWebviewGuard private constructor(
             manager.registerDefaultNetworkCallback(callback)
             registered=true
             if(!permits())throw IOException(UNAVAILABLE)
+            workerLease=NexusDownloadWorkerTraffic.acquire(::permits)
             // Control receipts can expire without an Android callback.
             watcher=WATCH.scheduleWithFixedDelay({permits()},0,500,TimeUnit.MILLISECONDS)
         }catch(failure:Throwable){close();throw failure}
@@ -79,6 +81,7 @@ internal class NexusDownloadWebviewGuard private constructor(
     }
 
     private fun onLoss(){
+        workerLease?.close();workerLease=null
         main.post{
             if(attempt.isClosed)return@post
             // Do not reload on a newer route. The user can retry a fresh
@@ -98,6 +101,7 @@ internal class NexusDownloadWebviewGuard private constructor(
     override fun close(){
         if(!attempt.close())return
         watcher?.cancel(false);watcher=null
+        workerLease?.close();workerLease=null
         if(registered){registered=false;runCatching{manager.unregisterNetworkCallback(callback)}}
         view=null
     }
@@ -109,8 +113,8 @@ internal class NexusDownloadWebviewGuard private constructor(
             .apply{removeOnCancelPolicy=true}
         /** Null means an ordinary non-Download login, never a fallback for
          * a requested Download login whose route is unavailable. */
-        fun begin(activity:Activity):NexusDownloadWebviewGuard?{
-            if(!activity.intent.getBooleanExtra(EXTRA_REQUIRED,false))return null
+        fun begin(activity:Activity,acquisitionActivity:Boolean=false):NexusDownloadWebviewGuard?{
+            if(!acquisitionActivity&&!activity.intent.getBooleanExtra(EXTRA_REQUIRED,false))return null
             val manager=activity.getSystemService(ConnectivityManager::class.java)?:throw IOException(UNAVAILABLE)
             val network=FgDownloadNetwork.requiredNetwork(activity)
             val epoch=FgDownloadNetwork.requireControlEpoch(activity,network)

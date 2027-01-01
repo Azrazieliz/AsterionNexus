@@ -70,6 +70,7 @@ internal class NexusDownloadV11PixivFollowSession(
         val address="$origin/en/users/$id?lang=en"
         require(allowed(address))
         main{
+            NexusDownloadWorkerTraffic.install()
             val view=WebView(app.applicationContext);web=view
             view.settings.javaScriptEnabled=true;view.settings.domStorageEnabled=true
             view.settings.allowFileAccess=false;view.settings.allowContentAccess=false

@@ -138,7 +138,7 @@ class SiteLoginActivity:Activity() {
             Toast.makeText(this,"Choose a valid HTTPS site to sign in",Toast.LENGTH_LONG).show()
             finish();return
         }
-        downloadGuard=try{NexusDownloadWebviewGuard.begin(this)}
+        downloadGuard=try{NexusDownloadWebviewGuard.begin(this,acquisitionActivity=true)}
         catch(_:Exception){
             Toast.makeText(this,NexusDownloadWebviewGuard.UNAVAILABLE,Toast.LENGTH_LONG).show()
             finish();return

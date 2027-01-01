@@ -32,7 +32,7 @@ class LoginActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        downloadGuard=try{NexusDownloadWebviewGuard.begin(this)}
+        downloadGuard=try{NexusDownloadWebviewGuard.begin(this,acquisitionActivity=true)}
         catch(_:Exception){
             Toast.makeText(this,NexusDownloadWebviewGuard.UNAVAILABLE,Toast.LENGTH_LONG).show()
             finish();return

@@ -26,6 +26,7 @@ internal class NexusDownloadLockedWebGuard(
     private var task:java.util.concurrent.ScheduledFuture<*>?=null
     private val manager=checkNotNull(app.getSystemService(ConnectivityManager::class.java))
     private var registered=false
+    private var workerLease:Closeable?=null
     private var abort:()->Unit={}
     private val callback=object:ConnectivityManager.NetworkCallback(){
         override fun onLost(n:Network){if(n==network)invalidate()}
@@ -36,7 +37,7 @@ internal class NexusDownloadLockedWebGuard(
     init{NexusControlRouteObservation.requireLockedWebView(app,network)}
     private fun invalidate(){
         if(valid.compareAndSet(true,false)){
-            val action=synchronized(this){task?.cancel(false);task=null;abort}
+            val action=synchronized(this){task?.cancel(false);task=null;workerLease?.close();workerLease=null;abort}
             runCatching{action()}
         }
     }
@@ -56,11 +57,12 @@ internal class NexusDownloadLockedWebGuard(
             manager.registerDefaultNetworkCallback(callback)
             registered=true
             check()
+            workerLease=NexusDownloadWorkerTraffic.acquire(::current)
             task=executor.scheduleWithFixedDelay({if(!current())invalidate()},0,250,TimeUnit.MILLISECONDS)
         }catch(failure:Throwable){invalidate();close();throw failure}
     }
     @Synchronized override fun close(){
-        valid.set(false);task?.cancel(false);task=null
+        valid.set(false);task?.cancel(false);task=null;workerLease?.close();workerLease=null
         if(registered){registered=false;runCatching{manager.unregisterNetworkCallback(callback)}}
         abort={}
     }
