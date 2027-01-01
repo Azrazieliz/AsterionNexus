@@ -1621,7 +1621,7 @@ class NexusTranslationQueue(context:Context){
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
             val comicHistory=if(comic!=null)NexusMixedComicAuthority.snapshot(db,job.sha).takeIf{it.wordings>0L||it.orders>0L}else null
             val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v9-enclosed-only:review:"+comic.fingerprint+
-                (comicHistory?.let{":history-rebind-v1:"+it.digest}.orEmpty()) else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
+                (comicHistory?.let{":history-rebind-v1:"+it.digest}.orEmpty()) else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5:hybrid-v1" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
             fun dialogueEpoch()=DB(app).use{h->
                 NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
             }

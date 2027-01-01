@@ -89,6 +89,18 @@ internal object NexusPdfHybridReading {
             if(actual.any{it.nativeIndices.isEmpty()})"hybrid-native-and-ocr-independent-readback" else "native-and-rendered-ocr-reconciled")
     }
 
+    /** Shared admission for the reflow fallback. An OCR-only region (or
+     * an ostensibly blank page) needs a fresh, complete source observation.
+     * Do not substitute native text when OCR is absent or contradictory. */
+    fun confirmed(native:List<NexusPdfReadingOrder.Block>,observed:List<NexusPdfReadingOrder.Block>,
+                  width:Double,height:Double,stop:()->Boolean,
+                  reopen:()->List<NexusPdfReadingOrder.Block>):Result? {
+        val result=reconcile(native,observed,width,height,stop)?:return null
+        if(result.parts.isEmpty()||result.parts.any{it.nativeIndices.isEmpty()})
+            if(!sameObservation(observed,reopen(),stop))return null
+        return result
+    }
+
     /** Separate recognition of the same decoded raster has to recover the
      * complete observed region list, same source wording and matching
      * geometry. Repeated identical text is resolved by geometry, not text. */

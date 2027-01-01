@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.util.AtomicFile
 import com.openlocal.office.core.BookArchive
+import com.azrael.pixivdumpsync.NexusPdfHybridReading
+import com.azrael.pixivdumpsync.NexusPdfReadingOrder
 import org.json.JSONObject
 import java.io.*
 import java.util.zip.*
@@ -28,18 +30,42 @@ internal object NexusPdfTextEdition {
     private fun member(i:Int)="EPUB/page-"+i+".xhtml"
 
     private fun capture(context:Context,page:PdfRenderer.Page,index:Int,language:String,stop:()->Boolean):NexusPdfReflow.Capture {
-        if(Build.VERSION.SDK_INT>=35){
-            val body=StringBuilder()
-            var chunks=0
-            for(part in page.textContents){
-                active(stop)
-                if(chunks++>0)body.append('\n')
-                require(part.text.length<=BookArchive.domReadBudget()-body.length){"The actual available memory cannot admit this text page."}
-                body.append(part.text)
+        val native=if(Build.VERSION.SDK_INT>=35)page.textContents.mapNotNull{part->
+            active(stop)
+            part.text.takeIf{it.isNotBlank()}?.let{
+                NexusPdfReadingOrder.Block(it,part.bounds.map{r->
+                    NexusPdfReadingOrder.Rect(r.left.toDouble(),r.top.toDouble(),r.right.toDouble(),r.bottom.toDouble())
+                })
             }
-            if(body.isNotBlank())return NexusPdfReflow.Capture(body.toString(),"pdf_text")
+        }else emptyList()
+        fun blocks(result:NexusBookOcr.Result):List<NexusPdfReadingOrder.Block>{
+            NexusPdfReflow.scanned(result,index) // validate actual complete OCR region roster
+            require(abs(result.sourceWidth.toLong()*page.height-result.sourceHeight.toLong()*page.width)<=
+                maxOf(page.width,page.height,result.sourceWidth,result.sourceHeight).toLong()){
+                "PDF scan geometry disagrees with source page "+(index+1)
+            }
+            return result.regions.map{r->NexusPdfReadingOrder.Block(r.text,listOf(
+                NexusPdfReadingOrder.Rect(r.x*page.width,r.y*page.height,
+                    (r.x+r.width)*page.width,(r.y+r.height)*page.height)))}
         }
-        return NexusPdfReflow.scanned(scan(context,page,language,stop),index)
+        // A selectable header or text overlay does NOT prove that the page
+        // has no image-borne dialogue/body. Always compare actual rendered
+        // OCR against the native text geometry, retaining distinct regions.
+        val result=scan(context,page,language,stop)
+        val observed=blocks(result)
+        var repeatResult:NexusBookOcr.Result?=null
+        val confirmed=NexusPdfHybridReading.confirmed(native,observed,page.width.toDouble(),page.height.toDouble(),stop){
+            val repeat=scan(context,page,language,stop)
+            require(repeat.modelId==result.modelId&&repeat.modelVersion==result.modelVersion){
+                "PDF OCR capability changed during independent page readback"
+            }
+            repeatResult=repeat
+            blocks(repeat)
+        }?:throw NexusBookEnglishStaging.Incomplete("PDF page "+(index+1)+" has unreconciled native/OCR wording or ambiguous reading geometry")
+        val body=confirmed.parts.joinToString("\n"){it.text}
+        require(body.length<=BookArchive.domReadBudget()){"The actual available memory cannot admit this text page."}
+        val capture=NexusPdfReflow.scanned(result,index)
+        return capture.copy(text=body,confidence=listOfNotNull(capture.confidence,repeatResult?.regions?.minOfOrNull{it.confidence}).minOrNull())
     }
 
     /** The private index shares the same actual scan, not the translation
@@ -117,7 +143,7 @@ internal object NexusPdfTextEdition {
             fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(proofFile(i),64*1024,stop,{proof->
                 proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
                     proof.getString("format")=="pdf-reading-page/2"&&proof.get("empty") is Boolean&&
-                    proof.getString("method") in setOf("pdf_text","ocr")&&proof.getInt("width")>0&&proof.getInt("height")>0
+                    proof.optString("sourceCoverage")=="native-rendered-reconciled-v1"&&proof.getString("method")=="ocr"&&proof.getInt("width")>0&&proof.getInt("height")>0
             },mapOf("sha256" to pageFile(i)))
             if(next<count){
                 active(stop)
@@ -129,7 +155,7 @@ internal object NexusPdfTextEdition {
                         val source=capture(context,page,next,language,stop)
                         active(stop)
                         NexusPdfReflow.write(pageFile(next),next,page.width,page.height,source,translate,stop)
-                    }.put("source",item.sha256).put("revision",revision)
+                    }.put("source",item.sha256).put("revision",revision).put("sourceCoverage","native-rendered-reconciled-v1")
                     review.seal()
                     review.recordPdfPage(next,proof)
                     atomic(proofFile(next),proof.toString())

@@ -14,6 +14,19 @@ class NexusPdfHybridReadingTest {
         assertEquals(listOf(listOf(0),emptyList(),listOf(1)),result.parts.map{it.nativeIndices})
         assertEquals(listOf(0,1,2),result.parts.flatMap{it.observedIndices})
     }
+    @Test fun fallbackCannotPublishNativeOnlyOrUnconfirmedScannedPortions(){
+        val native=listOf(block("Selectable header",10.0))
+        val observed=native+block("Scanned body",50.0)
+        var reopened=0
+        val actual=checkNotNull(NexusPdfHybridReading.confirmed(native,observed,200.0,150.0,{false}){
+            reopened++;observed
+        })
+        assertEquals(1,reopened)
+        assertEquals(listOf("Selectable header","Scanned body"),actual.parts.map{it.text})
+        assertNull(NexusPdfHybridReading.confirmed(native,observed,200.0,150.0,{false}){native})
+        assertNull(NexusPdfHybridReading.confirmed(native,emptyList(),200.0,150.0,{false}){emptyList()})
+        assertNull(NexusPdfHybridReading.confirmed(emptyList(),emptyList(),200.0,150.0,{false}){observed})
+    }
     @Test fun unmatchedSelectableTextAndCompetingObservedWordingHoldInsteadOfPublishing(){
         val native=listOf(block("Native wording",10.0))
         assertNull(NexusPdfHybridReading.reconcile(native,listOf(block("Different wording",10.0)),200.0,150.0){false})
