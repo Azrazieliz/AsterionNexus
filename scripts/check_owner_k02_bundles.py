@@ -100,6 +100,21 @@ def sign_reopen(library, which, literal):
                 if which=="theme":assert len({tuple(ids) for ids in observed})==5
                 if last is not None:assert last==selected
                 last=selected
+                if which=="theme":
+                    revision=session.request({"method":"capabilities"})["revision"]
+                    request={"method":"themeCreationPlan","expected":revision,"seed":97,
+                        "scores":{"B":-33,"E":0,"D":81},"keywords":["silver moon"],
+                        "constraints":{"configuration":"directed","explicitFemaleCount":2},
+                        "scorePolicy":"theme-signed-expression/1","interpretationSearchPolicy":"operative-diverse-frontier/3"}
+                    first=session.request(request)
+                    second=session.request({**request,"scores":{"B":90,"E":-100},"keywords":["gold sunrise"]})
+                    assert first["population"]==second["population"]==5
+                    assert first["atomicPopulation"]==5 and first["scores"]==request["scores"]
+                    assert first["constraints"]==request["constraints"] and not first["keywordsInfluencedRoulette"]
+                    for x,y in zip(first["candidates"],second["candidates"]):
+                        assert x["frozen"] and y["frozen"] and x["selectionDigest"]==y["selectionDigest"]
+                        assert 6<=len(x["selection"]["atoms"])<=15
+                    print(which,"native Theme Creation Studio direction-independent frozen draw",flush=True)
         print(which,"native signed structure and selection reopen",path.stat().st_size,flush=True)
 
 
