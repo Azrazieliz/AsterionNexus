@@ -12,6 +12,7 @@ internal data class NexusNavigationFrame(
      * into a folder, a query, or a different provider. */
     fun withoutRetiredCollection():NexusNavigationFrame=
         if(retiredGalleryRoute(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
+        else if(section=="Search")copy(section="Modules",search=true,focus=null,registered=NexusRegisteredView())
         else if(retiredDownloadRoute(section))
             copy(section=NexusDownloadRoutes.active(section),query="",search=false,focus=null)
         else if(NexusAutomationNavigation.migrated(section)!=section)
@@ -111,6 +112,7 @@ internal data class NexusNavigationFrame(
             "Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video")
         fun activeSection(section:String)=when{
             retiredGalleryRoute(section)->"Library"
+            section=="Search"->"Modules"
             retiredDownloadRoute(section)->NexusDownloadRoutes.active(section)
             else->NexusAutomationNavigation.migrated(section)
         }
@@ -121,6 +123,13 @@ internal data class NexusNavigationFrame(
          * its inner screen. Folders keeps Library's scope, not an old query. */
         fun explicitRoute(previous:NexusNavigationFrame,requestedRoute:String,saved:NexusNavigationFrame?):NexusNavigationFrame{
             val route=activeSection(requestedRoute)
+            if(requestedRoute=="Search"){
+                val download=sequenceOf(previous,saved).filterNotNull()
+                    .firstOrNull{destination(it.section)=="Downloading"}
+                    ?.withoutRetiredCollection()
+                    ?:previous.copy(section="Modules",query="",search=false,registered=NexusRegisteredView())
+                return download.copy(search=true, query=if(download.search)download.query else "",focus=null)
+            }
             if(route=="Library"){
                 val scope=saved?.takeIf{it.cloud&&destination(it.section)=="Library"}?:previous
                 return scope.copy(section="Library",query="",search=false,focus=null).withoutRetiredCollection()
@@ -129,6 +138,9 @@ internal data class NexusNavigationFrame(
             // TeraBox's previous media category can otherwise make a
             // new local file disappear from the explicit phone shortcut.
             if(route=="Library:DeviceFolders")return target.clearPhoneFilters()
+            if(destination(previous.section)=="Downloading"&&destination(route)=="Downloading"&&previous.search)
+                return target.copy(query=previous.query,search=true,focus=null)
+
             // An explicit choice opens that screen, not an earlier folder
             // search. Destination switching and Back restore complete frames.
             return target.copy(query="",search=false,focus=null)
@@ -156,9 +168,19 @@ internal data class NexusNavigationFrame(
             // The Modules section is the actual directory, not every
             // nested module/website or retired transfer history. Do not
             // attach a checkmark to a different currently open inner screen.
-            section in NexusAutomationNavigation.sections || section in setOf("Modules","Suggestions","Search")->section
+            section in NexusAutomationNavigation.sections || section in setOf("Modules","Suggestions")->section
             else->null
         }
+
+        fun localTabSwitch(from:String,to:String):Boolean=
+            (from in NexusAutomationNavigation.sections&&to in NexusAutomationNavigation.sections)||
+                (from in setOf("Modules","Suggestions")&&to in setOf("Modules","Suggestions"))
+
+        // Closing the contextual search restores the previous browse trail,
+        // never reopens an abandoned query when stepping Back through scopes.
+        fun clearDownloadSearch(frame:NexusNavigationFrame):NexusNavigationFrame=
+            if(destination(frame.section)=="Downloading")frame.withoutRetiredCollection().copy(query="",search=false)
+            else frame
 
         fun destination(section:String):String=when{
             section.startsWith("Astra:")->"Astra"

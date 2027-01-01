@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusDownloadV11WebTest {
+    @Test fun previewRequiresAnExplicitSelectedPublisherSample(){
+        val url="https://publisher.example.org/recording"
+        val doc=Jsoup.parse("<main></main>",url)
+        val original=JSONObject("""{"@type":"MusicRecording","url":"$url","associatedMedia":
+            {"@type":"AudioObject","contentUrl":"$url/full.flac"}}""")
+        assertFalse(NexusDownloadV11Web.info(doc,listOf(original)).has("downloadPreview"))
+        original.put("sample",JSONObject().put("contentUrl","$url/sample.ogg").put("encodingFormat","audio/ogg"))
+        val preview=NexusDownloadV11Web.info(doc,listOf(original)).getJSONObject("downloadPreview")
+        assertEquals("$url/sample.ogg",preview.getString("url"))
+        assertEquals("selected-publisher-preview",preview.getString("evidence"))
+        // Competing samples are not silently attributed to the selected recording.
+        original.put("previewUrl","$url/another.mp3")
+        assertFalse(NexusDownloadV11Web.info(doc,listOf(original)).has("downloadPreview"))
+    }
     @Test fun selectedMixedRosterRetainsOriginalsAndNeverRecommendations(){
         val url="https://publisher.example.org/album/12"
         val doc=Jsoup.parse("""<article>

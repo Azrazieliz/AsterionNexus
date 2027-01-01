@@ -172,6 +172,9 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
             while(r.moveToNext())add(Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2))))
         }}
     }
+    fun artistById(source:String,account:String,revision:String,id:String):Artist?=
+        readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? AND artist=?",
+            arrayOf(source,account,revision,id)).use{r->if(r.moveToFirst())Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2)))else null}
     fun artistByHandle(source:String,account:String,handle:String):Artist?{
         val revision=head(source,account)?:return null
         return readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? AND lower(handle)=lower(?)",

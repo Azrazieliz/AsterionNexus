@@ -20,6 +20,29 @@ internal object NexusDownloadSearchRelevance {
         URLDecoder.decode(uri.rawPath.orEmpty().replace("+","%2B"),"UTF-8")+" "+
             URLDecoder.decode(uri.rawQuery.orEmpty(),"UTF-8")
     }.getOrDefault("")
+    /**
+     * Local catalogue terms can independently qualify a complete media work
+     * only through its indexed semantic descriptors. Latin prefixes are
+     * discovery candidates, not positive correspondence ("Marmalades" is
+     * not the named creator "Marmalade"). Preserve Unicode-width/spelling
+     * variants and the established unsegmented CJK-name prefix behavior;
+     * opaque locators need an observed exact result, not FTS URL tokens.
+     */
+    fun observedCatalogueFts(query:String):String? {
+        if(isLocator(query.trim()))return null
+        val original=words.findAll(query.trim()).map{it.value}.toList()
+        val normalized=tokens(query)
+        if(normalized.isEmpty())return null
+        val alternatives=listOf(original,normalized,normalized.takeIf{it.size>1}?.joinToString("")?.let(::listOf).orEmpty())
+            .filter{it.isNotEmpty()}.distinct()
+        val cjkScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA)
+        return alternatives.joinToString(" OR "){parts->
+            parts.joinToString(" "){word->
+                val prefix=word.any{Character.UnicodeScript.of(it.code) in cjkScripts}
+                "\""+word+(if(prefix)"*" else "")+"\""
+            }.let{if(alternatives.size>1&&parts.size>1)"($it)"else it}
+        }
+    }
     fun correspondence(query:String, fields:Iterable<String>):Int {
         val q=tokens(query)
         if(q.isEmpty())return 0

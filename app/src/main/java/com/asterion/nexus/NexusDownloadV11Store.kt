@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,28) {
+    context.applicationContext,"nexus-download-revision11.db",null,29) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -131,6 +131,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeQualifiedSearchMembership(db)
         reopenUnqualifiedSearches(db)
         upgradeGalleryGamePathIndex(db)
+        upgradeTorrentChoices(db)
+    }
+    /** A local contextual override is not a removal tombstone. Retain the
+     * exact immutable descriptor witness independently of its receiving
+     * route; rediscovery must preserve the owner's corrected destination. */
+    private fun upgradeTorrentChoices(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS torrent_member_choices(work_id TEXT NOT NULL,member_id TEXT NOT NULL,
+            witness TEXT NOT NULL,version TEXT NOT NULL,wanted INTEGER NOT NULL,destination TEXT,
+            PRIMARY KEY(work_id,member_id,witness))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS torrent_choices_current ON torrent_member_choices(work_id,member_id,version,wanted)")
     }
     private fun upgradeGalleryGamePathIndex(db:SQLiteDatabase){
         // Metadata-only additive index. Existing publications, histories and
@@ -277,7 +287,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..27&&newVersion==28){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..28&&newVersion==29){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -320,6 +330,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             COALESCE(NULLIF(json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.observedMedianPackageBytes'),0),
                 json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.ownerSelectedRetainedBytes'),0))""")
         upgradeGalleryGamePathIndex(db)
+        upgradeTorrentChoices(db)
     }
     /** Historic observations are preserved as discovery history, but only a
      * current adapter proof may admit them as results. */
@@ -625,6 +636,28 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return digest(m.id,if(torrent)null else m.sha256?.lowercase(),m.bytes,sourceRevision,version,
             m.relativePath,m.mime,m.destinationModule,if(!torrent&&m.sha256==null&&sourceRevision.isBlank()&&version.isBlank())m.url else null)
     }
+    /** Destination, preference estimates and learned digests can change.
+     * The immutable descriptor/member witness must not. */
+    internal fun torrentMemberWitness(w:Work,m:Member):String {
+        val meta=json(m.metadata)
+        return digest(w.identity,w.edition,m.id,meta.optString("infoDigest"),meta.optInt("index",-1),
+            meta.optString("path",m.name),m.bytes,m.mime,
+            meta.optString("bep52Root"))
+    }
+    private data class TorrentChoice(val wanted:Boolean,val destination:String?)
+    private fun torrentChoice(db:SQLiteDatabase,w:Work,m:Member):TorrentChoice?{
+        if(w.module!="Torrents"||!m.method.startsWith("torrent",true))return null
+        return query(db,"SELECT wanted,destination FROM torrent_member_choices WHERE work_id=? AND member_id=? AND witness=?",
+            listOf(w.id,m.id,torrentMemberWitness(w,m))){TorrentChoice(it.b("wanted"),it.optional("destination"))}.singleOrNull()
+    }
+    private fun withTorrentDestination(db:SQLiteDatabase,w:Work,m:Member):Member{
+        val choice=torrentChoice(db,w,m)?.takeIf{it.wanted}?:return m
+        val destination=choice.destination?:return m
+        return m.copy(destinationModule=destination,relativePath=if(destination in setOf("Games","3D Assets"))
+            json(m.metadata).optString("path",m.relativePath) else m.name)
+    }
+    private val torrentChoiceAllowedSql="""NOT EXISTS(SELECT 1 FROM torrent_member_choices tc
+        WHERE tc.work_id=m.work_id AND tc.member_id=m.id AND tc.version=m.version AND tc.wanted=0)"""
     private fun source(c:Cursor)=Source(c.s("id"),c.s("url"),c.s("title"),c.s("module"),c.s("method"),c.s("metadata"),c.b("enabled"))
     private fun member(c:Cursor)=Member(c.s("id"),c.s("url"),c.s("name"),c.s("mime"),c.number("bytes"),c.optional("sha"),
         c.s("method"),c.s("metadata"),c.s("relative_path"),c.optional("destination"))
@@ -717,11 +750,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             WHERE m.destination=? AND w.module<>? AND m.active=1 AND m.removed=0 AND w.removed=0""",
         listOf(module,module)){it.s("module")}
 
+    private val sourceFactsSql="CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END"
+    private val registeredSourceSql="COALESCE(lower(CAST(json_extract($sourceFactsSql,'$.transient') AS TEXT)),'0') NOT IN ('1','true')"
+    private val retiredWebsiteSql="COALESCE(lower(CAST(json_extract($sourceFactsSql,'$.ownerRemovedWebsite') AS TEXT)),'0') IN ('1','true')"
     private fun source(db:SQLiteDatabase,id:String,module:String):Source?=
         query(db,"SELECT * FROM sources WHERE id=? AND module=?",listOf(id,module),::source).singleOrNull()
-    private fun putSource(db:SQLiteDatabase,source:Source){
+    private fun putSource(db:SQLiteDatabase,source:Source,ownerRestore:Boolean=false){
         require(source.id.isNotBlank()&&source.module.isNotBlank()&&source.url.isNotBlank())
         val prior=this.source(db,source.id,source.module)
+        if(prior!=null&&NexusDownloadV11WebsitePolicy.removed(prior)&&!ownerRestore&&!NexusDownloadV11WebsitePolicy.removed(source))return
         db.insertWithOnConflict("sources",null,values("id" to source.id,"module" to source.module,"url" to source.url,
             "title" to source.title,"method" to source.method,"metadata" to source.metadata,"enabled" to source.enabled),SQLiteDatabase.CONFLICT_REPLACE)
         if(prior!=null&&(NexusDownloadV11SourceFrontier.registered(prior)||NexusDownloadV11SourceFrontier.registered(source))){
@@ -743,23 +780,45 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                         Position(retained,complete,System.currentTimeMillis(),Math.addExact(old.generation,1)),old.cursor)
                 }
                 if(changed)invalidateStorageDecision(db,source.id,source.module)
+                if(NexusDownloadV11WebsitePolicy.removed(source)){
+                    val affected=query(db,"SELECT w.id FROM claims c JOIN works w ON w.id=c.work_id WHERE w.source_id=? AND w.module=?",
+                        listOf(source.id,source.module)){it.s("id")}
+                    for(workId in affected)fenceObjectiveClaims(db,workId)
+                }
             }
         }
     }
     fun putSource(source:Source)=tx{putSource(it,source)}
     /** Compare and write the roster in the same transaction as its fences.
      * A concurrent registration cannot replace a more recent section. */
-    fun replaceSource(expected:Source?,next:Source):Boolean=tx{db->
+    fun replaceSource(expected:Source?,next:Source,ownerRestore:Boolean=false):Boolean=tx{db->
         if(source(db,next.id,next.module)!=expected)return@tx false
-        putSource(db,next);true
+        if(expected!=null&&NexusDownloadV11WebsitePolicy.removed(expected)&&!ownerRestore)return@tx false
+        if(expected==null&&!ownerRestore&&NexusDownloadV11WebsitePolicy.registered(next)){
+            val retained=query(db,"SELECT * FROM sources WHERE module=? AND $registeredSourceSql AND $retiredWebsiteSql",listOf(next.module),::source)
+            if(!NexusDownloadV11WebsitePolicy.mayRegisterAutomatically(next.url,retained))return@tx false
+        }
+        putSource(db,next,ownerRestore);true
     }
-    fun toggleSource(id:String,module:String):Source=tx{db->
-        val old=checkNotNull(source(db,id,module))
-        old.copy(enabled=!old.enabled).also{putSource(db,it)}
+    fun removeWebsite(id:String,module:String):Boolean=tx{db->
+        val old=source(db,id,module)?:return@tx false
+        if(!NexusDownloadV11WebsitePolicy.registered(old))return@tx false
+        if(!NexusDownloadV11WebsitePolicy.removed(old))putSource(db,NexusDownloadV11WebsitePolicy.retire(old))
+        true
     }
-    fun sources(module:String?=null):List<Source> = query(readableDatabase,
-        "SELECT * FROM sources"+(if(module==null)""else " WHERE module=?")+" ORDER BY title,id",
-        listOfNotNull(module),::source).filterNot{json(it.metadata).optBoolean("transient")}
+    fun restoreContinuousWebsites()=tx{db->
+        // Source rows also include potentially millions of search-only work
+        // origins. Avoid materializing them on boot or each roster poll.
+        db.execSQL("CREATE INDEX IF NOT EXISTS sources_registered_roster ON sources(module,title,id) WHERE $registeredSourceSql")
+        for(old in query(db,"SELECT * FROM sources WHERE $registeredSourceSql",emptyList(),::source)){
+            val next=NexusDownloadV11WebsitePolicy.continuous(old)
+            if(next!=old)putSource(db,next)
+        }
+    }
+    fun sources(module:String?=null,includeRemoved:Boolean=false):List<Source> = query(readableDatabase,
+        "SELECT * FROM sources WHERE $registeredSourceSql"+(if(module==null)""else " AND module=?")+
+            (if(includeRemoved)""else " AND NOT ($retiredWebsiteSql)")+" ORDER BY title,id",
+        listOfNotNull(module),::source)
     internal data class RatedProvenance(val source:Source,val workIdentity:String,val title:String,val metadata:String)
     /** A historical binding proves provenance even if a low-rated original
      * was subsequently removed. Disappearance itself supplies no rating. */
@@ -1055,7 +1114,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val prior=old?.members.orEmpty().associateBy{it.id}
         // A partial page only adds known members. Only completed source
         // coverage may declare an exact current membership set.
-        val next=if(w.completeInventory)w.members else (prior+w.members.associateBy{it.id}).values.toList()
+        val next=(if(w.completeInventory)w.members else (prior+w.members.associateBy{it.id}).values.toList())
+            .map{withTorrentDestination(db,w,it)}
         // Do not downgrade previously proved total coverage just because
         // a search or feed returned a subset of the same exact members.
         val inventoryComplete=w.completeInventory||old?.completeInventory==true&&
@@ -1111,6 +1171,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             if(db.update("members",mv,"work_id=? AND id=?",arrayOf(w.id,m.id))==0){
                 mv.put("work_id",w.id);mv.put("id",m.id);db.insertOrThrow("members",null,mv)
             }
+            if(w.module=="Torrents"&&m.method.startsWith("torrent",true)){
+                val witness=torrentMemberWitness(w,m)
+                // Refresh the physical member-version fence while retaining
+                // the older immutable choice record and its destination.
+                db.update("torrent_member_choices",values("version" to memberVersion(m)),
+                    "work_id=? AND member_id=? AND witness=?",arrayOf(w.id,m.id,witness))
+            }
         }
         val descriptorChanged=old==null||old.metadata!=metadata||old.members.map{it.id to it.metadata}!=next.map{it.id to it.metadata}
         if(descriptorChanged||
@@ -1162,9 +1229,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(!query.isNullOrBlank()){
             val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(query).map{it.value}.toList()
             val choices=mutableListOf<String>()
-            if(tokens.isNotEmpty()&&!(observedMatches&&NexusDownloadV11WatchPolicy.isResultKey(query))){
+            val mediaMatch=if(observedMatches){
+                if(NexusDownloadV11WatchPolicy.isResultKey(query))null
+                else NexusDownloadSearchRelevance.observedCatalogueFts(query)
+            }else tokens.takeIf{it.isNotEmpty()}?.joinToString(" "){ "\"${it}*\"" }
+            if(mediaMatch!=null){
                 choices.add("w.rowid IN (SELECT docid FROM works_media_search WHERE works_media_search MATCH ?)")
-                args.add(tokens.joinToString(" "){ "\"${it}*\"" })
+                args.add(mediaMatch)
             }
             if(observedMatches){
                 choices.add("EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id)")
@@ -1314,6 +1385,19 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return WorkProof(canonical,canonical?.let{digest(it,w.edition)},roster,hashes,
             roster!=null&&members.all{it.verified})
     }
+    /** Derived person browsing shares the retained catalogue and existing
+     * immutable identity/equivalence evidence. No acquisition authority. */
+    internal fun peopleDatabase():SQLiteDatabase=writableDatabase
+    internal fun peopleWorkProof(work:Work):Pair<Boolean,String>{
+        val retained=proof(readableDatabase,work)
+        val cohort=when{
+            retained.verifiedHashes&&retained.roster!=null->"roster:"+retained.roster
+            retained.canonicalEdition!=null->"canonical:"+retained.canonicalEdition
+            else->"work:"+work.id
+        }
+        return completeWork(work) to cohort
+    }
+
     /** Exact canonical edition or full original digest roster. A source
      * identity collision under different websites, title similarity and
      * matching preview do not suppress a new site's actual coverage. */
@@ -1719,6 +1803,18 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             WHERE w.identity=? AND w.module=? AND s.url=? AND s.enabled=1 AND w.removed=0 LIMIT 2""",
             listOf(identity,module,sourceUrl)){it.s("metadata")}.singleOrNull()
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
+    /** Registration removal does not withdraw a separately selected exact
+     * original. Check the current retained identity and membership, never a
+     * stale Work.explicit flag held by a caller or an unrelated member. */
+    fun selectedOriginal(work:Work,member:Member):Boolean = query(readableDatabase,"""SELECT 1
+        FROM works w JOIN members m ON m.work_id=w.id
+        WHERE w.id=? AND w.source_id=? AND w.module=? AND w.identity=? AND w.edition=? AND w.removed=0
+        AND m.id=? AND m.version=? AND m.active=1 AND m.removed=0 AND (w.explicit=1 OR m.explicit=1)
+        AND ${torrentChoiceAllowedSql}
+        AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE
+            (r.sha=m.sha AND r.bytes=m.bytes) OR EXISTS(SELECT 1 FROM observed_originals a
+                WHERE a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version AND a.sha=r.sha AND a.bytes=r.bytes))
+        LIMIT 1""",listOf(work.id,work.sourceId,work.module,work.identity,work.edition,member.id,memberVersion(member))){it.getInt(0)}.isNotEmpty()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->selectInternal(db,workId,memberIds)}
     /** Separate owner UI admission; ordinary select() is also used by
      * migration and independent agents, so an explicit DB flag alone is
@@ -1733,6 +1829,83 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val current=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
             captureOwnerAcquisitionChoice(db,current,memberIds,states(db,workId),scope)
         }
+    }
+    /** Only changed members are overridden. An unchanged default is not an
+     * owner selection; verified originals and intentional removals are immutable. */
+    fun overrideTorrentChoices(expected:Work,changes:Map<String,String?>):Work{
+        val scope=ownerChoiceScope()
+        val receiving=modules().minus("Torrents").toSet()
+        return tx{db->
+            val current=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(expected.id)){work(db,it)}.single()
+            require(current.module=="Torrents"&&current.completeInventory&&current.identity==expected.identity&&
+                current.edition==expected.edition&&current.sourceId==expected.sourceId&&!NexusDownloadPublisherAccess.blocks(current))
+            val old=states(db,current.id)
+            val snapshot=expected.members.associateBy(Member::id)
+            val members=current.members.associateBy(Member::id)
+            val stages=changes.keys.associateWith{staged(current.id,it)}
+            for((id,destination) in changes){
+                val m=members.getValue(id)
+                require(m.method.startsWith("torrent",true)&&torrentMemberWitness(current,m)==
+                    torrentMemberWitness(expected,snapshot.getValue(id))){"Descriptor member changed"}
+                require(old.getValue(id).let{!it.verified&&!it.removed}){"Previously delivered or removed member cannot be changed"}
+                require(destination==null||destination in receiving)
+                db.insertWithOnConflict("torrent_member_choices",null,values("work_id" to current.id,"member_id" to id,
+                    "witness" to torrentMemberWitness(current,m),"version" to memberVersion(m),"wanted" to (destination!=null),
+                    "destination" to destination),SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            putWork(db,current,false)
+            val updated=query(db,"SELECT * FROM works WHERE id=?",listOf(current.id)){work(db,it)}.single()
+            for((id,destination) in changes){
+                db.update("members",values("explicit" to (destination!=null)),"work_id=? AND id=?",arrayOf(current.id,id))
+                val stage=stages[id]
+                val new=updated.members.first{it.id==id}
+                if(stage!=null&&destination!=null){
+                    db.insertWithOnConflict("stages",null,values("work_id" to current.id,"member_id" to id,
+                        "version" to memberVersion(new),"path" to stage.path,"bytes" to stage.bytes,"sha" to stage.sha256),
+                        SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+            if(changes.isNotEmpty()){
+                db.delete("claims","work_id=?",arrayOf(current.id))
+                db.update("works",values("retry_at" to 0L,"error" to null),"id=?",arrayOf(current.id))
+                refreshStaging(db,current.id)
+            }
+            val chosen=changes.filterValues{it!=null}.keys.toList()
+            if(chosen.isNotEmpty())captureOwnerAcquisitionChoice(db,updated,chosen,states(db,current.id),scope)
+            updated
+        }
+    }
+    data class InspectionMember(val member:Member,val receipts:List<Receipt>,val stagedBytes:Long,val wanted:Boolean,val unavailable:Boolean)
+    data class Inspection(val work:Work,val status:Status,val members:List<InspectionMember>,val previousBooks:List<Published>)
+    fun inspect(id:String):Inspection?{
+        val db=readableDatabase
+        val w=work(id)?:return null
+        val current=states(db,id)
+        val account=currentBrowser()
+        val receipts=query(db,"""SELECT o.*,m.id AS inspection_member FROM members m JOIN bindings b ON b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version
+            JOIN objects o ON o.id=b.object_id WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND o.valid=1 AND o.account=?""",
+            listOf(id,account)){it.s("inspection_member") to receipt(it)}.groupBy({it.first},{it.second})
+        val stages=query(db,"""SELECT s.member_id,s.bytes FROM stages s JOIN members m ON m.work_id=s.work_id AND m.id=s.member_id AND m.version=s.version
+            WHERE m.work_id=? AND m.active=1""",listOf(id)){it.s("member_id") to it.n("bytes")}.toMap()
+        val src=source(db,w.sourceId,w.module)
+        val flags=json(src?.metadata?:"{}")
+        val auto=src?.enabled==true&&(!flags.optBoolean("transient")||flags.optBoolean("autonomous"))&&
+            query(db,"SELECT auto_allowed FROM works WHERE id=?",listOf(id)){it.b("auto_allowed")}.singleOrNull()==true
+        val objective=src?.enabled==true&&hasActiveObjective(db,id,false)
+        val control=controlAuthorized(db,id)
+        val storage=auto&&storageDecision(db,w.sourceId,w.module)?.acceptable==true
+        val rows=w.members.map{m->
+            val state=current[m.id]
+            val bound=if(state?.let{it.verified&&!it.removed}==true)receipts[m.id].orEmpty() else emptyList()
+            val wanted=state?.let{!it.removed&&!it.torrentDenied&&(m.method!="torrent"||m.destinationModule!=null)&&
+                (it.explicit||w.explicit||auto&&(eligible(db,w,m,false)||storage&&(m.destinationModule?:w.module)==w.module)||
+                    objective&&(m.destinationModule?:w.module)!="Games"||control&&(m.destinationModule?:w.module)==w.module)}==true
+            InspectionMember(m,bound,stages[m.id]?:0L,wanted,state?.removed==true||state?.verified==true&&bound.isEmpty())
+        }
+        return Inspection(w,status(id),rows,if(w.module=="Books")bookPredecessors(id).filter{it.receipt.account==account} else emptyList())
+    }
+    fun retryInspectedWork(id:String)=tx{db->
+        db.update("works",values("retry_at" to 0L,"error" to null),"id=? AND removed=0",arrayOf(id))
     }
     private fun captureOwnerAcquisitionChoice(db:SQLiteDatabase,w:Work,memberIds:List<String>?,current:Map<String,MemberState>,scope:OwnerChoiceScope){
         if(w.module=="Unassigned"||w.identity.isBlank()||w.edition.isBlank()||w.members.isEmpty())return
@@ -2411,6 +2584,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         listOf(workId)){it.s("objective_id")}
     private fun eligible(db:SQLiteDatabase,w:Work,m:Member,explicit:Boolean,preferenceCurrent:Boolean=true):Boolean{
         if(NexusDownloadPublisherAccess.blocks(w))return false
+        if(torrentChoice(db,w,m)?.wanted==false)return false
         if(m.method=="torrent"&&m.destinationModule==null)return false
         val module=m.destinationModule?:w.module
         if(explicit||w.explicit)return true
@@ -2431,18 +2605,20 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
     }
 
-    private data class MemberState(val id:String,val version:String,val explicit:Boolean,val removed:Boolean,val verified:Boolean)
+    private data class MemberState(val id:String,val version:String,val explicit:Boolean,val removed:Boolean,val verified:Boolean,
+                                   val torrentDenied:Boolean)
     private fun states(db:SQLiteDatabase,id:String):Map<String,MemberState> = query(db,
         """SELECT m.id,m.version,m.explicit,m.removed,
             CASE WHEN EXISTS(SELECT 1 FROM bindings b WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version)
                 AND NOT EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
                     WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.valid=0)
                 THEN 1 ELSE 0 END AS verified,
-            CASE WHEN r.sha IS NOT NULL THEN 1 ELSE 0 END AS removed_exact
+            CASE WHEN r.sha IS NOT NULL THEN 1 ELSE 0 END AS removed_exact,
+            CASE WHEN ${torrentChoiceAllowedSql} THEN 0 ELSE 1 END AS torrent_denied
             FROM members m LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
             LEFT JOIN removed_originals r ON r.sha=COALESCE(m.sha,a.sha) AND r.bytes=COALESCE(m.bytes,a.bytes)
             WHERE m.work_id=? AND m.active=1""",listOf(id)){
-        MemberState(it.s("id"),it.s("version"),it.b("explicit"),it.b("removed")||it.b("removed_exact"),it.b("verified"))
+        MemberState(it.s("id"),it.s("version"),it.b("explicit"),it.b("removed")||it.b("removed_exact"),it.b("verified"),it.b("torrent_denied"))
     }.associateBy{it.id}
     private data class WorkStatus(val removed:Boolean,val complete:Boolean,val error:String?,val retryAt:Long,val staged:Long,val explicit:Boolean)
     fun status(workId:String):Status{
@@ -2461,7 +2637,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             states.values.any{it.removed}->"removed"
             else->"missing"
         }
-        val selected=states.values.filter{it.explicit||w.explicit}
+        val selected=states.values.filter{!it.torrentDenied&&(it.explicit||w.explicit)}
         val selectedVerified=selected.count{it.verified&&!it.removed}
         val outcome=query(db,"""SELECT disposition,path FROM edition_retirement_outcomes WHERE (disposition='location-unavailable-cause-unverified' OR path='')
             AND (work_id=? OR prior_work_id=?) ORDER BY observed_at DESC LIMIT 1""",listOf(workId,workId)){it.s("disposition") to it.s("path")}.singleOrNull()
@@ -2485,6 +2661,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             AND NOT EXISTS(SELECT 1 FROM claims cc WHERE cc.identity=w.identity AND cc.edition=w.edition AND cc.module=w.module)
             AND NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
+                AND ${torrentChoiceAllowedSql}
                 AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
                     (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
@@ -2537,7 +2714,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 AND b.member_id=m.id AND b.version=m.version AND o.valid=1))""",listOf(id)){it.s("id")}.isNotEmpty()
     private fun stagedBookCandidates(offset:Int,includeDeferred:Boolean):List<String>{
         val now=System.currentTimeMillis()
-        val sql="""SELECT w.id FROM works w WHERE w.module='Books' AND w.inventory=1 AND w.removed=0
+        val sql="""SELECT w.id FROM works w JOIN sources src ON src.id=w.source_id AND src.module=w.module
+            WHERE w.module='Books' AND w.inventory=1 AND w.removed=0
             AND (NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
                 OR EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id AND u.held=0
                     AND u.revision=w.revision AND u.account=? AND u.account<>''
@@ -2547,9 +2725,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     AND NOT EXISTS(SELECT 1 FROM user_transfer_members um WHERE um.nonce=u.nonce AND
                         NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
                             AND m.id=um.member_id AND m.version=um.version))))
-            AND (w.explicit=1 OR w.auto_allowed=1 OR EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.explicit=1)
-                OR EXISTS(SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-                    AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain' AND o.module='Books'))
+            AND (w.explicit=1 OR EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0 AND m.explicit=1)
+                OR (src.enabled=1 AND (w.auto_allowed=1 OR EXISTS(SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+                    AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain' AND o.module='Books'))))
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0)
             AND NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND
                 (m.removed=1 OR NOT EXISTS(SELECT 1 FROM stages s WHERE s.work_id=m.work_id AND s.member_id=m.id
@@ -2646,7 +2824,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val storageAllowed=auto&&storageDecision(db,w.sourceId,w.module)?.acceptable==true
             val requested=user?.let{userMembers(db,it)}
             val allowed=w.members.filter{m->current[m.id]?.let{
-                (m.method!="torrent"||m.destinationModule!=null)&&!it.removed&&(if(requested!=null)
+                (m.method!="torrent"||m.destinationModule!=null)&&!it.removed&&!it.torrentDenied&&(if(requested!=null)
                     requested[m.id]==it.version&&(it.explicit||w.explicit) else it.explicit||w.explicit||
                     auto&&(eligible(db,w,m,false,preferenceCurrent)||storageAllowed&&(m.destinationModule?:w.module)==w.module)||
                     objectiveActive&&(m.destinationModule?:w.module)!="Games"||control&&(m.destinationModule?:w.module)==w.module)
@@ -2946,14 +3124,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val now=System.currentTimeMillis();val db=readableDatabase
         var next:Long?=null
         fun include(value:Long?){if(value!=null&&value>now)next=next?.let{minOf(it,value)}?:value}
-        val preferences=app.getSharedPreferences("nexus_download_revision11",Context.MODE_PRIVATE)
-        val active=activeModules.distinct().filterNot{preferences.getBoolean("paused:"+it,false)}
+        val active=activeModules.distinct()
         if(account.isBlank()||active.isEmpty())return null
         for(module in active){
             include(query(db,"""SELECT MIN(w.retry_at) AS due FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
                 WHERE w.module=? AND w.removed=0 AND w.retry_at>?
                 AND NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
                 AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
+                    AND ${torrentChoiceAllowedSql}
                     AND (m.method<>'torrent' OR m.destination IS NOT NULL)
                     AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
@@ -4140,7 +4318,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val unauthorized=query(db,"""SELECT 1 FROM claim_members cm JOIN claims c ON c.token=cm.token
             JOIN works w ON w.id=c.work_id LEFT JOIN sources s ON s.id=w.source_id AND s.module=w.module
             LEFT JOIN members m ON m.work_id=w.id AND m.id=cm.member_id AND m.version=cm.version
-            WHERE cm.token=? AND (m.id IS NULL OR m.active=0 OR m.removed=1 OR NOT(
+            WHERE cm.token=? AND (m.id IS NULL OR m.active=0 OR m.removed=1 OR NOT(${torrentChoiceAllowedSql}) OR NOT(
                 w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (COALESCE(s.enabled,0)=1 AND (
                     (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})

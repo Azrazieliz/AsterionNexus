@@ -23,7 +23,7 @@ class NexusNavigationFrameTest {
         val external=NexusNavigationFrame("Search","All","",true,"",false)
         assertEquals("Library",NexusNavigationFrame.destination(privateSearch.section))
         assertEquals("Downloading",NexusNavigationFrame.destination(external.section))
-        assertEquals(external,NexusNavigationFrame.resumeDestination(external,privateSearch))
+        assertEquals(external.copy(section="Modules",search=true),NexusNavigationFrame.resumeDestination(external,privateSearch))
         assertEquals(privateSearch.copy(section="Library",query="",search=false),NexusNavigationFrame.resumeDestination(privateSearch,external))
     }
     @org.junit.Test fun directDestinationSwitchRestoresTheWholeInnerContext(){
@@ -35,6 +35,37 @@ class NexusNavigationFrameTest {
         assertEquals(requested,NexusNavigationFrame.resumeDestination(requested,library))
         assertEquals("Astra",NexusNavigationFrame.destination("Astra:Writer"))
     }
+    @Test fun downloadSearchIsInPlaceAndChangesScopeWithoutExposingPrivateQueries(){
+        val gallery=NexusNavigationFrame("Library","Books","private title",true,"primary",true)
+        val root=NexusNavigationFrame("Modules","All","",true,"",false)
+        val legacy=root.copy(section="Search",query="marmaladestar",search=true)
+        assertEquals(root.copy(query="marmaladestar",search=true),NexusNavigationFrame.decode(legacy.encode()))
+        assertEquals("Modules",NexusNavigationFrame.activeSection("Search"))
+        assertNull(NexusNavigationFrame.visibleChoice("Search"))
+        val site=root.copy(section="Download:Artworks|"+"8".repeat(64))
+        assertEquals(site.copy(search=true),NexusNavigationFrame.explicitRoute(site,"Search",null))
+        assertEquals(site.copy(search=true),NexusNavigationFrame.explicitRoute(gallery,"Search",site))
+        val searching=site.copy(search=true,query="マーマレード")
+        assertEquals(searching,NexusNavigationFrame.explicitRoute(searching,"Search",null))
+        val next=searching.copy(section="Download:Books")
+        assertEquals(next,NexusNavigationFrame.explicitRoute(searching,next.section,null))
+        assertEquals(root.copy(search=true,query=searching.query),NexusNavigationFrame.explicitRoute(next,"Modules",null))
+        assertEquals(searching,NexusNavigationFrame.resumeDestination(root,searching))
+        assertEquals(site,NexusNavigationFrame.clearDownloadSearch(searching))
+        assertEquals(gallery,NexusNavigationFrame.clearDownloadSearch(gallery))
+        assertEquals(root,NexusNavigationFrame.explicitRoute(gallery,"Modules",root))
+        assertEquals(gallery.copy(section="Modules",query="",search=true,registered=NexusRegisteredView()),
+            NexusNavigationFrame.explicitRoute(gallery,"Search",null))
+    }
+
+    @Test fun downloadRootChoicesAreTabsButSiteAndModuleRemainActualBackOwners(){
+        assertTrue(NexusNavigationFrame.localTabSwitch("Modules","Suggestions"))
+        assertTrue(NexusNavigationFrame.localTabSwitch("Suggestions","Modules"))
+        assertFalse(NexusNavigationFrame.localTabSwitch("Modules","Download:Books"))
+        assertFalse(NexusNavigationFrame.localTabSwitch("Download:Books","Download:Books|"+"8".repeat(64)))
+        assertFalse(NexusNavigationFrame.localTabSwitch("Download:Books","Download:Audio"))
+    }
+
     @Test fun galleryOpensFoldersButDestinationSwitchRestoresTheInnerScreen(){
         val review=NexusNavigationFrame("Review","All","review",true,"earlier",true)
         for(route in listOf("Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch","Library:Search")){

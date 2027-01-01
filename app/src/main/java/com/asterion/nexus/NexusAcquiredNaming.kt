@@ -151,6 +151,24 @@ internal object NexusAcquiredNaming {
         val performer=names(row.opt("performer"))?.let(::canonical)
         if(cosplay!=null)cosplay.singleOrNull()?.let{out.put("cosplayer",it)}
         else performer?.singleOrNull()?.let{out.put("singlePerformer",it)}
+        // Download's person directory requires a positive publisher-scoped
+        // identity, not a grouping of equal names. Keep the existing naming
+        // labels and preserve typed identity evidence independently.
+        fun typedJson(person:Actress)=JSONObject().put("name",person.name)
+            .put("identity",checkNotNull(person.identity)).put("sourceIdentity",checkNotNull(person.sourceIdentity))
+        val cosplayName=out.optString("cosplayer").ifBlank{out.optString("singlePerformer")}
+        if(cosplayName.isNotBlank()){
+            val facts=listOfNotNull(people(row.opt("cosplayer"),publisherPage),people(typedModel,publisherPage),
+                if(out.has("singlePerformer"))people(row.opt("performer"),publisherPage)else null)
+            val identities=facts.flatten().filter{it.identity!=null&&fold(it.name)==fold(cosplayName)}.distinctBy{it.identity}
+            identities.singleOrNull()?.let{out.put("cosplayerIdentity",typedJson(it))}
+        }
+        reconcile(listOfNotNull(people(row.opt("creator"),publisherPage),people(row.opt("author"),publisherPage)))
+            ?.filter{it.identity!=null}?.takeIf{it.isNotEmpty()}
+            ?.let{out.put("creatorIdentities",JSONArray(it.map(::typedJson)))}
+        val musicArtists=listOfNotNull(people(row.opt("byArtist"),publisherPage),people(row.opt("artist"),publisherPage),
+            people(row.opt("performer"),publisherPage)).flatten().filter{it.identity!=null}.distinctBy{it.identity}
+        if(musicArtists.isNotEmpty())out.put("musicArtistIdentities",JSONArray(musicArtists.map(::typedJson)))
         names(row.opt("character"))?.let(::canonical)?.singleOrNull()?.let{out.put("character",it)}
         names(row.opt("transformation"))?.singleOrNull()?.let{out.put("transformation",it)}
         names(row.opt("objectName"))?.singleOrNull()?.let{out.put("object",it)}
@@ -177,6 +195,65 @@ internal object NexusAcquiredNaming {
         val page=text(facts.opt("workUrl"))
         val legacy=listOf("actresses","actress").mapNotNull{people(facts.opt(it),page)}
         return reconcile(listOfNotNull(typed,nested)+legacy)?.takeIf{it.isNotEmpty()}
+    }
+    /** Re-open only positive identity evidence. Display labels without a
+     * verified provider person ID remain ordinary work metadata, not a
+     * namesake merge or an independently followed subject. */
+    fun directoryPeople(module:String,facts:JSONObject):List<Actress>{
+        if(module=="Porn")return actressRoster(facts).orEmpty().filter{it.identity!=null}
+        val source=retained(facts)
+        val page=text(facts.opt("workUrl"))
+        fun retainedPerson(raw:JSONObject?):Actress?{
+            if(raw==null)return null
+            val name=label(raw.optString("name"))?:return null
+            val identity=raw.optString("identity").takeIf{it.matches(Regex("(?:person-profile|publisher-person-id):[a-f0-9]{64}"))}?:return null
+            val witness=text(raw.opt("sourceIdentity"))?:return null
+            if(identity.substringAfter(':')!=digest(witness))return null
+            return Actress(name,identity,witness)
+        }
+        fun retainedList(field:String):List<Actress>{
+            val values=source.optJSONArray(field)?:return emptyList()
+            return (0 until values.length()).mapNotNull{retainedPerson(values.optJSONObject(it))}
+        }
+        val candidates=when(module){
+            "Cosplays"->{
+                val wanted=performer(facts)?:return emptyList()
+                val model=facts.optJSONObject("model")?.takeIf{it.optString("@type").substringAfterLast('/').substringAfterLast('#')=="Person"}
+                (listOfNotNull(retainedPerson(source.optJSONObject("cosplayerIdentity")))+
+                    listOfNotNull(people(facts.opt("cosplayer"),page),people(model,page),
+                        if(source.has("singlePerformer"))people(facts.opt("performer"),page)else null).flatten())
+                    .filter{it.identity!=null&&fold(it.name)==fold(wanted)}
+                    .distinctBy{it.identity}.singleOrNull()?.let(::listOf).orEmpty()
+            }
+            "Artworks"->retainedList("creatorIdentities")+reconcile(listOfNotNull(people(facts.opt("creator"),page),people(facts.opt("author"),page))).orEmpty()
+            "Audio"->{
+                if(facts.optString("audioCreditScope")!="recording")return emptyList()
+                val credits=facts.optJSONArray("credits")?:JSONArray()
+                val actual=(0 until credits.length()).mapNotNull{i->
+                    val row=credits.optJSONObject(i)?:return@mapNotNull null
+                    val role=fold(row.optString("role")).replace(Regex("[^a-z]"),"")
+                    if(role !in setOf("artist","performer","band","group","vocal","vocals","singer","recordingartist","primaryartist","featuredartist"))return@mapNotNull null
+                    val id=text(row.opt("artistId"))?:return@mapNotNull null
+                    people(JSONObject().put("name",row.optString("name")).put("@id",id),page)?.singleOrNull()
+                }
+                // Exact per-recording credits take precedence over a retained
+                // release's artist. Never propagate an album's roster to
+                // a different recording solely because it carries a title.
+                actual.ifEmpty {
+                    val names=buildSet {
+                        label(facts.optString("artist"))?.let{add(fold(it))}
+                        val artists=facts.optJSONArray("artists")?:JSONArray()
+                        for(i in 0 until artists.length()){
+                            val raw=artists.opt(i)
+                            label(if(raw is JSONObject)raw.optString("name")else raw?.toString().orEmpty())?.let{add(fold(it))}
+                        }
+                    }
+                    retainedList("musicArtistIdentities").filter{fold(it.name) in names}
+                }
+            }
+            else->emptyList()
+        }
+        return candidates.filter{it.identity!=null}.distinctBy{it.identity}
     }
     fun displayNames(roster:List<Actress>):List<String> = roster.sortedWith(compareBy<Actress>({fold(it.name)},{it.key})).map{it.name}
     fun actresses(facts:JSONObject):List<String>?=actressRoster(facts)?.let(::displayNames)

@@ -205,12 +205,20 @@ fun NexusWorkspace(
     onOpen:(Uri,String,String,Int)->Unit,
     onLibraryRefresh:()->Unit,
     automationContextual:Boolean=false,
+    searchVisible:Boolean=false,
+    searchQuery:String="",
+    onCloseSearch:()->Unit={},
+    settingsRequest:Int=0,
+    onSearchFor:(String)->Unit={},
     onSearchFolder:(Uri?,String,String,Long?,String?)->Unit={_,_,_,_,_->},
     onCoreRoute:(String)->Unit
 ){
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
-        "Modules","Suggestions","Search","Indexed sources","Creators","Transfers"->key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute,onOpen)}
+        "Modules","Suggestions"->key("download-v11",section){
+            NexusDownloadV11Pane(section,onCoreRoute,onOpen,searchVisible,searchQuery,onCloseSearch,settingsRequest,onSearchFor)
+        }
+        "Search","Indexed sources","Creators","Transfers"->LaunchedEffect(section){onCoreRoute(section.takeIf{it=="Search"}?:NexusNavigationFrame.activeSection(section))}
         // Different saved-state keys and different entry points. A private
         // query cannot become an external draft when switching destinations.
         "Library:Search"->key("library-only"){NexusPrivateSearch(onOpen,onSearchFolder,onCoreRoute)}
@@ -230,7 +238,9 @@ fun NexusWorkspace(
         "CoreGallery","Taxonomy"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             if(section.startsWith("Download:")||section.startsWith("Acquire:")||section.startsWith("Indexed sources:"))
-                key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute,onOpen)}
+                key("download-v11",section){
+                    NexusDownloadV11Pane(section,onCoreRoute,onOpen,searchVisible,searchQuery,onCloseSearch,settingsRequest,onSearchFor)
+                }
             else if (section.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.any{it.name==section.substringAfter(":")}) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onCoreRoute("Modules")}){Text("Destination unavailable · Return to modules")}}
         }

@@ -225,17 +225,16 @@ internal object NexusDownloadV11Web : Adapter {
     private fun transport(context:Context,source:Source,stop:()->Boolean,allowRetiredOriginal:(String)->Boolean={false})=
         AdaptiveProviderTransport(context,source.url,{!stop()&&!Thread.currentThread().isInterrupted},readOnlyCatalogue=true,
             allowRetiredOriginal=allowRetiredOriginal)
-    private fun retiredSelection(context:Context,source:Source,work:Work):(String)->Boolean{
-        val transient=meta(source).optBoolean("transient")
-        return {address->
+    private fun retiredSelection(context:Context,source:Source,work:Work,member:Member):(String)->Boolean=
+        {address->
             AdaptiveProviderUrl.sameProvider(source.url,address)&&
                 !SiteSession.explicitlyDisconnected(context,source.url)&&
-                if(transient)work.explicit else NexusDownloadV11Store(context).use{store->
+                NexusDownloadV11Store(context).use{store->
                     val live=store.source(source.id,source.module)
-                    live!=null&&live.enabled&&(work.explicit||meta(live).optBoolean("ownerRegistered"))
+                    live!=null&&(store.selectedOriginal(work,member)||
+                        live.enabled&&!meta(live).optBoolean("transient")&&meta(live).optBoolean("ownerRegistered"))
                 }
         }
-    }
     private fun page(context:Context,source:Source,address:String,stop:()->Boolean,
                      ready:((Document)->Boolean)?=null):Document=page(context,source,address,stop,ready,null)
 
@@ -713,6 +712,26 @@ internal object NexusDownloadV11Web : Adapter {
             val audio=audioCreditFacts(first)
             audio.keys().forEach{field->put(field,audio.get(field))}
             cover?.let{put("cover",it)}
+            // Only a selected publication's explicitly designated sample is
+            // playable as a source preview. Never infer one from an original.
+            val mediaSamples=selected.flatMap{row->
+                listOf("preview","sample","previewUrl","sampleUrl","trailer").flatMap{field->
+                    val declared=row.opt(field)
+                    val candidates=objects(declared).mapNotNull{item->
+                        val url=stable(doc.location(),opt(item,"contentUrl"))?:return@mapNotNull null
+                        val type=mime(url,opt(item,"encodingFormat"))?:return@mapNotNull null
+                        url to type
+                    }
+                    candidates+strings(declared).mapNotNull{raw->
+                        val url=stable(doc.location(),raw)?:return@mapNotNull null
+                        val type=mime(url)?:return@mapNotNull null
+                        url to type
+                    }
+                }
+            }.filter{(url,type)->url.startsWith("https://")&&(type.startsWith("audio/")||type.startsWith("video/"))}.distinct()
+            mediaSamples.singleOrNull()?.let{(url,type)->put("downloadPreview",JSONObject()
+                .put("url",url).put("mime",type).put("referer",doc.location())
+                .put("evidence","selected-publisher-preview"))}
             duration(first)?.let{put("durationSeconds",it)}
             tagged(first,"partOfSeries")?.let{put("series",it)}
             NexusPublicIdentityLead.extract(selected)?.let{put(NexusPublicIdentityLead.FIELD,it.json())}
@@ -1865,7 +1884,7 @@ internal object NexusDownloadV11Web : Adapter {
                     "Retrieved primary video does not span the publisher-declared work duration"}
             }finally{reader.release()}
         }
-        val allowRetiredOriginal=retiredSelection(context,source,work)
+        val allowRetiredOriginal=retiredSelection(context,source,work,member)
         if(member.method=="browser-blob"){
             val details=JSONObject(member.metadata)
             val spec=details.optJSONObject("explicitBrowserBlob")?.let(NexusDownloadV11BrowserBlob::from)

@@ -47,6 +47,7 @@ class AsterionApplication:Application() {
                 }
             }
             com.asterion.nexus.NexusCloudPublication.restoreAsync(this)
+            com.asterion.nexus.NexusDownloadV11Migration.restoreAsync(this)
             com.asterion.nexus.NexusBackgroundLearningDemand.install(this)
             com.asterion.nexus.NexusInitiativeWorker.install(this)
             AcquisitionSchedules.observeStops(this)

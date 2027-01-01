@@ -250,16 +250,17 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private fun navigate(requestedRoute:String){
         val route=NexusNavigationFrame.activeSection(requestedRoute)
-        if(route==activeSection)return
+        if(route==activeSection&&requestedRoute!="Search")return
         val previous=frame()
         val from=NexusNavigationFrame.destination(previous.section)
         val to=NexusNavigationFrame.destination(route)
         rememberDestination(previous)
         val retained=if(from!=to)NexusNavigationFrame.decode(destinationContext.getString(to,"").orEmpty())else null
-        val target=NexusNavigationFrame.explicitRoute(previous,route,retained)
+        val target=NexusNavigationFrame.explicitRoute(previous,requestedRoute,retained)
+        if(target==previous)return
         if(from==to){
             // Local switches are tabs, not a succession of screen pushes.
-            if(previous.section !in NexusAutomationNavigation.sections || route !in NexusAutomationNavigation.sections)recordFrame()
+            if(requestedRoute!="Search"&&!NexusNavigationFrame.localTabSwitch(previous.section,target.section))recordFrame()
         }
         else{
             rememberPrimaryLibrary(previous)
@@ -312,8 +313,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         // Old releases recorded local Automation tab changes as Back entries.
         // Discard those stale trailing roots only from a root; returning
         // from an actual contextual Review/Settings still restores its owner.
-        if(current.section in NexusAutomationNavigation.sections)
-            while(routeHistory.lastOrNull()?.section?.let{it in NexusAutomationNavigation.sections}==true)
+        if(current.section in NexusAutomationNavigation.sections||current.section in setOf("Modules","Suggestions"))
+            while(routeHistory.lastOrNull()?.section?.let{NexusNavigationFrame.localTabSwitch(current.section,it)}==true)
                 routeHistory.removeAt(routeHistory.lastIndex)
         val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
         val target=if(previous!=null)current.returnTarget(previous,::rememberDestination) else
@@ -486,6 +487,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         if(retiredCollection||activeSection in NexusAutomationNavigation.sections){query="";showSearch=false}
+        if(restoredSection=="Search")showSearch=true
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
         directModuleHint=savedInstanceState?.getString("nexus_v11_module_hint")
         // Capture the old destination before a notification changes it.
@@ -595,7 +597,16 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onCategory=::changeCategory,
                     registeredView=registeredView,onRegisteredView=::changeRegisteredView,onShowAll=::clearPhoneFilters,
                     cloudMedia=cloudMedia,cloudAccountScope=cloudAccountScope,
-                    onStorage=::changeStorage,searchSession=showSearch,onShowSearch={homeHandoff.cancel();showSearch=it},
+                    onStorage=::changeStorage,searchSession=showSearch,onShowSearch={visible->
+                        homeHandoff.cancel()
+                        showSearch=visible
+                        if(!visible&&NexusNavigationFrame.destination(activeSection)=="Downloading"){
+                            val browseTrail=routeHistory.map{NexusNavigationFrame.clearDownloadSearch(it)}
+                            query=""
+                            routeHistory.clear();routeHistory.addAll(browseTrail)
+                            persistNavigation()
+                        }
+                    },
                     loading=loading,
                     hasMore=hasMore,
                     indexComplete=indexComplete,indexFailure=indexFailure,
@@ -662,7 +673,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     initialAddress=linkDraft.address,
                     initialModule=directModuleHint?:NexusDownloadRoutes.active(activeSection).takeIf{it.startsWith("Download:")}?.substringAfter(':'),
                     close=::closeLinkDraft,
-                    done={module->closeLinkDraft();navigate(module?.let{"Download:"+it}?:"Modules")}
+                    done={module->closeLinkDraft();navigate(module?.let{"Download:"+it}?:"Modules")},
+                    doneWork={work->closeLinkDraft();navigate(NexusDownloadRoutes.workRoute(work))}
                 )
             }
         }
@@ -970,7 +982,7 @@ private fun NexusHome(
     val contexts=mapOf(
         "Library" to listOf("Gallery"),
         "Organising" to NexusAutomationNavigation.sections,
-        "Downloading" to listOf("Modules","Suggestions","Search"),
+        "Downloading" to listOf("Modules","Suggestions"),
         "Astra" to listOf("Executables","Knowledge")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
@@ -991,7 +1003,7 @@ private fun NexusHome(
             "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Gallery"
             "Activity","Review","Tiers","Laboratory" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
-            "Modules","Suggestions","Search" -> downloadingContext=section
+            "Modules","Suggestions" -> downloadingContext=section
             "Transfers"->downloadingContext="Modules"
             "Creators" -> downloadingContext="Modules" // Legacy route only; following belongs to its module.
         }
@@ -1091,7 +1103,18 @@ private fun NexusHome(
         if(showMore&&sectionMenuTarget.ifEmpty{destination}==target)showMore=false
         else openSections(target)
     }
-    val hasSearchAction=destination=="Library"||destination=="Downloading"&&section!="Search"
+    val downloadSearch=destination=="Downloading"
+    val workspaceSearch=librarySearch||downloadSearch
+    val hasSearchAction=destination=="Library"||downloadSearch
+    var downloadSettingsSerial by rememberSaveable{mutableIntStateOf(0)}
+    var downloadSettingsOwner by remember{mutableStateOf("")}
+    LaunchedEffect(section){if(downloadSettingsOwner!=section)downloadSettingsOwner=""}
+    fun requestDownloadSettings(){
+        focus.clearFocus()
+        showMore=false;showTools=false;toolGroup=""
+        downloadSettingsOwner=section
+        downloadSettingsSerial=if(downloadSettingsSerial==Int.MAX_VALUE)1 else downloadSettingsSerial+1
+    }
     val context=NexusNavigationFrame.visibleChoice(section)
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
     fun openSpecialist(route:String){
@@ -1157,7 +1180,7 @@ private fun NexusHome(
     LaunchedEffect(navigationKey){
         if(navigationKey>0){
             revealFolderActions();toolGroup=""
-            if(destination!="Library"&&destination!="Organising")toggleSections(destination)
+            if(destination=="Astra")toggleSections(destination)
         }
     }
     val searchOpen by rememberUpdatedState(searchSession)
@@ -1201,7 +1224,7 @@ private fun NexusHome(
     }
     LaunchedEffect(section){requestChrome()}
     LaunchedEffect(showSearch,section,searchSession){
-        if(searchSession&&!librarySearch)onShowSearch(false)
+        if(searchSession&&!workspaceSearch)onShowSearch(false)
         if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome()}
     }
     @Composable fun RegisteredFilterOptions(close:()->Unit){
@@ -1232,7 +1255,7 @@ private fun NexusHome(
     @Composable fun ViewOptions(){
         // Gallery has its own enduring settings and inline directory filters.
         // This legacy systems submenu is never mounted in Gallery.
-        if(destination=="Library")return
+        if(destination=="Library"||downloadSearch)return
         Box{
             fun open(){showMore=false;toolGroup="";showTools=true}
             NexusFloatingAction("Actions","Current view options",::open)
@@ -1255,13 +1278,6 @@ private fun NexusHome(
                     }
                     else->when(destination){
                         "Library"->Unit
-                        "Downloading"->{
-                            DropdownMenuItem(text={Text("Acquire a work")},onClick={done(onAcquire)})
-                            if(com.azrael.pixivdumpsync.PublisherAccessReview.pending(activity))
-                                DropdownMenuItem(text={Text("Publisher sign-ins")},onClick={done{
-                                    com.azrael.pixivdumpsync.PublisherAccessReview.open(activity)
-                                }})
-                        }
                         else->{
                             DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
                         }
@@ -1274,15 +1290,15 @@ private fun NexusHome(
     @Composable fun ContextActions(){
         Row(verticalAlignment=Alignment.CenterVertically){
             if(hasSearchAction){
-                NexusFloatingAction("Search",if(destination=="Library")"Search all Gallery" else "External search"){
-                    if(destination!="Library")select("Downloading","Search")
-                    else if(librarySearch){editingSearch=true;onShowSearch(true)}
+                NexusFloatingAction("Search",if(destination=="Library")"Search all Gallery" else "Search Download"){
+                    if(workspaceSearch){editingSearch=true;onShowSearch(true)}
                     else onRoute("Library:Search")
                 }
             }
             if(destination=="Library"){
                 if(galleryRoot)NexusFloatingAction("Settings","Gallery settings"){gallerySettings=true}
-            }else if(destination!="Organising"||section !in NexusAutomationNavigation.sections)ViewOptions()
+            }else if(downloadSearch)NexusFloatingAction("Settings","Download settings"){requestDownloadSettings()}
+            else if(destination!="Organising"||section !in NexusAutomationNavigation.sections)ViewOptions()
         }
     }
     @Composable fun SectionMenu(target:String){
@@ -1318,7 +1334,7 @@ private fun NexusHome(
                 val active=target==destination
                 Box{
                     Column(Modifier.size(56.dp,56.dp).clickable(onClickLabel=workspaceLabel(target)){
-                        if(active&&target!="Library"&&target!="Organising")toggleSections(target)
+                        if(active&&target=="Astra")toggleSections(target)
                         else if(!active)switchTo(target)
                     }.semantics{selected=active},horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.Center){
@@ -1326,7 +1342,7 @@ private fun NexusHome(
                         Spacer(Modifier.height(6.dp))
                         Canvas(Modifier.size(4.dp)){if(active)drawCircle(NexusVisual.accent)}
                     }
-                    if(target!="Library"&&target!="Organising")SectionMenu(target)
+                    if(target=="Astra")SectionMenu(target)
                 }
             }
         }
@@ -1338,7 +1354,7 @@ private fun NexusHome(
     val setGalleryRoot:(Boolean)->Unit=remember(section){{galleryRoot=it}}
     CompositionLocalProvider(LocalNexusContextualChrome provides setContextualChrome,
         LocalNexusGalleryRoot provides setGalleryRoot,
-        LocalNexusChromeVisible provides (!searchSession&&(!librarySearch||fixedLibraryChrome||chromeVisible)),
+        LocalNexusChromeVisible provides (!searchSession&&(!workspaceSearch||fixedLibraryChrome||chromeVisible)),
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
             if(immersiveWorkspace&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
@@ -1413,6 +1429,7 @@ private fun NexusHome(
             if(destination!="Astra")add(CustomAccessibilityAction(if(destination=="Library")"Open Gallery settings" else "Open current view options"){
                 revealFolderActions();showMore=false;toolGroup=""
                 if(destination=="Library")gallerySettings=true
+                else if(downloadSearch)requestDownloadSettings()
                 else if(destination=="Organising"&&section in NexusAutomationNavigation.sections)openSpecialist("Core:Settings")
                 else showTools=true
                 true
@@ -1427,28 +1444,28 @@ private fun NexusHome(
             else->Modifier
         }
         Column(Modifier.fillMaxSize().then(workspaceInsets).nestedScroll(scrollObserver)){
-            if(librarySearch&&searchSession){
+            if(workspaceSearch&&searchSession){
                 Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(horizontal=20.dp)){
                     Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
-                        NexusFloatingAction("Back","Back to preceding Gallery location",::closeFolderSearch)
+                        NexusFloatingAction("Back",if(downloadSearch)"Close Download search" else "Back to preceding Gallery location",::closeFolderSearch)
                         BasicTextField(value=query,onValueChange=onQuery,singleLine=true,
                             textStyle=TextStyle(color=NexusVisual.text,fontSize=18.sp),
                             cursorBrush=SolidColor(NexusVisual.accent),
                             keyboardOptions=KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
                             keyboardActions=KeyboardActions(onSearch={focus.clearFocus();editingSearch=false}),
                             modifier=Modifier.weight(1f).focusRequester(searchFocus),
-                            decorationBox={field->Box{if(query.isEmpty())Text("Search Gallery",color=NexusVisual.muted,fontSize=18.sp);field()}})
+                            decorationBox={field->Box{if(query.isEmpty())Text(if(downloadSearch)"Search Download" else "Search Gallery",color=NexusVisual.muted,fontSize=18.sp);field()}})
                         NexusFloatingAction("Close","Clear search"){onQuery("");editingSearch=true;searchFocus.requestFocus()}
                     }
                     Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusVisual.border))
-                    Text("GALLERY",Modifier.padding(top=22.dp,bottom=12.dp),fontSize=11.sp,letterSpacing=1.5.sp,color=NexusVisual.muted)
+                    if(librarySearch)Text("GALLERY",Modifier.padding(top=22.dp,bottom=12.dp),fontSize=11.sp,letterSpacing=1.5.sp,color=NexusVisual.muted)
                 }
                 LaunchedEffect(searchSession){if(editingSearch)searchFocus.requestFocus()}
             }
             // Automation observes the entire indexed Library. Its four local
             // scroll/selection states do not follow the Gallery account filter.
             workspaceStates.SaveableStateProvider(if(section in NexusAutomationNavigation.sections)
-                "automation:"+section else section+":"+cloudMedia+":"+effectiveCloudScope){
+                "automation:"+section else if(downloadSearch)"download:"+section else section+":"+cloudMedia+":"+effectiveCloudScope){
             if(destination=="Astra"){
                 NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope){specialist->
                     select("Astra",specialist)
@@ -1743,6 +1760,14 @@ private fun NexusHome(
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
                         automationContextual=contextualChrome,
+                        searchVisible=downloadSearch&&searchSession,
+                        searchQuery=if(downloadSearch&&searchSession)query else "",
+                        onCloseSearch=::closeFolderSearch,
+                        settingsRequest=if(downloadSettingsOwner==section)downloadSettingsSerial else 0,
+                        onSearchFor={term->
+                            focus.clearFocus()
+                            onQuery(term);onShowSearch(true);editingSearch=false
+                        },
                         onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label,folderId,epoch->
                             if(root==null){
                                 requestedFolderState=NexusFolderRequest(NexusFolderTarget(identity,label),
@@ -1767,9 +1792,11 @@ private fun NexusHome(
                                 "Taxonomy"->openSpecialist("Core:Tags")
                                 "Asterion Bridges","EpisodeAssembly"->onRoute(target)
                                 "Creators"->onRoute("Creators")
-                                "Suggestions","Search","Modules","Transfers"->select("Downloading",target)
+                                "Search"->onRoute(target)
+                                "Suggestions","Modules","Transfers"->select("Downloading",target)
                                 "Intelligence"->onRoute("Intelligence")
-                                else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)openSpecialist(target)
+                                else->if(NexusNavigationFrame.destination(target)=="Downloading")onRoute(target)
+                                else if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)openSpecialist(target)
                                 else android.widget.Toast.makeText(activity,"Unavailable destination: "+target,android.widget.Toast.LENGTH_LONG).show()
                             }
                         })

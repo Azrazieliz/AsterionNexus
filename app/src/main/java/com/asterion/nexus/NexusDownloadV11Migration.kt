@@ -77,11 +77,15 @@ internal object NexusDownloadV11Migration {
     }
     private fun source(store:NexusDownloadV11Store,url:String,name:String,module:String,enabled:Boolean,meta:JSONObject):NexusDownloadV11Contract.Source?{
         val address=website(url)?:return null
-        store.sources(module).firstOrNull{website(it.url)==address}?.let{return sections(store,it,url,enabled)}
+        val active=!NexusDownloadV11WebsitePolicy.historicalRemoval(address)
+        store.sources(module,includeRemoved=true).firstOrNull{website(it.url)==address}?.let{
+            if(NexusDownloadV11WebsitePolicy.removed(it))return it
+            return sections(store,it,url,active)
+        }
         val selected=url.trim().takeIf(::publicExact)?:address
         return NexusDownloadV11Contract.Source(identity(module,address),address,name.ifBlank{URI(address).host},module,
             sourceMethod(address,module),meta.put("websiteIdentity",address).put("entryUrl",selected)
-                .put("entryUrls",JSONArray(listOf(selected))).toString(),enabled).also(store::putSource)
+                .put("entryUrls",JSONArray(listOf(selected))).toString(),active).let(NexusDownloadV11WebsitePolicy::continuous).also(store::putSource)
     }
     private fun publicExact(url:String):Boolean=runCatching{
         val value=URI(url)
@@ -280,7 +284,7 @@ internal object NexusDownloadV11Migration {
                     val m=module(old.moduleArea)?:return@forEach
                     val address=website(old.url)?:return@forEach
                     val prior=store.sources(m).firstOrNull{website(it.url)==address}?:return@forEach
-                    sections(store,prior,old.url,old.enabled)
+                    sections(store,prior,old.url,!NexusDownloadV11WebsitePolicy.historicalRemoval(old.url))
                 }
                 if(previous<3)recoverRetainedTorrents(c,store)
                 recoverSearchWatches(c,store)
@@ -378,12 +382,36 @@ internal object NexusDownloadV11Migration {
         }
         check(prefs.edit().putInt("version",VERSION).commit())
     }
+    @Synchronized private fun reconcileContinuousPolicy(c:Context){
+        val migration=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+        if(migration.getBoolean("continuous-policy-1",false))return
+        NexusDownloadV11Store(c).use{it.restoreContinuousWebsites()}
+        val runtime=c.getSharedPreferences("nexus_download_revision11",Context.MODE_PRIVATE)
+        val edit=runtime.edit()
+        runtime.all.keys.filter{it.startsWith("paused:")}.forEach{edit.remove(it)}
+        check(edit.commit())
+        check(migration.edit().putBoolean("continuous-policy-1",true).commit())
+    }
+    fun prepareAgents(c:Context){
+        if(c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getInt("version",0)<VERSION)restore(c)
+        reconcileContinuousPolicy(c)
+    }
+    fun restoreAsync(context:Context){
+        val c=context.applicationContext
+        kotlin.concurrent.thread(name="nexus-download-recovery",isDaemon=true){
+            runCatching{restore(c)}.onFailure{
+                android.util.Log.w("NexusDownload","Download registration recovery deferred",it)
+                if(AppPower.enabled(c))runCatching{NexusDownloadV11Runtime.kick(c)}
+            }
+        }
+    }
     fun restore(context:Context){
         val c=context.applicationContext
         stopOldSchedules(c)
         if(!running.compareAndSet(false,true))return
         try{
             importLegacy(c)
+            reconcileContinuousPolicy(c)
             if(AppPower.enabled(c))NexusDownloadV11Runtime.kick(c)
         }finally{running.set(false)}
     }

@@ -91,7 +91,9 @@ internal object NexusDownloadV11SubjectPolicy {
         val platform=facts.optString("site")
         return (0 until bindings.length()).any{i->
             val row=bindings.optJSONObject(i)
-            row!=null&&row.optString("site")==platform&&row.optString("id")==actualId&&actualId.isNotBlank()
+            row!=null&&(if(row.optString("kind")=="publisher-person")
+                NexusDownloadPeopleIdentity.matchesPublisher(o.module,raw,row.optString("id"))
+                else row.optString("site")==platform&&row.optString("id")==actualId&&actualId.isNotBlank())
         }
     }
     /** An unbound name is enough for discovery and source research; it is

@@ -16,7 +16,7 @@ internal object NexusDownloadV11SourceFrontier {
         // access eligibility, not already observed catalogue pagination.
         // Old removed entries are not re-enabled by this comparison.
         fun discovery(source:Source)=source.copy(title="",enabled=true,metadata=runCatching{
-            JSONObject(source.metadata).apply{remove("ownerRegistered")}.toString()
+            NexusDownloadV11WebsitePolicy.discoveryMetadata(JSONObject(source.metadata)).apply{remove("ownerRegistered")}.toString()
         }.getOrDefault(source.metadata))
         return discovery(left)==discovery(right)
     }

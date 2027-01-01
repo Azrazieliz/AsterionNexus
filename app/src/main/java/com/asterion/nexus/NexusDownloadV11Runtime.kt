@@ -96,6 +96,7 @@ internal object NexusDownloadV11Runtime {
         val c=context.applicationContext
         NexusDownloadV11Store(c).use{db->
             val source=db.source(sourceId,module)?:return
+            if(!source.enabled||NexusDownloadV11WebsitePolicy.removed(source))return
             require(!json(source.metadata).optBoolean("transient"))
             val edit=prefs(c).edit()
             for(scope in listOf(Scope.HISTORY,Scope.RELEASES))edit.remove(pollKey(source,scope,null))
@@ -143,10 +144,10 @@ internal object NexusDownloadV11Runtime {
                 db.legacySearchProbes(module,term,1).isNotEmpty()||db.searchAliasSources(module,term,true,true,1).isNotEmpty()
         }
     }
-    fun paused(c:Context,module:String)=prefs(c).getBoolean("paused:"+module,false)
-    fun pause(c:Context,module:String,paused:Boolean){
-        check(prefs(c).edit().putBoolean("paused:"+module,paused).commit())
-        if(paused)current[module]?.set(true) else kick(c,module)
+    fun removeWebsite(c:Context,id:String,module:String):Boolean {
+        val removed=NexusDownloadV11Store(c).use{it.removeWebsite(id,module)}
+        if(removed)kick(c,module)
+        return removed
     }
     fun kick(context:Context)=kickModules(context,null)
     fun kick(context:Context,module:String)=kickModules(context,listOf(module))
@@ -208,7 +209,7 @@ internal object NexusDownloadV11Runtime {
     internal fun nextWakeDelay(context:Context,progress:Boolean,nudged:Boolean):Long{
         if(nudged)return 0L
         val c=context.applicationContext
-        val modules=NexusDownloadV11Store(c).use{it.modules()}.filterNot{paused(c,it)}
+        val modules=NexusDownloadV11Store(c).use{it.modules()}
         return modules.minOfOrNull{module->nextModuleWakeDelay(c,module,progress)}
             ?:if(progress)30_000L else RELEASE_POLL_MS
     }
@@ -255,7 +256,7 @@ internal object NexusDownloadV11Runtime {
     }
     fun register(context:Context,url:String,module:String?,title:String?=null,ownerRegistered:Boolean=true):Source{
         val c=context.applicationContext;val canonical=site(url)
-        require(ownerRegistered||!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(canonical)){
+        require(ownerRegistered||!NexusDownloadV11WebsitePolicy.historicalRemoval(canonical)){
             "Historical removed entry is not automatically re-registered"
         }
         val inferred=module?:detectModule(url)?:runCatching{
@@ -271,13 +272,16 @@ internal object NexusDownloadV11Runtime {
         val source=NexusDownloadV11Store(c).use{store->
             require(m in store.modules()){"Choose an existing module or create a custom module"}
             val id=digest("site\u0000$m\u0000$canonical")
-            val previous=store.sources(m).firstOrNull{runCatching{site(it.url)==canonical}.getOrDefault(false)}
+            require(ownerRegistered||NexusDownloadV11WebsitePolicy.mayRegisterAutomatically(canonical,store.sources(m,includeRemoved=true))){
+                "Removed website is not automatically re-registered"
+            }
+            val previous=store.sources(m,includeRemoved=true).firstOrNull{runCatching{site(it.url)==canonical}.getOrDefault(false)}
                 ?:store.source(id,m)
             if(previous==null){
                 Source(id,canonical,title?.takeIf{it.isNotBlank()}?:URI(canonical).host,m,method(url,m),
                     JSONObject().put("websiteIdentity",canonical).put("entryUrl",url)
                         .put("entryUrls",JSONArray(listOf(url))).put("ownerRegistered",ownerRegistered).toString()).also{
-                        check(store.replaceSource(null,it)){"Website changed during registration; try again"}
+                        check(store.replaceSource(null,it,ownerRestore=ownerRegistered)){"Website changed during registration; try again"}
                     }
             }else{
                 val metadata=json(previous.metadata)
@@ -286,10 +290,11 @@ internal object NexusDownloadV11Runtime {
                     .filter{it.isNotBlank()&&runCatching{site(it)==canonical}.getOrDefault(false)}.distinct()
                 val updated=(existing+url).distinct()
                 if(ownerRegistered)metadata.put("ownerRegistered",true)
-                val result=previous.copy(enabled=true,metadata=metadata.put("entryUrls",JSONArray(updated)).toString())
+                val revised=previous.copy(enabled=true,metadata=metadata.put("entryUrls",JSONArray(updated)).toString())
+                val result=if(ownerRegistered)NexusDownloadV11WebsitePolicy.restore(revised) else revised
                 // The source edit and every affected generation are one
                 // database transaction, not two independent writes.
-                check(store.replaceSource(previous,result)){"Website changed during registration; try again"}
+                check(store.replaceSource(previous,result,ownerRestore=ownerRegistered)){"Website changed during registration; try again"}
                 if(updated!=existing||!previous.enabled){
                     val edit=prefs(c).edit()
                     for(scope in listOf(Scope.HISTORY,Scope.RELEASES))edit.remove(pollKey(result,scope,null))
@@ -1208,7 +1213,7 @@ internal object NexusDownloadV11Runtime {
                 // coverage before the owner-authorized autonomous registration.
                 val siteAddress=site(hit.url)
                 val existing=NexusDownloadV11Store(c).use{it.sources(module).any{s->runCatching{site(s.url)==siteAddress}.getOrDefault(false)}}
-                if(!existing&&!exploring&&!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(siteAddress)){
+                if(!existing&&!exploring&&NexusDownloadV11Store(c).use{NexusDownloadV11WebsitePolicy.mayRegisterAutomatically(siteAddress,it.sources(module,includeRemoved=true))}){
                     val proposal=Source(digest("site\u0000$module\u0000$siteAddress"),siteAddress,URI(siteAddress).host,module,method(siteAddress,module),
                         JSONObject().put("websiteIdentity",siteAddress).toString())
                     val coverage=runCatching{adapter(proposal).discover(c,proposal,Scope.OBJECTIVE,null,term,stop)}.getOrNull()
@@ -1709,7 +1714,7 @@ internal object NexusDownloadV11Runtime {
         val agentStop={
             val now=SystemClock.elapsedRealtime();val last=nextPower.get()
             if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
-            cancelled.get()||!powered.get()||paused(c,"Books")||Thread.currentThread().isInterrupted
+            cancelled.get()||!powered.get()||Thread.currentThread().isInterrupted
         }
         val permit=permits("Books")
         NexusDownloadV11Store(c).use{store->
@@ -2098,7 +2103,7 @@ internal object NexusDownloadV11Runtime {
      * shared wake outcome is when the OS can release this background slot. */
     private fun runModule(c:Context,module:String,overallStop:()->Boolean,first:NexusDownloadV11Concurrency.FirstTurns):Boolean{
         val cancelled=AtomicBoolean(false);if(current.putIfAbsent(module,cancelled)!=null){first.attempted(module);return false}
-        val stop={overallStop()||cancelled.get()||paused(c,module)||Thread.currentThread().isInterrupted}
+        val stop={overallStop()||cancelled.get()||Thread.currentThread().isInterrupted}
         val progress=AtomicBoolean(false);val activity=NexusDownloadV11Concurrency.AgentActivity()
         runningActivity[module]=activity
         val permits=permits(module)
@@ -2184,7 +2189,7 @@ internal object NexusDownloadV11Runtime {
         val stop={
             val now=SystemClock.elapsedRealtime();val last=nextPower.get()
             if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
-            cancelled.get()||!powered.get()||paused(c,request.module)||Thread.currentThread().isInterrupted
+            cancelled.get()||!powered.get()||Thread.currentThread().isInterrupted
         }
         val permits=permits(request.module)
         val first=NexusDownloadV11Concurrency.FirstTurns(listOf(request.module)).also{it.attempted(request.module)}
@@ -2220,6 +2225,7 @@ internal object NexusDownloadV11Runtime {
         return true
     }
     internal fun runAgents(c:Context,cancelled:AtomicBoolean):Boolean{
+        NexusDownloadV11Migration.prepareAgents(c)
         NexusDownloadV11Migration.repairSearchWatchAuthority(c)
         NexusDownloadV11UserTransfers.reconcilePlatform(c)
         // JobScheduler owns the physical lifetime. A private seven-minute
@@ -2240,12 +2246,12 @@ internal object NexusDownloadV11Runtime {
         }
         val admission=currentWakeAdmission()
         return try{NexusDownloadV11Concurrency.runAdmittedModules(admission,
-            modules={NexusDownloadV11Store(c).use{it.modules()}},enabled={module->!paused(c,module)},stop=stop,
+            modules={NexusDownloadV11Store(c).use{it.modules()}},enabled={true},stop=stop,
             cancel={cancelled.set(true)},onFailure={module,e->
                 if(e is java.util.concurrent.RejectedExecutionException||e is OutOfMemoryError)nudge.set(true)
                 android.util.Log.w("NexusDownload","Independent $module agent deferred: "+e.javaClass.simpleName)
             },rearmAfter={module,progress->
-                if(paused(c,module))null else nextModuleWakeDelay(c,module,progress)
+                nextModuleWakeDelay(c,module,progress)
             }
         ){module,first->runModule(c,module,stop,first)}}
         finally{cancelled.set(true)}

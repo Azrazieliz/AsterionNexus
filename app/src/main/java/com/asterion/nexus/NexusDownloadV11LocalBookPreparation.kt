@@ -18,7 +18,7 @@ internal object NexusDownloadV11LocalBookPreparation{
     private val running=AtomicBoolean(false)
     @Synchronized fun schedule(context:Context,delay:Long){
         val c=context.applicationContext
-        if(!AppPower.enabled(c)||NexusDownloadV11Runtime.paused(c,"Books")||running.get())return
+        if(!AppPower.enabled(c)||running.get())return
         val scheduler=c.getSystemService(JobScheduler::class.java)?:return
         if(delay>0&&scheduler.getPendingJob(JOB)!=null)return
         // A local scheduling rejection does not invalidate ordinary source

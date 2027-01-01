@@ -40,14 +40,45 @@ internal object NexusDownloadV11SourceFrontierFixture {
             db.recordPage(expanded,Scope.HISTORY,null,Page(emptyList(),proof(a,b),true),fresh.generation)
             check(db.position(first.id,first.module,Scope.HISTORY).complete)
             // A previously issued, initially empty frontier must also be
-            // fenced if the owner pauses and resumes the same exact roster.
+            // fenced if the owner removes and explicitly re-registers the same roster.
             val old=checkNotNull(db.beginRegisteredPosition(expanded,Scope.OBJECTIVE,"neutral",true))
-            check(!db.toggleSource(first.id,first.module).enabled)
-            check(db.toggleSource(first.id,first.module).enabled)
+            check(db.removeWebsite(first.id,first.module))
+            val removed=checkNotNull(db.source(first.id,first.module))
+            check(!removed.enabled&&NexusDownloadV11WebsitePolicy.removed(removed))
+            check(db.sources(first.module).none{it.id==first.id})
+            db.restoreContinuousWebsites()
+            check(db.source(first.id,first.module)==removed)
+            db.putSource(expanded) // stale autonomous write cannot restore registration
+            check(db.source(first.id,first.module)==removed)
+            check(!db.replaceSource(removed,expanded))
+            check(db.replaceSource(removed,NexusDownloadV11WebsitePolicy.restore(removed),ownerRestore=true))
+            check(checkNotNull(db.source(first.id,first.module)).enabled)
             check(runCatching{db.recordPage(expanded,Scope.OBJECTIVE,"neutral",Page(emptyList(),null,true),old.generation)}.isFailure)
             check(db.position(first.id,first.module,Scope.HISTORY).complete)
         }
         verifyPagedLedger(context)
+        verifyRegistrationAndSelectionSeparate(context)
+    }
+    private fun verifyRegistrationAndSelectionSeparate(context:Context){
+        val source=Source("neutral-selection-fixture","https://selection.example.org/","Selection","Audio")
+        val chosen=NexusDownloadV11Contract.Member("a",source.url+"a.mp3","a.mp3","audio/mpeg")
+        val sibling=NexusDownloadV11Contract.Member("b",source.url+"b.mp3","b.mp3","audio/mpeg")
+        val work=NexusDownloadV11Contract.Work("neutral-selection-work",source.id,source.module,"Selection","identity-selection","edition-selection",
+            listOf(chosen,sibling),true)
+        NexusDownloadV11Store(context).use{db->
+            db.putSource(source)
+            db.putWork(work)
+            check(!db.selectedOriginal(work,chosen))
+            db.select(work.id,listOf(chosen.id))
+            check(db.selectedOriginal(work,chosen))
+            check(!db.selectedOriginal(work,sibling))
+            check(db.removeWebsite(source.id,source.module))
+            check(db.selectedOriginal(work,chosen))
+            check(!db.selectedOriginal(work,sibling))
+            check(!db.selectedOriginal(work,chosen.copy(url=source.url+"new.mp3")))
+            db.markRemoved(work.id,chosen.id)
+            check(!db.selectedOriginal(work,chosen))
+        }
     }
     private fun verifyPagedLedger(context:Context){
         val source=Source("neutral-paged-ledger-fixture","https://publisher.example.org/","Neutral ledger","Books")
