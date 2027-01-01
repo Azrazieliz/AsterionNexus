@@ -276,9 +276,18 @@ internal object NexusRawOrdinaryE08Motifs {
             .put("concept",concept).put("originals",JSONArray()).put("allowImageScope",
                 NexusCoreRecognitionNative(c).ordinarySemanticScope(concept,signal)=="image")
         if(prior.isNotEmpty())payload.put("priorModels",JSONArray(prior))
-        return NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload,signal,pages=pages,preparePage=prepare).also{
+        // Request the spatially contextual candidate family on ordinary
+        // autonomous fitting, not a separate user-labelled curriculum.
+        // Retain the old appearance-only productive path when the additional
+        // representation exceeds an actual current device grant.
+        fun fit(context:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context),signal,pages=pages,preparePage=prepare).also{
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
         }.getJSONObject("ordinarySemantic")
+        return try{fit(true)}catch(cancel:OperationCanceledException){throw cancel}catch(failure:Exception){
+            signal.throwIfCanceled()
+            if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(failure))throw failure
+            fit(false)
+        }
     }
     private data class Observed(val hits:List<JSONObject>,val tested:Set<String>)
     private fun observe(c:Context,b:Basis,source:JSONObject,phase:String,models:List<Mode>,signal:CancellationSignal):Observed{

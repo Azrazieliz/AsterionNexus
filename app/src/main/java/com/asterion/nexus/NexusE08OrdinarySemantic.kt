@@ -229,7 +229,7 @@ internal object NexusE08OrdinarySemantic {
         return (0..3).flatMap{lane->byLane.getValue(lane).let{items->items.take(maxOf(2,(items.size+1)/2))}}.sorted()
             .takeIf{it.size<lanes.size}.orEmpty()
     }
-    private fun actualFitWindowRefusal(failure:Throwable):Boolean=generateSequence(failure){it.cause}.take(8).any{
+    internal fun actualFitWindowRefusal(failure:Throwable):Boolean=generateSequence(failure){it.cause}.take(8).any{
         it is NexusResidentBudget.MemoryPressure||it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope",
             "E_RESOURCE_EXHAUSTED: semantic joint control envelope")
     }
@@ -405,14 +405,16 @@ internal object NexusE08OrdinarySemantic {
     }
     /** One-time upgrade from inline fitting to a paged raw roster. Retry
      * formerly wire-limited concepts without touching original media or
-     * erasing qualified historical models or the saved source frontier. */
+     * erasing qualified historical models or the saved source frontier.
+     * Version 2 also reconsiders the existing stored projection cohorts for
+     * the contextual descriptor family; no unchanged original is restreamed. */
     private fun pagedTransport(db:SQLiteDatabase,scope:String,basis:String){
-        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=1",arrayOf(scope,basis)).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=2",arrayOf(scope,basis)).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
             db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET finished=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
-            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,1)",arrayOf(scope,basis))
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,2)",arrayOf(scope,basis))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -420,7 +422,7 @@ internal object NexusE08OrdinarySemantic {
     // direction, dimension and cutoff in the same exact producer. Similar
     // concepts or close cosine scores are not grounds for losing a rare mode.
     private fun sameServingMode(prior:JSONObject,next:JSONObject):Boolean{
-        if(prior.optString("concept")!=next.optString("concept")||
+        if(prior.optString("concept")!=next.optString("concept")||prior.optString("featureFamily")!=next.optString("featureFamily")||
             prior.optString("observationScope","local-candidate")!=next.optString("observationScope","local-candidate")||!prior.has("direction")||!prior.has("dimension")||
             !prior.has("cutoff")||prior.optString("direction")!=next.optString("direction")||
             prior.optInt("dimension",-1)!=next.optInt("dimension",-2)||prior.optDouble("cutoff",Double.NaN)!=next.optDouble("cutoff",Double.NaN))return false
@@ -859,7 +861,8 @@ internal object NexusE08OrdinarySemantic {
                     val model=models[modelId]?.getJSONObject("model")?:continue
                     val observationScope=model.optString("observationScope","local-candidate")
                     if(observationScope !in setOf("local-candidate","image-candidate")||row.optString("scope")!=observationScope||
-                        row.optString("concept")!=model.getString("concept")||row.opt("canonicalWrite")!=false||row.opt("semanticLabelEstablished")!=false)continue
+                        row.optString("concept")!=model.getString("concept")||row.optString("featureFamily")!=model.optString("featureFamily")||
+                        row.opt("canonicalWrite")!=false||row.opt("semanticLabelEstablished")!=false)continue
                     val bounds=row.optJSONArray("sourceBounds")?:continue
                     val regionId=row.optInt("region",Int.MIN_VALUE)
                     val expectedBounds=if(observationScope=="image-candidate"){

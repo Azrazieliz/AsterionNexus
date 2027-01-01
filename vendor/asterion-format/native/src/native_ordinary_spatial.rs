@@ -3,7 +3,7 @@
 //! It does not import tags, a semantic interpretation of a component, or
 //! a prior signed recognition continuation. Components are provisional
 //! appearance-support proposals, never canonical subject masks/identities.
-use super::{n, similarity, Rows};
+use super::{n, normalize, similarity, Rows};
 use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use sha2::{Digest,Sha256};
@@ -123,6 +123,65 @@ impl Graph{
         let mut incident=vec![Vec::<usize>::new();regions.len()];
         for (i,e) in connected.iter().enumerate(){b.charge(1,c)?;incident[e.a].push(i);incident[e.z].push(i);}
         Ok(Some(Self{extent,regions,rectangles,index,edges:connected,incident}))
+    }
+    /// A deterministic, rotation-independent contextual visual descriptor.
+    /// Keep the central aperture distinct from its immediate boundary
+    /// neighbours and two-hop neighbourhood. Actual shared boundary length
+    /// weights each contribution, avoiding bias from small adaptive cells;
+    /// no annotation or previously predicted label enters this graph.
+    /// Importantly, the same appearance may acquire different, independently
+    /// qualified modes when the adjacent structures differ. The exact
+    /// descriptor family is retained alongside each learned prototype.
+    pub(super) fn contextual_rows(&self,rows:&Rows,b:&mut Budget,c:&AtomicBool)->Result<Rows>{
+        let d=rows.d;let count=self.regions.len();
+        let width=d.checked_mul(3).ok_or("E_LIMIT: contextual descriptor dimension")?;
+        let retained=(count as u64).checked_add(1).and_then(|n|n.checked_mul((width as u64).checked_mul(8)?.checked_add(256)?)).ok_or("E_LIMIT: contextual descriptor rows")?;
+        b.reserve(retained)?;
+        b.with_live_scope(|b|{
+            let temporary=(count as u64).checked_mul((d as u64).checked_mul(8).and_then(|v|v.checked_add(64)).ok_or("E_LIMIT: contextual neighbour rows")?).ok_or("E_LIMIT: contextual neighbour rows")?;
+            b.reserve(temporary)?;
+            let neighbour=|i:usize,features:&[Vec<f64>],b:&mut Budget|->Result<Vec<f64>>{
+                let mut out=vec![0.;d];let mut weights=0.;
+                for &edge in &self.incident[i]{
+                    let e=&self.edges[edge];let j=if e.a==i{e.z}else{e.a};
+                    let weight=e.boundary as f64;
+                    b.charge(d as u64,c)?;
+                    for(a,z)in out.iter_mut().zip(&features[j]){*a+=z*weight;}
+                    weights+=weight;
+                }
+                if weights>0.{for v in &mut out{*v/=weights;}}
+                Ok(out)
+            };
+            // Borrow from the original rows in the first hop; no copy of
+            // the entire acquired field is required.
+            let mut first=Vec::with_capacity(count);
+            for i in 0..count{
+                let mut out=vec![0.;d];let mut weights=0.;
+                for &edge in &self.incident[i]{
+                    let e=&self.edges[edge];let j=if e.a==i{e.z}else{e.a};let weight=e.boundary as f64;
+                    b.charge(d as u64,c)?;
+                    for(a,z)in out.iter_mut().zip(&rows.local[j].1){*a+=z*weight;}
+                    weights+=weight;
+                }
+                if weights>0.{for v in &mut out{*v/=weights;}}
+                first.push(out);
+            }
+            let mut local=Vec::with_capacity(count);let mut whole=vec![0.;width];
+            for i in 0..count{
+                let second=neighbour(i,&first,b)?;
+                let mut combined=Vec::with_capacity(width);
+                combined.extend_from_slice(&rows.local[i].1);combined.extend_from_slice(&first[i]);combined.extend(second);
+                // The two neighbourhood blocks retain coherence magnitude:
+                // diverse or absent support is not normalized into stronger
+                // evidence. Only the complete descriptor shares unit scale.
+                if !normalize(&mut combined){return Err("E_NUMERIC: contextual feature direction".into())}
+                b.charge(width as u64,c)?;
+                for(a,z)in whole.iter_mut().zip(&combined){*a+=z;}
+                local.push((rows.local[i].0,combined));
+            }
+            let whole=if normalize(&mut whole){Some(whole)}else{None};
+            Ok(Rows{d:width,local,whole})
+        })
     }
     // Empirical edge affinity separation. A single uniform appearance has
     // no learned foreground/background threshold. We keep no invented

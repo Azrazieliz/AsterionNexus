@@ -33,6 +33,19 @@ class CoreE08InferredImageObservationsTest {
         assertEquals(0.17,admitted.single().confidence,0.00001)
         assertTrue(CoreE08InferredImageObservations.parse(body(model()),"f".repeat(64)).isEmpty())
     }
+    @Test fun contextualQualificationRequiresTheExactServingRepresentation(){
+        val row=model().put("featureFamily","adjacent-two-hop-apertures/1")
+        val kind="conservative-recorded-positive-vs-unlabeled-contextual-local-association"
+        row.put("confidenceKind",kind).getJSONObject("qualification").put("confidenceKind",kind)
+        assertEquals(1,CoreE08InferredImageObservations.parse(body(row),source).size)
+        row.getJSONObject("qualification").put("confidenceKind","conservative-recorded-positive-vs-unlabeled-local-association")
+        assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+        row.getJSONObject("qualification").put("confidenceKind",kind)
+        row.remove("featureFamily")
+        assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+        row.put("featureFamily","unverified-family")
+        assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+    }
     @Test fun noConfidenceInflationOrRegionDoubleCounting(){
         val tentative=model().put("confidence",0.9)
         val repeated=model().put("margin",0.1)

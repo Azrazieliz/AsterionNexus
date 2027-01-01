@@ -271,7 +271,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                     return Err("E_EVIDENCE: prior semantic mode belongs to another raw encoder edition".into());
                 }
             }}
-            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"],"allowImageScope":payload["allowImageScope"]});
+            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"],"allowImageScope":payload["allowImageScope"],"allowContextScope":payload["allowContextScope"]});
             let mut result=if paged{
                 concepts::ordinary_motifs::semantic_fit_paged(&fit,&mut numeric,c,|descriptor,numeric|{
                     let cap=numeric.max_bytes.saturating_sub(numeric.live_bytes);

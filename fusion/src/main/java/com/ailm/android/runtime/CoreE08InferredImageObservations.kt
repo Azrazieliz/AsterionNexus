@@ -30,6 +30,17 @@ internal object CoreE08InferredImageObservations {
             val observationScope=row.optString("scope")
             val full=observationScope=="image-candidate"
             if(observationScope!="local-candidate"&&!full)return@mapNotNull null
+            val familyKind=row.optString("featureFamily")
+            val confidenceKind=when {
+                full&&familyKind.isEmpty()->"conservative-recorded-positive-vs-unlabeled-whole-image-association"
+                !full&&familyKind.isEmpty()->"conservative-recorded-positive-vs-unlabeled-local-association"
+                !full&&familyKind=="adjacent-two-hop-apertures/1"->"conservative-recorded-positive-vs-unlabeled-contextual-local-association"
+                else->return@mapNotNull null
+            }
+            // Context support is a different serving representation, not
+            // another confidence scale. Require its exact independently
+            // admitted family; legacy raw rows retain their prior authority.
+            if(familyKind.isNotEmpty()&&q.optString("confidenceKind")!=confidenceKind)return@mapNotNull null
             if(full){
                 val extent=body.optJSONArray("sourceExtent")?:return@mapNotNull null
                 if(scope!="image"||row.optInt("region",0)!=-1||extent.length()!=2||bounds.length()!=4||
@@ -44,7 +55,7 @@ internal object CoreE08InferredImageObservations {
                 q.opt("admitted")!=true||q.opt("heldUsedByFit")!=false||q.opt("heldSourceGroupsIndependent")!=true||
                 q.opt("semanticAccuracyEstablished")!=false||q.opt("localizedRegionGroundTruth")!=false||q.opt("absenceIsUnknown")!=true||
                 q.optJSONArray("studyConfounders")?.length()!=0||q.optJSONArray("heldConfounders")?.length()!=0||
-                row.optString("confidenceKind")!=(if(full)"conservative-recorded-positive-vs-unlabeled-whole-image-association"else "conservative-recorded-positive-vs-unlabeled-local-association")||
+                row.optString("confidenceKind")!=confidenceKind||
                 !confidence.isFinite()||confidence<=0.0||confidence>1.0||!margin.isFinite()||margin<=0.0||
                 confidence>q.optDouble("heldAdjustedConservativeLift",0.0)+1e-12||
                 confidence>(q.optJSONObject("study")?.optDouble("conservativeLift90",0.0)?:0.0)+1e-12||
