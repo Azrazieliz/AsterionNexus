@@ -208,6 +208,42 @@ internal object NexusDirectReferenceCreator {
         }.let{return it}
     }
 
+    /** Capture one exact owner-selected reference before any Theme
+     * interpretation. The persisted plan keeps the original digest and
+     * actual decoded/learned observations, not the URI or a remote thumbnail.
+     * The owner original is never changed. */
+    fun captureThemeReference(c:Context,uri:Uri,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject=
+        NexusIntegratedExecutables.learningLease(c,"E09"){
+        NexusPhoneBudget.exclusive(c,signal){
+            require(pin.profile=="E09"&&pin.kind=="integrated")
+            val admitted=NexusIntegratedExecutables.retained(c,pin).admission
+            val maximum=minOf(admitted.maximumScratchStorageBytes,NexusPhoneBudget.spendable(c.cacheDir),
+                admitted.resources.getLong("read_bytes"))
+            require(maximum>0)
+            NexusPortableStage.open(c.cacheDir.canonicalFile,signal::throwIfCanceled).use{lease->
+                val source=acquire(c,uri,lease.directory,0,"K03",maximum,signal)
+                val learned=NexusVisualKnowledge.read(c,pin,signal){reader->
+                    val model=NexusDirectCreatorPerception.open(c,pin,signal,reader)
+                        ?:error("The exact Creator cannot yet interpret a reference image.")
+                    require(model.supportsThemeEvidence()){ "The selected Creator has no usable image interpretation route." }
+                    model.image(source)
+                }
+                // Refuse to call a blank or unexecuted observation a combined
+                // reference. Keep uncertainty in the actual learned receipt.
+                val windows=learned.getJSONArray("windows")
+                require((0 until windows.length()).any{i->val row=windows.getJSONObject(i)
+                    row.optBoolean("complete")&&p.sha.matches(row.optString("outputSha256"))&&(row.optJSONArray("alternatives")?.length()?:0)>0}) {
+                    "The reference could not be interpreted by the selected Creator."
+                }
+                JSONObject().put("schema","nexus.theme-reference-evidence/1").put("sourceSha256",source.sha)
+                    .put("sourceBytes",source.bytes).put("mime",source.mime)
+                    .put("creatorRevision",pin.revision).put("creatorSha256",pin.sha)
+                    .put("observation",source.observation).put("learnedInterpretation",learned)
+                    .put("scope","reference-visual-relationships").put("independentlyAccepted",false)
+            }
+        }
+        }
+
     /** Exact project-owned private raster already captured under ordinary
      * source custody; no externally supplied filesystem path. */
     private fun acquireComposition(c:Context,source:E04Original,dir:File,ordinal:Int,maximum:Long,signal:CancellationSignal):Source{

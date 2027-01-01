@@ -1,6 +1,9 @@
 package com.asterion.nexus
 
 import android.os.CancellationSignal
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.OperationCanceledException
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -25,20 +28,22 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
     var history by remember{mutableStateOf<List<String>>(emptyList())}
     var method by remember{mutableStateOf<JSONObject?>(null)}
     var choosing by remember{mutableStateOf(false)}
-    var circumstances by remember{mutableStateOf<List<NexusThemeCreation.Circumstance>>(emptyList())}
-    var circumstanceSelection by remember{mutableStateOf<Map<String,Int>>(emptyMap())}
-    var circumstanceMenu by remember{mutableStateOf<String?>(null)}
-    var circumstanceLoading by remember{mutableStateOf(false)}
+    var policyLoading by remember{mutableStateOf(false)}
+    var drawPolicy by remember{mutableStateOf<JSONObject?>(null)}
+    var reference by rememberSaveable{mutableStateOf<String?>(null)}
     var scoreControls by remember{mutableStateOf<List<NexusThemeCreation.ScoreControl>>(emptyList())}
     var scoreInputs by remember{mutableStateOf<Map<String,String>>(emptyMap())}
-    var atomCount by rememberSaveable{mutableStateOf("3")}
-    var population by rememberSaveable{mutableStateOf("5")}
-    var interpretations by rememberSaveable{mutableStateOf("1")}
     var keywords by rememberSaveable{mutableStateOf("")}
     var state by remember{mutableStateOf<JSONObject?>(null)}
     var status by remember{mutableStateOf("")}
     var running by remember{mutableStateOf<CancellationSignal?>(null)}
     var current by remember{mutableIntStateOf(-1)}
+    val referencePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null&&uri.scheme=="content"&&running==null){
+            runCatching{NexusRetainedRead.retain(app,uri)}
+            reference=uri.toString()
+        }
+    }
     val active by rememberUpdatedState(running)
     DisposableEffect(Unit){onDispose{active?.cancel()}}
     BackHandler{if(running!=null)running?.cancel()else onBack()}
@@ -46,26 +51,31 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
         try{
             withContext(Dispatchers.IO){
                 val signal=CancellationSignal()
-                NexusKnowledgeFiles.entries(app,signal).filter{it.optString("profile")=="K02"&&!it.optBoolean("incomplete")} to
-                    NexusThemeCreation.stored(app,project)
+                NexusKnowledgeFiles.entries(app,signal).filter{it.optString("profile")=="K02"&&!it.optBoolean("incomplete")}.filter{row->
+                    try{NexusThemeCreation.automaticDraw(app,row,signal)!=null}
+                    catch(e:OperationCanceledException){throw e}
+                    catch(_:Exception){false}
+                } to NexusThemeCreation.stored(app,project)
             }.let{(rows,ids)->
                 methods=rows;history=ids
-                method=null // Selecting a signed Methodology is explicit; its title is not an execution contract.
+                // There may be multiple independently authored files.
+                // A unique signed compatible method is the natural default.
+                method=rows.singleOrNull()
             }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){status=e.message?:"Saved Methodologies unavailable."}
     }
     LaunchedEffect(method?.optString("sha256")){
-        circumstances=emptyList();circumstanceSelection=emptyMap();circumstanceMenu=null;scoreControls=emptyList();scoreInputs=emptyMap()
+        drawPolicy=null;scoreControls=emptyList();scoreInputs=emptyMap()
         val selected=method?:return@LaunchedEffect
         val signal=CancellationSignal()
-        circumstanceLoading=true
+        policyLoading=true
         try{
-            val authored=withContext(Dispatchers.IO){NexusThemeCreation.circumstances(app,selected,signal) to NexusThemeCreation.scoreControls(app,selected,signal)}
-            circumstances=authored.first;scoreControls=authored.second
+            val authored=withContext(Dispatchers.IO){NexusThemeCreation.automaticDraw(app,selected,signal) to NexusThemeCreation.scoreControls(app,selected,signal)}
+            drawPolicy=authored.first;scoreControls=authored.second
         }catch(e:CancellationException){signal.cancel();throw e}
         catch(e:Exception){status=e.message?:"Authored Theme circumstances unavailable."}
-        finally{circumstanceLoading=false}
+        finally{policyLoading=false}
     }
     fun launchWork(action:suspend(CancellationSignal)->Unit){
         if(running!=null)return
@@ -78,8 +88,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             finally{running=null;current=-1}
         }
     }
-    fun generate(existing:JSONObject){
-        launchWork{signal->
+    suspend fun develop(existing:JSONObject,signal:CancellationSignal){
             val count=existing.getJSONObject("plan").getInt("population")
             for(index in 0 until count){
                 signal.throwIfCanceled()
@@ -107,8 +116,8 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             status="${drafts.length()} of $count complete native text drafts."+
                 (if(existing.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1)" $distinct distinct coherent relation interpretations measured." else "")+
                 " Select a Theme to save."
-        }
     }
+    fun generate(existing:JSONObject){launchWork{signal->develop(existing,signal)}}
     if(choosing)AlertDialog(onDismissRequest={choosing=false},title={Text("Theme Creation Methodology")},text={
         Column(Modifier.fillMaxWidth().heightIn(max=360.dp).verticalScroll(rememberScrollState())){
             if(methods.isEmpty())Text("Create or import your Theme Creation Methodology first.")
@@ -133,44 +142,29 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                 if(scoreControls.isNotEmpty())Text("X = autonomous. Scores use the selected Methodology's authored ranges.",style=MaterialTheme.typography.bodySmall)
                 OutlinedTextField(keywords,{keywords=it},label={Text("Binding keywords (optional)")},modifier=Modifier.fillMaxWidth(),enabled=running==null)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    OutlinedTextField(atomCount,{atomCount=it},label={Text("Atoms per Theme")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
-                    OutlinedTextField(population,{population=it},label={Text("Themes")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
-                }
-                OutlinedTextField(interpretations,{interpretations=it},label={Text("Interpretations per atom set")},
-                    modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=running==null)
-                if(circumstances.isNotEmpty()){
-                    Text("Circumstances",style=MaterialTheme.typography.titleSmall)
-                    for(field in circumstances){
-                        Box{
-                            val chosen=circumstanceSelection[field.id]?.let{field.options.getOrNull(it)}
-                            OutlinedButton(enabled=running==null,onClick={circumstanceMenu=field.id}){
-                                Text(field.label+": "+(chosen?.label?:"Unspecified"))
-                            }
-                            DropdownMenu(expanded=circumstanceMenu==field.id,onDismissRequest={circumstanceMenu=null}){
-                                DropdownMenuItem(text={Text("Unspecified")},onClick={circumstanceSelection=circumstanceSelection-field.id;circumstanceMenu=null})
-                                field.options.forEachIndexed{index,choice->
-                                    DropdownMenuItem(text={Text(choice.label)},onClick={circumstanceSelection=circumstanceSelection+(field.id to index);circumstanceMenu=null})
-                                }
-                            }
-                        }
+                    OutlinedButton(enabled=running==null,onClick={referencePicker.launch(arrayOf("image/*"))}){
+                        Text(if(reference==null)"Reference artwork (optional)" else "Change reference")
                     }
+                    if(reference!=null)TextButton(enabled=running==null,onClick={reference=null}){Text("Remove")}
                 }
+                Text(if(reference==null)"Directed creation" else "Combined creation",style=MaterialTheme.typography.bodySmall)
                 val numeric=scoreControls.associate{it.id to scoreInputs[it.id].orEmpty()}
                 val valid=scoreControls.all{it.valid(numeric.getValue(it.id))}&&
-                    atomCount.toIntOrNull()?.let{it>0}==true&&population.toIntOrNull()?.let{it>0}==true&&interpretations.toIntOrNull()?.let{it>0}==true
-                Button(enabled=method!=null&&valid&&running==null&&!circumstanceLoading,onClick={
+                    runCatching{NexusThemeCreation.explicitFemaleCount(keywords.split(','))}.isSuccess
+                Button(enabled=method!=null&&drawPolicy!=null&&valid&&running==null&&!policyLoading,onClick={
                     val selected=checkNotNull(method);val scores=NexusThemeCreation.scoreValues(numeric,scoreControls)
-                    val constraints=JSONObject()
-                    circumstances.forEach{field->circumstanceSelection[field.id]?.let{index->constraints.put(field.id,field.options[index].value)}}
+                    val input=keywords.split(',').map(String::trim).filter(String::isNotEmpty)
+                    val image=reference?.let(Uri::parse)
                     val seed=java.security.SecureRandom().nextLong().ushr(12)
                     launchWork{signal->
-                        status="Drawing independently from the Methodology…"
-                        state=withContext(Dispatchers.IO){NexusThemeCreation.plan(app,selected,producer,project,seed,
-                            atomCount.toInt(),population.toInt(),scores,keywords.split(',').map(String::trim).filter(String::isNotEmpty),signal,interpretations.toInt(),constraints)}
+                        status="Preparing independent frozen atom sets…"
+                        val created=withContext(Dispatchers.IO){NexusThemeCreation.plan(app,selected,producer,project,seed,
+                            scores,input,signal,image)}
+                        state=created
                         history=withContext(Dispatchers.IO){NexusThemeCreation.stored(app,project)}
-                        status="Atomic selections frozen. Develop the textual themes without changing the source atoms."
+                        develop(created,signal)
                     }
-                }){Text("Draw atoms")}
+                }){Text("Create")}
                 if(history.isNotEmpty()){
                     Text("Retained Theme work",style=MaterialTheme.typography.titleMedium)
                     for(id in history)TextButton(enabled=running==null,onClick={launchWork{signal->
@@ -189,7 +183,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     if(diagnostics.length()>0)Text("Some atom sets have fewer authored relation constructions than requested. Additional learned interpretations may elaborate a feasible required graph without changing it.")
                 }
                 Button(enabled=running==null&&actual.getJSONObject("drafts").length()<candidates.length(),onClick={generate(JSONObject(actual.toString()))}){
-                    Text(if(actual.getJSONObject("drafts").length()==0)"Develop themes" else "Continue development")
+                    Text("Resume creation")
                 }
                 for(index in 0 until candidates.length()){
                     val candidate=candidates.getJSONObject(index)

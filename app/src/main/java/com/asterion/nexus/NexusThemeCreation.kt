@@ -127,30 +127,75 @@ internal object NexusThemeCreation {
             }.toList()
         }
     }
-    fun plan(c:Context,selected:JSONObject,producer:NexusPrivateReviewSource.Binding?,project:String,seed:Long,atoms:Int,
-             count:Int,scores:JSONObject,keywords:List<String>,signal:CancellationSignal,interpretations:Int=1,constraints:JSONObject=JSONObject()):JSONObject{
+    /** The signed file, not a title or a global UI default, owns the draw
+     * extent and independently constructed population. */
+    fun automaticDraw(c:Context,selected:JSONObject,signal:CancellationSignal):JSONObject?{
+        val pin=NexusKnowledgeFiles.binding(selected)
+        require(pin.profile=="K02")
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",selected.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K02")
+            val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
+                .put("pointer","/payload/data/methodology/themeInterpretation/automaticDraw").put("limit",1).toString()))
+            val records=result.getJSONArray("records")
+            require(result.getBoolean("complete")&&records.length()==1&&records.getJSONObject(0).getString("id")==id)
+            val row=records.getJSONObject(0)
+            if(!row.getBoolean("present")||row.isNull("value"))return@read null
+            row.getJSONObject("value").also{policy->
+                require(policy.getInt("minimumAtoms")>0&&policy.getInt("maximumAtoms")>=policy.getInt("minimumAtoms")&&policy.getInt("population")>0)
+            }
+        }
+    }
+
+    /** Explicit numeric count in the existing keyword direction remains a
+     * constraint, not a roulette term or score. Conflicting explicit counts
+     * cannot be silently resolved. Unclear prose is retained for E09. */
+    internal fun explicitFemaleCount(keywords:List<String>):Int?{
+        val pattern=Regex("""(?i)(?:\b(\d+)\s+(?:female(?:s)?|women)\b|\bfemale\s+count\s*[:=]\s*(\d+)\b)""")
+        val numbers=keywords.flatMap{pattern.findAll(it).map{m->(m.groups[1]?.value?:m.groups[2]!!.value).toInt()}.toList()}.distinct()
+        require(numbers.size<=1&&numbers.all{it>=1}){"The specified participant count is conflicting or invalid."}
+        return numbers.singleOrNull()
+    }
+
+    fun plan(c:Context,selected:JSONObject,producer:NexusPrivateReviewSource.Binding?,project:String,seed:Long,
+             scores:JSONObject,keywords:List<String>,signal:CancellationSignal,reference:Uri?=null):JSONObject{
         val method=NexusKnowledgeFiles.binding(selected)
-        require(method.profile=="K02"&&method.kind=="knowledge"&&atoms>0&&count>0&&interpretations>0&&seed>=0)
+        require(method.profile=="K02"&&method.kind=="knowledge"&&seed>=0)
         NexusKnowledgeFiles.requireStudySelection(c,selected)
+        val policy=automaticDraw(c,selected,signal)?:error("The selected signed Methodology does not declare automatic Theme creation.")
+        // Pin the exact producer before collecting evidence. A subsequent
+        // edition cannot change a reference interpretation on resume.
+        val exact=NexusApprovedCreateEdition.open(c,"E09",producer,signal)
+        val constraints=JSONObject().put("configuration",if(reference==null)"directed" else "combined")
+        explicitFemaleCount(keywords)?.let{constraints.put("explicitFemaleCount",it)}
+        reference?.let{uri->
+            constraints.put("reference",NexusDirectReferenceCreator.captureThemeReference(c,uri,exact,signal))
+        }
+        val count=policy.getInt("population")
         val native=NexusVisualKnowledge.read(c,method,signal){reader->
             val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
-                .put("seed",seed).put("atomCount",atoms).put("count",count).put("interpretationCount",interpretations).put("scores",scores)
+                .put("seed",seed).put("scores",scores)
                 .put("keywords",JSONArray(keywords)).put("constraints",constraints).put("scorePolicy",SCORE_POLICY)
                 .put("interpretationSearchPolicy","operative-diverse-frontier/3").toString()))
             require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
                 result.getJSONObject("methodology").getString("namespace")==method.namespace&&
                 result.getJSONObject("methodology").getString("revision")==method.revision&&
-                result.getLong("seed")==seed&&result.getInt("atomCount")==atoms&&result.optInt("atomicPopulation",result.getInt("population"))==count&&
-                result.optInt("interpretationsPerSelection",1)==interpretations&&
+                result.getLong("seed")==seed&&p.same(result.getJSONObject("automaticDraw"),policy)&&
+                result.getInt("atomicPopulation")==count&&result.optInt("interpretationsPerSelection",1)==1&&
                 !result.getBoolean("keywordsInfluencedRoulette")&&result.getString("scorePolicy")==SCORE_POLICY&&p.same(result.getJSONObject("scores"),scores)&&
-                p.same(result.getJSONObject("constraints"),constraints)&&
-                result.getJSONArray("candidates").length()==result.getInt("population")&&
-                result.getInt("population").toLong()<=count.toLong()*interpretations)
+                p.same(result.getJSONObject("constraints"),constraints)&&result.getInt("population")==count)
+            val rows=result.getJSONArray("candidates")
+            require(rows.length()==count)
+            for(i in 0 until count){
+                val row=rows.getJSONObject(i)
+                require(row.getInt("index")==i&&row.getBoolean("frozen")&&p.sha.matches(row.getString("selectionDigest")))
+                require(row.getJSONObject("selection").getJSONObject("atoms").length() in policy.getInt("minimumAtoms")..policy.getInt("maximumAtoms"))
+            }
             result
         }
-        // Pin the exact creator on the draft campaign as well as the owner
-        // Methodology. A subsequent training edition cannot change a draft.
-        val exact=NexusApprovedCreateEdition.open(c,"E09",producer,signal)
         native.put("methodologySha256",method.sha).put("creator",NexusPrivateReviewSource.uri(c,exact).toString())
         val state=JSONObject().put("schema","nexus.theme-creation-studio/1").put("project",project)
             .put("id",p.digest(native)).put("plan",native).put("drafts",JSONObject()).put("requests",JSONObject()).put("failures",JSONObject()).put("published",JSONObject())
@@ -172,6 +217,7 @@ internal object NexusThemeCreation {
                 p.same(saved.getJSONObject("selection"),selected.getJSONObject("selection"))&&
                 saved.optString("scorePolicy")==plan.optString("scorePolicy")&&
                 p.same(saved.getJSONObject("scores"),plan.getJSONObject("scores"))&&
+                p.same(saved.getJSONArray("keywords"),plan.getJSONArray("keywords"))&&
                 p.same(saved.getJSONObject("constraints"),plan.getJSONObject("constraints"))&&
                 p.same(saved.getJSONObject("interpretation"),selected.getJSONObject("interpretation")))
             return creator to p.copy(saved)
@@ -210,6 +256,18 @@ internal object NexusThemeCreation {
             // or incorporates a subsequently completed alternative.
             val requests=state.optJSONObject("requests")?:JSONObject().also{state.put("requests",it)}
             requests.put(index.toString(),p.copy(exact));retain(c,state)
+        }else if(plan.has("automaticDraw")){
+            // Earlier finished independent results are concrete comparison
+            // evidence. Freeze exactly what was known when this item began;
+            // subsequent resumes will not introduce a new instruction.
+            val drafts=state.getJSONObject("drafts")
+            val earlier=JSONArray()
+            for(j in 0 until index)drafts.optJSONObject(j.toString())?.let{row->
+                earlier.put(JSONObject().put("index",j).put("description",row.getString("description"))
+                    .put("composition",row.getJSONObject("composition")).put("receipt",row.getString("receipt")))
+            }
+            exact.put("previousRealizedThemes",earlier)
+            state.getJSONObject("requests").put(index.toString(),p.copy(exact));retain(c,state)
         }
         return creator to exact
     }
@@ -234,6 +292,16 @@ internal object NexusThemeCreation {
                 else earlier.optString("structuralDigest")==current.optString("structuralDigest")
             }
             value.put("interpretationState",if(!supported)"structural-distinction-unverified" else if(repeated)"repeated-interpretation" else "distinct-relationship-interpretation")
+        }
+        if(state.getJSONObject("plan").has("automaticDraw")){
+            val description=value.getString("description").trim()
+            require(description.isNotEmpty()){ "The native result contains no written Theme." }
+            fun comparable(text:String)=text.trim().replace(Regex("""\s+""")," ").lowercase(java.util.Locale.ROOT)
+            val previous=state.getJSONObject("drafts")
+            require(previous.keys().asSequence().filter{it!=index.toString()}.none{key->
+                comparable(previous.getJSONObject(key).getString("description"))==comparable(description)
+            }){"The native result repeats an earlier Theme. The draw remains frozen."}
+            value.put("distinctDescriptionVerified",true).put("creativeQualityVerified",false)
         }
         state.getJSONObject("drafts").put(index.toString(),value)
         state.getJSONObject("failures").remove(index.toString());retain(c,state)

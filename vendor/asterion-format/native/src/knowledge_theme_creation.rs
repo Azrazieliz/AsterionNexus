@@ -19,10 +19,22 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     if bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: Theme atom selection Methodology".into());}
     b.charge(bytes.div_ceil(32)+1,0)?;
     let nodes=taxonomy_nodes(taxonomy)?;
-    let count=usize::try_from(q.get("count").map(|v|v.as_u64().ok_or("E_INPUT: exact Theme population")).transpose()?.unwrap_or(5))?;
-    let interpretation_count=usize::try_from(q.get("interpretationCount")
-        .map(|v|v.as_u64().filter(|n|*n>0).ok_or("E_INPUT: Theme interpretation count")).transpose()?.unwrap_or(1))?;
-    let atoms=usize::try_from(q["atomCount"].as_u64().filter(|n|*n>0).ok_or("E_INPUT: Theme atom count")?)?;
+    let automatic=method["themeInterpretation"].get("automaticDraw");
+    let (low,high,count,interpretation_count)=if let Some(policy)=automatic{
+        if !policy.is_object()||q.get("count").is_some()||q.get("atomCount").is_some()||q.get("interpretationCount").is_some(){
+            return Err("E_SCOPE: the signed automatic draw owns its complete internal population and extent".into())
+        }
+        let low=usize::try_from(policy["minimumAtoms"].as_u64().filter(|n|*n>0).ok_or("E_INPUT: authored minimum atom count")?)?;
+        let high=usize::try_from(policy["maximumAtoms"].as_u64().filter(|n|*n>=low as u64).ok_or("E_INPUT: authored maximum atom count")?)?;
+        let count=usize::try_from(policy["population"].as_u64().filter(|n|*n>0).ok_or("E_INPUT: authored population")?)?;
+        (low,high,count,1)
+    }else{
+        let count=usize::try_from(q.get("count").map(|v|v.as_u64().ok_or("E_INPUT: exact Theme population")).transpose()?.unwrap_or(5))?;
+        let interpretation_count=usize::try_from(q.get("interpretationCount")
+            .map(|v|v.as_u64().filter(|n|*n>0).ok_or("E_INPUT: Theme interpretation count")).transpose()?.unwrap_or(1))?;
+        let atoms=usize::try_from(q["atomCount"].as_u64().filter(|n|*n>0).ok_or("E_INPUT: Theme atom count")?)?;
+        (atoms,atoms,count,interpretation_count)
+    };
     if count==0{return Err("E_INPUT: Theme population must be positive".into());}
     let seed=q["seed"].as_u64().ok_or("E_REPLAY: exact Theme roulette seed")?;
     let exclusions:BTreeSet<_>=strings(&method["selectionPolicy"]["excludedLeaves"])?.into_iter()
@@ -33,8 +45,8 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
             .is_some_and(|name|name.split_whitespace().count()==1)
     }).collect::<Vec<_>>();
     let inheritance=affordance::Index::new(&nodes,&roots,b)?;
-    if pool.len()<atoms{return Err("E_INFEASIBLE: the selected Methodology does not yet contain enough distinct eligible visual atoms".into());}
-    let total=count.checked_mul(atoms).and_then(|n|n.checked_mul(interpretation_count)).ok_or("E_LIMIT: Theme selection extent")?;
+    if pool.len()<high{return Err("E_INFEASIBLE: the selected Methodology does not yet contain enough distinct eligible visual atoms".into());}
+    let total=count.checked_mul(high).and_then(|n|n.checked_mul(interpretation_count)).ok_or("E_LIMIT: Theme selection extent")?;
     if total as u64>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: Theme population work".into());}
     let scores=q.get("scores").cloned().unwrap_or_else(||json!({}));
     check_scores(&scores,b)?;
@@ -61,6 +73,10 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         b.charge(pool.len()as u64+1,0)?;
         let mut available=pool.iter().collect::<Vec<_>>();
         let mut selected=Map::new();let mut order=Vec::new();
+        // Internal extent and selected identities depend only on the frozen
+        // seed and signed lexical population. No owner score, keyword,
+        // external reference, or subsequent failed interpretation can reroll.
+        let atoms=if automatic.is_some(){low+random.choose(high-low+1)?}else{low};
         for _ in 0..atoms{
             b.charge(1,0)?;
             let id=available.swap_remove(random.choose(available.len())?);
@@ -81,7 +97,14 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
             b.charge(extent.div_ceil(16)+1,0)?;
             order.push(id.clone());selected.insert(id.clone(),row);
         }
-        let selection=json!({"methodology":pin(snapshot),"seed":seed,"index":index,"order":order,"atoms":selected});
+        let mut selection=json!({"methodology":pin(snapshot),"seed":seed,"index":index,"order":order,"atoms":selected});
+        // Only file-authored construction policies are carried here. They
+        // are independent of direction and reference evidence and enter the
+        // selection's immutable integrity pin.
+        if let Some(policy)=method["themeInterpretation"].get("constructionPolicy"){
+            if !policy.is_object(){return Err("E_TYPE: authored construction policy".into())}
+            selection["constructionPolicy"]=policy.clone();
+        }
         let digest=operative::digest_metered("theme-atomic-selection",&selection,&mut|n|b.charge(n,0))?;
         // Even a single requested interpretation must follow the actual
         // authored relation authority when it exists. Multiple variants
@@ -136,10 +159,11 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         }
     }
     let mut result=json!({"schema":"asterion.theme-creation-plan/1","methodology":pin(snapshot),"seed":seed,
-        "atomCount":atoms,"population":candidates.len(),"atomicPopulation":count,"interpretationsPerSelection":interpretation_count,
+        "atomCount":if automatic.is_some(){Value::Null}else{json!(low)},"population":candidates.len(),"atomicPopulation":count,"interpretationsPerSelection":interpretation_count,
         "interpretationDiagnostics":diagnostics,"eligibleAtomCount":pool.len(),"scores":scores,
         "keywords":keywords,"constraints":constraints,"candidates":candidates,"keywordsInfluencedRoulette":false,
         "state":"frozen-atoms-awaiting-owned-molecular-construction","artisticQualityVerified":false});
+    if let Some(policy)=automatic{result["automaticDraw"]=policy.clone();}
     if q["scorePolicy"]=="theme-signed-expression/1"{result["scorePolicy"]=q["scorePolicy"].clone();}
     if q["interpretationSearchPolicy"]=="operative-diverse-frontier/3"{result["interpretationSearchPolicy"]=q["interpretationSearchPolicy"].clone();}
     Ok(result)
@@ -253,6 +277,29 @@ pub(crate) fn validate_frozen(value:&Value,selection:&Value,scores:&Value,b:&mut
     }
     check_scores(scores,b)?;
     if value["scores"]!=*scores{return Err("E_CONFLICT: constructed Theme changed the owner-authored scores".into());}
+    let policy=&selection["constructionPolicy"];
+    if policy["componentMembership"]=="shared"&&
+        value["heavyAtoms"].as_object().is_some_and(|v|!v.is_empty())&&
+        value["molecule"]["hierarchySchema"]!=heavy::SHARED_SCHEMA{
+        return Err("E_CONFLICT: authored shared entities require exact component and constituent endpoint identities".into())
+    }
+    if let Some(roles)=policy.get("castRoles"){
+        let rules=roles.as_array().ok_or("E_TYPE: authored cast role constraints")?;
+        let cast=map(&value["cast"],b)?;
+        for (id,actor) in &cast{
+            if actor["id"].as_str()!=Some(*id){return Err("E_IDENTITY: distinct exact participant identity".into())}
+        }
+        for rule in rules{
+            b.branch()?;
+            let field=rule["field"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: authored participant attribute")?;
+            let expected=rule.get("value").ok_or("E_TYPE: authored participant attribute value")?;
+            let lo=rule["minimum"].as_u64().ok_or("E_TYPE: authored minimum participant count")?;
+            let hi=rule.get("maximum").map(|v|v.as_u64().filter(|n|*n>=lo).ok_or("E_TYPE: authored maximum participant count")).transpose()?;
+            let mut count=0u64;
+            for actor in cast.values(){b.charge(1,0)?;if actor.get(field)==Some(expected){count+=1}}
+            if count<lo||hi.is_some_and(|v|count>v){return Err("E_CONFLICT: constructed Theme does not meet its authored participant roster".into())}
+        }
+    }
     Ok(())
 }
 
@@ -406,6 +453,31 @@ pub(crate) fn project_scene(composition:&Value,native:&Value,b:&mut Budget<'_>)-
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]fn automatic_theme_draw_owns_variable_extent_and_ignores_external_direction()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut entries=Map::new();let mut ids=Vec::new();
+        for i in 0..24{
+            let id=format!("atom-{i}");ids.push(id.clone());entries.insert(id.clone(),json!({"id":id,"name":id}));
+        }
+        let snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{"taxonomy":{
+            "roots":["pool"],"nodes":{"pool":{"leaves":ids}},"entries":entries},
+            "themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{},"automaticDraw":{"minimumAtoms":6,"maximumAtoms":15,"population":5}}}}});
+        let mut request=json!({"expected":"r1","seed":52,"scores":{"D":-1.0},"keywords":["forest"],"constraints":{},
+            "scorePolicy":"theme-signed-expression/1"});
+        let first=plan(&snapshot,&request,&mut b)?;
+        request["scores"]=json!({"D":1.0});request["keywords"]=json!(["rain"]);
+        request["constraints"]=json!({"reference":{"sourceSha256":"a".repeat(64)}});
+        let second=plan(&snapshot,&request,&mut b)?;
+        assert_eq!(first["population"],5);
+        let mut sizes=BTreeSet::new();
+        for (a,z) in first["candidates"].as_array().unwrap().iter().zip(second["candidates"].as_array().unwrap()){
+            let len=a["selection"]["atoms"].as_object().unwrap().len();
+            assert!((6..=15).contains(&len));sizes.insert(len);
+            assert_eq!(a["selectionDigest"],z["selectionDigest"]);assert_eq!(a["selection"],z["selection"]);
+        }
+        assert!(sizes.len()>1);request["count"]=4;assert!(plan(&snapshot,&request,&mut b).is_err());
+        Ok(())
+    }
     #[test]fn interpretation_slots_do_not_redraw_frozen_atoms_or_scores(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
         let snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{"taxonomy":{

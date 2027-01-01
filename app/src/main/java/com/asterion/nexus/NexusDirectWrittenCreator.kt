@@ -179,6 +179,14 @@ internal object NexusDirectWrittenCreator {
                 p.same(composition.getJSONObject("scores"),plan.getJSONObject("scores"))){
                 "The proposed Theme changed the frozen atoms or owner scores."
             }
+            val constraints=plan.optJSONObject("constraints")
+            if(constraints?.has("explicitFemaleCount")==true){
+                val expected=constraints.getInt("explicitFemaleCount")
+                val cast=composition.getJSONObject("cast")
+                require(cast.keys().asSequence().count{key->cast.getJSONObject(key).optString("sex")=="female"}==expected){
+                    "The proposed Theme did not preserve the explicitly specified participant count."
+                }
+            }
         }
         plan.optJSONObject("interpretation")?.optJSONObject("sceneRealization")?.let{expected->
             val chosen=theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().next()
