@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Exercise the actual production-composed neutral E07 source on the exact
+freshly compiled host library. Requires explicit JUnit-exported source-only
+test artifact. No APK, personal originals, device, model substitution or
+standing credentials. Poor held-out predictions are reported, not laundered
+into competence or a hidden success threshold.
+"""
+from __future__ import annotations
+import argparse, hashlib, json, math, os, shutil, struct, subprocess, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ROOT / "vendor/asterion-format"
+sys.path.insert(0, str(FILES))
+from asterion.native_host import NativeLibrary
+
+def sha(raw): return hashlib.sha256(raw).hexdigest()
+def load(path): return json.loads(path.read_bytes())
+def need(condition, reason):
+    if not condition: raise RuntimeError(reason)
+
+def run(export, library):
+    assets = ROOT / "app/src/main/assets/asterion"
+    source_bytes = (assets / "writing-neutral-originals-v1.json").read_bytes()
+    source = json.loads(source_bytes)
+    exported_request = (export / "request.json").read_bytes()
+    request = json.loads(exported_request)
+    held = load(export / "held.json")
+    plan = request["proposal"]["acquisition"]
+    architecture = request["proposal"]["architecture"]
+    originals = request["authority"]["originals"]
+    maximum = request["authority"]["maximumStorageBytes"]
+    need(request["schema"]=="asterion.initial-native-acquisition/2" and request["profile"]=="E07", "Wrong native course")
+    need(request["authority"]["partition"]=="construction" and request["authority"]["learningAllowed"] is True and request["authority"]["sealedTruth"] is False, "Unexpected training scope")
+    # Verify the exact production composer source and role bytes independently.
+    widths = (2,3,3,3)
+    documents = []
+    offset = 0
+    for width in widths:
+        documents.append("\n".join(line for row in source["construction"] for line in row["aligned"][offset:offset+width]))
+        offset += width
+    need(originals==[sha(text.encode()) for text in documents], "Source role identity changed")
+    owned = architecture["source"]["ownedAssets"]["initialWriting"]
+    need([owned["studies"][role] for role in ("language","narrative","continuity","revision")]==documents, "Source literals changed")
+    need(held["sourceCourse"]==sha(source_bytes), "Held source identity changed")
+    expected = [{"family":r["family"],"input":{"brief":r["literal"],"argument":r["argument"],"statement":r["statement"]},"expected":r["label"]} for r in source["heldOut"]]
+    need(held["cases"]==expected and all(r["input"]["brief"].encode() not in exported_request for r in expected), "Heldout contamination or changed test")
+    need(len(request["samples"])==7*len(source["construction"]), "Incomplete role roster")
+    steps, stride = plan["steps"],plan["checkpoint_every"]
+    need(stride>0 and steps>0 and steps%stride==0, "Invalid native schedule")
+    slices = steps//stride
+    provider = NativeLibrary(library)
+    for suffix in ("stored0", "genesis0"):
+        symbol = f"Java_org_asterion_runtime_InitialAcquisition_{suffix}"
+        need(hasattr(provider._lib,symbol),f"Exact host library does not expose {symbol}; no Android qualification inferred")
+    with tempfile.TemporaryDirectory(prefix="nexus-neutral-writer-") as name:
+        job = request["job"]
+        import uuid
+        need(str(uuid.UUID(job))==job,"Invalid private acquisition job identity")
+        work = Path(name)/"nexus-creator-components"/job
+        (work/"spans").mkdir(parents=True)
+        # The production private journal requires this exact parent roster.
+        # Pin JVM library resolution to the very ELF already opened above.
+        libs=Path(name)/"lib";libs.mkdir()
+        (libs/"libasterion_store.so").symlink_to(provider.path)
+        (work/"request.json").write_bytes(exported_request)
+        for record in request["samples"]:
+            digest=record["sampleSha256"]
+            need(len(digest)==64 and all(c in "0123456789abcdef" for c in digest),"Invalid sample digest")
+            f=export/"spans"/f"sample-{digest}.json"
+            literal=f.read_bytes()
+            need(len(literal)==record["sampleBytes"] and sha(literal)==digest,"Sample bytes changed")
+            row=json.loads(literal)
+            need(row["stage"]==record["stage"] and row["evidence"]==record["evidence"],"Sample scope changed")
+            (work/"spans"/f.name).write_bytes(literal)
+        javac, java = shutil.which("javac"),shutil.which("java")
+        need(javac and java,"Host JDK with javac required")
+        classes=work/"classes";classes.mkdir()
+        harness=work/"NeutralWritingAcquire.java"
+        harness.write_bytes((ROOT/"scripts/neutral_writing_acquire.java.txt").read_bytes())
+        subprocess.run([javac,"-d",str(classes),str(FILES/"native/android/src/org/asterion/runtime/InitialAcquisition.java"),str(harness)],check=True)
+        for phase in ("first","resume"):
+            subprocess.run([java,"-Xmx2g",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(slices),str(maximum)],check=True)
+            print("Actual host JNI",phase,"complete",flush=True)
+        previous=None
+        for index in range(1,slices+1):
+            raw=(work/f"progress-{index}.json").read_bytes();row=json.loads(raw)
+            need(row["profile"]=="E07" and row["requestSha256"]==sha(exported_request) and row["checkpoint"]["step"]==index*stride, "Native progress identity changed")
+            need(row["complete"]==(index==slices) and row["previousSha256"]==previous,"Retained native cursor discontinuity")
+            need(row["acquisitionPerformed"] and not row["qualityVerified"] and not row["accepted"],"Unexpected learning authority")
+            previous=sha(raw)
+        registry=load(work/"registry.json")
+        need(registry["productionSourceBound"] and registry["step"]==steps and registry["checkpointSha256"]==previous and row["gradientMovement"] and row["movedParameters"],"No complete acquired registry")
+        catalog=registry["manifest"]["parameters"]
+        parameters=sum(math.prod(desc["shape"]) for desc in catalog.values())
+        need(len(catalog)==registry["parameterCount"] and parameters>0,"No actual acquired parameter descriptors")
+        print("Actual signed acquired E07",registry["modelRevision"],"tensors",len(catalog),"values",parameters,flush=True)
+        lowered=load(work/"plan.json")
+        need(lowered["profile"]=="E07" and lowered["schema"]=="nexus.first-file-plan/1" and lowered["dependencies"]==[],"Lowered wrong independent specialist")
+        pack=work/"chunks.bin";extent=pack.stat().st_size
+        with pack.open("rb") as stream:
+            cursor=0
+            for desc in lowered["chunks"]:
+                need(desc["kind"]==6 and desc["offset"]==cursor and desc["length"]>0,"Invalid native source descriptor")
+                remaining=desc["length"];raw_sha=hashlib.sha256();typed=hashlib.sha256()
+                domain=b"chunk/v1/\x06\x00"
+                typed.update(b"ASTERION\x00SHA256\x00"+struct.pack("<Q",len(domain))+domain+struct.pack("<Q",remaining))
+                while remaining:
+                    block=stream.read(min(remaining,128<<10));need(block,"Incomplete source stream")
+                    raw_sha.update(block);typed.update(block);remaining-=len(block);cursor+=len(block)
+                need(raw_sha.hexdigest()==desc["expectedSha256"] and typed.hexdigest()==desc["expectedDigest"],"Lowered source digest changed")
+            need(cursor==extent and not stream.read(1),"Unexpected source extent")
+        # Private, independently signed package staging. Never publish or
+        # produce an owner-approved release from this test-only credential.
+        key=work/"temporary-test-ed25519";seed=os.urandom(32);key.write_bytes(seed);key.chmod(0o600)
+        private=bytes.fromhex("302e020100300506032b657004220420")+seed
+        public=subprocess.check_output(["openssl","pkey","-inform","DER","-pubout","-outform","DER"],input=private)[-32:].hex()
+        trust={lowered["namespace"]:[public]}
+        storage=min(shutil.disk_usage(work).free,maximum)
+        memory=min(os.sysconf("SC_PHYS_PAGES")*os.sysconf("SC_PAGE_SIZE")//4,os.sysconf("SC_AVPHYS_PAGES")*os.sysconf("SC_PAGE_SIZE"))
+        need(storage>extent and memory>0,"Host resources unavailable")
+        budget={"work":storage*256,"read_bytes":storage*4,"output_bytes":min(storage,memory),"memory_bytes":memory,"depth":128,"branches":storage*256}
+        package=work/"neutral.asterion"
+        fields={key:lowered[key] for key in ("chunks","records","exports","ownedRoots","evidenceRoots","dependencies","discovery")}
+        receipt=provider.stage_candidate({**fields,"construct":True,"edit":True,"namespace":lowered["namespace"],"profile":"E07",
+            "authorityEpoch":lowered["authorityEpoch"],"path":str(work/"unpublished.asterion"),"stagingPath":str(package),
+            "signingKeyFile":str(key),"trustedKeys":trust,"budget":budget,"maximumCandidateBytes":budget["output_bytes"],
+            "sourcePack":{"path":str(pack),"bytes":extent}})
+        need(receipt["nativeProfileValid"] and receipt["closureVerified"] and not receipt["published"],"Private signed edition invalid")
+        need(receipt["candidateSha256"]==sha(package.read_bytes()),"Package bytes changed")
+        revision=receipt["revision"]
+        outcomes=[]
+        for attempt in range(2):
+            rows=[]
+            with provider.open(package,trustedKeys=trust,compute=True,budget=budget) as reopened:
+                need(reopened.request({"method":"derivativeValidate"})["state"]=="structurally-admissible","Signed edition did not reopen")
+                for case in expected:
+                    out=reopened.request({"method":"nativeRoutedEntailment","expected":revision,"case":case["input"]})
+                    need(out["revision"]==revision and out["label"] in ("entailed","contradicted","unknown","ambiguous") and
+                         len(out["logits"])==3 and all(math.isfinite(x) for x in out["logits"]),"Incomplete actual prediction")
+                    rows.append({"family":case["family"],"expected":case["expected"],"actual":out["label"],"outputDigest":out["outputDigest"]})
+            if attempt==0:outcomes=rows
+            else:need(outcomes==rows,"Reopening changed actual independent observations")
+        correctness=sum(row["expected"]==row["actual"] for row in outcomes)
+        ambiguous=sum(row["actual"]=="ambiguous" for row in outcomes)
+        print(json.dumps({"scope":"public-domain literal entailment", "actualNative":True,"androidJNIQualified":False,
+            "modelRevision":registry["modelRevision"],"signedRevision":revision,"candidateSha256":receipt["candidateSha256"],
+            "learnedValues":parameters,"correct":correctness,"ambiguous":ambiguous,"total":len(outcomes),"observations":outcomes,
+            "generalCompetenceQualified":False},sort_keys=True),flush=True)
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--export",required=True,type=Path)
+    parser.add_argument("--native-library",default=os.environ.get("ASTERION_NATIVE_LIBRARY"))
+    args=parser.parse_args()
+    need(args.native_library,"Exact current freshly built native FFI library required")
+    run(args.export.resolve(strict=True),args.native_library)

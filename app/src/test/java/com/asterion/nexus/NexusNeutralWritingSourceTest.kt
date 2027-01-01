@@ -27,6 +27,37 @@ class NexusNeutralWritingSourceTest {
         // learned model or an independent quality certificate.
         assertEquals(pin.hashes,List(4){q.getJSONObject("authority").getJSONArray("originals").getString(it)})
         assertFalse(q.getJSONObject("authority").getBoolean("sealedTruth"))
+        exportForNative(q,course)
+    }
+    /** Explicit CI-only transfer of the exact production-composed source
+     * request. No key, owner data or held label is added to its authority. */
+    private fun exportForNative(q:JSONObject,course:NexusNeutralWritingSource.Course){
+        val configured=System.getenv("NEXUS_NEUTRAL_WRITING_EXPORT")?:return
+        val root=File(configured).canonicalFile
+        require(root.isAbsolute&&(!root.exists()||root.isDirectory&&root.list()?.isEmpty()==true))
+        require(root.mkdirs()||root.isDirectory)
+        val spans=File(root,"spans").also{require(it.mkdir())}
+        val samples=q.getJSONArray("samples")
+        val roster=org.json.JSONArray()
+        for(i in 0 until samples.length()){
+            val row=samples.getJSONObject(i)
+            val bytes=java.io.ByteArrayOutputStream()
+            val sample=NexusSymbolicRequest.sample(q,row,output=bytes)
+            val file=File(spans,"sample-"+sample.sha+".json")
+            if(file.exists())require(file.readBytes().contentEquals(bytes.toByteArray()))
+            else file.writeBytes(bytes.toByteArray())
+            roster.put(JSONObject().put("stage",row.getString("stage")).put("evidence",row.getJSONArray("evidence"))
+                .put("sampleSha256",sample.sha).put("sampleBytes",sample.bytes))
+        }
+        // Preserve the graph's actual numeric kinds: the production V2
+        // staging path uses this same original proposal object.
+        val staged=JSONObject().put("schema",NexusCreatorSpans.SCHEMA).put("job",q.getString("job"))
+            .put("profile",q.getString("profile")).put("authority",q.getJSONObject("authority"))
+            .put("proposal",q.getJSONObject("proposal")).put("samples",roster)
+        File(root,"request.json").writeBytes(NexusSymbolicRequest.encode(staged))
+        File(root,"held.json").writeText(JSONObject().put("sourceCourse",NexusNeutralWritingSource.SHA)
+            .put("cases",org.json.JSONArray(course.held.map{case->JSONObject().put("family",case.family)
+                .put("input",case.input()).put("expected",case.label)})).toString(),Charsets.UTF_8)
     }
     @Test fun heldoutObserverSuppliesOnlyUnlabelledLiteralAndRetainsFailures() {
         val source=course()

@@ -64,6 +64,8 @@ jobs:
           --stacktrace
       - name: Exercise only newly changed intelligence and retention consumers
         shell: bash
+        env:
+          NEXUS_NEUTRAL_WRITING_EXPORT: ${{ runner.temp }}/neutral-writing-source
         run: |
           set -euo pipefail
           # Gradle includes task-local --tests arguments in startParameter.taskNames.
@@ -145,6 +147,14 @@ jobs:
               raise SystemExit(f'Intelligence JVM execution mismatch: missing {names-ran}, unexpected {ran-names}')
           print(f'Executed {executed} tests across {len(ran)} exact changed test classes; {skipped} skipped tests not counted.')
           PYTHON
+      - name: Retain exact public-domain writing source request for host native continuation
+        if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
+        uses: actions/upload-artifact@v4
+        with:
+          name: neutral-writing-source-${{ github.sha }}
+          path: ${{ runner.temp }}/neutral-writing-source/
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify actual scoped recovery and signed teaching continuation
         if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
         run: |
@@ -169,7 +179,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   native-source-verification:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')
+    needs: source-verification
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -181,6 +192,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/setup-java@v4
+        if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
+        with:
+          distribution: temurin
+          java-version: '21'
       - name: Confirm exact committed native source
         run: |
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
@@ -347,6 +363,19 @@ jobs:
           python3 ../../scripts/check_owner_k02_bundles.py --native-library "$ASTERION_NATIVE_LIBRARY" || status=1
           if (( status != 0 )); then exit "$status"; fi
           echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retrieve exact production-composed neutral writing request
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: neutral-writing-source-${{ github.sha }}
+          path: ${{ runner.temp }}/neutral-writing-source
+      - name: Exercise actual signed neutral Writer acquisition and independent readback
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_neutral_writing_native.py --export "$RUNNER_TEMP/neutral-writing-source" --native-library "$ASTERION_NATIVE_LIBRARY" 2>&1 | tee "$RUNNER_TEMP/nexus-neutral-writing-native.log"
+          echo 'PASS: signed neutral E07 native acquisition, restart, exact lowering and independent readback; competence measured, not assumed.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -361,6 +390,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nexus-focused-native.log
             ${{ runner.temp }}/nexus-ffi-checks.log
+            ${{ runner.temp }}/nexus-neutral-writing-native.log
           if-no-files-found: ignore
           retention-days: 7
       - name: Keep source and device qualification distinct

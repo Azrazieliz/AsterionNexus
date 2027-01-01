@@ -1,0 +1,66 @@
+// Source-only JNI laboratory: credentials exist only in the enclosing
+// disposable test directory, and every numerical continuation is signed.
+import java.nio.file.*;
+import java.io.*;
+import java.security.*;
+import java.security.spec.*;
+import org.asterion.runtime.InitialAcquisition;
+
+class NeutralWritingAcquire {
+    static void need(boolean b,String why){if(!b)throw new IllegalStateException(why);}
+    static byte[] read(File dir,String name)throws Exception{return Files.readAllBytes(new File(dir,name).toPath());}
+    static void write(File dir,String name,byte[] content)throws Exception{
+        Files.write(new File(dir,name).toPath(),content,StandardOpenOption.CREATE_NEW);
+    }
+    static byte[] sign(PrivateKey key,byte[] content)throws Exception{
+        Signature sig=Signature.getInstance("SHA256withECDSA");
+        sig.initSign(key);sig.update(content);return sig.sign();
+    }
+    static KeyPair create()throws Exception{
+        KeyPairGenerator g=KeyPairGenerator.getInstance("EC");
+        g.initialize(new ECGenParameterSpec("secp256r1"));return g.generateKeyPair();
+    }
+    static byte[] step(File dir,File spans,KeyPair key,byte[] request,byte[] requestProof,
+                       int index,long maximum)throws Exception{
+        byte[] previous=index==1?null:read(dir,"progress-"+(index-1)+".json");
+        byte[] previousProof=index==1?null:read(dir,"progress-"+(index-1)+".sig");
+        byte[] result=InitialAcquisition.advanceStored(request,requestProof,previous,previousProof,key.getPublic(),spans,maximum);
+        write(dir,"progress-"+index+".json",result);
+        write(dir,"progress-"+index+".sig",sign(key.getPrivate(),result));
+        System.out.println("Native numerical slice "+index+" retained");
+        return result;
+    }
+    public static void main(String[] args)throws Exception{
+        File dir=new File(args[0]).getCanonicalFile();
+        File spans=new File(dir,"spans").getCanonicalFile();
+        int slices=Integer.parseInt(args[2]);long maximum=Long.parseLong(args[3]);
+        byte[] request=read(dir,"request.json");
+        if(args[1].equals("first")){
+            KeyPair key=create();
+            write(dir,"test-only-key.pkcs8",key.getPrivate().getEncoded());
+            write(dir,"test-only-key.spki",key.getPublic().getEncoded());
+            byte[] requestProof=sign(key.getPrivate(),request);
+            write(dir,"request.sig",requestProof);
+            step(dir,spans,key,request,requestProof,1,maximum);
+            return;
+        }
+        need(args[1].equals("resume"),"Unknown isolated test phase");
+        KeyFactory f=KeyFactory.getInstance("EC");
+        KeyPair key=new KeyPair(f.generatePublic(new X509EncodedKeySpec(read(dir,"test-only-key.spki"))),
+            f.generatePrivate(new PKCS8EncodedKeySpec(read(dir,"test-only-key.pkcs8"))));
+        byte[] requestProof=read(dir,"request.sig");
+        // Fresh process independently verifies the actual persisted cursor.
+        InitialAcquisition.verifyStored(request,requestProof,read(dir,"progress-1.json"),
+            read(dir,"progress-1.sig"),key.getPublic(),spans,maximum);
+        for(int i=2;i<=slices;i++)step(dir,spans,key,request,requestProof,i,maximum);
+        byte[] progress=read(dir,"progress-"+slices+".json"),proof=read(dir,"progress-"+slices+".sig");
+        InitialAcquisition.verifyStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum);
+        write(dir,"registry.json",InitialAcquisition.inspectFirstStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum));
+        byte[] plan;
+        try(OutputStream out=new FileOutputStream(new File(dir,"chunks.bin"))){
+            plan=InitialAcquisition.lowerFirstStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum,
+                java.util.UUID.randomUUID().toString(),System.currentTimeMillis(),maximum,null,out);
+        }
+        write(dir,"plan.json",plan);
+    }
+}
