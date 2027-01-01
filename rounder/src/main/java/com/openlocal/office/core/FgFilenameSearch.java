@@ -30,7 +30,6 @@ public final class FgFilenameSearch {
         LinkedHashSet<String> unique=new LinkedHashSet<>();
         for(String word:SEPARATOR.split(pattern)){
             if(!word.isEmpty())unique.add(word);
-            if(unique.size()>16)return Collections.emptyList();
         }
         return new ArrayList<>(unique);
     }
@@ -59,6 +58,28 @@ public final class FgFilenameSearch {
         }
     }
 
+    /** Exact same literal-or-all-words predicate for filename and internal
+     * chapter lookups. A larger vocabulary uses one bound token-list value
+     * and a correlated recursive CTE, avoiding SQLite's bind/expression
+     * ceilings without silently changing the required conjunction.
+     * The separator is impossible in a token extracted by SEPARATOR. */
+    static String matchFolded(String column,String pattern,List<String> args){
+        if(pattern.isEmpty())return "1";
+        String test="instr("+column+",?)>0";
+        args.add(pattern);
+        List<String> words=words(pattern);
+        if(words.size()<=1)return test;
+        if(words.size()<=16){
+            args.addAll(words);
+            return "("+test+" OR ("+String.join(" AND ",Collections.nCopies(words.size(),test))+"))";
+        }
+        args.add(String.join("\u001f",words)+"\u001f");
+        return "("+test+" OR NOT EXISTS (WITH RECURSIVE nxs_terms(tail,word) AS ("+
+            "SELECT ?,'' UNION ALL SELECT substr(tail,instr(tail,char(31))+1),"+
+            "substr(tail,1,instr(tail,char(31))-1) FROM nxs_terms WHERE tail<>'') "+
+            "SELECT 1 FROM nxs_terms WHERE word<>'' AND instr("+column+",word)=0))";
+    }
+
     /** One bind order and ranking policy for all three filename indexes. The
      * legacy columns are only for standalone API 29 hosts of Rounder. */
     public enum Field {
@@ -84,14 +105,7 @@ public final class FgFilenameSearch {
             return "instr("+column+",?)>0";
         }
         public String match(String query,List<String> args){
-            String pattern=bound(query).trim();
-            if(pattern.isEmpty())return "1";
-            String test="instr("+column+",?)>0";
-            args.add(pattern);
-            List<String> words=words(pattern);
-            if(words.size()<=1)return test;
-            args.addAll(words);
-            return "("+test+" OR ("+String.join(" AND ",Collections.nCopies(words.size(),test))+"))";
+            return matchFolded(column,bound(query).trim(),args);
         }
         public String relevance(String query,List<String> args){
             String pattern=bound(query).trim();

@@ -30,4 +30,18 @@ public class NexusFilenameSearchTest {
         assertEquals(" α_σ% ",FgFilenameSearch.fold(" Α_ς% "));
         assertEquals("σ",FgFilenameSearch.fold("Σ"));
     }
+    @Test public void longSeparatorTolerantSearchKeepsEveryTokenWithTwoBinds(){
+        java.util.List<String> terms=new java.util.ArrayList<>();
+        for(int i=0;i<1200;i++)terms.add(new String(Character.toChars(0x4e00+i)));
+        String query=String.join(" ",terms),name=String.join("_",terms);
+        assertEquals(1200,FgFilenameSearch.tokens(query).size());
+        assertEquals(3,FgFilenameSearch.rank(name,query));
+        assertEquals(-1,FgFilenameSearch.rank(name.replace(terms.get(1150),""),query));
+        java.util.List<String> args=new java.util.ArrayList<>();
+        String predicate=FgFilenameSearch.Field.DEVICE_FOLDER.match(query,args);
+        assertTrue(predicate.contains("WITH RECURSIVE"));
+        assertEquals(2,args.size());
+        assertEquals(query,args.get(0));
+        assertTrue(args.get(1).contains(terms.get(1199)));
+    }
 }

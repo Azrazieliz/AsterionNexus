@@ -95,16 +95,9 @@ final class EpubPackageIndex implements Closeable {
      * semantics (literal or all distinct words), ordered by true spine. */
     synchronized List<TitleRow> titles(String query,int after,int limit,android.os.CancellationSignal signal){
         if(after< -1||limit<1||limit>256)throw new IllegalArgumentException("Invalid EPUB contents page");
-        String term=FgFilenameSearch.needle(query);List<String> words=FgFilenameSearch.tokens(query);
+        String term=FgFilenameSearch.needle(query);
         ArrayList<String> args=new ArrayList<>();args.add(Integer.toString(after));
-        String filter="";
-        if(!term.isEmpty()){
-            filter=" AND (instr(lookup,?)>0";args.add(term);
-            if(words.size()>1){
-                filter+=" OR ("+String.join(" AND ",Collections.nCopies(words.size(),"instr(lookup,?)>0"))+")";args.addAll(words);
-            }
-            filter+=")";
-        }
+        String filter=term.isEmpty()?"":" AND "+FgFilenameSearch.matchFolded("lookup",term,args);
         args.add(Integer.toString(limit));ArrayList<TitleRow> rows=new ArrayList<>(limit);
         try(Cursor c=db.rawQuery("SELECT pos,substr(title,1,321),length(title)>321 FROM chapters WHERE pos>?"+filter+
             " ORDER BY pos LIMIT ?",args.toArray(new String[0]),signal)){
