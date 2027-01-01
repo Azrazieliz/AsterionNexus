@@ -1939,9 +1939,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * the drawing is already owned through a different route. Keep the
      * publisher observation separate from acquisition/owned bindings. */
     private fun ensureRegionalResearch(db:SQLiteDatabase){
-        db.execSQL("""CREATE TABLE IF NOT EXISTS e08_regional_research(sha TEXT NOT NULL,bytes INTEGER NOT NULL,
-            work_id TEXT NOT NULL,source_id TEXT NOT NULL,query TEXT NOT NULL,member_version TEXT NOT NULL,facts_digest TEXT NOT NULL,
-            PRIMARY KEY(sha,bytes,work_id,query)) WITHOUT ROWID""")
+        // Keep any older single-member rows intact. Their exact member can be
+        // recovered and revalidated against the previous retained version.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS e08_regional_research_members(sha TEXT NOT NULL,bytes INTEGER NOT NULL,
+            work_id TEXT NOT NULL,source_id TEXT NOT NULL,query TEXT NOT NULL,member_id TEXT NOT NULL,
+            member_version TEXT NOT NULL,facts_digest TEXT NOT NULL,
+            PRIMARY KEY(sha,bytes,work_id,query,member_id)) WITHOUT ROWID""")
     }
     private fun regionEvidenceDigest(w:Work,m:Member):String{
         val facts=json(w.metadata)
@@ -1949,23 +1952,32 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             .put("memberVersion",memberVersion(m)).put("lineage",facts.optJSONObject(NexusDepictionIndependence.FIELD))
             .put("annotations",facts.optJSONArray(NexusNamedRegionSource.FIELD)))
     }
-    internal fun regionalEvidencePage(sourceId:String,key:String,after:String,limit:Int):List<Work>{
-        require(key.startsWith("e08-regional-evidence:")&&limit>0)
+    internal data class RegionalMember(val work:Work,val member:Member)
+    internal fun regionalEvidencePage(sourceId:String,module:String,key:String,after:String,afterMember:String,limit:Int):List<RegionalMember>{
+        require(module in setOf("Artworks","Cosplays","Books")&&key.startsWith("e08-regional-evidence:")&&limit>0)
         val db=readableDatabase
-        return query(db,"""SELECT DISTINCT w.* FROM search_results r JOIN works w ON w.id=r.work_id
-            WHERE r.source_id=? AND r.query=? AND r.module='Artworks' AND w.source_id=r.source_id
-            AND w.module=r.module AND w.id>? AND w.removed=0 AND w.inventory=1
-            AND instr(w.metadata,?)>0 ORDER BY w.id LIMIT ?""",
-            listOf(sourceId,key,after,NexusNamedRegionSource.FIELD,limit.toString())){work(db,it)}
+        val rows=query(db,"""SELECT w.id AS work_id,m.id AS member_id FROM search_results r JOIN works w ON w.id=r.work_id
+            JOIN members m ON m.work_id=w.id WHERE r.source_id=? AND r.query=? AND r.module=? AND w.source_id=r.source_id
+            AND w.module=r.module AND (w.id>? OR (w.id=? AND m.id>?)) AND w.removed=0 AND w.inventory=1
+            AND m.active=1 AND m.removed=0 AND m.method='direct' AND m.mime LIKE 'image/%' AND m.sha IS NOT NULL AND m.bytes>0
+            AND instr(w.metadata,?)>0 ORDER BY w.id,m.id LIMIT ?""",
+            listOf(sourceId,key,module,after,after,afterMember,NexusNamedRegionSource.FIELD,limit.toString())){it.s("work_id") to it.s("member_id")}
+        var previous:Work?=null
+        return rows.mapNotNull{(id,member)->
+            val w=previous?.takeIf{it.id==id}?:query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(id)){work(db,it)}.singleOrNull()
+                ?:return@mapNotNull null
+            previous=w
+            w.members.firstOrNull{it.id==member}?.let{RegionalMember(w,it)}
+        }
     }
-    private fun exactRegionalResearchClaims(db:SQLiteDatabase,w:Work,key:String,hash:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim>{
-        if(!key.startsWith("e08-regional-evidence:")||w.module!="Artworks"||!w.completeInventory||NexusDownloadPublisherAccess.blocks(w))return emptyList()
+    private fun exactRegionalResearchClaims(db:SQLiteDatabase,w:Work,member:Member,key:String,hash:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim>{
+        if(!key.startsWith("e08-regional-evidence:")||w.module !in setOf("Artworks","Cosplays","Books")||!w.completeInventory||NexusDownloadPublisherAccess.blocks(w))return emptyList()
         val src=source(db,w.sourceId,w.module)?.takeIf{it.enabled&&NexusDownloadV11SourceFrontier.registered(it)}?:return emptyList()
-        val member=w.members.singleOrNull()?.takeIf{m->m.method=="direct"&&m.mime.startsWith("image/")&&sha(m.sha256)==hash&&m.bytes==bytes&&
-            !json(m.metadata).optBoolean("refreshLocator")}?:return emptyList()
+        if(member.method!="direct"||!member.mime.startsWith("image/")||sha(member.sha256)!=hash||member.bytes!=bytes||
+            json(member.metadata).optBoolean("refreshLocator"))return emptyList()
         val current=query(db,"""SELECT 1 FROM search_results r JOIN works w ON w.id=r.work_id JOIN members m ON m.work_id=w.id
-            WHERE r.query=? AND r.source_id=? AND r.work_id=? AND w.removed=0 AND m.id=? AND m.version=? AND m.active=1 AND m.removed=0 LIMIT 1""",
-            listOf(key,src.id,w.id,member.id,memberVersion(member))){it.getInt(0)}.isNotEmpty()
+            WHERE r.query=? AND r.source_id=? AND r.module=? AND r.work_id=? AND w.removed=0 AND m.id=? AND m.version=? AND m.active=1 AND m.removed=0 LIMIT 1""",
+            listOf(key,src.id,w.module,w.id,member.id,memberVersion(member))){it.getInt(0)}.isNotEmpty()
         if(!current)return emptyList()
         val facts=json(w.metadata)
         val publisher=NexusPublicIdentityLead.publisher(src.url)?:return emptyList()
@@ -1982,8 +1994,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** The source declaration and independent signature must both bind the
      * already verified exact original. Searching a concept never downloads
      * the original, creates an ownership receipt or an acquisition grant. */
-    internal fun retainRegionalResearch(w:Work,key:String,trust:JSONObject):List<NamedRegionClaim>{
-        val member=w.members.singleOrNull()?:return emptyList()
+    internal fun retainRegionalResearch(candidate:RegionalMember,key:String,trust:JSONObject):List<NamedRegionClaim>{
+        val (w,member)=candidate
         val hash=sha(member.sha256)?:return emptyList();val bytes=member.bytes?.takeIf{it>0}?:return emptyList()
         val owned=com.ailm.android.runtime.StandaloneRuntime.e08SemanticOriginal(hash,Long.MAX_VALUE)?.takeIf{it.bytes==bytes}
             ?:return emptyList()
@@ -1992,23 +2004,29 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return tx{d->
             val actual=query(d,"SELECT * FROM works WHERE id=? AND removed=0",listOf(w.id)){work(d,it)}.singleOrNull()?:return@tx emptyList()
             if(actual!=w||!com.ailm.android.runtime.StandaloneRuntime.e08SemanticOriginalCurrent(owned))return@tx emptyList()
-            val claims=exactRegionalResearchClaims(d,actual,key,hash,bytes,trust)
-            if(claims.isNotEmpty())d.execSQL("INSERT OR REPLACE INTO e08_regional_research VALUES(?,?,?,?,?,?,?)",
-                arrayOf(hash,bytes,w.id,w.sourceId,key,memberVersion(member),regionEvidenceDigest(w,member)))
+            val claims=exactRegionalResearchClaims(d,actual,member,key,hash,bytes,trust)
+            if(claims.isNotEmpty())d.execSQL("INSERT OR REPLACE INTO e08_regional_research_members VALUES(?,?,?,?,?,?,?,?)",
+                arrayOf(hash,bytes,w.id,w.sourceId,key,member.id,memberVersion(member),regionEvidenceDigest(w,member)))
             claims
         }
     }
     private fun researchedNamedRegionClaims(hash:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim>{
         if(isRemovedOriginal(hash,bytes))return emptyList()
         val db=readableDatabase
-        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='e08_regional_research'",null).use{it.moveToFirst()})return emptyList()
-        val retained=query(db,"""SELECT r.query,r.source_id AS research_source_id,r.member_version,r.facts_digest,w.* FROM e08_regional_research r
-            JOIN works w ON w.id=r.work_id WHERE r.sha=? AND r.bytes=? AND w.removed=0""",listOf(hash,bytes.toString())){row->
-            val w=work(db,row);val member=w.members.singleOrNull()
-            if(w.sourceId!=row.s("research_source_id")||member==null||memberVersion(member)!=row.s("member_version")||
-                regionEvidenceDigest(w,member)!=row.s("facts_digest"))null else w to row.s("query")
-        }.filterNotNull()
-        return retained.flatMap{(w,key)->exactRegionalResearchClaims(db,w,key,hash,bytes,trust)}
+        fun exists(table:String)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",arrayOf(table)).use{it.moveToFirst()}
+        fun retained(table:String,explicitMember:Boolean):List<NamedRegionClaim>{
+            if(!exists(table))return emptyList()
+            val memberColumn=if(explicitMember)"r.member_id AS research_member_id," else "NULL AS research_member_id,"
+            return query(db,"""SELECT r.query,r.source_id AS research_source_id,$memberColumn r.member_version,r.facts_digest,w.* FROM $table r
+                JOIN works w ON w.id=r.work_id WHERE r.sha=? AND r.bytes=? AND w.removed=0""",listOf(hash,bytes.toString())){row->
+                val w=work(db,row)
+                val member=w.members.singleOrNull{m->(!explicitMember||m.id==row.s("research_member_id"))&&
+                    memberVersion(m)==row.s("member_version")&&regionEvidenceDigest(w,m)==row.s("facts_digest")&&sha(m.sha256)==hash&&m.bytes==bytes}
+                if(w.sourceId!=row.s("research_source_id")||member==null)emptyList()
+                else exactRegionalResearchClaims(db,w,member,row.s("query"),hash,bytes,trust)
+            }.flatten()
+        }
+        return retained("e08_regional_research",false)+retained("e08_regional_research_members",true)
     }
     internal fun namedRegionClaims(sha:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim> =
         (originallyBoundNamedRegionClaims(sha,bytes,trust)+researchedNamedRegionClaims(sha,bytes,trust))

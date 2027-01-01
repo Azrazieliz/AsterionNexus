@@ -330,7 +330,7 @@ internal object NexusDownloadV11Runtime {
      * enabled source. This is a private metadata search membership, not
      * an acquisition objective, follow, transfer or owner selection. */
     internal fun regionalAnnotationSearch(c:Context,source:Source,publicName:String,key:String,stop:()->Boolean):Boolean{
-        require(key.startsWith("e08-regional-evidence:")&&source.module=="Artworks"&&publicSearchTerm(publicName))
+        require(key.startsWith("e08-regional-evidence:")&&source.module in setOf("Artworks","Cosplays","Books")&&publicSearchTerm(publicName))
         require(source.enabled&&NexusDownloadV11SourceFrontier.registered(source))
         val current=NexusDownloadV11Store(c).use{it.source(source.id,source.module)}
         require(current==source)

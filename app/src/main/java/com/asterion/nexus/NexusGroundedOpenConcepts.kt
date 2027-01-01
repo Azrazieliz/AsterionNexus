@@ -234,22 +234,29 @@ internal object NexusGroundedOpenConcepts {
             db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_regional_research_agenda(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
                 epoch INTEGER NOT NULL,source TEXT NOT NULL DEFAULT '',after_work TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
-            val target=db.rawQuery("""SELECT q.scope,q.basis,q.concept,q.epoch,q.diagnostics,COALESCE(a.epoch,-1),COALESCE(a.source,''),COALESCE(a.after_work,'')
+            if(!db.rawQuery("PRAGMA table_info(nx_e08_regional_research_agenda)",null).use{r->
+                var present=false;while(r.moveToNext())if(r.getString(r.getColumnIndexOrThrow("name"))=="after_member")present=true;present})
+                db.execSQL("ALTER TABLE nx_e08_regional_research_agenda ADD COLUMN after_member TEXT NOT NULL DEFAULT ''")
+            val target=db.rawQuery("""SELECT q.scope,q.basis,q.concept,q.epoch,q.diagnostics,COALESCE(a.epoch,-1),COALESCE(a.source,''),COALESCE(a.after_work,''),COALESCE(a.after_member,'')
                 FROM nx_e08_semantic_candidate q JOIN nx_e08_semantic_work w USING(scope,basis,concept)
                 LEFT JOIN nx_e08_regional_research_agenda a USING(scope,basis,concept)
                 WHERE q.epoch=w.epoch AND w.attempted=w.epoch
                   AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=q.scope AND m.basis=q.basis AND m.concept=q.concept)
                   AND (a.epoch IS NULL OR a.epoch<>q.epoch OR a.due<=?)
                 ORDER BY COALESCE(a.due,0),q.concept LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{r->
-                if(!r.moveToFirst())null else Array<String>(8){i->r.getString(i)}
+                if(!r.moveToFirst())null else Array<String>(9){i->r.getString(i)}
             }?:return@localScope false
             val scope=target[0];val basis=target[1];val concept=target[2];val epoch=target[3].toLong()
             val oldEpoch=target[5].toLong()
             var sourceId=target[6].takeIf{oldEpoch==epoch}.orEmpty()
             var after=target[7].takeIf{oldEpoch==epoch}.orEmpty()
+            var afterMember=target[8].takeIf{oldEpoch==epoch}.orEmpty()
+            // Legacy cursor was a whole work and source ID without module;
+            // replay from the beginning once to recover skipped members.
+            if(sourceId.isNotEmpty()&&!sourceId.contains(":")){sourceId="";after="";afterMember=""}
             fun save(delay:Long){
-                db.execSQL("INSERT OR REPLACE INTO nx_e08_regional_research_agenda VALUES(?,?,?,?,?,?,?)",
-                    arrayOf(scope,basis,concept,epoch,sourceId,after,System.currentTimeMillis()+delay))
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_regional_research_agenda(scope,basis,concept,epoch,source,after_work,due,after_member) VALUES(?,?,?,?,?,?,?,?)",
+                    arrayOf(scope,basis,concept,epoch,sourceId,after,System.currentTimeMillis()+delay,afterMember))
             }
             val diagnostic=JSONObject(target[4]);val fitted=diagnostic.optInt("androidFittedPageCount",0)
             if(diagnostic.optString("schema")!="asterion.e08-weak-semantic-fit/1"||fitted<=0||
@@ -260,24 +267,27 @@ internal object NexusGroundedOpenConcepts {
                 AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=w.scope AND m.basis=w.basis AND m.concept=w.concept)""",
                 arrayOf(scope,basis,concept,epoch.toString())).use{it.moveToFirst()}
             fun normal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC).trim().lowercase(java.util.Locale.ROOT)
-            val sources=NexusDownloadV11Store(c).use{it.sources("Artworks").filter{s->s.enabled&&NexusDownloadV11SourceFrontier.registered(s)}
-                .sortedBy{it.id}}
+            fun sourceKey(source:NexusDownloadV11Contract.Source)=source.module+":"+source.id
+            fun searchKey(source:NexusDownloadV11Contract.Source)="e08-regional-evidence:"+p.digest(term.taxonomy+":"+concept+":"+epoch+":"+
+                if(source.module=="Artworks")source.id else sourceKey(source))
+            val sources=NexusDownloadV11Store(c).use{it.sources().filter{s->s.module in setOf("Artworks","Cosplays","Books")&&s.enabled&&NexusDownloadV11SourceFrontier.registered(s)}
+                .sortedBy(::sourceKey)}
             if(oldEpoch==epoch&&sourceId.isEmpty()&&after.isEmpty())NexusDownloadV11Store(c).use{store->
                 for(source in sources){
-                    val query="e08-regional-evidence:"+p.digest(term.taxonomy+":"+concept+":"+epoch+":"+source.id)
+                    val query=searchKey(source)
                     if(store.position(source.id,source.module,NexusDownloadV11Contract.Scope.SEARCH,query).complete)
                         store.resetPosition(source.id,source.module,NexusDownloadV11Contract.Scope.SEARCH,query)
                 }
             }
-            val selected=sources.firstOrNull{it.id>=sourceId}
-            if(selected==null){sourceId="";after="";save(7L*24*60*60*1000);return@localScope false}
-            if(selected.id!=sourceId){sourceId=selected.id;after=""}
-            val key="e08-regional-evidence:"+p.digest(term.taxonomy+":"+concept+":"+epoch+":"+sourceId)
+            val selected=sources.firstOrNull{sourceKey(it)>=sourceId}
+            if(selected==null){sourceId="";after="";afterMember="";save(7L*24*60*60*1000);return@localScope false}
+            if(sourceKey(selected)!=sourceId){sourceId=sourceKey(selected);after="";afterMember=""}
+            val key=searchKey(selected)
             try{
                 signal.throwIfCanceled();if(!stillDue())return@localScope false
                 val complete=if(after.isEmpty())NexusDownloadV11Runtime.regionalAnnotationSearch(c,selected,term.name,key){signal.isCanceled||!stillDue()}
-                    else NexusDownloadV11Store(c).use{it.position(sourceId,"Artworks",NexusDownloadV11Contract.Scope.SEARCH,key).complete}
-                val page=NexusDownloadV11Store(c).use{it.regionalEvidencePage(selected.id,key,after,32)}
+                    else NexusDownloadV11Store(c).use{it.position(selected.id,selected.module,NexusDownloadV11Contract.Scope.SEARCH,key).complete}
+                val page=NexusDownloadV11Store(c).use{it.regionalEvidencePage(selected.id,selected.module,key,after,afterMember,32)}
                 var found=false
                 NexusDownloadV11Store(c).use{store->
                     for(w in page){
@@ -302,14 +312,14 @@ internal object NexusGroundedOpenConcepts {
                         }
                         // Source evidence is retained before checkpoint;
                         // process death only repeats an idempotent admission.
-                        after=w.id;save(0L)
+                        after=w.work.id;afterMember=w.member.id;save(0L)
                     }
                 }
                 if(page.size<32){
-                    after=""
+                    after="";afterMember=""
                     if(complete){
-                        val next=sources.firstOrNull{it.id>sourceId}
-                        sourceId=next?.id.orEmpty()
+                        val next=sources.firstOrNull{sourceKey(it)>sourceId}
+                        sourceId=next?.let(::sourceKey).orEmpty()
                         save(if(next==null)7L*24*60*60*1000 else 0L)
                     }else save(60_000L)
                 }else save(0L)
