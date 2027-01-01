@@ -103,7 +103,12 @@ internal class NexusNativeDocumentSession private constructor(
             }
             signal.throwIfCanceled()
             NexusNativeHost.initialize(context)
-            if(owner!=null)NexusNativeHost.configureTrustedCompute(context,options,owner)
+            if(owner!=null){
+                // The authored Methodology task uses actual work budget as
+                // its traversal ceiling, not the small inspection default.
+                if(methodologyLab)options.put("budget",NexusNativeTaskOptions.acquisitionBudget(owner))
+                NexusNativeHost.configureTrustedCompute(context,options,owner)
+            }
             val client=NexusCorpusClient.embedded(context.applicationContext)
             var document:DocumentPackage?=null
             var pins:NexusNativeTaskOptions.DependencyPins?=null

@@ -1656,7 +1656,7 @@ def compile_selection(methodology):
     # `at` is evaluated only after membership, preserving an absent literal as
     # an explicitly scoped TLCR rather than converting it to a canonical SC.
     def named(table):
-        return T(Q("in", V("query"), {"op": "keys", "value": C(table)}), At(C(table), V("query")), C([]))
+        return T(Q("in", V("query"), C(list(table))), At(C(table), V("query")), C([]))
     branch_choice, leaf_choice = named(pools["branches"]), named(pools["leaves"])
     ordinary = T(Q("gt", Len(V("leafPools")), C(0)), V("leafPools"), V("branchPools"))
     constrained = T(Q("gt", Len(V("branchPools")), C(0)), V("branchPools"), V("leafPools"))
@@ -1680,6 +1680,13 @@ def compile_selection(methodology):
                 T(Both(Q("eq", Len(V("choices")), C(0)), Q("gt", Len(V("query")), C(0)), Q("eq", kind, C("fixed"))),
                     temporary, clarification)))
         bindings = [("query", normalized), ("branchPools", branch_choice), ("leafPools", leaf_choice), ("choices", choice)]
+    elif declared_kinds == ["fixed"]:
+        # A fixed-only source has neither wildcard, literal nor branch draw.
+        # Do not freeze an unreachable branch hierarchy in its signed VM
+        # and do not spend a random draw to resolve a known singleton.
+        body = T(Both(Q("eq", kind, C("fixed")), Q("ne", G(V("selection"), "/openLiteral", C(False)), C(True)),
+            Q("eq", Len(V("choices")), C(1)), Q("eq", Len(At(V("choices"), C(0))), C(1))), canonical, clarification)
+        bindings = [("query", normalized), ("choices", leaf_choice)]
     else:
         # An explicit policy is authoritative: a fixed choice cannot secretly
         # become a random draw from a branch or an unrecognised temporary term.
@@ -1717,7 +1724,8 @@ def compile_selection(methodology):
     else:
         eligible = G(V("choice"), "/pool")
     binding = L([("slot", V("index")), ("eligible", eligible),
-        ("identity", Call("draw", V("eligible"), R(seed=I("/seed"), candidate=V("candidate"), slot=V("slot")), C(0)))],
+        ("identity", At(V("eligible"), C(0)) if declared_kinds == ["fixed"] else
+                    Call("draw", V("eligible"), R(seed=I("/seed"), candidate=V("candidate"), slot=V("slot")), C(0)))],
         R(slot=V("slot"), identity=V("identity"),
           selection=Merge(V("choice"), R(eligiblePool=V("eligible"))) if distinct else V("choice"),
           native=T(Q("eq", G(V("choice"), "/kind"), C("canonical")),

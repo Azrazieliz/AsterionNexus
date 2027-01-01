@@ -874,9 +874,14 @@ internal object NexusKnowledgeFiles {
     // file gets only its own namespace/key and ordinary operating ceilings;
     // a large output allowance must not silently expand its scratch, compute
     // or signing authority. Readback scales with the file, never past E09.
-    private fun knowledgeOpening(creator:NexusNativeTaskOptions.Admission,trust:JSONObject,size:Long):JSONObject{
-        val limits=NexusNativeTaskOptions.defaultResources()
-        val standard=limits.getLong("output_bytes")
+    private fun knowledgeOpening(creator:NexusNativeTaskOptions.Admission,trust:JSONObject,size:Long,methodology:Boolean=false):JSONObject{
+        // A complete K02 is itself an operative user-authored file, not a
+        // small static inspection profile. Preserve its checked owner grant
+        // across retention/import rather than narrowing it to unrelated
+        // default operation memory, work or journal ceilings.
+        val defaults=NexusNativeTaskOptions.defaultResources()
+        val limits=if(methodology)p.copy(creator.resources) else defaults
+        val standard=defaults.getLong("output_bytes")
         val reads=Math.multiplyExact(size,4L)
         limits.put("read_bytes",maxOf(limits.getLong("read_bytes"),reads))
         // Whole byte preservation, signed closure, semantic traversal and
@@ -893,9 +898,9 @@ internal object NexusKnowledgeFiles {
         require(size<limits.getLong("work")&&size<limits.getLong("read_bytes")){
             "The Knowledge revision exceeds the separate signed-readback work or read allowance"
         }
-        return p.copy(trust).put("resources",limits).put("maximumStoreBytes",maxOf(1L shl 20,size))
-            .put("maximumScratchStorageBytes",minOf(standard,creator.maximumScratchStorageBytes))
-            .put("maximumScratchWriteBytes",minOf(standard,creator.maximumScratchWriteBytes))
+        return p.copy(trust).put("resources",limits).put("maximumStoreBytes",if(methodology)creator.maximumStoreBytes else maxOf(1L shl 20,size))
+            .put("maximumScratchStorageBytes",if(methodology)creator.maximumScratchStorageBytes else minOf(standard,creator.maximumScratchStorageBytes))
+            .put("maximumScratchWriteBytes",if(methodology)creator.maximumScratchWriteBytes else minOf(standard,creator.maximumScratchWriteBytes))
     }
     /** A complete signed K02 may be authored externally. Verify the actual
      * immutable Methods, original closure and publisher before placing it in
@@ -909,10 +914,9 @@ internal object NexusKnowledgeFiles {
             val namespace=descriptor.getString("namespace");val revision=descriptor.getString("revision")
             val sha=descriptor.getString("sha256");val bytes=descriptor.getLong("bytes")
             val manifest=descriptor.getString("manifestChunk")
-            val opening=knowledgeOpening(admission,admission.trust,bytes)
-                .put("maximumStoreBytes",admission.maximumStoreBytes)
+            val opening=knowledgeOpening(admission,admission.trust,bytes,methodology=true)
             val retainedAdmission=NexusNativeTaskOptions.parse(opening.toString())
-            val observed=NexusSignedCarrierStage.open(c,source,retainedAdmission,signal,revision,sha){native->
+            val observed=NexusSignedCarrierStage.open(c,source,retainedAdmission,signal,revision,sha,methodology=true){native->
                 val valid=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
                 require(valid.getString("state")=="structurally-admissible"){"The signed K02 structure is incomplete"}
                 fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
@@ -1058,11 +1062,13 @@ internal object NexusKnowledgeFiles {
                             digest.update(buffer,0,n);total+=n}
                         require(total==bytes&&exact.length()==bytes&&p.hex(digest.digest())==sha)
                     }
-                    val opening=knowledgeOpening(g.trust,g.trust.trust,bytes)
+                    val opening=knowledgeOpening(g.trust,g.trust.trust,bytes,methodology=derivative=="K02")
                     if(derivative in setOf("K02","K03","K04","K05","K06"))opening.put("maximumStoreBytes",g.trust.maximumStoreBytes)
                     val options=p.copy(g.trust.trust).put("revision",revision).put("edit",false)
                         .put("preservedBaselineSha256",sha).put("compute",false)
-                    NexusNativeTaskOptions.applyOpeningGrant(options,NexusNativeTaskOptions.parse(opening.toString()))
+                    val retainedAdmission=NexusNativeTaskOptions.parse(opening.toString())
+                    if(derivative=="K02")options.put("budget",NexusNativeTaskOptions.acquisitionBudget(retainedAdmission))
+                    NexusNativeTaskOptions.applyOpeningGrant(options,retainedAdmission)
                     NexusResidentBudget.requireOpening(c,options)
                     val observed=NativePackage.openEmbedded(exact,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
                         signal.setOnCancelListener(native::cancel)
@@ -1536,7 +1542,7 @@ internal object NexusKnowledgeFiles {
             // originals to disk under the retained durable storage grant.
             // No numerical invocation, readback or model authority is enlarged.
             val writer=if(durableReferences)creator.copy(resources=p.copy(creator.resources).put("output_bytes",remaining))else creator
-            val budget=NexusNativeTaskOptions.sessionBudget(writer).put("output_bytes",remaining)
+            val budget=(if(profile=="K02")NexusNativeTaskOptions.acquisitionBudget(writer) else NexusNativeTaskOptions.sessionBudget(writer)).put("output_bytes",remaining)
             val trust=if(independent)p.copy(creator.trust)
                 else JSONObject().put("trustedKeys",JSONObject().put(namespace,JSONArray().put(NexusExecutableKeys.publicKey(c))))
             val stage=File(directory,"candidate-"+java.util.UUID.randomUUID()+".asterion")
@@ -1631,10 +1637,11 @@ internal object NexusKnowledgeFiles {
                     val target=File(directory,sha+".asterion")
                     val checked=if(target.exists())target else stage
                     require(checked.canonicalFile==checked&&checked.isFile&&checked.length()==bytes)
-                    val opening=knowledgeOpening(creator,trust,bytes)
+                    val opening=knowledgeOpening(creator,trust,bytes,methodology=profile=="K02")
                     val admission=NexusNativeTaskOptions.parse(opening.toString())
                     val options=p.copy(admission.trust).put("revision",result.getString("revision"))
                         .put("preservedBaselineSha256",sha).put("compute",parents!=null||writtenSource!=null||referenceSources?.unknownObservation!=null).put("edit",false)
+                    if(profile=="K02")options.put("budget",NexusNativeTaskOptions.acquisitionBudget(admission))
                     NexusNativeTaskOptions.applyOpeningGrant(options,admission)
                     NexusResidentBudget.requireOpening(c,options)
                     signal.throwIfCanceled()

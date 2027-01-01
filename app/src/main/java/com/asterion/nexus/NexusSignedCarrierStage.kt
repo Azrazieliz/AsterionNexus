@@ -182,7 +182,7 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
 
         private fun probe(c:Context,local:File,sha:String,extent:Long,admission:NexusNativeTaskOptions.Admission,
                           profiles:Set<String>,signal:CancellationSignal):JSONObject=
-            open(c,local,admission,signal,null,null){native->
+            open(c,local,admission,signal,null,null,methodology=profiles==setOf("K02")){native->
                 val info=JSONObject(native.request("""{"method":"capabilities"}"""))
                 val profile=info.getString("profile")
                 require(info.getString("protocol")=="asterion.native/1"&&info.getString("authority")=="Authorized"&&profile in profiles&&
@@ -210,12 +210,13 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
             }
 
         fun <T> open(c:Context,path:File,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal,
-                     revision:String?,sha:String?,block:(NativePackage)->T):T{
+                     revision:String?,sha:String?,methodology:Boolean=false,block:(NativePackage)->T):T{
             signal.throwIfCanceled()
             require((revision==null)==(sha==null))
             NexusNativeHost.initialize(c)
             val options=p.copy(admission.trust).put("compute",false).put("edit",false)
             if(revision!=null)options.put("revision",revision).put("preservedBaselineSha256",sha)
+            if(methodology)options.put("budget",NexusNativeTaskOptions.acquisitionBudget(admission))
             NexusNativeTaskOptions.applyOpeningGrant(options,admission)
             NexusResidentBudget.requireInspection(c,options)
             return NativePackage.openEmbedded(path,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->

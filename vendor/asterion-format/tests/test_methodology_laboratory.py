@@ -71,6 +71,7 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             "differentiation": {"minimumDistance": 0.5, "descriptors": {
                 "native-ordinal": {"path": "/ordinal", "metric": "normalized-absolute", "scale": 1.0, "minimumDistinct": 1}}}}
         if direct:
+            methodology["purpose"] = {"title": "Authored finite arithmetic"}
             methodology["selectionPolicy"] = {"fixedCount": 1, "allowedKinds": ["fixed"], "defaultPopulation": 1, "maximumRepairs": 0}
             methodology["integration"] = {"mode": "authored-validation"}
             methodology["differentiation"] = {}
@@ -193,9 +194,30 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         exports = {**native["exports"], "asterion.profile": {"object": profile, "contract": ordinary_contract("regression", "profile", [], ["native"]),
             "policy": {}, "closureRoots": [{"table": "objects", "id": profile}]}}
         self.path = self.root / "native-Laboratory-arithmetic.asterion"
+        # The signed writer independently charges the *logical* retained
+        # record extent (including map/array allocation), not simply the
+        # compressed file bytes. Grant the finite authored fixture actual
+        # work for construction and reopening, without changing production
+        # defaults or bypassing the native meter. Factor 64 allows the
+        # native structural admission ×32 and an additional verification pass.
+        def logical_extent(value):
+            if isinstance(value, dict):
+                return 32 + (1024 if value else 0) + sum(256 + len(key.encode()) + logical_extent(child) for key, child in value.items())
+            if isinstance(value, list):
+                return 32 + sum(32 + logical_extent(child) for child in value)
+            if isinstance(value, str):
+                return 32 + len(value.encode())
+            return 32
+        fixture_extent = logical_extent(native["records"])
+        construction = {**self.limits, "work": self.limits["work"] + fixture_extent * 64}
+        # The same explicitly measured author grant covers actual task
+        # source reloads, invocations and closure rechecks after interruption.
+        # No model-size or concept-count assumption controls the grant.
+        self.limits.update(work=construction["work"])
+        self.resources.update(work=construction["work"])
         self.library.construct({"construct": True, "edit": True, "path": str(self.path), "namespace": self.namespace,
             "profile": profile_code, "signingKeyFile": str(self.key), "trustedKeys": self.trust, "records": native["records"],
-            "chunks": native["chunks"], "exports": exports, "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+            "chunks": native["chunks"], "exports": exports, "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": [], "budget": construction})
         with self.open() as session:
             self.revision = session.request({"method": "capabilities"})["revision"]
         self.host = {"journal": str(self.root / "journal"), "files": [{"namespace": self.namespace, "revision": self.revision, "path": str(self.path)}],

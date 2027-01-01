@@ -33,10 +33,31 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
           fi
           test -s "$ANDROID_HOME/platforms/android-36/android.jar"
+      - name: Size the Kotlin compiler heap to this runner's available memory
+        shell: bash
+        run: |
+          set -euo pipefail
+          available=$(awk '/^MemAvailable:/ {print $2*1024; exit}' /proc/meminfo | awk '{printf "%.0f", $1}')
+          if [[ -r /sys/fs/cgroup/memory.max && -r /sys/fs/cgroup/memory.current ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]]; then
+              remaining=$((limit-$(cat /sys/fs/cgroup/memory.current)))
+              if (( remaining < available )); then available=$remaining; fi
+            fi
+          fi
+          # Kotlin's actual integrated backend exceeded a 6 GiB heap. Use
+          # the available runner's resources, retaining 25% for OS/native tools.
+          heap_mib=$((available/1024/1024*75/100))
+          if (( heap_mib < 6144 )); then
+            echo "Runner cannot admit the integrated Kotlin compiler ($heap_mib MiB available heap)" >&2
+            exit 1
+          fi
+          echo "NEXUS_SOURCE_HEAP_MIB=$heap_mib" >> "$GITHUB_ENV"
+          echo "Compiler heap: ${heap_mib} MiB; available: $((available/1024/1024)) MiB"
       - name: Compile integrated Android and inherited reader sources
         run: >
           gradle --no-daemon --max-workers=1
-          -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
+          -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8"
           -Pkotlin.compiler.execution.strategy=in-process
           -PnexusSourceVerification=true
           :app:compileDebugKotlin :app:compileDebugJavaWithJavac
@@ -44,7 +65,7 @@ jobs:
       - name: Run actual JVM source regressions
         run: >
           gradle --no-daemon --max-workers=1 --continue
-          -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
+          -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8"
           -Pkotlin.compiler.execution.strategy=in-process
           -PnexusSourceVerification=true
           :rounder:testDebugUnitTest :fusion:testDebugUnitTest :app:testDebugUnitTest
@@ -149,6 +170,7 @@ jobs:
             ordinary_semantic_uniform_pixels_require_separate_held_whole_image_association \
             geometry_reconciliation_is_exact_provisional_and_never_promotes_caller_hits \
             weak_semantic_multimode_union_must_not_add_disjoint_false_matches \
+            weak_semantic_query_pin_cache_preserves_exact_custody_and_optional_memory_fallback \
             source_disjoint_reviewed_cells_improve_matched_whole_control \
             weak_semantic_does_not_invent_identifiability_or_use_held_to_fit \
             weak_semantic_paged_fit_is_joint_and_exact_after_reopen \

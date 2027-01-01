@@ -68,9 +68,13 @@ def _stages(methodology, operation_ids):
     assert direct_methodology(methodology)
     from .knowledge_methodology_concepts import selection_inputs
     def invoke(operation, inputs):
-        return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs,
+        # Bind the actual input once. Repeating the entire authored input AST
+        # in both seed fallbacks needlessly expands the signed closure and
+        # reconstructs the same large native context at each invocation.
+        bound = V("directCallInputs")
+        return L([("directCallInputs", inputs)], {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=bound,
             seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
-                "value": R(operation=C(operation_ids[operation]), seed=G(inputs, "/state/seed", G(inputs, "/seed", I("/seed"))))})}
+                "value": R(operation=C(operation_ids[operation]), seed=G(bound, "/state/seed", G(bound, "/seed", I("/seed"))))})})
     state = V("state")
     def move(**fields): return Merge(state, R(**fields))
     def stop(reason, **fields): return move(phase=C("finished"), terminal=C(True), reason=C(reason), **fields)
@@ -169,19 +173,22 @@ def compile_direct_production(methodology, operation_ids):
 def compile_direct_task(methodology, operation_ids, profile_id, task_operation):
     from .knowledge_methodology import task_inputs
     initial, dispatch = _stages(methodology, operation_ids)
-    pin = {"op":"digest", "domain":"owned-direct-Methodology/v1", "value":R(profile=C(profile_id), methodology=C(methodology), request=I(""))}
+    # The exact signed operative source is checked below. Digest that
+    # admitted native source once alongside the captured request, rather
+    # than embedding a second complete taxonomy within each pin use.
+    pin = {"op":"digest", "domain":"owned-direct-Methodology/v1", "value":R(profile=C(profile_id), methodology=V("methodology"), request=I(""))}
     # The provider may bind additional assertion/relation identities after
     # lowering. Check every operative authored field, not unrelated catalogue
     # materialization metadata. The host also pins the exact package revision.
     source_fields = ("authority", "taxonomy", "controls", "selectionPolicy", "invariants", "integration",
         "roleFitting", "specialistConstructionOperation", "writtenPolicy", "laboratory", "archiveSearch")
     exact = Both(*[Q("eq", G(V("methodology"), "/" + name, C(None)), C(methodology.get(name))) for name in source_fields])
-    continuation = R(protocol=C("asterion.direct-methodology/1"), context=pin, state=V("next"))
+    continuation = R(protocol=C("asterion.direct-methodology/1"), context=V("contextPin"), state=V("next"))
     body = Require(Both(Q("eq", I("/count"), C(1)), Q("eq", I("/maximumRepairs"), C(0)), Q("gt", I("/maximumStageSteps"), C(0))),
-        L([("methodology", owned_profile_domain(profile_id,"methodology")),
+        L([("methodology", owned_profile_domain(profile_id,"methodology")), ("contextPin", pin),
             ("retained", T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), C(None), G(V("taskContext"), "/continuation"))),
             ("state", T(Q("eq", V("retained"), C(None)), initial,
-                Require(Both(Q("eq", G(V("retained"), "/protocol"), C("asterion.direct-methodology/1")), Q("eq", G(V("retained"), "/context"), pin)),
+                Require(Both(Q("eq", G(V("retained"), "/protocol"), C("asterion.direct-methodology/1")), Q("eq", G(V("retained"), "/context"), V("contextPin"))),
                     G(V("retained"), "/state"), "pinned-direct-Methodology-context"))),
             ("next", Require(exact, dispatch, "exact-owned-direct-Methodology"))],
             R(protocol=C("asterion.continuation/1"), status=T(G(V("next"), "/terminal"), C("completed"), C("yielded")),

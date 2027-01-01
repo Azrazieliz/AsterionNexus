@@ -431,26 +431,97 @@ pub(crate) fn associate_open_context(q:&Value,b:&mut Budget,c:&AtomicBool)->Resu
 // recorded positive cohorts and pass a sequestered held-out PU comparison.
 const SEMANTIC_MODEL:&str="asterion.e08-weak-semantic-model/1";
 fn semantic_held(group:&str)->bool{
-    let digest=Sha256::digest(format!("e08-weak-held/1:{group}").as_bytes());
-    u32::from_be_bytes([digest[0],digest[1],digest[2],digest[3]])%4==0
+    let mut hash=Sha256::new();hash.update(b"e08-weak-held/1:");hash.update(group.as_bytes());
+    let digest=hash.finalize();u32::from_be_bytes([digest[0],digest[1],digest[2],digest[3]])%4==0
+}
+/// Shared validation of the borrowed retained pin. A successful call
+/// establishes the exact same strings/family order as `semantic_pin`;
+/// no owned normalized JSON tree is needed merely to check a query.
+fn semantic_pin_fields<'a>(row:&'a Value,partition:&str,mut validate:impl FnMut(&'a Value)->Result<&'a str>)->Result<&'a str>{
+    if row["partition"]!=partition{return Err("E_SCOPE: semantic prepartitioned source".into())}
+    for key in KEYS{validate(&row[key])?;}
+    for key in ["artistGroup","publisherGroup","duplicateGroup"]{
+        if !row[key].is_null(){validate(&row[key])?;}
+    }
+    ["artistGroup","duplicateGroup","group"].into_iter().find_map(|k|row[k].as_str())
+        .ok_or_else(||"E_EVIDENCE: exact semantic cohort identity".into())
+}
+fn validate_semantic_fingerprint(row:&Value)->Result<()> {
+    if let Some(hash)=row["perceptualHash"].as_str(){
+        if hash.is_empty()||!hash.bytes().all(|x|x.is_ascii_digit()||matches!(x,b'a'..=b'f')){return Err("E_EVIDENCE: semantic source fingerprint".into())}
+    }
+    Ok(())
 }
 fn semantic_pin(row:&Value,partition:&str)->Result<Value>{
-    if row["partition"]!=partition{return Err("E_SCOPE: semantic prepartitioned source".into())}
-    let mut result=json!({"partition":partition});
-    for key in KEYS{result[key]=json!(digest(&row[key])?);}
-    for key in ["artistGroup","publisherGroup","duplicateGroup"]{
-        if !row[key].is_null(){result[key]=json!(digest(&row[key])?);}
-    }
-    let cohort=["artistGroup","duplicateGroup","group"].into_iter().find_map(|k|result[k].as_str())
-        .ok_or("E_EVIDENCE: exact semantic cohort identity")?;
+    let cohort=semantic_pin_fields(row,partition,digest)?;
     if partition!="query"&&semantic_held(cohort)!=(partition=="held"){
         return Err("E_EVIDENCE: semantic artist/source partition changed".into())
     }
-    if let Some(hash)=row["perceptualHash"].as_str(){
-        if hash.is_empty()||!hash.bytes().all(|x|x.is_ascii_digit()||matches!(x,b'a'..=b'f')){return Err("E_EVIDENCE: semantic source fingerprint".into())}
-        result["perceptualHash"]=json!(hash);
+    validate_semantic_fingerprint(row)?;
+    let mut result=json!({"partition":partition});
+    for key in KEYS{result[key]=row[key].clone();}
+    for key in ["artistGroup","publisherGroup","duplicateGroup"]{
+        if !row[key].is_null(){result[key]=row[key].clone();}
     }
+    if row["perceptualHash"].is_string(){result["perceptualHash"]=row["perceptualHash"].clone();}
     Ok(result)
+}
+/// Repeated concept modes commonly retain the same source/artist custody.
+/// Cache *only* successful exact 64-hex string validations and deterministic
+/// cohort hashes in the lifetime of one immutable query. Every pin still
+/// verifies its fields, expected partition, and fingerprint; membership is
+/// exact string equality and a cache hit on one field cannot bypass another
+/// field's validation. When the optional cache outgrows its actual memory
+/// share, continue checking all remaining pins without caching, not a
+/// weaker or truncated custody scan.
+struct QueryPinChecks<'a>{
+    digests:std::collections::HashSet<&'a str>,
+    partitions:std::collections::HashMap<&'a str,bool>,
+    reserved:u64,
+    maximum:u64,
+}
+impl<'a> QueryPinChecks<'a>{
+    fn new(b:&Budget)->Self{Self{digests:Default::default(),partitions:Default::default(),reserved:0,
+        maximum:b.max_bytes.saturating_sub(b.live_bytes)/8}}
+    fn admit(&mut self,b:&mut Budget)->bool{
+        // Conservative bound per borrowed key and hash-table allocation,
+        // metered against the same live native resource grant as inference.
+        let bytes=96u64;
+        let Some(next)=self.reserved.checked_add(bytes).filter(|v|*v<=self.maximum)else{return false};
+        if b.reserve(bytes).is_err(){return false;}
+        self.reserved=next;true
+    }
+    fn digest(&mut self,v:&'a Value,b:&mut Budget)->Result<&'a str>{
+        if let Some(s)=v.as_str(){if self.digests.contains(s){return Ok(s)}}
+        let s=digest(v)?;
+        if self.admit(b){self.digests.insert(s);}Ok(s)
+    }
+    fn validate(&mut self,row:&'a Value,partition:&str,b:&mut Budget,c:&AtomicBool)->Result<()> {
+        b.charge(1,c)?;
+        let cohort=semantic_pin_fields(row,partition,|v|self.digest(v,b))?;
+        if partition!="query"{
+            let is_held=if let Some(&known)=self.partitions.get(cohort){known}else{
+                let selected=semantic_held(cohort);
+                if self.admit(b){self.partitions.insert(cohort,selected);}selected
+            };
+            if is_held!=(partition=="held"){return Err("E_EVIDENCE: semantic artist/source partition changed".into())}
+        }
+        validate_semantic_fingerprint(row)
+    }
+    fn disable(&mut self,b:&mut Budget){
+        let bytes=self.reserved;self.reserved=0;self.maximum=0;
+        self.digests=Default::default();self.partitions=Default::default();b.release(bytes);
+    }
+    fn reserve_result(&mut self,bytes:u64,b:&mut Budget)->Result<()> {
+        // Optional computation reuse must not make an otherwise fitting
+        // real result fail. Drop the cache and retry the exact result's
+        // reservation if it needs the cache's live memory share.
+        match b.reserve(bytes){Ok(())=>Ok(()),Err(failed)=>{
+            if self.reserved==0{return Err(failed);}
+            self.disable(b);b.reserve(bytes)
+        }}
+    }
+    fn release(mut self,b:&mut Budget){self.disable(b);}
 }
 struct SemanticBag {
     pin:Value, rows:Rows, topics:BTreeSet<String>, artist:Option<String>,
@@ -1126,6 +1197,21 @@ fn joint_qualification(concept:&str,study:&[&SemanticBag],held:&[&SemanticBag],p
     }
     Ok(Some((json!(combined),prior_ids.into_iter().collect())))
 }
+/// Compute the exact qualification digest without a temporary complete
+/// serialized copy of its potentially very large historical custody roster.
+/// The consumed canonical byte/work receipt is identical to canonical().
+fn qualification_receipt(qualification:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    struct MeteredHash{hash:Sha256,bytes:u64}
+    impl std::io::Write for MeteredHash{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            self.bytes=self.bytes.checked_add(bytes.len()as u64).ok_or_else(||std::io::Error::other("E_LIMIT: semantic qualification digest"))?;
+            self.hash.update(bytes);Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut writer=MeteredHash{hash:Sha256::new(),bytes:0};crate::operative::write_canonical(qualification,&mut writer)?;
+    b.charge(writer.bytes,c)?;Ok(format!("{:x}",writer.hash.finalize()))
+}
 pub(crate) fn semantic_observe(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&q["source"];
     if source["partition"]!="query"{return Err("E_SCOPE: semantic query partition".into())}
@@ -1137,17 +1223,17 @@ pub(crate) fn semantic_observe(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Val
     let bounds_by_region=source["projection"]["regions"].as_array().ok_or("E_SHAPE: semantic projection region roster")?
         .iter().filter_map(|row|row["region"].as_u64().map(|id|(id,row.get("sourceBounds")))).collect::<std::collections::BTreeMap<_,_>>();
     b.reserve((bounds_by_region.len()as u64).checked_mul(64).ok_or("E_LIMIT: source bounds index")?)?;
-    for item in models{
+    let mut custody=QueryPinChecks::new(b);
+    // End the optional query cache's memory scope on both success and error.
+    let evaluated=(||->Result<()>{for item in models{
         let id=digest(&item["id"])?;let model=&item["model"];
         if model["schema"]!=SEMANTIC_MODEL||model["canonicalWrite"]!=false||model["semanticLabelEstablished"]!=false||
             model["qualification"]["admitted"]!=true{continue;}
         let mut duplicate=false;
         for side in ["studySources","heldSources"]{
             for pin in model[side].as_array().ok_or("E_EVIDENCE: exact semantic fit custody")?{
-                b.charge(1,c)?;
-                let retained=semantic_pin(pin,
-                    if side=="studySources"{"study"}else{"held"})?;
-                if !query_disjoint(&bag.pin,&retained){duplicate=true;break;}
+                custody.validate(pin,if side=="studySources"{"study"}else{"held"},b,c)?;
+                if !query_disjoint(&bag.pin,pin){duplicate=true;break;}
             }
             if duplicate{break;}
         }
@@ -1169,45 +1255,54 @@ pub(crate) fn semantic_observe(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Val
         // Exact full study provenance remains in the retained model (the
         // caller checks its digest). Do not duplicate its possibly very
         // large contributor/coverage roster on every hit in one image.
-        let mut local_qualification=qualification.clone();
-        let qualification_bytes=crate::operative::canonical(qualification)?;b.charge(qualification_bytes.len()as u64,c)?;
-        let qualification_digest=format!("{:x}",Sha256::digest(&qualification_bytes));drop(qualification_bytes);
-        if let Some(fields)=local_qualification.as_object_mut(){fields.remove("studyPositiveGroupsCovered");fields.remove("jointPriorIds");}
-        let hits=b.with_live_scope(|b|{
-            let mut hits=Vec::new();
+        let qualification_digest=qualification_receipt(qualification,b,c)?;
+        let local_qualification=Value::Object(qualification.as_object().ok_or("E_TYPE: semantic qualification object")?
+            .iter().filter(|(k,_)|!matches!(k.as_str(),"studyPositiveGroupsCovered"|"jointPriorIds"))
+            .map(|(k,v)|(k.clone(),v.clone())).collect());
+        let scratch=crate::native_program::value_bytes(&local_qualification,b.max_bytes,0)?
+            .checked_add((bag.rows.d as u64).checked_mul(8).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: semantic query direction workspace")?)
+            .ok_or("E_LIMIT: semantic query scratch")?;
+        // Optional reuse is relinquished before genuinely required scratch
+        // if needed. No speculative numerical dispatch and retry, so work
+        // is charged once. Retain each actual hit directly instead of an
+        // unmetered intermediate Vec of all the model's hit documents.
+        custody.reserve_result(scratch,b)?;
+        let evaluated_model=(||->Result<()>{
             let center=decode(&model["direction"],bag.rows.d,b,c)?;
-            let Some(whole)=bag.rows.whole.as_ref()else{return Ok(hits)};
+            let Some(whole)=bag.rows.whole.as_ref()else{return Ok(())};
             let global=similarity(&center,whole,b,c)?;
+            let mut retain=|hit:Value,b:&mut Budget|->Result<()>{
+                custody.reserve_result(crate::operative::canonical(&hit)?.len()as u64+256,b)?;
+                observations.push(hit);Ok(())
+            };
             if scope==AssociationScope::Image{
                 let margin=global-cutoff;
                 if margin>0.{
                     let extent=source["projection"]["sourceExtent"].as_array().filter(|e|e.len()==2);
                     if let Some((height,width))=extent.and_then(|e|e[0].as_u64().zip(e[1].as_u64())).filter(|(h,w)|*h>0&&*w>0){
-                        hits.push(json!({"id":id,"concept":model["concept"],"region":-1,"sourceBounds":[0,0,width,height],
+                        retain(json!({"id":id,"concept":model["concept"],"region":-1,"sourceBounds":[0,0,width,height],
                             "similarity":global,"margin":margin,"confidence":confidence,"confidenceKind":scope.confidence_kind(),
                             "qualification":local_qualification,"qualificationDigest":qualification_digest,"scope":scope.wire(),
-                            "canonicalWrite":false,"semanticLabelEstablished":false}));
+                            "canonicalWrite":false,"semanticLabelEstablished":false}),b)?;
                     }
                 }
-                return Ok(hits)
+                return Ok(())
             }
             for (region,row)in &bag.rows.local{
                 let s=similarity(&center,row,b,c)?;
                 let margin=s-cutoff.max(global);
                 if s<cutoff||margin<=1e-9{continue;}
                 let bounds=bounds_by_region.get(&(*region as u64)).copied().flatten();
-                hits.push(json!({"id":id,"concept":model["concept"],"region":region,"sourceBounds":bounds,
+                retain(json!({"id":id,"concept":model["concept"],"region":region,"sourceBounds":bounds,
                     "similarity":s,"margin":margin,"confidence":confidence,"confidenceKind":qualification["confidenceKind"],
                     "qualification":local_qualification,"qualificationDigest":qualification_digest,
-                    "scope":"local-candidate","canonicalWrite":false,"semanticLabelEstablished":false}));
+                    "scope":"local-candidate","canonicalWrite":false,"semanticLabelEstablished":false}),b)?;
             }
-            Ok(hits)
-        })?;
-        for hit in hits{
-            b.reserve(crate::operative::canonical(&hit)?.len()as u64+256)?;
-            observations.push(hit);
-        }
-    }
+            Ok(())
+        })();
+        b.release(scratch);evaluated_model?;
+    }Ok(())})();
+    custody.release(b);evaluated?;
     // A caller reconciling multiple bounded native model pages may submit
     // its already validated compact local roster for geometry ONLY. Such
     // rows are not returned as observations, cannot establish qualification,
@@ -1367,6 +1462,53 @@ mod tests{
         assert!(candidates.iter().any(|d|separation(d,&mut b).unwrap()>before));
         assert!(!bags[1].positive("target"));
         assert_eq!(bags[1].topics,BTreeSet::from(["other".to_owned()]));
+        Ok(())
+    }
+    #[test]fn weak_semantic_query_pin_cache_preserves_exact_custody_and_optional_memory_fallback()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(32_000_000,20_000_000);
+        let sources=semantic_fixture(false,&mut b,&c)?;
+        let learned=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        let model=learned["models"][0].clone();assert_eq!(model["qualification"]["admitted"],true);
+        let pins=model["studySources"].as_array().unwrap();
+        assert_eq!(pins[0]["artistGroup"],pins[1]["artistGroup"]); // actual cache-hit cohort
+        let mut malformed=pins[1].clone();malformed["location"]=json!("bad-digest");
+        let mut bad_fingerprint=pins[1].clone();bad_fingerprint["perceptualHash"]=json!("G");
+        let mut bad_publisher=pins[1].clone();bad_publisher["publisherGroup"]=json!(7);
+        let mut wrong_partition=pins[1].clone();wrong_partition["partition"]=json!("held");
+        let mut wrong_cohort=pins[1].clone();wrong_cohort["artistGroup"]=model["heldSources"][0]["artistGroup"].clone();
+        for maximum in [8_000_000,1]{
+            // Insufficient memory disables optional caching, never custody
+            // checks; repeat the identical validation against both budgets.
+            let mut validation_budget=Budget::new(maximum,1_000_000);
+            let mut checks=QueryPinChecks::new(&validation_budget);
+            checks.validate(&pins[0],"study",&mut validation_budget,&c)?;
+            checks.validate(&pins[1],"study",&mut validation_budget,&c)?;
+            assert!(checks.validate(&malformed,"study",&mut validation_budget,&c).is_err());
+            assert!(checks.validate(&bad_fingerprint,"study",&mut validation_budget,&c).is_err());
+            assert!(checks.validate(&bad_publisher,"study",&mut validation_budget,&c).is_err());
+            assert!(checks.validate(&wrong_partition,"study",&mut validation_budget,&c).is_err());
+            assert!(checks.validate(&wrong_cohort,"study",&mut validation_budget,&c).is_err());
+            if maximum>1{assert_eq!(checks.partitions.len(),2)}else{assert_eq!(checks.reserved,0);}
+            checks.release(&mut validation_budget);assert_eq!(validation_budget.live_bytes,0);
+        }
+        // A real result receives the complete ambient grant when the only
+        // previous resident allocation is this optional reuse cache.
+        let mut result_budget=Budget::new(65_536,1_000_000);let mut checks=QueryPinChecks::new(&result_budget);
+        checks.validate(&pins[0],"study",&mut result_budget,&c)?;assert!(checks.reserved>0);
+        checks.reserve_result(65_536,&mut result_budget)?;assert_eq!(checks.reserved,0);assert_eq!(result_budget.live_bytes,65_536);
+        checks.release(&mut result_budget);result_budget.release(65_536);assert_eq!(result_budget.live_bytes,0);
+        let query=semantic_original(90,"query",rows(vec![0.,0.,1.,1.,0.1,0.,0.,1.,0.],&mut b,&c)?,&[],"novel");
+        let good=json!({"id":"e".repeat(64),"model":model});
+        let result=semantic_observe(&json!({"source":query,"models":[good.clone()]}),&mut b,&c)?;
+        assert_eq!(result["observations"][0]["region"],1);
+        let mut broken=good.clone();broken["model"]["studySources"][1]=malformed;
+        assert!(semantic_observe(&json!({"source":query,"models":[broken]}),&mut b,&c).is_err());
+        // Borrowed comparison must retain exact and near-family exclusions.
+        let mut exact=query.clone();exact["source"]=pins[0]["source"].clone();
+        assert!(semantic_observe(&json!({"source":exact,"models":[good.clone()]}),&mut b,&c)?["observations"].as_array().unwrap().is_empty());
+        let mut near=good;near["model"]["studySources"][0]["perceptualHash"]=json!("0123456789abcdef");
+        let mut query_near=query;query_near["perceptualHash"]=json!("0123456789abcdee");
+        assert!(semantic_observe(&json!({"source":query_near,"models":[near]}),&mut b,&c)?["observations"].as_array().unwrap().is_empty());
         Ok(())
     }
     #[test]fn weak_semantic_new_originals_of_familiar_artist_are_not_excluded()->Result<()>{
