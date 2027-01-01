@@ -74,5 +74,26 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),emptyList()))
         assertTrue(NexusE08OrdinarySemantic.replacesBank(emptyList(),listOf(distinct)))
     }
+    @Test fun freshJointCalibrationPreservesEveryOldPredicateAndExactCustody(){
+        val common=model("7f0000",0.8,0.2)
+        val rare=model("007f00",0.7,0.15)
+        val novel=model("00007f",0.9,0.3)
+        val prior=listOf(common,rare)
+        val ids=prior.map(NexusCorpusProtocol::digest).toSet()
+        fun joint(m:JSONObject)=JSONObject(m.toString()).apply{
+            getJSONObject("qualification").put("jointFixedModeRequalification",true).put("freshJointHeldOnly",true)
+                .put("heldAdjustedConservativeLift",0.05).put("jointUnionAdjustedConservativeLift",0.02)
+                .put("jointPriorIds",org.json.JSONArray(ids.toList()))
+        }
+        val combined=listOf(joint(common),joint(rare),joint(novel))
+        assertTrue(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,ids))
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined.drop(1),ids))
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,setOf(sha(999))))
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,listOf(common,rare,novel),ids))
+        combined.last().getJSONObject("qualification").put("heldAdjustedConservativeLift",0)
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,ids))
+        combined.last().getJSONObject("qualification").put("heldAdjustedConservativeLift",0.05).put("jointUnionAdjustedConservativeLift",0)
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,ids))
+    }
 
 }

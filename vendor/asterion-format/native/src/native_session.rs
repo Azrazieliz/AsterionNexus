@@ -1868,6 +1868,11 @@ impl NativeSession {
                     Some("ordinaryMotifObserve")=>recognition_concepts::ordinary_motifs::observe(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifTopics")=>recognition_concepts::ordinary_motifs::associate(&q,&mut numerical,&cancel)?,
                     Some("ordinarySemanticFit")=>{
+                        if let Some(priors)=q["priorModels"].as_array(){for item in priors{
+                            if item["model"]["producerRevision"]!=self.source.revision()||item["model"]["producerNamespace"]!=self.source.namespace(){
+                                return Err("E_EVIDENCE: prior semantic mode belongs to another E08 revision".into());
+                            }
+                        }}
                         let mut result=recognition_concepts::ordinary_motifs::semantic_fit(&q,&mut numerical,&cancel)?;
                         for model in result["models"].as_array_mut().ok_or("E_SHAPE: semantic model roster")?{
                             model["producerRevision"]=json!(self.source.revision());

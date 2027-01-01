@@ -216,7 +216,8 @@ internal object NexusE08OrdinarySemantic {
             .takeIf{it.size<lanes.size}.orEmpty()
     }
     private fun actualFitWindowRefusal(failure:Throwable):Boolean=generateSequence(failure){it.cause}.take(8).any{
-        it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope")
+        it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope",
+            "E_RESOURCE_EXHAUSTED: semantic joint control envelope")
     }
     private data class Cohort(val epoch:Long,val members:List<Page>,val ready:Boolean)
     // Completing a resource-sized fit is not the same as exhausting the
@@ -404,11 +405,15 @@ internal object NexusE08OrdinarySemantic {
     // A genuinely equivalent serving decision must have the same encoded
     // direction, dimension and cutoff in the same exact producer. Similar
     // concepts or close cosine scores are not grounds for losing a rare mode.
-    internal fun comparableMode(prior:JSONObject,next:JSONObject):Boolean{
+    private fun sameServingMode(prior:JSONObject,next:JSONObject):Boolean{
         if(prior.optString("concept")!=next.optString("concept")||!prior.has("direction")||!prior.has("dimension")||
             !prior.has("cutoff")||prior.optString("direction")!=next.optString("direction")||
             prior.optInt("dimension",-1)!=next.optInt("dimension",-2)||prior.optDouble("cutoff",Double.NaN)!=next.optDouble("cutoff",Double.NaN))return false
         if(listOf("producerRevision","producerNamespace","rawCheckpointSha256","rawEncoderEdition").any{prior.optString(it)!=next.optString(it)})return false
+        return true
+    }
+    internal fun comparableMode(prior:JSONObject,next:JSONObject):Boolean{
+        if(!sameServingMode(prior,next))return false
         val a=prior.optJSONObject("qualification")?:return false
         val b=next.optJSONObject("qualification")?:return false
         if(!a.optBoolean("admitted")||!b.optBoolean("admitted"))return false
@@ -426,6 +431,46 @@ internal object NexusE08OrdinarySemantic {
     }
     internal fun replacesBank(prior:List<JSONObject>,next:List<JSONObject>):Boolean=
         next.isNotEmpty()&&(prior.isEmpty()||prior.all{old->next.any{comparableMode(old,it)}})
+    internal fun jointlyReplacesBank(prior:List<JSONObject>,next:List<JSONObject>,ids:Set<String>):Boolean=
+        prior.isNotEmpty()&&ids==prior.map(p::digest).toSet()&&next.isNotEmpty()&&
+            next.all{model->model.optJSONObject("qualification")?.let{q->
+                q.optBoolean("admitted")&&q.optBoolean("jointFixedModeRequalification")&&q.optBoolean("freshJointHeldOnly")&&
+                    q.optDouble("heldAdjustedConservativeLift",-1.0)>0.0&&q.optDouble("jointUnionAdjustedConservativeLift",-1.0)>0.0&&
+                    q.optJSONArray("jointPriorIds")?.let{a->a.length()==ids.size&&(0 until a.length()).map(a::getString).toSet()==ids}==true
+            }==true}&&prior.all{old->next.any{sameServingMode(old,it)}}
+    private data class PriorBank(val models:List<JSONObject>,val sources:List<Pair<Int,String>>){
+        fun wire()=models.map{JSONObject().put("id",p.digest(it)).put("model",it)}
+    }
+    private fun activeSources(db:SQLiteDatabase,scope:String,basis:String,concept:String):List<Pair<Int,String>> =
+        db.rawQuery("""SELECT DISTINCT k.image,k.digest FROM nx_e08_semantic_model_source k JOIN nx_e08_semantic_model m
+            ON m.scope=k.scope AND m.basis=k.basis AND m.concept=k.concept AND m.id=k.id
+            WHERE k.scope=? AND k.basis=? AND k.concept=? ORDER BY k.image,k.digest""",arrayOf(scope,basis,concept))
+            .use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getString(1))}}
+    private fun priorBank(c:Context,db:SQLiteDatabase,scope:String,basis:String,concept:String,get:(Int)->Source?,signal:CancellationSignal):PriorBank?{
+        val runtime=Runtime.getRuntime()
+        val room=minOf(NexusJournalWire.request.toLong()/2,(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8)
+        var used=0L
+        val models=db.rawQuery("SELECT id,model FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=? ORDER BY id",arrayOf(scope,basis,concept)).use{r->
+            buildList{
+                while(r.moveToNext()){
+                    signal.throwIfCanceled()
+                    val raw=r.getString(1)
+                    used+=p.utf8(raw).size+256L
+                    // This is the actual signed-control envelope reservation,
+                    // not a mode-count cutoff. Never submit a partial bank.
+                    if(used>room)return null
+                    val m=JSONObject(raw)
+                    require(p.digest(m)==r.getString(0)&&m.getJSONObject("qualification").getBoolean("admitted"))
+                    add(m)
+                }
+            }
+        }
+        if(models.isEmpty())return null
+        val sources=activeSources(db,scope,basis,concept)
+        if(sources.isEmpty()||sources.map{it.first}.distinct().size!=sources.size)return null
+        if(sources.any{(image,digest)->signal.throwIfCanceled();member(c,db,scope,basis,image,get,signal)?.digest!=digest})return null
+        return PriorBank(models,sources)
+    }
     private fun modelSet(models:List<JSONObject>)=models.map{p.digest(it)}.distinct().sorted()
     private fun exactBank(models:List<JSONObject>,contribute:(java.security.MessageDigest)->Unit):String{
         val digest=java.security.MessageDigest.getInstance("SHA-256")
@@ -456,16 +501,18 @@ internal object NexusE08OrdinarySemantic {
             WHERE scope=? AND basis=? AND concept=? AND id IN(SELECT id FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=?)""",
             arrayOf(bank,scope,basis,concept,scope,basis,concept))
     }
-    private fun retainFit(db:SQLiteDatabase,scope:String,basis:String,concept:String,qualified:List<JSONObject>,members:List<Page>,epoch:Long):String?{
+    private fun retainFit(db:SQLiteDatabase,scope:String,basis:String,concept:String,qualified:List<JSONObject>,sources:List<Pair<Int,String>>,epoch:Long):String?{
         if(qualified.isEmpty())return null
+        val exact=sources.distinct().sortedBy{it.first}
+        require(exact.map{it.first}.distinct().size==exact.size)
         val bank=exactBank(qualified){digest->
-            for(id in modelSet(qualified))for(m in members.sortedBy{it.image})appendCustody(digest,id,m.image,m.digest)
+            for(id in modelSet(qualified))for((image,evidence) in exact)appendCustody(digest,id,image,evidence)
         }
         db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_retained_bank(scope,basis,concept,bank,epoch) VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,bank,epoch))
         for(model in qualified){
             val id=p.digest(model)
             db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_retained_mode VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,bank,id,model.toString()))
-            for(m in members)db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_retained_source VALUES(?,?,?,?,?,?,?)",arrayOf(scope,basis,concept,bank,id,m.image,m.digest))
+            for((image,evidence) in exact)db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_retained_source VALUES(?,?,?,?,?,?,?)",arrayOf(scope,basis,concept,bank,id,image,evidence))
         }
         return bank
     }
@@ -532,7 +579,7 @@ internal object NexusE08OrdinarySemantic {
     }
     /** One incremental source or concept fit per independent scheduler turn. */
     fun runSlice(c:Context,db:SQLiteDatabase,scope:String,basis:String,signal:CancellationSignal,
-                 get:(Int)->Source?,pageRoom:()->Long,fit:(String,List<JSONObject>,(JSONObject)->JSONObject)->JSONObject):Boolean{
+                 get:(Int)->Source?,pageRoom:()->Long,fit:(String,List<JSONObject>,List<JSONObject>,(JSONObject)->JSONObject)->JSONObject):Boolean{
         install(db);pagedTransport(db,scope,basis);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
         if(recoverOne(c,db,scope,basis,get,signal))return true
         // Fit and indexing are independently resumable. Alternate using the
@@ -552,11 +599,15 @@ internal object NexusE08OrdinarySemantic {
                     return true
                 }
                 var members=group.members
+                val predecessor=try{priorBank(c,db,scope,basis,concept,get,signal)}
+                catch(cancel:OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();null}
+                var priorWire=predecessor?.wire().orEmpty()
                 fun actualFit():JSONObject {
                     if(members.isEmpty())return JSONObject().put("models",JSONArray())
                     val bySource=members.associateBy{it.pin.getString("source")}
                     require(bySource.size==members.size)
-                    return fit(concept,members.map{it.pin}){descriptor->
+                    return fit(concept,members.map{it.pin},priorWire){descriptor->
                         signal.throwIfCanceled()
                         val page=checkNotNull(bySource[descriptor.getString("source")])
                         val live=checkNotNull(member(c,db,scope,basis,page.image,get,signal))
@@ -571,6 +622,11 @@ internal object NexusE08OrdinarySemantic {
                     catch(cancel:OperationCanceledException){throw cancel}
                     catch(failure:Exception){
                         if(!actualFitWindowRefusal(failure))throw failure
+                        // A joint attempt is optional only when the actual
+                        // resource grant cannot contain the complete prior.
+                        // Learn/retain the fresh candidate without dropping
+                        // any previous bank; a later cohort can join it.
+                        if(priorWire.isNotEmpty()){priorWire=emptyList();continue}
                         val indices=retryIndices(members.map{it.lane})
                         if(indices.isEmpty())throw failure
                         members=indices.map{members[it]}
@@ -582,6 +638,25 @@ internal object NexusE08OrdinarySemantic {
                 val qualified=rows(result.getJSONArray("models")).filter{m->
                     m.optString("schema")=="asterion.e08-weak-semantic-model/1"&&m.optString("concept")==concept&&m.optJSONObject("qualification")?.optBoolean("admitted")==true
                 }
+                val jointCount=result.optInt("jointPriorModeCount",0)
+                val jointIds=result.optJSONArray("jointPriorIds")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty()
+                val joint=jointCount>0
+                if(joint){
+                    val previous=checkNotNull(predecessor)
+                    require(priorWire.isNotEmpty()&&jointIds.size==jointCount&&jointIds.distinct().size==jointCount&&
+                        qualified.size==result.getJSONArray("models").length()&&jointlyReplacesBank(previous.models,qualified,jointIds.toSet()))
+                    // Verify all original prior native pins remain in every
+                    // jointly calibrated model's source custody. Android
+                    // additionally retains the exact contributor digests.
+                    fun pins(model:JSONObject)=listOf("studySources","heldSources").flatMap{key->
+                        rows(model.getJSONArray(key)).map{it.getString("source")}
+                    }.toSet()
+                    val priorSources=previous.models.flatMap{pins(it)}.toSet()
+                    require(qualified.all{pins(it).containsAll(priorSources)})
+                    if(previous.sources.any{(image,digest)->member(c,db,scope,basis,image,get,signal)?.digest!=digest}){
+                        clearCohort(db,scope,basis,concept);return true
+                    }
+                }else require(jointIds.isEmpty())
                 signal.throwIfCanceled()
                 if(members.any{m->member(c,db,scope,basis,m.image,get,signal)?.digest!=m.digest}){
                     clearCohort(db,scope,basis,concept);return true
@@ -593,12 +668,17 @@ internal object NexusE08OrdinarySemantic {
                     db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_candidate VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,group.epoch,result.toString()))
                     val prior=db.rawQuery("SELECT model FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
                         .use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+                    if(joint){
+                        val previous=checkNotNull(predecessor)
+                        require(modelSet(prior)==modelSet(previous.models)&&activeSources(db,scope,basis,concept)==previous.sources)
+                    }
                     retainPrior(db,scope,basis,concept,prior,group.epoch)
-                    val candidate=retainFit(db,scope,basis,concept,qualified,members,group.epoch)
+                    val sources=members.map{it.image to it.digest}+(if(joint)checkNotNull(predecessor).sources else emptyList())
+                    val candidate=retainFit(db,scope,basis,concept,qualified,sources,group.epoch)
                     // Each native bank already accounts for its own study-
                     // selected multiplicity. Distinct independently fitted
                     // banks cannot be unioned without fresh joint validation.
-                    val replace=if(candidate!=null&&replacesBank(prior,qualified)&&
+                    val replace=if(candidate!=null&&(if(joint)jointlyReplacesBank(prior,qualified,jointIds.toSet())else replacesBank(prior,qualified))&&
                         (prior.isEmpty()||modelSet(prior)!=modelSet(qualified))&&
                         db.rawQuery("SELECT 1 FROM nx_e08_semantic_retained_bank WHERE scope=? AND basis=? AND concept=? AND bank=? AND valid=1",
                             arrayOf(scope,basis,concept,candidate)).use{it.moveToFirst()})candidate else null

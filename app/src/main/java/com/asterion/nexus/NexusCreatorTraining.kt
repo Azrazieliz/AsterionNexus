@@ -2303,7 +2303,17 @@ internal object NexusCreatorTraining {
                     require(manifest.length()>0)
                     payload.put("originals",manifest)
                 }
-                val wire=NexusSymbolicRequest.value(payload);val signed=sign(wire)
+                val wire=try{NexusSymbolicRequest.value(payload)}
+                catch(failure:IllegalArgumentException){
+                    // This optional joint fit includes the entire exact
+                    // prior bank. If the signed control envelope cannot
+                    // contain it, the caller retains both banks and can fit
+                    // the fresh cohort alone. No prior mode is truncated.
+                    if(semanticPaged&&payload.has("priorModels"))
+                        throw IllegalStateException("E_RESOURCE_EXHAUSTED: semantic joint control envelope",failure)
+                    throw failure
+                }
+                val signed=sign(wire)
                 signal.throwIfCanceled()
                 val reply=org.asterion.runtime.InitialAcquisition.observeRawRecognitionApertures(request.raw,request.proof,last.raw,last.proof,
                     journal.publicKey(),journal.spans,maximum,signed.raw,signed.proof)

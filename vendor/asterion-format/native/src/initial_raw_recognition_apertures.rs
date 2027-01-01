@@ -264,7 +264,14 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
         let paged=payload["schema"]=="asterion.e08-raw-ordinary-semantic-paged-fit/1";
         let result=if paged||payload["schema"]=="asterion.e08-raw-ordinary-semantic-fit/1"{
-            let fit=json!({"concept":payload["concept"],"sources":originals});
+            if let Some(priors)=payload["priorModels"].as_array(){for item in priors{
+                let model=&item["model"];
+                if model["rawRequestSha256"]!=hash(raw_request)||model["rawCheckpointSha256"]!=hash(previous)||
+                    model["rawEncoderEdition"]!=edition||model["producerRevision"]!=hash(previous)||model["producerNamespace"]!=edition{
+                    return Err("E_EVIDENCE: prior semantic mode belongs to another raw encoder edition".into());
+                }
+            }}
+            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"]});
             let mut result=if paged{
                 concepts::ordinary_motifs::semantic_fit_paged(&fit,&mut numeric,c,|descriptor,numeric|{
                     let cap=numeric.max_bytes.saturating_sub(numeric.live_bytes);
