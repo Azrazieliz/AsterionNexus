@@ -164,7 +164,8 @@ final class NexusOfflineHtmlPolicy {
         }
         return index>=0?new Slice(cursor,Math.min(best,finalByte),index):new Slice(cursor,next,-1);
     }
-    static String csp(Collection<String> savedOrigins){
+    static String csp(Collection<String> savedOrigins){return csp(savedOrigins,Set.of());}
+    static String csp(Collection<String> savedOrigins,Collection<String> virtualBaseOrigins){
         // External origins are never ordinary web permissions; at most they
         // admit exact parts embedded in a mounted MHTML. All requests still
         // pass the native closed-world interceptor, with network blocked.
@@ -174,10 +175,15 @@ final class NexusOfflineHtmlPolicy {
             try{if(origin.equals(archivedOrigin(uri(origin))))sources.append(' ').append(origin);}
             catch(IOException ignored){}
         }
+        StringBuilder bases=new StringBuilder("'self'");
+        for(String origin:new TreeSet<>(virtualBaseOrigins)){
+            try{if(origin.equals(archivedOrigin(uri(origin)))&&origin.endsWith(".invalid"))bases.append(' ').append(origin);}
+            catch(IOException ignored){}
+        }
         return "default-src 'none'; script-src "+sources+" 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "+
             "style-src "+sources+" 'unsafe-inline'; img-src "+sources+"; font-src "+sources+"; media-src "+sources+"; "+
             "connect-src "+sources+"; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; "+
-            "base-uri 'self'; form-action 'none'; manifest-src 'none'; prefetch-src 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
+            "base-uri "+bases+"; form-action 'none'; manifest-src 'none'; prefetch-src 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
     }
     /** Installed by AndroidX at document start in every frame, before any
      * authored code. Block WebRTC/DataChannel/STUN and socket APIs which

@@ -147,4 +147,73 @@ public class NexusOfflineHtmlTest {
         assertTrue(text.toString().contains("Total 48.5 t"));assertFalse(text.toString().contains("window.fake"));
         assertFalse(text.toString().contains("color:red"));assertTrue(text.toString().contains("Diagram internals"));
     }
+
+    @Test public void exactFileAliasesProjectOnlyArchivedResourcesAndRetainOriginal()throws Exception{
+        String html="<base href='file:///C:/saved/pages/'><link rel=stylesheet href='file:///C:/saved/css/site.css'>"
+            +"<img src='file:///C:/saved/media/diagram.svg?rev=1'><img src='file:///private/missing.png'>"
+            +"<a href='file://archive-server/share/report.html#section'>Saved page</a>"
+            +"<img src='cid:anonymous@report'><script>window.x='file:///C:/saved/css/site.css'</script>"
+            +"<p>file:///C:/saved/css/site.css</p><style>body{background:url(file:///C:/saved/media/diagram.svg?rev=1)}</style>"
+            +"<div style='background:url(&quot;file:///C:/saved/media/diagram.svg?rev=1&quot;)'></div>";
+        String css="@import \"file:///C:/saved/css/fonts.css\"; a{background:url('file:///C:/saved/media/diagram.svg?rev=1');"
+            +"content:\"file:///C:/saved/css/site.css\";mask:url(../media/diagram.svg?rev=1)}"
+            +"/* file:///C:/saved/css/site.css */";
+        String m="MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=example\r\n\r\n"
+            +"--example\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Location: file:///C:/saved/pages/report.html\r\n\r\n"+html
+            +"\r\n--example\r\nContent-Type: text/css\r\nContent-Location: file:///C:/saved/css/site.css\r\n\r\n"+css
+            +"\r\n--example\r\nContent-Type: text/css\r\nContent-Location: file:///C:/saved/css/fonts.css\r\n\r\n@font-face{}"
+            +"\r\n--example\r\nContent-Type: image/svg+xml\r\nContent-Location: file:///C:/saved/media/diagram.svg?rev=1\r\n\r\n<svg/>"
+            +"\r\n--example\r\nContent-Type: text/html\r\nContent-Location: file://archive-server/share/report.html\r\n\r\n<link href=style.css><p id=section>Data</p>"
+            +"\r\n--example\r\nContent-Type: text/css\r\nContent-Location: file://archive-server/share/style.css\r\n\r\np{color:navy}"
+            +"\r\n--example\r\nContent-Type: image/png\r\nContent-ID: <anonymous@report>\r\n\r\nbytes"
+            +"\r\n--example--\r\n";
+        try(Scratch s=new Scratch()){
+            var a=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(m.getBytes(StandardCharsets.UTF_8)),s::store);
+            File projected=Files.createTempFile(s.folder,"display-",".html").toFile();
+            var outcome=NexusOfflineHtmlArchiveProjection.render(a.entry(),a,HOST,projected,()->{});
+            String shown=Files.readString(projected.toPath());
+            assertTrue(outcome.changed());assertTrue(outcome.unresolvedAbsolute());
+            assertTrue(shown,shown.contains("https://project.invalid/C:/saved/css/site.css"));
+            assertTrue(shown,shown.contains("https://project.invalid/C:/saved/pages/"));
+            assertTrue(shown,shown.contains("https://project.invalid/C:/saved/media/diagram.svg?rev=1"));
+            assertTrue(shown,shown.contains("file:///private/missing.png"));
+            assertTrue(shown,shown.contains("window.x='file:///C:/saved/css/site.css'"));
+            assertTrue(shown,shown.contains("<p>file:///C:/saved/css/site.css</p>"));
+            assertEquals(html,Files.readString(a.entry().file().toPath()));
+            assertNull(a.resolve(URI.create("file:///C:/saved/css/site.css"),HOST));
+            assertNull(a.resolve(URI.create("file:///private/missing.png"),HOST));
+            assertNull(a.resolve(URI.create("https://project.invalid/C:/saved/media/diagram.svg?rev=99"),HOST));
+            var style=a.resolve(URI.create("https://project.invalid/C:/saved/css/site.css"),HOST);
+            File cssDisplay=Files.createTempFile(s.folder,"display-",".css").toFile();
+            assertTrue(NexusOfflineHtmlArchiveProjection.render(style,a,HOST,cssDisplay,()->{}).changed());
+            String cssShown=Files.readString(cssDisplay.toPath());
+            assertTrue(cssShown,cssShown.contains("@import \"https://project.invalid/C:/saved/css/fonts.css\""));
+            assertTrue(cssShown,cssShown.contains("url('https://project.invalid/C:/saved/media/diagram.svg?rev=1')"));
+            assertTrue(cssShown,cssShown.contains("content:\"file:///C:/saved/css/site.css\""));
+            assertTrue(cssShown,cssShown.contains("/* file:///C:/saved/css/site.css */"));
+            assertTrue(cssShown,cssShown.contains("url(../media/diagram.svg?rev=1)"));
+            assertEquals(css,Files.readString(style.file().toPath()));
+            String page=a.rewriteReference(a.entry(),"file://archive-server/share/report.html#section",HOST,false);
+            URI uri=URI.create(page);
+            assertNotEquals(HOST,uri.getHost());assertTrue(a.owns(uri,HOST));
+            assertEquals(page,a.localNavigation(uri,HOST));assertNotNull(a.resolve(uri.resolve("style.css"),HOST));
+            URI restored=a.restoredLocation(a.savedLocation(uri,HOST),"another.invalid");
+            assertEquals("/share/report.html",restored.getPath());assertEquals("section",restored.getFragment());
+            assertTrue(a.owns(restored,"another.invalid"));assertFalse(a.owns(restored,HOST));
+            assertNotNull(a.resolve(restored,"another.invalid"));
+            assertNotNull(a.resolve(URI.create(a.rewriteReference(a.entry(),"cid:anonymous@report",HOST,false)),HOST));
+            assertFalse(a.renderingOrigins(HOST).stream().anyMatch(x->x.startsWith("file:")));
+        }
+    }
+    @Test public void oversizedOpaqueAttributeAndCssContentRemainWhole()throws Exception{
+        String huge="data:image/png;base64,"+"A".repeat(100_000);
+        String html="<img src='"+huge+"'><script>const x='file:///known.png'</script>";
+        StringWriter output=new StringWriter();
+        NexusOfflineHtmlArchiveProjection.project("text/html",new StringReader(html),output,(url,base)->null,256);
+        assertEquals(html,output.toString());
+        String css="a{background:url("+huge+");content:'file:///known.png';background-image:image-set(url('file:///known.png') 1x,'file:///known.png' 2x)}";
+        output=new StringWriter();
+        NexusOfflineHtmlArchiveProjection.project("text/css",new StringReader(css),output,(url,base)->url.equals("file:///known.png")?"https://project.invalid/known.png":null,256);
+        assertEquals(css.replace("url('file:///known.png') 1x,'file:///known.png'","url('https://project.invalid/known.png') 1x,'https://project.invalid/known.png'"),output.toString());
+    }
 }

@@ -13,48 +13,164 @@ final class NexusOfflineHtmlMimeArchive {
     record Part(File file,String mime,String charset,URI location,String contentId){}
     private final Map<String,Part> locations=new HashMap<>();
     private final Map<String,Part> ids=new HashMap<>();
+    private final Map<File,Part> locatedFiles=new HashMap<>();
+    private final Map<File,String> anonymousPaths=new HashMap<>();
+    private final Map<String,Part> anonymousParts=new HashMap<>();
     private final Set<String> origins=new HashSet<>();
+    private final TreeMap<String,String> groupTokens=new TreeMap<>();
+    private final Map<String,String> tokenGroups=new HashMap<>();
     private Part entry;
     private URI base;
-    private String entryPath;
+    private String rootGroup,entryPath;
+    private int aliasBudget=256;
     private NexusOfflineHtmlMimeArchive(){}
     Part entry(){return entry;}
+    /** Original web origins are metadata, not browsing authorization. Any
+     * request under these origins must still resolve to an exact admitted
+     * part. File origins are deliberately absent from the returned set. */
     Set<String> origins(){return Collections.unmodifiableSet(origins);}
+    Set<String> renderingOrigins(String host){
+        Set<String> admitted=new HashSet<>(origins);admitted.addAll(virtualOrigins(host));return admitted;
+    }
+    Set<String> virtualOrigins(String host){
+        Set<String> admitted=new HashSet<>();admitted.add("https://"+host);
+        for(String token:tokenGroups.keySet())admitted.add("https://"+virtualHost(host,token));
+        if(!anonymousParts.isEmpty())admitted.add("https://"+virtualHost(host,"cid"));
+        return admitted;
+    }
+    boolean owns(URI requested,String host){return token(requested,host)!=null;}
     String entryPath(){return entryPath;}
-    String entryUrl(String host)throws IOException{
-        String url=NexusOfflineHtmlPolicy.localUrl(host,entryPath);
-        return base.getRawQuery()==null?url:url+"?"+base.getRawQuery();
+    int aliasBudget(){return aliasBudget;}
+    String entryUrl(String host)throws IOException{return virtualUrl(entry,host,null);}
+    private static String virtualHost(String host,String token){return token.isEmpty()?host:token+"."+host;}
+    private String token(URI url,String host){
+        if(NexusOfflineHtmlPolicy.own(url,host))return "";
+        String candidate=url.getHost(),suffix="."+host;
+        if(candidate==null||!candidate.endsWith(suffix)||!NexusOfflineHtmlPolicy.own(url,candidate))return null;
+        String group=candidate.substring(0,candidate.length()-suffix.length());
+        return tokenGroups.containsKey(group)||("cid".equals(group)&&!anonymousParts.isEmpty())?group:null;
+    }
+    /** The address fence operates on URI metadata only. In particular it
+     * does not call File(URI), ContentResolver, a cloud client, or a provider.
+     * file:///C:/..., file:///..., and UNC authorities retain distinct
+     * archived paths instead of being recast as paths on the phone. */
+    private record Address(String origin,String path,String query){
+        String key(){return origin+path+(query==null?"":"?"+query);}
+    }
+    private static Address address(URI input)throws IOException{
+        URI url=NexusOfflineHtmlPolicy.uri(input.normalize().toASCIIString());
+        String scheme=url.getScheme()==null?"":url.getScheme().toLowerCase(Locale.ROOT);
+        String path=url.getRawPath();
+        if(path==null||path.isEmpty())path="/";
+        if(!path.startsWith("/")||url.getRawUserInfo()!=null||url.isOpaque())throw new IOException("Invalid archived resource address");
+        for(String segment:path.split("/",-1))if(segment.matches("(?i)(?:\\.|%2e){1,2}"))
+            throw new IOException("Ambiguous archived path segment");
+        if("file".equals(scheme)){
+            String authority=url.getRawAuthority();
+            if(authority!=null&&!authority.isEmpty()&&(url.getHost()==null||url.getPort()!=-1))
+                throw new IOException("Invalid archived file authority");
+            return new Address("file://"+(authority==null?"":authority.toLowerCase(Locale.ROOT)),path,url.getRawQuery());
+        }
+        if(!"http".equals(scheme)&&!"https".equals(scheme)||url.getHost()==null)
+            throw new IOException("Unsupported saved resource address");
+        String origin=scheme+"://"+url.getHost().toLowerCase(Locale.ROOT)+(url.getPort()==-1?"":":"+url.getPort());
+        return new Address(origin,path,url.getRawQuery());
+    }
+    private static boolean web(URI uri){String scheme=uri.getScheme();return uri.getHost()!=null&&("http".equalsIgnoreCase(scheme)||"https".equalsIgnoreCase(scheme));}
+    private URI contentBase(Part part){
+        if(part.location()!=null)return part.location();
+        Part primary=locatedFiles.get(part.file());
+        return primary==null?base:primary.location();
+    }
+    private String virtualUrl(Part part,String host,String fragment)throws IOException{
+        Part primary=part.location()==null?locatedFiles.get(part.file()):part;
+        String suffix=fragment==null?"":"#"+fragment;
+        if(primary==null){
+            String path=anonymousPaths.get(part.file());
+            if(path==null)throw new IOException("Saved resource has no admitted alias");
+            return "https://"+virtualHost(host,"cid")+path+suffix;
+        }
+        return virtualAddress(address(primary.location()),host)+suffix;
+    }
+    private String virtualAddress(Address address,String host)throws IOException{
+        String token=groupTokens.get(address.origin());
+        if(token==null)throw new IOException("Outside the selected MIME archive");
+        return "https://"+virtualHost(host,token)+address.path()+
+            (address.query()==null?"":"?"+address.query());
     }
     Part resolve(URI requested,String host)throws IOException{
         if("cid".equalsIgnoreCase(requested.getScheme())){
             String id=requested.getSchemeSpecificPart();
             return ids.get(stripId(id));
         }
-        if(NexusOfflineHtmlPolicy.own(requested,host)){
-            String path=NexusOfflineHtmlPolicy.relative(requested,host);
-            if(path.equals(entryPath)&&Objects.equals(requested.getRawQuery(),base.getRawQuery()))return entry;
-            // Relative CSS/script/media requests share the archive's original
-            // origin, but the browser's main origin is never that live site.
-            String raw=(base.getScheme()+"://"+base.getRawAuthority()+requested.getRawPath());
-            if(requested.getRawQuery()!=null)raw+="?"+requested.getRawQuery();
-            return locations.get(NexusOfflineHtmlPolicy.archiveKey(NexusOfflineHtmlPolicy.uri(raw)));
+        String group=token(requested,host);
+        if(group!=null){
+            String path=requested.getRawPath();
+            if(path==null||path.isEmpty())path="/";
+            if("cid".equals(group))return requested.getRawQuery()==null?anonymousParts.get(path):null;
+            String original=tokenGroups.get(group);
+            if(original==null)return null;
+            return locations.get(address(NexusOfflineHtmlPolicy.uri(original+path+
+                (requested.getRawQuery()==null?"":"?"+requested.getRawQuery()))).key());
         }
-        return locations.get(NexusOfflineHtmlPolicy.archiveKey(requested));
+        // Never allow a raw file URI to become a WebView resource or
+        // navigation. Only a native archival projection may turn an exact
+        // admitted file alias into a non-routable synthetic HTTPS address.
+        if(!web(requested))return null;
+        return locations.get(address(requested).key());
     }
     String localNavigation(URI requested,String host)throws IOException{
         Part part=resolve(requested,host);
         if(part==null||!NexusOfflineHtmlPolicy.html(part.mime()))return null;
-        if(part==entry)return entryUrl(host)+(requested.getRawFragment()==null?"":"#"+requested.getRawFragment());
-        // Other saved HTML pages on the original origin have stable virtual
-        // paths and anchors. Cross-origin saved subdocuments remain resources;
-        // never navigate a WebView to a real external origin.
-        URI location=part.location();
-        if(location==null||!NexusOfflineHtmlPolicy.archivedOrigin(location).equals(NexusOfflineHtmlPolicy.archivedOrigin(base)))return null;
-        String suffix=location.getRawPath();
-        if(suffix==null||suffix.isEmpty()||"/".equals(suffix))return null;
-        String url="https://"+host+suffix+(location.getRawQuery()==null?"":"?"+location.getRawQuery());
-        NexusOfflineHtmlPolicy.relative(NexusOfflineHtmlPolicy.uri(url),host);
-        return requested.getRawFragment()==null?url:url+"#"+requested.getRawFragment();
+        return virtualUrl(part,host,requested.getRawFragment());
+    }
+    String savedLocation(URI requested,String host){
+        String token=token(requested,host);if(token==null)return null;
+        return (token.isEmpty()?"":"@"+token+":")+(requested.getRawPath()==null||requested.getRawPath().isEmpty()?"/":requested.getRawPath())+
+            (requested.getRawQuery()==null?"":"?"+requested.getRawQuery())+
+            (requested.getRawFragment()==null?"":"#"+requested.getRawFragment());
+    }
+    URI restoredLocation(String saved,String host)throws IOException{
+        String token="",suffix=saved;
+        if(saved.startsWith("@")){
+            int colon=saved.indexOf(':');if(colon<2)throw new IOException("Unknown saved archive location");
+            token=saved.substring(1,colon);suffix=saved.substring(colon+1);
+            if(!tokenGroups.containsKey(token)&&!("cid".equals(token)&&!anonymousParts.isEmpty()))throw new IOException("Unknown saved archive origin");
+        }
+        if(!suffix.startsWith("/")||suffix.startsWith("//"))throw new IOException("Invalid saved archive location");
+        URI url=NexusOfflineHtmlPolicy.uri("https://"+virtualHost(host,token)+suffix);
+        if(!owns(url,host)||localNavigation(url,host)==null)throw new IOException("Saved archive page unavailable");
+        return url;
+    }
+    /** Rebase authored URL syntax without touching displayed text or script
+     * source. Relative paths keep their normal semantics in each virtual
+     * origin. Unknown addresses are not granted an alias; raw file URLs
+     * and live outside resources remain blocked at the browser fence. */
+    String rewriteReference(Part owner,String input,String host,boolean baseAttribute){
+        if(input==null)return null;
+        String text=input.strip().replace("\t","").replace("\r","").replace("\n","");
+        if(text.isEmpty()||text.startsWith("#"))return null;
+        try{
+            URI reference=NexusOfflineHtmlPolicy.uri(text.replace(" ","%20"));
+            URI against=contentBase(owner);
+            boolean anonymous=owner.location()==null&&!locatedFiles.containsKey(owner.file());
+            boolean absolute=reference.isAbsolute()||reference.getRawAuthority()!=null;
+            if(!absolute&&!anonymous&&!baseAttribute)return null;
+            URI target=against.resolve(reference);
+            if("cid".equalsIgnoreCase(target.getScheme())){
+                Part cid=ids.get(stripId(target.getSchemeSpecificPart()));
+                return cid==null?null:virtualUrl(cid,host,target.getRawFragment());
+            }
+            Address selected=address(target);
+            Part resource=locations.get(selected.key());
+            if(resource!=null)return virtualUrl(resource,host,target.getRawFragment());
+            // A base URI is a directory/address context, not a byte grant.
+            // Rebase it to an already admitted virtual origin only; future
+            // resource requests still require a matching exact MIME part.
+            if(baseAttribute&&groupTokens.containsKey(selected.origin()))
+                return virtualAddress(selected,host)+(target.getRawFragment()==null?"":"#"+target.getRawFragment());
+            return null;
+        }catch(IOException|IllegalArgumentException invalid){return null;}
     }
     static NexusOfflineHtmlMimeArchive parse(InputStream source,Sink sink)throws IOException{
         PushbackInputStream input=new PushbackInputStream(new BufferedInputStream(source,64*1024),512);
@@ -71,28 +187,47 @@ final class NexusOfflineHtmlMimeArchive {
         if(result.entry==null||!NexusOfflineHtmlPolicy.html(result.entry.mime()))throw new IOException("Saved webpage has no HTML root");
         result.base=location(result.entry.location()==null?null:result.entry.location().toString(),preliminary);
         if(result.base==null)result.base=preliminary;
-        // A saved file:/// URL is metadata, never a path on this device.
-        // Rebase nonweb roots onto a non-routable synthetic archive origin.
-        if(!web(result.base))result.base=remapFile(result.base);
-        String rootPath=result.base.getRawPath();
-        if(rootPath==null||rootPath.isEmpty()||rootPath.endsWith("/"))rootPath=(rootPath==null?"":rootPath)+"index.html";
-        if(!rootPath.startsWith("/"))rootPath="/"+rootPath;
-        // Keep escaped path components exactly; validate through the same
-        // virtual resource fence that WebView requests will use.
-        result.entryPath=NexusOfflineHtmlPolicy.relative(NexusOfflineHtmlPolicy.uri("https://archive.invalid"+rootPath),"archive.invalid");
+        // A missing/relative envelope is interpreted only as a saved
+        // address context, never as a provider or a device path.
+        if(!result.base.isAbsolute())result.base=NexusOfflineHtmlPolicy.uri("https://saved.invalid/index.html").resolve(result.base);
+        Address root=address(result.base);result.rootGroup=root.origin();
+        result.entryPath=root.path();
+        ArrayList<Part> admitted=new ArrayList<>();
+        TreeSet<String> groups=new TreeSet<>();groups.add(result.rootGroup);
         for(Part raw:parts){
-            URI addr=raw.location()==null?null:location(raw.location().toString(),result.base);
-            if(addr!=null&&!web(addr))addr=remapFile(addr);
+            URI addr=raw==result.entry?result.base:raw.location()==null?null:location(raw.location().toString(),result.base);
             Part part=new Part(raw.file(),raw.mime(),raw.charset(),addr,raw.contentId());
             if(raw==result.entry)result.entry=part;
-            if(!NexusOfflineHtmlPolicy.safeMime(part.mime()))continue; // retained bytes; not an executable web resource.
+            if(!NexusOfflineHtmlPolicy.safeMime(part.mime()))continue; // staged bytes are not a web resource grant.
             if(addr!=null){
-                String key=NexusOfflineHtmlPolicy.archiveKey(addr);
-                if(result.locations.putIfAbsent(key,part)!=null)throw new IOException("Ambiguous saved resource address");
-                result.origins.add(NexusOfflineHtmlPolicy.archivedOrigin(addr));
+                Address admittedAddress=address(addr);
+                if(result.locations.putIfAbsent(admittedAddress.key(),part)!=null)throw new IOException("Ambiguous saved resource address");
+                groups.add(admittedAddress.origin());
+                result.locatedFiles.putIfAbsent(raw.file(),part);
+                if(web(addr))result.origins.add(admittedAddress.origin());
+                result.aliasBudget=Math.max(result.aliasBudget,admittedAddress.key().length());
             }
-            if(part.contentId()!=null&&result.ids.putIfAbsent(part.contentId(),part)!=null)throw new IOException("Ambiguous saved content ID");
+            if(part.contentId()!=null){
+                if(result.ids.putIfAbsent(part.contentId(),part)!=null)throw new IOException("Ambiguous saved content ID");
+                result.aliasBudget=Math.max(result.aliasBudget,part.contentId().length()+4);
+            }
+            admitted.add(part);
         }
+        int nextGroup=0;
+        for(String origin:groups){
+            String token=origin.equals(result.rootGroup)?"":"g"+(++nextGroup);
+            result.groupTokens.put(origin,token);result.tokenGroups.put(token,origin);
+        }
+        int anonymous=0;
+        for(Part part:admitted)if(part.location()==null&&!result.locatedFiles.containsKey(part.file())
+                &&!result.anonymousPaths.containsKey(part.file())&&part.contentId()!=null){
+            String path="/part-"+(++anonymous);result.anonymousPaths.put(part.file(),path);result.anonymousParts.put(path,part);
+        }
+        // Preserve arbitrary whitespace/entity encoding around legitimate
+        // URL attributes, but never allocate unbounded input tokens. This
+        // budget only chooses whether an individual URL spelling can be
+        // matched to an admitted alias, not how much source is rendered.
+        result.aliasBudget=(int)Math.min(Integer.MAX_VALUE-8L,Math.max(4096L,16L*result.aliasBudget+256L));
         return result;
     }
     /** A nested entity has its own boundary and root. Alternatives are mutually
@@ -185,12 +320,6 @@ final class NexusOfflineHtmlMimeArchive {
             }
         }
         return new Group(root,flattened);
-    }
-    private static boolean web(URI uri){return uri.getHost()!=null&&("http".equals(uri.getScheme())||"https".equals(uri.getScheme()));}
-    private static URI remapFile(URI uri)throws IOException{
-        if(!"file".equals(uri.getScheme())||uri.getRawPath()==null)throw new IOException("Unsupported saved webpage location");
-        return NexusOfflineHtmlPolicy.uri("https://saved.invalid"+uri.getRawPath()+
-            (uri.getRawQuery()==null?"":"?"+uri.getRawQuery()));
     }
     private static URI location(String value,URI base)throws IOException{
         if(value==null||value.isBlank())return null;

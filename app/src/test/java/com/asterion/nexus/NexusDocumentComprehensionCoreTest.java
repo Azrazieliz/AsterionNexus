@@ -129,4 +129,59 @@ public class NexusDocumentComprehensionCoreTest {
         assertTrue(answer.text(),answer.text().contains("Conditional E07 relationship evidence"));assertTrue(answer.text(),answer.text().contains("machine interpretations, not confirmed source facts"));
         assertTrue(answer.method().contains("source-bound claims"));
     }
+    @Test public void actualProgressiveWindowAssemblerCrossesFormerCandidateCeilingsExactly(){
+        var emitted=new ArrayList<NexusDocumentComprehensionCore.SourceWindow>();var sizes=new ArrayList<Integer>();
+        var windows=new NexusDocumentComprehensionCore.ProgressiveWindows(17,2048,batch->{sizes.add(batch.size());emitted.addAll(batch);});
+        String literal="北🦉 The survey is planned. ".repeat(90)+"The late marker is violet.";
+        int at=0;long scalar=0;while(at<literal.length()){
+            int end=Math.min(literal.length(),at+31);if(end<literal.length()&&Character.isHighSurrogate(literal.charAt(end-1)))end--;
+            String fragment=literal.substring(at,end);long count=fragment.codePointCount(0,fragment.length());
+            windows.accept(new NexusDocumentComprehensionCore.Anchor(0,"Survey",fragment,scalar,scalar+count,"native_text"));at=end;scalar+=count;
+        }
+        windows.finish();assertTrue(emitted.size()>32);assertTrue(sizes.size()>1);assertEquals(scalar,windows.sourcePoints);
+        assertEquals(literal,emitted.stream().map(w->w.anchor().source()).collect(java.util.stream.Collectors.joining()));
+        long cursor=0;for(var w:emitted){assertEquals(cursor,w.anchor().startCodePoint());assertTrue(w.anchor().endCodePoint()-cursor<=17);cursor=w.anchor().endCodePoint();}
+        assertTrue(emitted.stream().anyMatch(w->!w.leftBoundary()||!w.rightBoundary()));assertEquals(scalar,cursor);
+    }
+    @Test public void progressivePressureDoesNotRescanOrTruncateLaterText()throws Exception{
+        int[] scans={0};var pages=new ArrayList<String>();for(int i=0;i<100;i++)pages.add("The inventory item "+i+" is present.");pages.add("The rare observation is a cobalt hinge.");
+        NexusDocumentComprehensionCore.Scan scan=sink->{scans[0]++;for(int i=0;i<pages.size();i++){String p=pages.get(i);sink.accept(new NexusDocumentComprehensionCore.Evidence(new NexusDocumentComprehensionCore.Anchor(i,"Section "+i,p,0,p.codePointCount(0,p.length()),"native_text"),null));}};
+        var result=NexusDocumentComprehensionCore.analyzeProgressively(scan,"What is the rare observation?",null,NexusDocumentComprehensionCore.Detail.DETAILED,8192,(question,actual,projection)->{
+            var accumulated=new NexusDocumentComprehensionCore.ProgressiveEvidence(question,4096);long[] admitted={0};
+            var windows=new NexusDocumentComprehensionCore.ProgressiveWindows(64,2048,batch->{for(var w:batch){if(admitted[0]++<37){accumulated.parserRead(w.anchor(),List.of());accumulated.encoderRead(w.anchor(),.3);}else accumulated.limited("Tested resource pressure");}});
+            actual.scan(row->{projection.accept(row);windows.accept(row.anchor());});windows.finish();return accumulated.finish(windows.windows,windows.sourcePoints,windows.readablePoints);
+        },()->{});
+        long expected=pages.stream().mapToLong(p->p.codePointCount(0,p.length())).sum();assertEquals(1,scans[0]);assertEquals(expected,result.sourceCodePoints());
+        assertTrue(result.text(),result.text().contains("cobalt hinge"));assertTrue(result.text(),result.text().contains("Acquired semantic coverage is incomplete"));
+        assertTrue(result.text(),result.text().contains("Tested resource pressure"));assertTrue(result.text(),result.text().contains("101 exact source windows"));
+    }
+    @Test public void progressiveSimilarityUsesCompleteCohortAndRetainsLateStrongerEvidence(){
+        var accumulated=new NexusDocumentComprehensionCore.ProgressiveEvidence("late relevant item",8192);long points=0;
+        for(int i=0;i<65;i++){String text="Window "+i+" evidence "+"z".repeat(80);long count=text.length();var anchor=new NexusDocumentComprehensionCore.Anchor(i,"Section "+i,text,0,count,"native_text");
+            accumulated.encoderRead(anchor,i==64?.99:.1);points+=count;}
+        var result=accumulated.finish(65,points,points);assertEquals(points,result.coverage().encoderPoints());assertTrue(result.ranks().keySet().stream().anyMatch(a->a.section()==64));
+        assertTrue(result.ranks().size()<65);assertEquals(65,result.coverage().windows());
+    }
+    @Test public void progressiveClaimGrantAdmitsLateRelevantClaimAndKeepsTotalObservedCount(){
+        var accumulated=new NexusDocumentComprehensionCore.ProgressiveEvidence("cobalt hinge",8192);long points=0;String parser="a".repeat(64);
+        for(int i=0;i<90;i++){
+            String literal=i==89?"The cobalt hinge is new.":"The routine label is present.";long n=literal.length();var anchor=new NexusDocumentComprehensionCore.Anchor(i,"Note "+i,literal,0,n,"native_text");
+            var claim=new NexusDocumentComprehensionCore.NativeClaim(anchor,parser,"present","one",false,"asserted",null,List.of(new NexusDocumentComprehensionCore.NativeArgument("item","entity",i==89?"cobalt hinge":"routine label")),false);
+            accumulated.parserRead(anchor,List.of(claim));points+=n;
+        }
+        var observed=accumulated.finish(90,points,points);assertEquals(90,observed.coverage().observedClaims());assertTrue(observed.coverage().retainedClaims()<90);
+        assertTrue(observed.claims().stream().anyMatch(c->c.anchor().section()==89));assertEquals(points,observed.coverage().parserPoints());
+    }
+    @Test public void opposingLiteralPositionsArePreservedWithoutChoosingAWinner()throws Exception{
+        var answer=read(List.of("The warehouse valve is locked.","The warehouse valve is not locked.","If maintenance is required, the warehouse valve may remain locked."),"Is the warehouse valve locked?",null,"detailed",1<<20);
+        assertTrue(answer.text(),answer.text().contains("opposing stated positions"));assertTrue(answer.text(),answer.text().contains("Neither statement is silently selected"));
+        assertTrue(answer.citations().stream().anyMatch(a->a.section()==0));assertTrue(answer.citations().stream().anyMatch(a->a.section()==1));
+        var timed=read(List.of("At dawn, the warehouse valve is locked.","At dusk, the warehouse valve is not locked."),"Is the warehouse valve locked?",null,"detailed",1<<20);
+        assertFalse(timed.text(),timed.text().contains("opposing stated positions"));
+    }
+    @Test public void alternateSubjectFollowupUsesPriorTopicButDoesNotResolveToOldSubject()throws Exception{
+        var answer=read(List.of("North basin capacity is 20 liters.","South basin capacity is 42 liters.","South river is scenic."),"What about South?","What is North basin capacity?","detailed",1<<20);
+        assertTrue(answer.text(),answer.text().contains("42 liters"));assertFalse(answer.text(),answer.text().contains("20 liters"));
+        assertFalse(answer.text(),answer.text().contains("scenic"));assertTrue(answer.text(),answer.text().contains("Prior question used as retrieval context only"));
+    }
 }

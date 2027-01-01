@@ -42,4 +42,13 @@ class NexusDocumentComprehensionNativeTest {
         assertTrue(NexusDocumentComprehensionNative.claims(pin,rev,anchor,local).single().crossWindowUnknown())
         val invalid=receipt().put("canonicalWrite",true);assertTrue(runCatching{NexusDocumentComprehensionNative.claims(pin,rev,anchor,invalid)}.isFailure)
     }
+    @Test fun applicationWindowBoundaryCannotPromoteAFragmentedClaim(){
+        val claim=NexusDocumentComprehensionNative.claims(pin,rev,anchor,receipt()).single()
+        val forcedEnd=NexusDocumentComprehensionCore.SourceWindow(anchor,true,false)
+        assertTrue(NexusDocumentComprehensionNative.windowClaims(forcedEnd,listOf(claim)).isEmpty())
+        val forcedStart=NexusDocumentComprehensionCore.SourceWindow(anchor,false,true)
+        val interior=NexusDocumentComprehensionNative.windowClaims(forcedStart,listOf(claim)).single()
+        assertEquals(claim.anchor(),interior.anchor());assertTrue(interior.crossWindowUnknown());assertTrue(interior.negative());assertEquals("quoted",interior.commitment())
+        assertEquals(claim,NexusDocumentComprehensionNative.windowClaims(NexusDocumentComprehensionCore.SourceWindow(anchor,true,true),listOf(claim)).single())
+    }
 }

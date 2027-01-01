@@ -183,11 +183,14 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
                 catch(IOException invalid){return denied(403,"Invalid resource address");}
                 // Never let an authored navigation create a live browser
                 // origin: saved absolute MHTML resources are subresources only.
-                if(request.isForMainFrame()&&!NexusOfflineHtmlPolicy.own(url,opened.host))return denied(403,"Outside saved webpage");
+                if(request.isForMainFrame()&&!opened.owns(url))return denied(403,"Outside saved webpage");
                 if(!"GET".equals(request.getMethod())&&!"HEAD".equals(request.getMethod()))return denied(405,"Read-only saved webpage");
                 try{
-                    String requestedRange=null;for(var header:request.getRequestHeaders().entrySet())if("Range".equalsIgnoreCase(header.getKey()))requestedRange=header.getValue();
-                    Map<String,String> headers=responseHeaders(opened);
+                    String requestedRange=null,requestOrigin=null;for(var header:request.getRequestHeaders().entrySet()){
+                        if("Range".equalsIgnoreCase(header.getKey()))requestedRange=header.getValue();
+                        else if("Origin".equalsIgnoreCase(header.getKey()))requestOrigin=header.getValue();
+                    }
+                    Map<String,String> headers=responseHeaders(opened,requestOrigin);
                     headers.put("Accept-Ranges","bytes");
                     boolean head="HEAD".equals(request.getMethod());long bytes;String mime,charset;InputStream data;NexusOfflineHtmlPolicy.Range range;
                     try{
@@ -219,7 +222,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
                     String admitted=opened.navigation(url);
                     if(admitted==null){label("This link is not available in the saved webpage.");return true;}
                     savePosition();
-                    if(admitted.equals(url.toASCIIString())&&NexusOfflineHtmlPolicy.own(url,opened.host))return false;
+                    if(admitted.equals(url.toASCIIString())&&opened.owns(url))return false;
                     view.loadUrl(admitted);return true;
                 }catch(Exception blocked){label("Outside the saved webpage. No network request was made.");return true;}
             }
@@ -229,7 +232,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
             }
             @Override public void onPageFinished(WebView view,String url){
                 if(closed||session!=opened||view!=web||errorMessage!=null)return;
-                try{if(!NexusOfflineHtmlPolicy.own(NexusOfflineHtmlPolicy.uri(url),opened.host))return;}catch(IOException invalid){return;}
+                try{if(!opened.owns(NexusOfflineHtmlPolicy.uri(url)))return;}catch(IOException invalid){return;}
                 currentUrl=url;
                 view.postVisualStateCallback(System.nanoTime(),new WebView.VisualStateCallback(){
                     @Override public void onComplete(long id){
@@ -275,7 +278,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
                     restoreLocation=prefs.getString(key+":location",null);restoreX=prefs.getInt(key+":x",0);restoreY=prefs.getInt(key+":y",0);
                 }
                 if(restoreLocation!=null)try{
-                    URI target=NexusOfflineHtmlPolicy.uri("https://"+opened.host+restoreLocation);
+                    URI target=opened.restoredLocation(restoreLocation);
                     if(opened.navigation(target)!=null)entry=target.toASCIIString();
                     else{restoreX=0;restoreY=0;}
                 }catch(IOException invalid){restoreX=0;restoreY=0;}
@@ -283,14 +286,15 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
             expectedRestoreUrl=entry;web.loadUrl(entry);
         }catch(IOException invalid){opening.setVisibility(View.GONE);errorMessage="Saved webpage entry unavailable.";label(errorMessage);}
     }
-    private static Map<String,String> responseHeaders(NexusOfflineHtmlSession session){
+    private static Map<String,String> responseHeaders(NexusOfflineHtmlSession session,String requestOrigin){
         HashMap<String,String> headers=new HashMap<>();
-        headers.put("Content-Security-Policy",NexusOfflineHtmlPolicy.csp(session.origins()));
+        headers.put("Content-Security-Policy",NexusOfflineHtmlPolicy.csp(session.origins(),session.virtualBases()));
         headers.put("Cache-Control","no-store");headers.put("Pragma","no-cache");
         headers.put("X-Content-Type-Options","nosniff");headers.put("Referrer-Policy","no-referrer");
         headers.put("X-DNS-Prefetch-Control","off");
         headers.put("Permissions-Policy","camera=(), microphone=(), geolocation=(), usb=(), serial=(), payment=(), display-capture=()");
-        headers.put("Access-Control-Allow-Origin","https://"+session.host);
+        String cors=session.permitCorsOrigin(requestOrigin);
+        if(cors!=null){headers.put("Access-Control-Allow-Origin",cors);headers.put("Vary","Origin");}
         return headers;
     }
     private static WebResourceResponse denied(int status,String reason){
@@ -305,6 +309,8 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
         String issue=unavailable==0?"":unavailable+" local resource"+(unavailable==1?"":"s")+" unavailable. "+
             (opened.projectMounted()?"Retry in menu.":scopeChoice?"Choose associated project folder in menu.":
                 "No associated project folder is authorized for this source.");
+        if(opened.projectionUnavailable())issue=(issue.isEmpty()?"":issue+"\n")+"Some saved link aliases could not be projected; original markup remains available.";
+        if(opened.unmatchedAbsolute())issue=(issue.isEmpty()?"":issue+"\n")+"Some saved absolute references have no admitted archive member.";
         if(!scripts)issue=(issue.isEmpty()?"":issue+"\n")+"This WebView cannot safely enable local scripts; passive layout remains available.";
         label(issue);
     }
@@ -313,9 +319,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
         if(opened==null||web==null||!displayed)return null;
         try{
             URI url=NexusOfflineHtmlPolicy.uri(web.getUrl());
-            if(!NexusOfflineHtmlPolicy.own(url,opened.host))return null;
-            return url.getRawPath()+(url.getRawQuery()==null?"":"?"+url.getRawQuery())+
-                (url.getRawFragment()==null?"":"#"+url.getRawFragment());
+            return opened.savedLocation(url);
         }catch(Exception unavailable){return null;}
     }
     private final Runnable saveLater=this::savePosition;
@@ -430,7 +434,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
         NexusDocumentComprehension.SectionProvider text=new NexusDocumentComprehension.SectionProvider(){
             private NexusOfflineHtmlSession.Asset selected()throws IOException{
                 opened.verifyOpen();if(session!=opened)throw new IOException("Selected webpage changed");
-                return opened.asset(NexusOfflineHtmlPolicy.uri(displayedUrl));
+                return opened.passiveAsset(NexusOfflineHtmlPolicy.uri(displayedUrl));
             }
             @Override public int count(){return 1;}
             @Override public String title(int section){return heading==null||heading.isBlank()?title:heading;}

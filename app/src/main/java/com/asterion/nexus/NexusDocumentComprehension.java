@@ -57,9 +57,9 @@ public final class NexusDocumentComprehension {
     }
     public static Result analyze(Context app,SectionProvider source,int firstSection,int lastSection,String question,String priorQuestion,String detail,CancellationSignal cancellation)throws Exception{
         Objects.requireNonNull(source);Objects.requireNonNull(cancellation);cancellation.throwIfCanceled();source.verify();int count=source.count();int[] bounds=range(count,firstSection,lastSection);
-        NexusDocumentComprehensionCore.ContextRanking ranking=app==null?null:(q,a)->NexusDocumentComprehensionNative.rank(app.getApplicationContext(),q,a,cancellation,grant());
-        return result(NexusDocumentComprehensionCore.analyze(receive->scan(source,bounds[0],bounds[1],receive,cancellation),question,priorQuestion,
-            NexusDocumentComprehensionCore.Detail.parse(detail),grant(),ranking,cancellation::throwIfCanceled),count,bounds[0],bounds[1]);
+        long analysisGrant=grant();NexusDocumentComprehensionCore.ProgressiveContext ranking=app==null?null:(q,selected,projection)->NexusDocumentComprehensionNative.progressive(app.getApplicationContext(),q,selected,projection,cancellation,Math.max(8192L,analysisGrant/3));
+        return result(NexusDocumentComprehensionCore.analyzeProgressively(receive->scan(source,bounds[0],bounds[1],receive,cancellation),question,priorQuestion,
+            NexusDocumentComprehensionCore.Detail.parse(detail),analysisGrant,ranking,cancellation::throwIfCanceled),count,bounds[0],bounds[1]);
     }
     private record BookStamp(long stamp,int total,String state,String profile){}
     private record Section(String title,String coverage,long codePoints,long utf16){}
@@ -177,9 +177,9 @@ public final class NexusDocumentComprehension {
         }
         try(source){
             if(!source.grid())return analyze(context,source,firstSection,lastSection,question,priorQuestion,detail,cancellation);
-            int[] range=range(source.count(),firstSection,lastSection);NexusDocumentComprehensionCore.ContextRanking ranking=(q,a)->NexusDocumentComprehensionNative.rank(context.getApplicationContext(),q,a,cancellation,grant());
-            return result(NexusDocumentComprehensionCore.analyze(receiver->source.scanGrid(range[0],range[1],receiver),question,priorQuestion,
-                NexusDocumentComprehensionCore.Detail.parse(detail),grant(),ranking,cancellation::throwIfCanceled),source.count(),range[0],range[1]);
+            int[] range=range(source.count(),firstSection,lastSection);long analysisGrant=grant();NexusDocumentComprehensionCore.ProgressiveContext ranking=(q,selected,projection)->NexusDocumentComprehensionNative.progressive(context.getApplicationContext(),q,selected,projection,cancellation,Math.max(8192L,analysisGrant/3));
+            return result(NexusDocumentComprehensionCore.analyzeProgressively(receiver->source.scanGrid(range[0],range[1],receiver),question,priorQuestion,
+                NexusDocumentComprehensionCore.Detail.parse(detail),analysisGrant,ranking,cancellation::throwIfCanceled),source.count(),range[0],range[1]);
         }
     }
 }

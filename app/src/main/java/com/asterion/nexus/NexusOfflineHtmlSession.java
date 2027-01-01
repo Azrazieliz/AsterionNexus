@@ -16,6 +16,7 @@ import java.net.URI;
 import java.security.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.zip.ZipEntry;
 
 /** Private, read-only mounted web document. Every cache entry is a complete,
@@ -47,6 +48,10 @@ final class NexusOfflineHtmlSession implements Closeable {
     private final Map<String,Asset> cached=new ConcurrentHashMap<>();
     private final Map<String,java.util.concurrent.CompletableFuture<Asset>> loading=new ConcurrentHashMap<>();
     private final Set<String> missing=ConcurrentHashMap.newKeySet();
+    private final Map<NexusOfflineHtmlMimeArchive.Part,Asset> projectedParts=new ConcurrentHashMap<>();
+    private final Map<NexusOfflineHtmlMimeArchive.Part,CompletableFuture<Asset>> projectingParts=new ConcurrentHashMap<>();
+    private final Set<NexusOfflineHtmlMimeArchive.Part> projectionFailed=ConcurrentHashMap.newKeySet();
+    private final Set<NexusOfflineHtmlMimeArchive.Part> unmatchedAbsolute=ConcurrentHashMap.newKeySet();
     private final Map<String,FgCloudRevision.Selection> mediaVersions=new ConcurrentHashMap<>();
     private final Map<String,List<MediaPart>> mediaParts=new ConcurrentHashMap<>();
     private record MediaPart(long start,long end,File file){}
@@ -328,21 +333,91 @@ final class NexusOfflineHtmlSession implements Closeable {
         if(scope!=null&&!FgTeraboxClient.retainedScopeActive(app,scope))throw new IOException("Selected TeraBox account is no longer authorized");
         LocalTree project=tree;if(project!=null)project.checkGrant();
     }
-    Set<String> origins(){return mimeArchive==null?Set.of():mimeArchive.origins();}
+    Set<String> origins(){return mimeArchive==null?Set.of():mimeArchive.renderingOrigins(host);}
+    Set<String> virtualBases(){return mimeArchive==null?Set.of():mimeArchive.virtualOrigins(host);}
+    boolean owns(URI requested){
+        var archive=mimeArchive;
+        return archive==null?NexusOfflineHtmlPolicy.own(requested,host):archive.owns(requested,host);
+    }
+    String permitCorsOrigin(String requested){
+        if(requested==null)return null;
+        try{
+            URI uri=NexusOfflineHtmlPolicy.uri(requested);
+            if(!owns(uri)||uri.getRawQuery()!=null||uri.getRawFragment()!=null||
+                uri.getRawPath()!=null&&!uri.getRawPath().isEmpty())return null;
+            return "https://"+uri.getHost();
+        }catch(IOException invalid){return null;}
+    }
+    String savedLocation(URI requested){
+        if(!owns(requested))return null;
+        if(mimeArchive!=null)return mimeArchive.savedLocation(requested,host);
+        return requested.getRawPath()+(requested.getRawQuery()==null?"":"?"+requested.getRawQuery())+
+            (requested.getRawFragment()==null?"":"#"+requested.getRawFragment());
+    }
+    URI restoredLocation(String saved)throws IOException{
+        if(mimeArchive!=null)return mimeArchive.restoredLocation(saved,host);
+        if(!saved.startsWith("/")||saved.startsWith("//"))throw new IOException("Invalid saved webpage location");
+        URI target=NexusOfflineHtmlPolicy.uri("https://"+host+saved);
+        if(!owns(target)||navigation(target)==null)throw new IOException("Saved webpage unavailable");
+        return target;
+    }
     int missingCount(){return missing.size();}
+    boolean projectionUnavailable(){return !projectionFailed.isEmpty();}
+    boolean unmatchedAbsolute(){return !unmatchedAbsolute.isEmpty();}
     void unresolved(URI requested){
-        // Count only requests from the allowed mounted namespace. Never
+        // Count only requests from an admitted mounted namespace. Never
         // display raw external URLs, credentials or one warning per tracker.
-        if(NexusOfflineHtmlPolicy.own(requested,host)){try{missing.add(NexusOfflineHtmlPolicy.relative(requested,host));}catch(IOException ignored){}}
+        if(owns(requested)){
+            if(mimeArchive!=null)missing.add(NexusOriginalStore.sourceKey(requested.toASCIIString()));
+            else try{missing.add(NexusOfflineHtmlPolicy.relative(requested,host));}catch(IOException ignored){}
+        }
+    }
+    private NexusOfflineHtmlMimeArchive.Part archivedPart(NexusOfflineHtmlMimeArchive archive,URI requested)throws IOException{
+        var part=archive.resolve(requested,host);
+        if(part==null||!NexusOfflineHtmlPolicy.safeMime(part.mime()))throw new FileNotFoundException("Saved resource missing");
+        return part;
+    }
+    /** Passive comprehension always reads the exact decoded MIME part,
+     * not the display projection which substitutes local archive aliases. */
+    Asset passiveAsset(URI requested)throws IOException{
+        active();NexusOfflineHtmlMimeArchive archive=mimeArchive;
+        if(archive==null)return asset(requested);
+        var part=archivedPart(archive,requested);return new Asset(part.file(),part.mime(),part.charset());
+    }
+    private Asset projectedAsset(NexusOfflineHtmlMimeArchive archive,NexusOfflineHtmlMimeArchive.Part part)throws IOException{
+        Asset original=new Asset(part.file(),part.mime(),part.charset());
+        if(!NexusOfflineHtmlArchiveProjection.supported(part.mime()))return original;
+        Asset ready=projectedParts.get(part);if(ready!=null)return ready;
+        CompletableFuture<Asset> future=new CompletableFuture<>(),prior=projectingParts.putIfAbsent(part,future);
+        if(prior!=null)try{
+            ready=prior.get();active();return ready;
+        }catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new InterruptedIOException("Saved webpage projection cancelled");}
+        catch(java.util.concurrent.ExecutionException failed){Throwable cause=failed.getCause();throw cause instanceof IOException e?e:new IOException("Saved webpage projection failed",cause);}
+        File target=new File(scratch.directory,"display-"+UUID.randomUUID());boolean retained=false;
+        try{
+            active();NexusSpreadsheetStream.available(scratch.directory);
+            var outcome=NexusOfflineHtmlArchiveProjection.render(part,archive,host,target,()->{
+                active();NexusSpreadsheetStream.available(scratch.directory);
+            });
+            active();
+            if(outcome.unresolvedAbsolute())unmatchedAbsolute.add(part);else unmatchedAbsolute.remove(part);
+            ready=outcome.changed()?new Asset(target,part.mime(),outcome.charset()):original;
+            retained=outcome.changed();
+            projectedParts.put(part,ready);projectionFailed.remove(part);future.complete(ready);return ready;
+        }catch(IOException unavailable){
+            // Preserve ordinary original rendering on a decoder or scratch
+            // failure without opening any absolute file URI. A visible
+            // limitation explains unprojected saved links.
+            try{active();}catch(IOException stopped){future.completeExceptionally(stopped);throw stopped;}
+            projectionFailed.add(part);projectedParts.put(part,original);future.complete(original);return original;
+        }catch(RuntimeException failure){future.completeExceptionally(failure);throw new IOException("Saved webpage projection failed",failure);}
+        catch(Error failure){future.completeExceptionally(failure);throw failure;}
+        finally{projectingParts.remove(part,future);if(!retained)target.delete();}
     }
     Asset asset(URI requested)throws IOException{
         active();
         NexusOfflineHtmlMimeArchive archive=mimeArchive;
-        if(archive!=null){
-            var part=archive.resolve(requested,host);
-            if(part==null||!NexusOfflineHtmlPolicy.safeMime(part.mime()))throw new FileNotFoundException("Saved resource missing");
-            return new Asset(part.file(),part.mime(),part.charset());
-        }
+        if(archive!=null)return projectedAsset(archive,archivedPart(archive,requested));
         String path=NexusOfflineHtmlPolicy.relative(requested,host);
         Asset ready=cached.get(path);
         if(ready!=null)return ready;
@@ -622,7 +697,9 @@ final class NexusOfflineHtmlSession implements Closeable {
     Asset mainAsset(){return main;}
     InputStream passiveStream()throws IOException{return assetStream(main,null);}
     void verifyOpen()throws IOException{active();}
-    void retryMissing(){missing.clear();}
+    void retryMissing(){
+        missing.clear();for(var part:projectionFailed)projectedParts.remove(part);projectionFailed.clear();
+    }
     String projectChoice(){return cloudRoot!=null?"cloud:"+cloudRoot:fileRoot!=null?"file:"+fileRoot.getPath():null;}
     private File store(InputStream in,long expected,String sha,String md5)throws IOException{
         active();NexusSpreadsheetStream.available(scratch.directory);
@@ -755,7 +832,7 @@ final class NexusOfflineHtmlSession implements Closeable {
         for(InputStream in:opened)try{in.close();}catch(IOException ignored){}
         opened.clear();
         synchronized(mountLock){
-            cached.clear();
+            cached.clear();projectedParts.clear();projectionFailed.clear();unmatchedAbsolute.clear();
             try{if(zip!=null)zip.close();}finally{try{if(zipOriginal!=null)zipOriginal.descriptor().close();}finally{scratch.close();}}
         }
     }
