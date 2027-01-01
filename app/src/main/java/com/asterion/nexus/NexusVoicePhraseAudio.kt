@@ -40,9 +40,13 @@ internal object NexusVoicePhraseAudio {
         while(at<count){
             check()
             val n=minOf((block.size/3).toLong(),count-at).toInt()
-            for(i in 0 until n){
+            val silent=minOf(n.toLong(),(silence-at).coerceAtLeast(0)).toInt()
+            java.util.Arrays.fill(block,0,Math.multiplyExact(silent,3),0.toByte())
+            // Silence may be minutes long. Write its actual zero PCM in
+            // block operations instead of a per-sample Kotlin loop.
+            for(i in silent until n){
                 val source=at+i-silence
-                val x=if(source<0)0 else samples.getInt(source.toInt())
+                val x=samples.getInt(source.toInt())
                 require(x in -8388608..8388607)
                 for(k in 0..2)block[3*i+k]=(x shr (8*k)).toByte()
             }

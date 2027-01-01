@@ -21,7 +21,7 @@ internal object NexusVoiceDirections {
         init{
             require(NexusCorpusProtocol.sha.matches(producer)&&NexusCorpusProtocol.sha.matches(revision))
             require(character==null||NexusCorpusProtocol.sha.matches(character));require(methodologySha==null||NexusCorpusProtocol.sha.matches(methodologySha));require(!ownedArtist||character!=null)
-            require(seed.isNotBlank()&&pauseMs in 0..5000&&maximumMiB in 1L..4096L)
+            require(seed.isNotBlank()&&pauseMs>=0&&maximumMiB in 1L..4096L)
             NexusVoiceScript.rows(script,literal)
             originalScript?.let{NexusVoiceScript.rows(it,literal)}
             require(event==null||literal&&!listenerText&&NexusVoiceScript.rows(event.line,false).single().getString("text")==script)

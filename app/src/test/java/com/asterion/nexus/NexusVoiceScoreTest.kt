@@ -19,6 +19,15 @@ class NexusVoiceScoreTest {
         check(bounds(text,reviewed=true).minimumWave==8444L)
     }
 
+    @Test fun longOrdinaryPausesUseTheExactWavExtentNotTheReviewClock(){
+        val phrase="ja | あい | 1 2 | 220/600 330/800"
+        val result=bounds(phrase+"\n"+phrase,15000)
+        check(result.gap==120000L&&result.minimum==122800L&&result.maximum==122800L)
+        check(result.minimumWave==368444L)
+        check(NexusVoiceScore.preview(phrase+"\n"+phrase,inventory,15000,1,false,false).issue==null)
+        check(runCatching{bounds(phrase+"\n"+phrase,Int.MAX_VALUE)}.isFailure)
+        check(runCatching{NexusVoiceScore.bounds(NexusVoicePhrases.scriptRows(phrase+"\n"+phrase),inventory,15000,true,phraseSequence=true)}.isFailure)
+    }
     @Test fun rejectInvalidLaterLinesBeforeRenderingTheFirstPhrase(){
         for(line in listOf("ja|x|1 3","en|x|1","ja|x|1|4001/600","ja|x|1|240/1537",
             "ja|x|1 2|220/700","ja|x|1|240/0","ja|x|1|NaN/100","ja|x|1 2 1 2 1","あ".repeat(6))){

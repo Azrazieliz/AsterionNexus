@@ -26,15 +26,15 @@ internal object NexusVoiceScore {
                measured:Boolean,check:()->Unit={},phraseSequence:Boolean=false,exactPause:((Int,Long)->Long)?=null):Bounds {
         val rate=inventory.rate
         require(rate in 1..384000&&inventory.capacity>0&&inventory.samples>0&&inventory.textBytes>0)
-        require(lines.isNotEmpty()&&pause in 0..5000)
+        require(lines.isNotEmpty()&&pause>=0)
         if(measured){
             reviewedScript(lines,pause,phraseSequence)
             require(rate in 8000..48000&&inventory.samples>=128){
                 "Reviewed Voice needs 8–48 kHz and at least 128 frames per phrase."
             }
         }
-        val gap=(pause.toLong()*rate+500)/1000
-        var low=if(exactPause==null)gap*(lines.size-1)else lines.indices.fold(0L){total,index->
+        val gap=Math.addExact(Math.multiplyExact(pause.toLong(),rate.toLong()),500L)/1000L
+        var low=if(exactPause==null)Math.multiplyExact(gap,lines.size-1L)else lines.indices.fold(0L){total,index->
             val n=exactPause(index,gap);require(n>=0);Math.addExact(total,n)
         }
         var high=low
@@ -66,8 +66,8 @@ internal object NexusVoiceScore {
             val least=maxOf(if(measured)128 else 1,ids.length())
             if(notes.length()==0){
                 require(least<=inventory.samples){"$name: the phrase cannot fit the edition’s frame limit."}
-                low+=least
-                high+=inventory.samples
+                low=Math.addExact(low,least.toLong())
+                high=Math.addExact(high,inventory.samples.toLong())
             }else{
                 require(notes.length()==ids.length()){"$name: give one note per phone."}
                 var frames=0L
@@ -79,12 +79,12 @@ internal object NexusVoiceScore {
                     require(hz.isFinite()&&hz>=1.0&&hz<=rate/2.0&&n>0){
                         "$name, note ${j+1}: use 1–${rate/2.0} Hz and a positive frame count."
                     }
-                    frames+=n
+                    frames=Math.addExact(frames,n.toLong())
                     require(frames<=inventory.samples){"$name: sung notes exceed ${inventory.samples} frames at $rate Hz."}
                 }
                 require(frames>=least){"$name: the reviewed phrase must contain at least $least frames."}
-                low+=frames
-                high+=frames
+                low=Math.addExact(low,frames)
+                high=Math.addExact(high,frames)
                 sung++
             }
         }
@@ -160,7 +160,7 @@ internal object NexusVoiceScore {
             val rows=NexusVoiceScript.rows(script,literalText)
             if(listening)NexusListeningReview.requireReference(rows.joinToString(" "){it.getString("text")})
             val clock=bounds(rows,inventory,pause,measured,check,phraseSequence,exactPause)
-            fun ms(n:Long)=(1000*n+inventory.rate/2)/inventory.rate
+            fun ms(n:Long)=Math.addExact(Math.multiplyExact(1000L,n),inventory.rate/2L)/inventory.rate
             val timing=if(clock.minimum==clock.maximum)"${clock.minimum} frames · ${ms(clock.minimum)} ms"
                 else "Up to ${ms(clock.maximum)} ms including pauses. Speech timing depends on the voice."
             val text="${rows.size} phrases · ${clock.sung} sung · $timing"
@@ -168,5 +168,6 @@ internal object NexusVoiceScore {
                 "The notes and pauses alone need at least ${clock.minimumMiB} MiB. Shorten this take or change the limit." else null)
         }catch(e:NexusResidentBudget.MemoryPressure){Preview("","Live memory is insufficient to inspect this draft.")}
         catch(e:IllegalArgumentException){Preview("",e.message?:"Check the explicit words, phones and notes.")}
+        catch(_:ArithmeticException){Preview("","The requested sample clock exceeds the WAV extent.")}
     }
 }

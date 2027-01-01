@@ -129,7 +129,7 @@ internal object NexusVoicePhrases {
                 literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,privateOriginalSinging:Boolean=false,originalExpressionPhone:Int?=null,
                 originalExpressionPhones:List<Int>?=null,privateComponent:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
-        require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
+        require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs>=0&&seed.isNotBlank())
         originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&(literalText||originalExpressionPhone!=null||originalExpressionPhones!=null)&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
         require(originalExpressionPhone==null||originalExpressionPhone>0&&originalExpressionPhones==null&&originalInitiative!=null&&!literalText&&singingPlan==null&&!listening&&permit==null&&approvedTask==null)
         require(originalExpressionPhones==null||originalExpressionPhones.size>1&&originalExpressionPhones.all{it>0}&&originalInitiative!=null&&!literalText&&singingPlan==null&&!listening&&permit==null&&approvedTask==null)
@@ -1104,7 +1104,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                 }
             }
             if(showDetails) {
-                OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
+                OutlinedTextField(gap,{gap=it},enabled=idle,label={Text("Pause in milliseconds")})
                 OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
             }
         }
@@ -1145,8 +1145,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
             Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV, actual timelines and recovery receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
         }
-        val pause=gap.toIntOrNull()?.takeIf{it in 0..5000}
-        if(pause==null)Text("Use a pause from 0 to 5,000 milliseconds.",color=MaterialTheme.colorScheme.error)
+        val pause=gap.toIntOrNull()?.takeIf{it>=0&&(!measured||it<=5000)}
+        if(pause==null)Text(if(measured)"Use a reviewed pause from 0 to 5,000 milliseconds." else "Enter a nonnegative pause in milliseconds.",color=MaterialTheme.colorScheme.error)
         if(limit==null)Text("Use a WAV limit from 1 to 4,096 MiB.",color=MaterialTheme.colorScheme.error)
         val checked=inventory
         val needsCheck=checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null

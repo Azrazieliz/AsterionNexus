@@ -25,7 +25,7 @@ internal object NexusVoiceDialogue{
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,voices:Map<String,JSONObject?>,seed:String,
                 gapMs:Int,maximum:Long,project:String?,signal:CancellationSignal,originalScene:JSONObject?=null,originalInitiative:String?=null,originalDuet:JSONObject?=null,jointScore:String?=null,progress:(String)->Unit):NexusIntegratedResults.Saved=
         NexusIntegratedExecutables.learningLease(c,"E06"){
-            require(pin.profile=="E06"&&pin.kind=="integrated"&&seed.isNotBlank()&&gapMs in 0..5000&&maximum in (1L shl 20)..(1L shl 32))
+            require(pin.profile=="E06"&&pin.kind=="integrated"&&seed.isNotBlank()&&gapMs>=0&&maximum in (1L shl 20)..(1L shl 32))
             val turns=NexusVoiceDialoguePlan.parse(script);val names=turns.map{it.speaker}.distinct()
             require(voices.keys.all{it in names})
             require((originalScene==null&&originalDuet==null)==(originalInitiative==null)&&!(originalScene!=null&&originalDuet!=null)&&((originalDuet==null)==(jointScore==null)))
@@ -146,7 +146,17 @@ internal object NexusVoiceDialogue{
                         }
                         val rate=actors.values.first().info.getInt("sampleRate")
                         require(actors.values.all{it.info.getInt("sampleRate")==rate})
-                        val gap=(gapMs.toLong()*rate+500L)/1000L
+                        val gap=Math.addExact(Math.multiplyExact(gapMs.toLong(),rate.toLong()),500L)/1000L
+                        val minimum=parts.indices.fold(0L){total,i->
+                            val pause=duetScore?.plan?.pause(i,0)?:if(i==0||parts[i].continued)0L else gap
+                            Math.addExact(total,Math.addExact(pause,1L))
+                        }
+                        // Every retained phrase has at least one frame. A
+                        // large authored silence is valid until the actual
+                        // RIFF extent or explicitly granted storage prevents it.
+                        require(minimum<=Int.MAX_VALUE.toLong()&&NexusSoundWaveContainer.alignedBytes(minimum,1)<=maximum){
+                            "The requested dialogue pauses alone exceed the granted WAV extent."
+                        }
                         val contextual=duetScore==null&&actors.values.all{it.info.optString("dialogueContextPolicy")==NexusVoiceDialoguePlan.CONTEXT}
                         val actorPerformance=contextual&&specification.optString("genericActorPerformancePolicy")==ACTOR
                         val generalizeActor=actorPerformance&&specification.optString("genericActorGeneralizationPolicy")==ACTOR_GENERALIZATION

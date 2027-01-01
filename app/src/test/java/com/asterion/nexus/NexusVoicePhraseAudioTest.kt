@@ -18,6 +18,18 @@ class NexusVoicePhraseAudioTest {
     private val sha=NexusCorpusProtocol.hex(MessageDigest.getInstance("SHA-256").digest(pcm))
     private fun prefix()=ByteArray(start.toInt()){(it*19).toByte()}
 
+    @Test fun longSilenceIsWrittenAndHashedAsActualPcmWithoutLeakingPriorBuffer(){
+        RandomAccessFile(folder.newFile(),"rw").use{wave->
+            val silence=120000L
+            val expected=ByteArray(Math.toIntExact(silence*3))+pcm.copyOfRange(6,pcm.size)
+            val end=start+expected.size
+            val working=ByteArray(8191){0x55}
+            val digest=NexusVoicePhraseAudio.write(wave,start,end,silence,words,working){}
+            assertEquals(NexusCorpusProtocol.hex(MessageDigest.getInstance("SHA-256").digest(expected)),digest)
+            wave.seek(start);assertArrayEquals(expected,ByteArray(expected.size).also(wave::readFully))
+        }
+    }
+
     @Test fun shorterPrivateTakeRecoversWithTheExactEarlierNativeBytes(){
         RandomAccessFile(folder.newFile(),"rw").use{wave->
             val old=prefix()

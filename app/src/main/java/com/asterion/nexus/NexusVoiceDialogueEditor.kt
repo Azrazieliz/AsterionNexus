@@ -41,7 +41,7 @@ internal fun NexusVoiceDialogueEditor(activity:NexusArrangementActivity,pin:Nexu
     }
     val turns=remember(script){runCatching{NexusVoiceDialoguePlan.parse(script)}.getOrNull()}
     val speakers=turns?.map{it.speaker}?.distinct().orEmpty()
-    val gap=pause.toIntOrNull()?.takeIf{it in 0..5000}
+    val gap=pause.toIntOrNull()?.takeIf{it>=0}
     val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton(enabled=active==null,onClick=onBack){Text("‹  Voice")}
