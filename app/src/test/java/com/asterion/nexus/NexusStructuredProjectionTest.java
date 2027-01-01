@@ -100,6 +100,28 @@ public final class NexusStructuredProjectionTest {
         assertEquals("a.b",get(parse(Format.INI,"[custom]\nunknown=a.b\n"),"/[custom]/unknown",Kind.EXPRESSION).value());
         assertEquals("0.001",get(parse(Format.TOML,"[custom]\nunknown=0.001\n"),"/[custom]/unknown",Kind.NUMBER).value());
     }
+    @Test public void nestedConfigFlowPreservesLexemesAndCoordinates()throws Exception{
+        String raw="settings: {limits: [1.230, null, {flag: true}], note: 'x,y'}\n";
+        var rows=parse(Format.YAML,raw);
+        assertEquals("1.230",get(rows,"/settings/limits/0",Kind.NUMBER).value());
+        assertEquals("null",get(rows,"/settings/limits/1",Kind.NULL).value());
+        Fact flag=get(rows,"/settings/limits/2/flag",Kind.BOOLEAN);
+        assertEquals("true",raw.substring((int)flag.source().offset(),(int)flag.source().offset()+4));
+        assertEquals("'x,y'",get(rows,"/settings/note",Kind.EXPRESSION).value());
+        assertEquals("false",get(parse(Format.TOML,"[custom]\noptions={ enabled=false, debts=[1,2.50] }\n"),"/[custom]/options/enabled",Kind.BOOLEAN).value());
+        var ambiguous=parse(Format.YAML,"value: [1, {bad: 2]\n");
+        assertEquals("[1, {bad: 2]",get(ambiguous,"/value",Kind.EXPRESSION).value());
+        assertFalse(ambiguous.stream().anyMatch(x->x.path().startsWith("/value/")));
+    }
+    @Test public void blockScalarsAndRepeatedTableInstancesRemainDistinct()throws Exception{
+        var rows=parse(Format.YAML,"summary: |\n  name: not a mapping\n  second line\nnext: true\n");
+        assertEquals("  name: not a mapping",get(rows,"/summary/line@2",Kind.TEXT).value());
+        assertFalse(rows.stream().anyMatch(x->x.path().equals("/name")||x.path().equals("/summary/name")));
+        assertEquals("true",get(rows,"/next",Kind.BOOLEAN).value());
+        var tables=parse(Format.TOML,"[[entry]]\nname='one'\n[[entry]]\nname='two'\n");
+        assertEquals("'one'",get(tables,"/[[entry]]/item@1/name",Kind.EXPRESSION).value());
+        assertEquals("'two'",get(tables,"/[[entry]]/item@3/name",Kind.EXPRESSION).value());
+    }
     @Test public void mimeExplicitMediaIsNotReinterpretedFromMisleadingSuffix(){
         assertNull(resolve("video/mp4","misleading.json"));
         assertNull(resolve("application/pdf","misleading.xml"));
