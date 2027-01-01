@@ -95,12 +95,21 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             val count=existing.getJSONObject("plan").getInt("population")
             for(index in 0 until count){
                 signal.throwIfCanceled()
-                if(existing.getJSONObject("drafts").has(index.toString()))continue
+                if(existing.getJSONObject("published").has(index.toString()))continue
                 current=index;status="Developing Theme "+(index+1)+" of "+count
                 try{
-                    val next=withContext(Dispatchers.IO){NexusThemeCreation.draft(app,JSONObject(existing.toString()),index,signal)}
-                    existing.put("drafts",next.getJSONObject("drafts")).put("failures",next.getJSONObject("failures"))
-                    next.optJSONObject("requests")?.let{existing.put("requests",it)}
+                    if(!existing.getJSONObject("drafts").has(index.toString())){
+                        val next=withContext(Dispatchers.IO){NexusThemeCreation.draft(app,JSONObject(existing.toString()),index,signal)}
+                        existing.put("drafts",next.getJSONObject("drafts")).put("failures",next.getJSONObject("failures"))
+                        next.optJSONObject("requests")?.let{existing.put("requests",it)}
+                        state=JSONObject(existing.toString())
+                    }
+                    // A K03 receipt is retained without an independent Save
+                    // campaign. The exact creation journal reuses a complete
+                    // candidate after interruption, even after publication.
+                    withContext(Dispatchers.IO){NexusThemeCreation.publish(app,existing,index,signal)}
+                    existing.getJSONObject("failures").remove(index.toString())
+                    withContext(Dispatchers.IO){NexusThemeCreation.retain(app,existing)}
                     state=JSONObject(existing.toString())
                 }catch(stop:CancellationException){throw stop}
                 catch(_:OperationCanceledException){signal.throwIfCanceled();throw OperationCanceledException()}
@@ -116,9 +125,9 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             }
             val drafts=existing.getJSONObject("drafts")
             val distinct=drafts.keys().asSequence().count{drafts.getJSONObject(it).optString("interpretationState")=="distinct-relationship-interpretation"}
-            status="${drafts.length()} of $count complete native text drafts."+
+            status="${existing.getJSONObject("published").length()} of $count written Themes saved." +
                 (if(existing.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1)" $distinct distinct coherent relation interpretations measured." else "")+
-                " Select a Theme to save."
+                ""
     }
     fun generate(existing:JSONObject){launchWork{signal->develop(existing,signal)}}
     if(choosing)AlertDialog(onDismissRequest={choosing=false},title={Text("Theme Creation Methodology")},text={
@@ -185,7 +194,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                 plan.optJSONArray("interpretationDiagnostics")?.let{diagnostics->
                     if(diagnostics.length()>0)Text("Some atom sets have fewer authored relation constructions than requested. Additional learned interpretations may elaborate a feasible required graph without changing it.")
                 }
-                Button(enabled=running==null&&actual.getJSONObject("drafts").length()<candidates.length(),onClick={generate(JSONObject(actual.toString()))}){
+                Button(enabled=running==null&&actual.getJSONObject("published").length()<candidates.length(),onClick={generate(JSONObject(actual.toString()))}){
                     Text("Resume creation")
                 }
                 for(index in 0 until candidates.length()){
@@ -217,12 +226,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                         Text("Molecule: "+(0 until components.length()).joinToString(" · "){components.getString(it)})
                         fun labels(name:String):String{val rows=draft.getJSONArray(name);return (0 until rows.length()).joinToString(" · "){rows.getString(it)}}
                         Text("Systems: "+labels("systems"));Text("Relationships: "+labels("relations"))
-                        if(published==null)Button(enabled=running==null,onClick={launchWork{signal->
-                            status="Saving the exact selected Theme…"
-                            val result=withContext(Dispatchers.IO){NexusThemeCreation.publish(app,actual,index,signal)}
-                            state=JSONObject(actual.toString());activity.startActivity(NexusKnowledgeFiles.opening(activity,result))
-                            status="Theme saved."
-                        }}){Text("Save this Theme")}
+                        if(published==null)Text(if(failure.isBlank())"Written Theme pending verified retention." else failure)
                         else TextButton(enabled=running==null,onClick={launchWork{signal->
                             val row=withContext(Dispatchers.IO){signal.throwIfCanceled();NexusKnowledgeFiles.resolve(app,published.getString("namespace"),published.getString("sha256"))}
                             activity.startActivity(NexusKnowledgeFiles.opening(activity,row))
