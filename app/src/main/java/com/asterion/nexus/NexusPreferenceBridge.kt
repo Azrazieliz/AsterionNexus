@@ -115,6 +115,20 @@ object NexusPreferenceBridge {
             }
         }}finally{Binder.restoreCallingIdentity(token)}
     }
+    /** Exact receiver-side admission probe for recovery of an already
+     * reviewed delivery. Absence is explicit only after signed caller,
+     * action and payload identity have been validated. A pending delivery
+     * is safely resumed by its original deterministic materialized event. */
+    @JvmStatic @Synchronized fun statusExact(c:Context,uid:Int,id:String,method:String,digest:String):JSONObject{
+        check(c,uid);require(method in reviewed&&digest.matches(Regex("[a-f0-9]{64}")))
+        val token=Binder.clearCallingIdentity()
+        try{return Journal(c).use{journal->
+            val db=journal.writableDatabase;val entry=row(db,id)
+            if(entry==null)envelope(method,id,false,"not_found").put("preference_delivery_absent",true).put("payload_sha256",digest)
+            else if(entry.method!=method||entry.digest!=digest)envelope(method,id,false,"request_id_collision")
+            else execute(c,db,id,entry)
+        }}finally{Binder.restoreCallingIdentity(token)}
+    }
     @JvmStatic @Synchronized fun status(c:Context,uid:Int,id:String,cancel:Boolean):JSONObject?{
         if(runCatching{check(c,uid)}.isFailure)return null
         val token=Binder.clearCallingIdentity()

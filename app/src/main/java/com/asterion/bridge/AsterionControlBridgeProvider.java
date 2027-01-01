@@ -482,6 +482,19 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                     .put("reason","Invalid or unavailable exact preference request").build());
             }
         }
+        if ("asterion.v1.status".equals(method) &&
+                com.asterion.nexus.NexusPreferenceBridge.handles(extras.getString("action", "")) && extras.containsKey("payload_sha256")) {
+            try {
+                return reply(com.asterion.nexus.NexusPreferenceBridge.statusExact(context(),callerUid,requestId,
+                    extras.getString("action",""),extras.getString("payload_sha256","")));
+            } catch (Exception unavailable) {
+                // No absent marker from a revoked caller or failed source
+                // transaction; uncertainty alone never grants resubmission.
+                return reply(new JSONObjectBuilder().put("ok",false).put("status","outcome_unknown")
+                    .put("request_id",requestId).put("action",extras.getString("action",""))
+                    .put("package","com.asterion.nexus").build());
+            }
+        }
         if ("asterion.v1.cancel".equals(method) || "asterion.v1.status".equals(method)) {
             JSONObject preference=com.asterion.nexus.NexusPreferenceBridge.status(context(),callerUid,requestId,
                 "asterion.v1.cancel".equals(method));
