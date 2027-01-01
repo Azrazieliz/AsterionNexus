@@ -335,6 +335,8 @@ final class NexusStructuredProjection {
     private static void lines(Input in,Sink out,Format format)throws IOException{
         Deque<Level> levels=new ArrayDeque<>();
         String section="";LiteralBlock block=null;
+        Map<List<String>,String> tableInstances=new LinkedHashMap<>();
+        Map<String,Anchor> anchors=new LinkedHashMap<>();
         // Non-JSON syntaxes are not assigned types unless their source form
         // is unambiguous. Tags, references, multiline/flow expressions and
         // unknown grammar remain exact source expressions, not fabricated values.
@@ -344,16 +346,48 @@ final class NexusStructuredProjection {
             Position pos=in.position();
             StringBuilder b=new StringBuilder();
             boolean longLine=false;
+            Continuation longState=null;
             int part=1;
             while(in.peek()>=0&&in.peek()!='\r'&&in.peek()!='\n'){
                 b.append((char)in.read());
                 if(b.length()>=CHUNK&&!Character.isHighSurrogate(b.charAt(b.length()-1))&&in.peek()>=0&&in.peek()!='\r'&&in.peek()!='\n'){
-                    longLine=true;out.accept(new Fact("/line/"+pos.line(),"Line "+pos.line(),Kind.EXPRESSION,b.toString(),pos,part++,false));b.setLength(0);
+                    int cut=b.length();
+                    // Carry a potential quote/backslash delimiter into the
+                    // next fragment rather than splitting it at the chunk boundary.
+                    while(cut>0&&"\\\"'".indexOf(b.charAt(cut-1))>=0)cut--;
+                    if(cut>0&&Character.isHighSurrogate(b.charAt(cut-1)))cut--;
+                    if(cut==0){
+                        if(b.length()<CHUNK*2)continue;
+                        cut=b.length();
+                    }
+                    String chunk=b.substring(0,cut);
+                    boolean first=!longLine;
+                    if(first&&(format==Format.YAML||format==Format.TOML)&&block==null){
+                        String head=chunk.stripLeading();
+                        if(head.startsWith("- ")&&format==Format.YAML)head=head.substring(2).stripLeading();
+                        int split=separator(head,format==Format.YAML?':':'=');
+                        String candidate=split>0?head.substring(split+1).stripLeading():head;
+                        if(!candidate.isEmpty()&&"[{\"'".indexOf(candidate.charAt(0))>=0){
+                            longState=new Continuation(format);longState.fragment(candidate,false);
+                        }
+                    }else if(longState!=null)longState.fragment(chunk,false);
+                    longLine=true;out.accept(new Fact("/line/"+pos.line(),"Line "+pos.line(),Kind.EXPRESSION,chunk,pos,part++,false));b.delete(0,cut);
                 }
             }
-            if(in.peek()=='\r'){in.read();if(in.peek()=='\n')in.read();}else if(in.peek()=='\n')in.read();
+            String eol=readEol(in);
             String raw=b.toString(),trim=raw.trim();
-            if(longLine){out.accept(new Fact("/line/"+pos.line(),"Line "+pos.line(),Kind.EXPRESSION,raw,pos,part,true));continue;}
+            if(longLine){
+                String path="/line/"+pos.line(),label="Line "+pos.line();
+                if(longState!=null){
+                    longState.line(raw);
+                    if(longState.open()){
+                        one(out,path,"Interpretation",Kind.NOTICE,"Long multiline expression retained as exact source.",pos);
+                        out.accept(new Fact(path,label,Kind.EXPRESSION,raw,pos,part++,false));
+                        drainLongExpression(in,out,longState,path,label,pos,part,eol);continue;
+                    }
+                }
+                out.accept(new Fact(path,label,Kind.EXPRESSION,raw,pos,part,true));continue;
+            }
             int indent=raw.length()-raw.stripLeading().length();
             if(block!=null){
                 if(trim.isEmpty()||indent>block.parentIndent()){
@@ -368,12 +402,38 @@ final class NexusStructuredProjection {
             if(trim.startsWith("#")||format==Format.INI&&trim.startsWith(";")){
                 one(out,"/line/"+pos.line(),"Comment",Kind.COMMENT,raw,pos);continue;
             }
-            if(format!=Format.YAML&&trim.startsWith("[")&&trim.endsWith("]")){
-                section=child("",trim);
-                if(format==Format.TOML&&trim.startsWith("[[")&&trim.endsWith("]]")){
+            if(format==Format.YAML&&(trim.matches("---(?:\\s+#.*)?")||trim.matches("\\.\\.\\.(?:\\s+#.*)?"))){
+                levels.clear();anchors.clear();one(out,"/line/"+pos.line(),"Document boundary",Kind.EXPRESSION,trim,pos);continue;
+            }
+            String table=trim;
+            if(format==Format.TOML&&trim.startsWith("[")){
+                int close=tableEnd(trim);
+                if(close>0&&trim.substring(close).stripLeading().startsWith("#"))table=trim.substring(0,close);
+            }
+            if(format!=Format.YAML&&table.startsWith("[")&&table.endsWith("]")){
+                section=child("",table);
+                if(format==Format.TOML){
+                    boolean array=table.startsWith("[[")&&table.endsWith("]]");
+                    List<String> key=dotted(table.substring(array?2:1,table.length()-(array?2:1)));
+                    if(key!=null){
+                        String ancestor="";
+                        for(int n=key.size()-1;n>0;n--){
+                            String accepted=tableInstances.get(key.subList(0,n));
+                            if(accepted!=null){ancestor=accepted;break;}
+                        }
+                        if(!ancestor.isEmpty())section=child(ancestor,table);
+                        if(array){
+                            // Only descendants of the newly replaced array member
+                            // need rebinding; other table instances stay independent.
+                            tableInstances.keySet().removeIf(k->k.size()>=key.size()&&k.subList(0,key.size()).equals(key));
+                            tableInstances.put(List.copyOf(key),child(section,"item@"+pos.line()));
+                        }
+                    }
+                }
+                if(format==Format.TOML&&table.startsWith("[[")&&table.endsWith("]]")){
                     section=child(section,"item@"+pos.line());
-                    one(out,section,trim,Kind.ROW,raw,pos);
-                }else one(out,section,trim,Kind.OBJECT,raw,pos);
+                    one(out,section,table,Kind.ROW,raw,pos);
+                }else one(out,section,table,Kind.OBJECT,raw,pos);
                 continue;
             }
             String parent=section;
@@ -396,6 +456,13 @@ final class NexusStructuredProjection {
             if(sep>0){
                 String label=trim.substring(0,sep).trim(),value=trim.substring(sep+1).stripLeading();
                 String path=child(parent,label);
+                if(format==Format.TOML){
+                    List<String> keys=dotted(label);
+                    if(keys!=null&&keys.size()>1){
+                        path=parent;
+                        for(String key:keys)path=child(path,key);
+                    }
+                }
                 int valueOffset=trimOffset+sep+1+(trim.substring(sep+1).length()-value.length());
                 Position valuePos=at(pos,valueOffset);
                 if(format==Format.YAML&&value.isEmpty()){
@@ -403,39 +470,260 @@ final class NexusStructuredProjection {
                 }else{
                     if(format==Format.YAML&&value.matches("[|>](?:[1-9][+-]?|[+-][1-9]?|)(?:\\s+#.*)?")){
                         one(out,path,label,Kind.EXPRESSION,value,valuePos);block=new LiteralBlock(sequence?indent+2:indent,path);
-                    }else if((format==Format.YAML||format==Format.TOML)&&flow(format,value,path,label,valuePos,out)){
-                        // Every structurally understood item has an exact source span.
+                    }else if(format==Format.YAML||format==Format.TOML){
+                        configValue(format,in,out,anchors,path,label,value,valuePos,eol);
+                        if(format==Format.YAML&&value.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(sequence?indent+2:indent,path));
                     }else one(out,path,label,scalarKind(format,value),value,valuePos);
                 }
             }else if(sequence&&!trim.isEmpty()){
                 Position valuePos=at(pos,trimOffset);
-                if(!flow(format,trim,parent,"Value",valuePos,out))one(out,parent,"Value",scalarKind(format,trim),trim,valuePos);
+                configValue(format,in,out,anchors,parent,"Value",trim,valuePos,eol);
+            }else if(format==Format.YAML&&!trim.isEmpty()&&"[{\"'&*".indexOf(trim.charAt(0))>=0){
+                configValue(format,in,out,anchors,child(parent,"line@"+pos.line()),"Value",trim,at(pos,trimOffset),eol);
             }
             else one(out,child(parent,"line@"+pos.line()),"Line "+pos.line(),Kind.EXPRESSION,raw,pos);
         }
     }
     private static Position at(Position start,int offset){return new Position(start.offset()+offset,start.line(),start.column()+offset);}
-    /** Parse only complete single-line flow values. The enclosing line reader
-     * is bounded; malformed, tagged, multiline or unsupported expressions keep
-     * their literal form rather than partially emitting invented children. */
-    private static boolean flow(Format format,String value,String path,String label,Position pos,Sink out)throws IOException{
+    private record Anchor(String path,Position position){}
+    private static String readEol(Input in)throws IOException{
+        if(in.peek()=='\r'){in.read();if(in.peek()=='\n'){in.read();return "\r\n";}return "\r";}
+        if(in.peek()=='\n'){in.read();return "\n";}return "";
+    }
+    private static int tableEnd(String value){
+        char quote=0;boolean escape=false;boolean array=value.startsWith("[[");
+        for(int i=array?2:1;i<value.length();i++){
+            char c=value.charAt(i);
+            if(escape){escape=false;continue;}
+            if(quote!=0){if(c=='\\'&&quote=='"')escape=true;else if(c==quote)quote=0;continue;}
+            if(c=='"'||c=='\'')quote=c;
+            else if(c==']')return array&&i+1<value.length()&&value.charAt(i+1)==']'?i+2:array?-1:i+1;
+        }
+        return -1;
+    }
+    /** Split dotted TOML keys without interpreting literal quoted dots. */
+    private static List<String> dotted(String key){
+        ArrayList<String> result=new ArrayList<>();int start=0;char quote=0;boolean escape=false;
+        for(int i=0;i<key.length();i++){
+            char c=key.charAt(i);
+            if(escape){escape=false;continue;}
+            if(quote!=0){if(c=='\\'&&quote=='"')escape=true;else if(c==quote)quote=0;continue;}
+            if(c=='"'||c=='\'')quote=c;
+            else if(c=='.'){String segment=key.substring(start,i).strip();if(segment.isEmpty())return null;result.add(segment);start=i+1;}
+        }
+        String finalKey=key.substring(start).strip();if(quote!=0||escape||finalKey.isEmpty())return null;
+        result.add(finalKey);return result;
+    }
+    /** Position within a multiline expression; offsets count original UTF-16. */
+    private static Position within(Position start,String text,int end){
+        long line=start.line(),column=start.column();boolean cr=false;
+        for(int i=0;i<end;i++){
+            char c=text.charAt(i);
+            if(c=='\r'){line++;column=1;cr=true;}
+            else if(c=='\n'){if(!cr)line++;column=1;cr=false;}
+            else{column++;cr=false;}
+        }
+        return new Position(start.offset()+end,line,column);
+    }
+    /**
+     * Lexical continuation state shared by quoted values and nested flow
+     * expressions. Comments do not open quotes or collections; TOML triple
+     * strings have their own closing delimiter. No alias expansion executes.
+     */
+    private static final class Continuation {
+        final Format format;final Deque<Character> brackets=new ArrayDeque<>();
+        char quote;boolean triple,escape,invalid,started,comment;
+        Continuation(Format format){this.format=format;}
+        void line(String line){fragment(line,true);}
+        void fragment(String line,boolean endOfLine){
+            for(int i=0;i<line.length();i++){
+                char c=line.charAt(i);
+                if(comment)break;
+                if(escape){escape=false;continue;}
+                if(quote!=0){
+                    if(c=='\\'&&quote=='"'){escape=true;continue;}
+                    if(c!=quote)continue;
+                    if(triple){if(i+2<line.length()&&line.charAt(i+1)==c&&line.charAt(i+2)==c){i+=2;quote=0;triple=false;}continue;}
+                    if(format==Format.YAML&&c=='\''&&i+1<line.length()&&line.charAt(i+1)==c){i++;continue;}
+                    quote=0;continue;
+                }
+                if(c=='#'&&(i==0||Character.isWhitespace(line.charAt(i-1))||format==Format.TOML)){comment=true;continue;}
+                if(c=='"'||c=='\''){
+                    if(!started||!brackets.isEmpty()){
+                        quote=c;triple=format==Format.TOML&&i+2<line.length()&&line.charAt(i+1)==c&&line.charAt(i+2)==c;
+                        if(triple)i+=2;
+                    }
+                    started=true;continue;
+                }
+                if(c=='['||c=='{'){if(!started||!brackets.isEmpty())brackets.push(c=='['?']':'}');started=true;continue;}
+                if(!brackets.isEmpty()&&(c==']'||c=='}')){
+                    if(brackets.pop()!=c)invalid=true;
+                }
+                if(!Character.isWhitespace(c))started=true;
+            }
+            if(endOfLine){
+                if(format==Format.TOML&&quote!=0&&!triple){invalid=true;}
+                escape=false;comment=false;
+            }
+        }
+        boolean open(){return !invalid&&(quote!=0||!brackets.isEmpty());}
+    }
+    private static void drainLongExpression(Input in,Sink out,Continuation state,String path,String label,Position pos,int piece,String eol)throws IOException{
+        StringBuilder chunk=new StringBuilder();
+        while(state.open()&&!eol.isEmpty()&&in.peek()>=0){
+            StringBuilder line=new StringBuilder();chunk.append(eol);
+            while(in.peek()>=0&&in.peek()!='\r'&&in.peek()!='\n'){
+                line.append((char)in.read());
+                if(line.length()>CHUNK*2){
+                    int cut=line.length()-1;
+                    while(cut>0&&"\\\"'".indexOf(line.charAt(cut-1))>=0)cut--;
+                    if(cut>0&&Character.isHighSurrogate(line.charAt(cut-1)))cut--;
+                    if(cut<=0){cut=line.length();state.invalid=true;}
+                    String prefix=line.substring(0,cut);state.fragment(prefix,false);
+                    chunk.append(prefix);line.delete(0,cut);
+                    piece=emitExpressionChunks(out,path,label,chunk,pos,piece,false);chunk.setLength(0);
+                }
+            }
+            state.line(line.toString());chunk.append(line);eol=readEol(in);
+            if(chunk.length()>=CHUNK){piece=emitExpressionChunks(out,path,label,chunk,pos,piece,false);chunk.setLength(0);}
+        }
+        emitExpressionChunks(out,path,label,chunk,pos,piece,true);
+    }
+    private static void configValue(Format format,Input in,Sink out,Map<String,Anchor> anchors,String path,String label,String initial,Position pos,String eol)throws IOException{
+        String value=initial;
+        int anchorEnd=0;
+        if(format==Format.YAML&&value.startsWith("&")){
+            while(anchorEnd<value.length()&&!Character.isWhitespace(value.charAt(anchorEnd))&&",[]{}".indexOf(value.charAt(anchorEnd))<0)anchorEnd++;
+            if(anchorEnd>1){
+                anchors.put(value.substring(1,anchorEnd),new Anchor(path,pos));
+                one(out,path,label,Kind.EXPRESSION,value,pos);
+                value=value.substring(anchorEnd).stripLeading();
+                if(value.isEmpty()||value.startsWith("#"))return;
+                pos=at(pos,initial.length()-value.length());
+            }
+        }
+        Continuation continuation=new Continuation(format);continuation.line(value);
+        StringBuilder collected=new StringBuilder(value);
+        // Keep the semantic transaction bounded by available working memory.
+        // On memory pressure keep streaming exact expression chunks rather than
+        // emitting partially interpreted values or losing subsequent source.
+        long budget=Math.max(CHUNK*4L,Math.min(4L*1024*1024,Runtime.getRuntime().freeMemory()/16));
+        int piece=1;boolean literal=false;
+        while(continuation.open()&&!eol.isEmpty()&&in.peek()>=0){
+            StringBuilder line=new StringBuilder();collected.append(eol);
+            while(in.peek()>=0&&in.peek()!='\r'&&in.peek()!='\n'){
+                line.append((char)in.read());
+                if(line.length()>budget){
+                    if(!literal){literal=true;one(out,path,"Interpretation",Kind.NOTICE,"Expression exceeds available semantic working window; exact source retained.",pos);}
+                    // Split only at a character that cannot participate in a
+                    // quote, escape, CRLF or surrogate pair across chunks.
+                    int cut=line.length()-1;
+                    while(cut>0&&"\\\"'".indexOf(line.charAt(cut-1))>=0)cut--;
+                    if(cut>0&&Character.isHighSurrogate(line.charAt(cut-1)))cut--;
+                    // A long run of quote/backslash characters is itself
+                    // malformed or ambiguous here. Preserve it as literal.
+                    if(cut<=0){cut=line.length();continuation.invalid=true;}
+                    String prefix=line.substring(0,cut);
+                    continuation.fragment(prefix,false);
+                    collected.append(prefix);line.delete(0,cut);
+                    piece=emitExpressionChunks(out,path,label,collected,pos,piece,false);collected.setLength(0);
+                }
+            }
+            continuation.line(line.toString());collected.append(line);
+            eol=readEol(in);
+            if(collected.length()>budget){
+                if(!literal){literal=true;one(out,path,"Interpretation",Kind.NOTICE,"Expression exceeds available semantic working window; exact source retained.",pos);}
+                piece=emitExpressionChunks(out,path,label,collected,pos,piece,false);collected.setLength(0);
+            }
+        }
+        value=collected.toString();
+        if(literal){emitExpressionChunks(out,path,label,collected,pos,piece,true);return;}
+        if(format==Format.YAML&&value.startsWith("*")){
+            String id=value.substring(1).split("\\s",2)[0];
+            Anchor target=anchors.get(id);
+            if(target!=null)one(out,path,"Reference",Kind.NOTICE,"Alias references "+target.path()+" ("+target.position().display()+"); not expanded.",pos);
+            else one(out,path,"Reference",Kind.NOTICE,"Unresolved alias; exact expression retained.",pos);
+        }
+        if(!continuation.invalid&&!continuation.open()&&flow(format,value,path,label,pos,out,anchors))return;
+        if(continuation.open()||continuation.invalid||!value.isEmpty()&&"[{".indexOf(value.charAt(0))>=0)one(out,path,"Interpretation",Kind.NOTICE,"Unresolved or incomplete expression; exact source retained.",pos);
+        int comment=trailingComment(value,format);
+        if(comment>=0&&value.substring(0,comment).stripTrailing().length()>0){
+            String scalar=value.substring(0,comment).stripTrailing();
+            one(out,path,label,scalarKind(format,scalar),scalar,pos);
+            one(out,path,"Comment",Kind.COMMENT,value.substring(comment),within(pos,value,comment));
+        }else one(out,path,label,scalarKind(format,value),value,pos);
+    }
+    private static int trailingComment(String value,Format format){
+        // Plain scalar only: quoted/compound forms and custom tags remain literal.
+        if(value.isEmpty()||"\"'[{!&*".indexOf(value.charAt(0))>=0)return -1;
+        for(int i=1;i<value.length();i++)if(value.charAt(i)=='#'&&(format==Format.TOML||Character.isWhitespace(value.charAt(i-1))))return i;
+        return -1;
+    }
+
+    private static int emitExpressionChunks(Sink out,String path,String label,StringBuilder value,Position pos,int piece,boolean last)throws IOException{
+        if(value.length()==0&&last){out.accept(new Fact(path,label,Kind.EXPRESSION,"",pos,piece++,true));return piece;}
+        for(int at=0;at<value.length();){
+            int end=Math.min(value.length(),at+CHUNK);
+            if(end<value.length()&&Character.isHighSurrogate(value.charAt(end-1)))end++;
+            out.accept(new Fact(path,label,Kind.EXPRESSION,value.substring(at,end),pos,piece++,last&&end==value.length()));
+            at=end;
+        }
+        return piece;
+    }
+    /** Parse a complete in-memory flow transaction. Invalid syntax does not
+     * emit partial children; large expressions remain in the exact-source view. */
+    private static boolean flow(Format format,String value,String path,String label,Position pos,Sink out,Map<String,Anchor> anchors)throws IOException{
         if(value.isEmpty()||(value.charAt(0)!='['&&value.charAt(0)!='{'))return false;
         ArrayList<Fact> pending=new ArrayList<>();
-        Flow parser=new Flow(format,value,pos,pending);
+        Flow parser=new Flow(format,value,pos,pending,anchors);
         try{parser.value(path,label,0);parser.space();if(parser.cursor!=value.length())return false;}
         catch(IllegalArgumentException incomplete){return false;}
-        for(Fact fact:pending)out.accept(fact);return true;
+        for(Fact fact:pending)out.accept(fact);anchors.putAll(parser.localAnchors);return true;
     }
     private static final class Flow{
-        final Format format;final String text;final Position start;final List<Fact> out;int cursor;
-        Flow(Format f,String t,Position p,List<Fact> o){format=f;text=t;start=p;out=o;}
-        void space(){while(cursor<text.length()&&Character.isWhitespace(text.charAt(cursor)))cursor++;}
-        void fact(String path,String label,Kind kind,String lexical,int offset){out.add(new Fact(path,label,kind,lexical,at(start,offset),1,true));}
+        final Format format;final String text;final Position start;final List<Fact> out;final Map<String,Anchor> anchors,localAnchors=new LinkedHashMap<>();
+        final long workingBudget=Math.max(CHUNK*4L,Runtime.getRuntime().freeMemory()/16);
+        long estimatedBytes; int cursor,located;Position source;
+        Flow(Format f,String t,Position p,List<Fact> o,Map<String,Anchor> a){format=f;text=t;start=p;source=p;out=o;anchors=a;}
+        void space(){
+            while(cursor<text.length()){
+                if(Character.isWhitespace(text.charAt(cursor))){cursor++;continue;}
+                if(text.charAt(cursor)=='#'){
+                    while(cursor<text.length()&&text.charAt(cursor)!='\r'&&text.charAt(cursor)!='\n')cursor++;
+                    continue;
+                }
+                break;
+            }
+        }
+        void fact(String path,String label,Kind kind,String lexical,int offset){
+            // Event offsets are monotone in valid flow grammar.
+            estimatedBytes+=128+2L*(path.length()+label.length()+lexical.length());
+            if(estimatedBytes>workingBudget)throw new IllegalArgumentException();
+            source=offset<located?within(start,text,offset):within(source,text.substring(located,offset),offset-located);
+            located=offset;out.add(new Fact(path,label,kind,lexical,source,1,true));
+        }
         void value(String path,String label,int depth){
             // Refuse excessive syntax nesting as a literal, never a partial parse.
             if(depth>128)throw new IllegalArgumentException();
             space();if(cursor>=text.length())throw new IllegalArgumentException();int begin=cursor;
             char open=text.charAt(cursor);
+            if(format==Format.YAML&&(open=='&'||open=='*')){
+                cursor++;
+                int idStart=cursor;
+                while(cursor<text.length()&&!Character.isWhitespace(text.charAt(cursor))&&",[]{}".indexOf(text.charAt(cursor))<0)cursor++;
+                String id=text.substring(idStart,cursor);if(id.isEmpty())throw new IllegalArgumentException();
+                String expression=text.substring(begin,cursor);
+                fact(path,label,Kind.EXPRESSION,expression,begin);
+                if(open=='&'){
+                    localAnchors.put(id,new Anchor(path,source));
+                    value(path,label,depth+1);
+                }else{
+                    Anchor target=localAnchors.containsKey(id)?localAnchors.get(id):anchors.get(id);
+                    out.add(new Fact(path,"Reference",Kind.NOTICE,target==null?"Unresolved alias; exact expression retained.":
+                        "Alias references "+target.path()+" ("+target.position().display()+"); not expanded.",source,1,true));
+                }
+                return;
+            }
             if(open=='['||open=='{'){
                 boolean array=open=='[';char close=array?']':'}';cursor++;
                 fact(path,label,array?Kind.ARRAY:Kind.OBJECT,"",begin);space();int index=0;
@@ -464,21 +752,29 @@ final class NexusStructuredProjection {
             fact(path,label,scalarKind(format,lex),lex,begin);
         }
         String token(boolean key){
-            int from=cursor;char quote=0;boolean escape=false;
+            int from=cursor;char quote=0;boolean escape=false,triple=false;
             while(cursor<text.length()){
                 char c=text.charAt(cursor);
                 if(escape){escape=false;cursor++;continue;}
                 if(quote!=0){
                     if(c=='\\'&&quote=='"'){escape=true;cursor++;continue;}
                     if(c==quote){
+                        if(triple){
+                            if(cursor+2<text.length()&&text.charAt(cursor+1)==c&&text.charAt(cursor+2)==c){cursor+=3;quote=0;triple=false;continue;}
+                            cursor++;continue;
+                        }
                         if(format==Format.YAML&&quote=='\''&&cursor+1<text.length()&&text.charAt(cursor+1)=='\''){cursor+=2;continue;}
                         quote=0;
                     }
                     cursor++;continue;
                 }
-                if(c=='"'||c=='\''){quote=c;cursor++;continue;}
+                if(c=='"'||c=='\''){
+                    quote=c;triple=format==Format.TOML&&cursor+2<text.length()&&text.charAt(cursor+1)==c&&text.charAt(cursor+2)==c;
+                    cursor+=triple?3:1;continue;
+                }
                 if(c==','||c==']'||c=='}'||key&&c==(format==Format.YAML?':':'='))break;
-                if(c=='['||c=='{'||c=='#')throw new IllegalArgumentException();
+                if(c=='#'&&(cursor==from||Character.isWhitespace(text.charAt(cursor-1))))break;
+                if(c=='['||c=='{')throw new IllegalArgumentException();
                 cursor++;
             }
             if(quote!=0||escape)throw new IllegalArgumentException();return text.substring(from,cursor);
@@ -492,6 +788,8 @@ final class NexusStructuredProjection {
         if(format==Format.YAML&&(value.equals("null")||value.equals("Null")||value.equals("NULL")||value.equals("~")))return Kind.NULL;
         if(value.equals("true")||value.equals("false")||format==Format.YAML&&(value.equals("True")||value.equals("False")||value.equals("TRUE")||value.equals("FALSE")))return Kind.BOOLEAN;
         if(NUMBER.matcher(value).matches()||(format==Format.YAML&&DECIMAL.matcher(value).matches()))return Kind.NUMBER;
+        if(format==Format.TOML&&(value.matches("[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?")
+            ||value.matches("0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*")))return Kind.NUMBER;
         return Kind.EXPRESSION;
     }
     private static int separator(String value,char wanted){

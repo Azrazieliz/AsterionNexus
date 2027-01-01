@@ -122,6 +122,73 @@ public final class NexusStructuredProjectionTest {
         assertEquals("'one'",get(tables,"/[[entry]]/item@1/name",Kind.EXPRESSION).value());
         assertEquals("'two'",get(tables,"/[[entry]]/item@3/name",Kind.EXPRESSION).value());
     }
+    @Test public void multilineCollectionAndQuoteCoordinatesSurviveMixedNewlines()throws Exception{
+        String yaml="data: [\r\n  1, # comment [ignored]\n  {answer: true, text: \'x,y\'},\r  null\n]\nnext: false\n";
+        var rows=parse(Format.YAML,yaml);
+        Fact answer=get(rows,"/data/1/answer",Kind.BOOLEAN);
+        assertEquals("true",yaml.substring((int)answer.source().offset(),(int)answer.source().offset()+4));
+        assertEquals(3,answer.source().line());assertEquals(12,answer.source().column());
+        assertEquals("null",get(rows,"/data/2",Kind.NULL).value());
+        assertEquals("false",get(rows,"/next",Kind.BOOLEAN).value());
+        String toml="description = \"\"\"\nNot a mapping: {a}\"\nname = [not a table]\n\"\"\"\nnext = true\n";
+        var text=parse(Format.TOML,toml);
+        assertEquals("\"\"\"\nNot a mapping: {a}\"\nname = [not a table]\n\"\"\"",get(text,"/description",Kind.EXPRESSION).value());
+        assertFalse(text.stream().anyMatch(x->x.path().equals("/name")));
+        assertEquals("true",get(text,"/next",Kind.BOOLEAN).value());
+    }
+    @Test public void aliasesBindExactAnchorAndDoNotExpandOrCrossDocument()throws Exception{
+        String yaml="defaults: &a\n  timeout: 1.20\ncopy: *a\nagain: &a [3,4]\ncopy2: *a\n---\ncopy3: *a\n";
+        var rows=parse(Format.YAML,yaml);
+        assertEquals("1.20",get(rows,"/defaults/timeout",Kind.NUMBER).value());
+        assertEquals("3",get(rows,"/again/0",Kind.NUMBER).value());
+        assertTrue(get(rows,"/copy",Kind.NOTICE).value().contains("/defaults"));
+        assertTrue(get(rows,"/copy2",Kind.NOTICE).value().contains("/again"));
+        assertTrue(get(rows,"/copy3",Kind.NOTICE).value().contains("Unresolved alias"));
+        assertFalse(rows.stream().anyMatch(x->x.path().startsWith("/copy/")));
+    }
+    @Test public void repeatedTomlParentsBindOnlyTheirOwnNestedTables()throws Exception{
+        String toml="[[entry]]\nid=1\n[entry.detail]\nname='one'\n[[entry]]\nid=2\n[entry.detail]\nname='two'\n[other]\nlimits.max=3.0\nlimits.\"literal.dot\"=true\n";
+        var rows=parse(Format.TOML,toml);
+        assertEquals("'one'",get(rows,"/[[entry]]/item@1/[entry.detail]/name",Kind.EXPRESSION).value());
+        assertEquals("'two'",get(rows,"/[[entry]]/item@5/[entry.detail]/name",Kind.EXPRESSION).value());
+        assertEquals("3.0",get(rows,"/[other]/limits/max",Kind.NUMBER).value());
+        assertEquals("true",get(rows,"/[other]/limits/\"literal.dot\"",Kind.BOOLEAN).value());
+    }
+    @Test public void largeMultilineValueExactSourceRemainsReadable()throws Exception{
+        String body="line = [ignored] 😀\r\n".repeat(220000);
+        String raw="body = \'\'\'\n"+body+"\'\'\'\nnext = 4\n";
+        List<Fact> rows=new ArrayList<>();
+        parse(Format.TOML,raw).forEach(rows::add);
+        String reconstructed=rows.stream().filter(f->f.path().equals("/body")&&f.kind()==Kind.EXPRESSION).map(Fact::value).reduce("",String::concat);
+        assertEquals("\'\'\'\n"+body+"\'\'\'",reconstructed);
+        assertEquals("4",get(rows,"/next",Kind.NUMBER).value());
+        assertTrue(rows.stream().filter(f->f.path().equals("/body")&&f.kind()==Kind.EXPRESSION).allMatch(f->f.value().length()<=CHUNK+1));
+    }
+    @Test public void flowAliasCorrespondenceIsTransactionalAndScoped()throws Exception{
+        var rows=parse(Format.YAML,"flow: [&first {count: 2}, *first]\nvalid: *first\nbad: [&invalid {x: 1}, bad}\nfailed: *invalid\n--- # next document\nnew: *first\n");
+        assertEquals("2",get(rows,"/flow/0/count",Kind.NUMBER).value());
+        assertTrue(get(rows,"/flow/1",Kind.NOTICE).value().contains("/flow/0"));
+        assertTrue(get(rows,"/valid",Kind.NOTICE).value().contains("/flow/0"));
+        assertTrue(get(rows,"/failed",Kind.NOTICE).value().contains("Unresolved alias"));
+        assertTrue(get(rows,"/new",Kind.NOTICE).value().contains("Unresolved alias"));
+    }
+    @Test public void longInitialMultilineExpressionDoesNotInventFields()throws Exception{
+        String body="x".repeat(CHUNK*3);
+        String raw="body = \'\'\'"+body+"\nnotAField = 99\n\'\'\'\nnext=6\n";
+        var rows=parse(Format.TOML,raw);
+        assertFalse(rows.stream().anyMatch(f->f.path().equals("/notAField")));
+        assertEquals("6",get(rows,"/next",Kind.NUMBER).value());
+        assertEquals("body = \'\'\'"+body+"\nnotAField = 99\n\'\'\'",rows.stream().filter(f->f.kind()==Kind.EXPRESSION&&f.path().equals("/line/1")).map(Fact::value).reduce("",String::concat));
+    }
+    @Test public void tomlMultilineStringsInsideArraysAndTableComments()throws Exception{
+        String raw="[[items]] # first\nvalues=[1_000, \"\"\"\n[not a table], x\n\"\"\", 0xFE, # trailing\n true,\n]\n[[items]] # second\nvalue=0b101\n";
+        var rows=parse(Format.TOML,raw);
+        assertEquals("1_000",get(rows,"/[[items]]/item@1/values/0",Kind.NUMBER).value());
+        assertEquals("\"\"\"\n[not a table], x\n\"\"\"",get(rows,"/[[items]]/item@1/values/1",Kind.EXPRESSION).value());
+        assertEquals("0xFE",get(rows,"/[[items]]/item@1/values/2",Kind.NUMBER).value());
+        assertEquals("true",get(rows,"/[[items]]/item@1/values/3",Kind.BOOLEAN).value());
+        assertEquals("0b101",get(rows,"/[[items]]/item@7/value",Kind.NUMBER).value());
+    }
     @Test public void mimeExplicitMediaIsNotReinterpretedFromMisleadingSuffix(){
         assertNull(resolve("video/mp4","misleading.json"));
         assertNull(resolve("application/pdf","misleading.xml"));
