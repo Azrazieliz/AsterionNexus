@@ -949,11 +949,20 @@ impl NativeSession{
     }
     #[test]fn every_granted_obligation_and_every_reported_witness_must_pass_for_actual_candidate_bytes(){
         let mut state=json!({"request":{"derivative":"K04","obligations":["profile_valid","independent_style_study"]},"candidateDigest":"actual-candidate",
-            "candidate":{"revision":"actual-revision","candidateSha256":"actual-bytes"},"review":{"verifier":"frozen-reviewer","independent":true,
+            "candidate":{"revision":"actual-revision","candidateSha256":"actual-bytes"},"plan":{"tasks":[]},"review":{"verifier":"frozen-reviewer","independent":true,
                 "candidateDigest":"actual-candidate","candidateRevision":"actual-revision","candidateSha256":"actual-bytes","witnesses":{"profile_valid":{"verdict":"true"}}}});
         let evaluator=json!({"revision":"frozen-reviewer"});assert!(admitted(&state,&evaluator).is_err());
         state["review"]["witnesses"]["independent_style_study"]=json!({"verdict":"unknown"});assert!(admitted(&state,&evaluator).is_err());
         state["review"]["witnesses"]["independent_style_study"]=json!({"verdict":"true"});assert!(admitted(&state,&evaluator).is_ok());
+        // The deliberately isolated legacy witness fixture has a frozen
+        // empty task frontier. Current Knowledge creation also requires a
+        // real downstream consumer; an affirmative reviewer alone cannot
+        // manufacture this or supply a missing durable plan.
+        state["qualificationProtocol"]=json!(downstream::PROTOCOL);assert!(admitted(&state,&evaluator).is_err());
+        state["qualificationProtocol"]=Value::Null;
+        let plan=state["plan"].take();assert!(admitted(&state,&evaluator).is_err());state["plan"]=plan;
+        state["review"]["candidateSha256"]=json!("substituted-bytes");assert!(admitted(&state,&evaluator).is_err());
+        state["review"]["candidateSha256"]=json!("actual-bytes");
         state["review"]["witnesses"]["retained_geometry"]=json!({"verdict":"false"});assert!(admitted(&state,&evaluator).is_err());
     }
 }

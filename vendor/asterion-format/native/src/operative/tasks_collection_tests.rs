@@ -1,6 +1,6 @@
 //! Future actual-journal counterexamples. These isolate collection scheduling
 //! and do not impersonate Character competence or independent acceptance.
-//! Authored during the source-only phase; no fixture has been executed.
+//! These fixtures exercise real journal writes, exact entry bindings and fences.
 use super::*;
 use crate::neutral::{NamespaceId,SemanticId};
 
@@ -85,8 +85,16 @@ fn task()->TaskSpec{
 fn collection_pause_revokes_a_live_stage_and_ordinary_native_callbacks_cannot_admit_host_phases()->Result<()>{
     let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
     let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;start(&mut journal,&mut b)?;
-    let specification=task();journal.submit(specification.clone(),&Boundary,&mut b)?;
-    let lease=journal.claim_task("unit-worker",&specification.id,&Boundary,&mut b)?.lease.ok_or("fixture claim")?;
+    journal.collection_page("collection",&scope(),&Value::Null,&page(vec![entry_value(1,false)],Value::Null,1),&json!({}),&mut b)?;
+    let source=journal.collection_entry("collection","CH000001",&mut b)?["sourceDigest"].as_str().ok_or("fixture source digest")?.to_owned();
+    assert!(journal.collection_reserve("collection","CH000001",1000,500,1000,1000,1,&mut b)?);
+    let mut specification=task();specification.context["collection"]["identity"]=json!("CH000001");specification.context["collection"]["sourceDigest"]=json!(source);
+    journal.submit(specification.clone(),&Boundary,&mut b)?;
+    assert!(journal.collection_bind_task("collection","CH000001","wrong-source",&specification.id,&mut b).is_err());
+    journal.collection_bind_task("collection","CH000001",&source,&specification.id,&mut b)?;
+    let attempt=journal.claim_task("unit-worker",&specification.id,&Boundary,&mut b)?;
+    assert!(attempt.pending.is_empty(),"{:?}",attempt.pending);
+    let lease=attempt.lease.ok_or("fixture claim")?;
     let probe=RevocationProbe::open(directory.path(),&lease.call)?;assert!(!probe.revoked()?);
     journal.collection_control("collection","paused",&mut b)?;assert!(probe.revoked()?);assert!(journal.validate_claim(&lease.call,&mut b).is_err());
     let ordinary=crate::native_tasks::NativeAdmission::new(&json!({"files":[{"namespace":specification.entry.namespace,"revision":specification.entry.revision,"path":"not-opened-by-this-negative-fixture"}],"trustedKeys":{}}))?;

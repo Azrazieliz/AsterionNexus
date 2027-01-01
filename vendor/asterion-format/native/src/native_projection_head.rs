@@ -138,7 +138,14 @@ mod tests{
         let authority=ActiveProjectionSource{namespace,path:path.clone()};
         let stable_lock=crate::native_open::publication_lock_path(&path)?;
         let sidecar=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(stable_lock)?;
-        let mut b=Budget::new(Limits{work:10_000_000,..Default::default()},&cancel);
+        // Both independent openings must pay their actual signature and
+        // history verification costs. A denied smaller budget must neither
+        // admit a head nor leave either writer fence locked.
+        let mut insufficient=Budget::new(Limits{work:1_000_000,..Default::default()},&cancel);
+        let failure=match authority.try_current(&historical,&trust,&mut insufficient){Err(error)=>error,Ok(_)=>return Err("fixture admitted an underfunded signed head".into())};
+        assert!(failure.to_string().starts_with("E_RESOURCE_EXHAUSTED"));
+        fs2::FileExt::try_lock_exclusive(&sidecar)?;fs2::FileExt::unlock(&sidecar)?;
+        let mut b=Budget::new(Limits{work:64_000_000,..Default::default()},&cancel);
         let hold=authority.try_current(&historical,&trust,&mut b)?.ok_or("current signed fixture head")?;
         assert!(fs2::FileExt::try_lock_exclusive(&sidecar).is_err());
         assert!(Writer::append(&path,physical,old,|m|trust.authorize(m)).is_err());
