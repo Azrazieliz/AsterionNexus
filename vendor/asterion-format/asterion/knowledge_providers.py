@@ -4776,6 +4776,20 @@ class KnowledgeProvider:
         sources = methodology_source_slots(method)
         source_inputs = [slot["id"] for slot in sources]
         optional_sources = [slot["id"] for slot in sources if not slot["required"]]
+        extra_parameters=[row for row in method.get("laboratory",{}).get("parameterControls",[])
+            if row.get("bindToConstruction") is True and row.get("id") not in REQUEST_INPUTS and row.get("id") not in source_inputs]
+        parameter_inputs=[row["id"] for row in extra_parameters]
+        feature_roster=method.get("sourceRequirements",{}).get("featureRoster")
+        if feature_roster:
+            input_id=feature_roster["input"]
+            if input_id in REQUEST_INPUTS or input_id in source_inputs or input_id in parameter_inputs:
+                fail("invalid_feature_roster","Feature roster must bind its own exact lock input")
+            parameter_inputs.append(input_id)
+        original_alternative=method.get("sourceRequirements",{}).get("originalAlternative")
+        if original_alternative:
+            if not any(row["id"]==original_alternative["inputRole"] for row in method["laboratoryInputs"]):
+                fail("invalid_original_source","A source alternative requires its declared native import slot")
+            parameter_inputs.append("nativeInputs")
         cooperation = {"cooperationSlots": sources} if sources else {}
         leaf_names = sorted({name for entry in method["taxonomy"]["entries"].values() for name in entry["constructionOperations"]})
         leaf_operations = {name: (assembly.operation(name), assembly.operation_contract(name)) for name in leaf_names}
@@ -4868,7 +4882,7 @@ class KnowledgeProvider:
                 dependencies=[profile_id])
             assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
         assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
-            ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed", *source_inputs],
+            ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed", *source_inputs, *parameter_inputs],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"], nullable=optional_sources), creative=True,
                 dependencies=[profile_id, *operation_ids.values()])
         assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),
@@ -4877,10 +4891,14 @@ class KnowledgeProvider:
         stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
         defaults = {"context": method["taskContext"], "count": method["selectionPolicy"].get("defaultPopulation",1) if direct else method["selectionPolicy"]["defaultPopulation"],
             "maximumRepairs": 0 if direct else method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps, "instruction": ""}
+        for row in extra_parameters:
+            defaults[row["id"]]=deepcopy(row["default"])
+        if original_alternative:defaults["nativeInputs"]={}
+        if feature_roster:defaults[feature_roster["input"]]=[]
         if sources:
             defaults["selections"] = []
             defaults.update({slot["id"]: [] if slot["multiple"] else None for slot in sources if not slot["required"]})
-        request_contract = ordinary_contract("methodology", "produce-request", [*REQUEST_INPUTS, *source_inputs],
+        request_contract = ordinary_contract("methodology", "produce-request", [*REQUEST_INPUTS, *source_inputs, *parameter_inputs],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"], nullable=optional_sources)
         assembly.records["mechanisms"][laboratory_task]["payload"].update(continuationProtocol="asterion.continuation/1",
             creativeInputPolicy="asterion.methodology-creative-input/1",

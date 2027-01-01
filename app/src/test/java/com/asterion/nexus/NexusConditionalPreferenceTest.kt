@@ -92,4 +92,23 @@ class NexusConditionalPreferenceTest {
         val duplicated=training.mapIndexed{i,row->row.copy(cohort="only-eight-"+(i%8))}
         assertFalse(NexusConditionalPreference.estimate(held[0].axes,duplicated)?.axes?.size==3)
     }
+    @Test fun ordinaryQualificationAdmitsOnlyHeldOutHigherOrderGain(){
+        val u=NexusPersonalUnderstanding
+        fun work(index:Int,cell:Int)=NexusPersonalUnderstanding.Work("artworks","three-$index","cohort-three-$index",
+            facets=listOf(NexusPersonalUnderstanding.Facet("treatment","lighting",if(cell and 1==0)"A" else "B"),
+                NexusPersonalUnderstanding.Facet("identity","character",if(cell and 2==0)"A" else "B"),
+                NexusPersonalUnderstanding.Facet("composition","environment",if(cell and 4==0)"A" else "B"))+
+                (0..3).map{NexusPersonalUnderstanding.Facet("treatment","surface-$it","$index-$it")})
+        val rows=(0 until 96).map{index->
+            val cell=index%8
+            NexusPersonalUnderstanding.Example(work(index,cell),if(Integer.bitCount(cell)%2==0)83 else -37,"event-three-$index")
+        }
+        val high=NexusPersonalUnderstanding.Transfer.predict(work(500,0),rows,12L)
+        val low=NexusPersonalUnderstanding.Transfer.predict(work(501,1),rows,12L)
+        assertNotNull(high);assertNotNull(low)
+        assertTrue(high!!.family!!.contains("factorial-conditional"))
+        assertTrue(low!!.family!!.contains("factorial-conditional"))
+        assertTrue(high.rating>75&&low.rating< -30)
+        assertTrue(high.reason.contains("3-way"))
+    }
 }

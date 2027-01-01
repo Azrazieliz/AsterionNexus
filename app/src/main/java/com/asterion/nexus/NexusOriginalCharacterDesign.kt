@@ -63,7 +63,9 @@ internal object NexusOriginalCharacterDesign {
             require(row.getString("project")==project&&row.getString("profile")=="K01"&&
                 proof.getString("identityKey")==key&&proof.getString("project")==project&&
                 row.getString("directReferenceIdentity")==local&&row.getString("directReferenceSeries")==proof.getString("series"))
-            NexusMethodologyDerivative.verifyParent(c,proof,signal)
+            // The immutable signed derivative retains its verified parent
+            // evidence. Later parent removal must not destroy this saved
+            // working file or silently reconstruct the parent.
             val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
             NexusVisualKnowledge.read(c,pin,signal){native->
                 val info=JSONObject(native.request("{\"method\":\"inspect\"}"))
@@ -196,7 +198,8 @@ internal object NexusOriginalCharacterDesign {
             fun recheck(){
                 signal.throwIfCanceled()
                 val fresh=checkNotNull(NexusOriginalInitiative.characterDesignReceipt(c,work,signal)?:NexusMethodologyCharacterRetention.receipt(c,work,signal))
-                require(p.same(fresh,proof)){"Original design receipt changed"}
+                require(p.same(fresh,proof)){"Design receipt changed"}
+                if(derived)NexusMethodologyDerivative.verifyParent(c,proof,signal)
             }
             val row=if(derived){
                 NexusMethodologyDerivative.verifyParent(c,proof,signal)

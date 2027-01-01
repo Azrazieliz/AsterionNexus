@@ -400,7 +400,7 @@ def authored_method(which):
         method["taxonomy"]=character_taxonomy() if which=="character" else theme_taxonomy()
     else:
         population=10 if which in ("outfit","weapon") else 1 if which in ("feminisation","transformation","mutation") else 5
-        selection_minimum=0 if which in ("feminisation","transformation","outfit","alternateuniverse") else 1
+        selection_minimum=0 if which in ("feminisation","outfit","alternateuniverse") else 1
         allowed=[] if which=="feminisation" else ["fixed","constrained"]
         policy={"allowedKinds":allowed,"minimumTerms":selection_minimum,"defaultPopulation":population,
             "maximumRepairs":0,"variationScope":"source-authored independently realized visual design"}
@@ -438,7 +438,7 @@ def authored_method(which):
             "transformation":[source_slot("parent","Exact starting character form",True),source_slot("contributingForms","Optional existing contributing forms",False,True)],
             "mutation":[source_slot("parent","Exact immediate parent",True),source_slot("original","Exact retention reference",True)],
             "alternateuniverse":[source_slot("characters","Exact original characters",True,True)],
-            "feminisation":[source_slot("source","Exact source entity or transformation",True)]
+            "feminisation":[source_slot("source","Exact entity or transformation from Knowledge")]
         }[which]
         method={"authority":authority,"purpose":{"title":title,"description":output["kind"]},"taxonomy":ordinary_taxonomy(which),
             "selectionPolicy":policy,"controls":controls,"integration":{"mode":"authored-validation-population"},
@@ -449,12 +449,22 @@ def authored_method(which):
         if which in ("transformation","mutation"):
             method["laboratory"]["parameterControls"]=[{"id":"count","label":"Production","type":"choice",
                 "options":[{"label":"Directed (one)","value":1},{"label":"Explore (five)","value":5}],"default":1}]
+        if which=="feminisation":
+            method["laboratoryInputs"]=[{"id":"source","label":"Or original source image","acceptedMimeTypes":[
+                "image/png","image/jpeg","image/webp","image/gif","image/bmp","image/x-ms-bmp"],
+                "required":False,"multiple":False,"maxBytes":9223372036854775807,"nativeRoles":["source"]}]
+            method["sourceRequirements"]={"originalAlternative":{"slot":"source","inputRole":"source"}}
+            method["laboratory"]["parameterControls"]=[{"id":"boardPresentation","label":"Presentation","type":"choice","bindToConstruction":True,
+                "options":[{"label":"Single full-body view","value":"single"},{"label":"Alternative multiview board","value":"multiview"}],"default":"single"}]
         if which=="transformation":
             method["sourceRequirements"]={"selectedGroup":{"identities":["TF001","TF002","TF003","TF004","TF005"],"minimum":1,"maximum":1},
-                "conditionalFamily":{"identity":"TF004","slot":"contributingForms","familyPath":"/identity/baseIdentity",
+                "conditionalFamily":{"identity":"TF004","slot":"contributingForms","primary":"parent","familyPath":"/identity/baseIdentity",
                     "formPath":"/identity/form","identityPath":"/identity/canonicalForm","requiredForms":["Base","Alter","Awakened","Berserker"]}}
         if which=="mutation":
-            method["sourceRequirements"]={"lineage":{"parent":"parent","original":"original",
+            lock_roster={"input":"featureLocks","states":[{"id":x.lower(),"label":x} for x in
+                ("Protected","Stable","Flexible","Open")]}
+            method["sourceSlots"][0]["lockRoster"]=lock_roster
+            method["sourceRequirements"]={"featureRoster":{"slot":"parent",**lock_roster},"lineage":{"parent":"parent","original":"original",
                 "familyPath":"/identity/baseIdentity","identityPath":"/identity/canonicalForm"}}
         method["invariants"]={}
     if len(method["taxonomy"]["entries"])!=COUNTS[which]:
@@ -516,6 +526,9 @@ def compile_method(which):
         sourceEvidence=G(I("/state"),"/sourceEvidence",C({})),
         authoredControls=G(I("/state"),"/controls",C({})),
         creativeRealizationRequired=C(True))
+    if any(row.get("bindToConstruction") for row in method["laboratory"].get("parameterControls",[])):
+        from asterion.knowledge_providers import Merge
+        complete=Merge(complete,R(authoredParameters=G(I("/state"),"/authoredParameters")))
     assembly.program("methodology.construct",Program(R(native=complete,receiverModified=C(False))),
         ordinary_contract("methodology","construct",["state"],["native","receiverModified"]),creative=True)
     KnowledgeProvider("K02",lambda *args:[])._methodology(assembly,method,{},item,[],None,budget)

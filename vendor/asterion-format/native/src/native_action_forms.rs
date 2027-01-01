@@ -730,6 +730,16 @@ impl NativeSession{
                         "asterion:theme/version"=>Some("themeSelection"),
                         _=>None
                     };
+                    // Methodology-authored feature locks project only the
+                    // actual source's selectable native K01 feature IDs.
+                    if let Some(roster)=declaration.get("lockRoster"){
+                        if role!="asterion:character/feature"||!roster["input"].is_string()||
+                            roster["states"].as_array().is_none_or(|rows|rows.is_empty()||
+                                rows.iter().any(|row|!row["id"].is_string()||!row["label"].is_string())){
+                            return Err("E_TYPE: signed source feature lock roster".into());
+                        }
+                        offer["knowledgeChoices"]=self.visual_knowledge_choices(&offer,role,b,cancel)?;
+                    }
                     if let Some(selection)=contextual{
                         if payload["contextualOperations"][selection]["sourceSlot"]==id{
                             if !offer["readableProfileObject"].is_string(){continue;}

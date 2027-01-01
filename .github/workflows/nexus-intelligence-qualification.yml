@@ -1,0 +1,269 @@
+name: Nexus nine methodologies and changed intelligence qualification
+on:
+  push:
+    branches: [dot/nexus-e03-autonomous-20261224]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nexus-intelligence-qualification-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  source-verification:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Confirm exact runtime source and Android API
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+          if [[ ! -s "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          fi
+          test -s "$ANDROID_HOME/platforms/android-36/android.jar"
+      - name: Size the Kotlin compiler heap to this runner's available memory
+        shell: bash
+        run: |
+          set -euo pipefail
+          available=$(awk '/^MemAvailable:/ {print $2*1024; exit}' /proc/meminfo | awk '{printf "%.0f", $1}')
+          if [[ -r /sys/fs/cgroup/memory.max && -r /sys/fs/cgroup/memory.current ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]]; then
+              remaining=$((limit-$(cat /sys/fs/cgroup/memory.current)))
+              if (( remaining < available )); then available=$remaining; fi
+            fi
+          fi
+          # Kotlin's actual integrated backend exceeded a 6 GiB heap. Use
+          # the available runner's resources, retaining 25% for OS/native tools.
+          heap_mib=$((available/1024/1024*75/100))
+          if (( heap_mib < 6144 )); then
+            echo "Runner cannot admit the integrated Kotlin compiler ($heap_mib MiB available heap)" >&2
+            exit 1
+          fi
+          echo "NEXUS_SOURCE_HEAP_MIB=$heap_mib" >> "$GITHUB_ENV"
+          echo "Compiler heap: ${heap_mib} MiB; available: $((available/1024/1024)) MiB"
+      - name: Compile integrated Android and inherited reader sources
+        run: >
+          gradle --no-daemon --max-workers=1
+          -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8"
+          -Pkotlin.compiler.execution.strategy=in-process
+          -PnexusSourceVerification=true
+          :app:compileDebugKotlin :app:compileDebugJavaWithJavac
+          --stacktrace
+      - name: Exercise only newly changed intelligence and retention consumers
+        run: >
+          gradle --no-daemon --max-workers=1
+          -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8"
+          -Pkotlin.compiler.execution.strategy=in-process
+          -PnexusSourceVerification=true
+          :app:testDebugUnitTest
+          --tests '*NexusArtworkOriginalSelectionTest'
+          --tests '*NexusComicHistoricalCorrespondenceTest'
+          --tests '*NexusConditionalPreferenceTest'
+          --tests '*NexusMixedReadablePassagesTest'
+          --tests '*NexusVoiceOriginalRelationMemoryTest'
+          --tests '*NexusWritingContextualRecallTest'
+          --tests '*NexusWritingSemanticRecallTest'
+          --tests '*NexusMethodologyDerivativeTest'
+          --tests '*NexusMethodologyCharacterReplayTest'
+          --tests '*NexusMethodologyOutputAuthorityTest'
+          --stacktrace
+      - name: Verify all exact owner methodology source inventories
+        if: always()
+        run: python3 scripts/check_owner_k02_bundles.py
+      - name: Keep source and physical qualification distinct
+        if: always()
+        run: |
+          echo 'This job compiles Android production source and runs JVM plus host SQLite regressions. It does not compile or execute phone-only instrumentation or certify native QAIRT packaging, an installable APK, actual TeraBox account operations, offline device previews, or physical media playback.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intelligence-jvm-receipts-${{ github.sha }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            fusion/build/test-results/testDebugUnitTest/
+            rounder/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+  native-source-verification:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Confirm exact committed native source
+        run: |
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+          git ls-tree HEAD vendor/asterion-format
+      - name: Install pinned host Rust toolchain for source qualification
+        run: rustup toolchain install 1.101.0 --profile minimal
+      - name: Typecheck actual native library with its locked dependencies
+        id: native_typecheck
+        working-directory: vendor/asterion-format/native
+        run: cargo +1.101.0 check --locked --lib -j1
+      - name: Compile the actual native test harness once
+        id: native_test_binary
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')
+        working-directory: vendor/asterion-format/native
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.101.0 test --locked --lib -j1 --no-run --message-format=json > "$RUNNER_TEMP/nexus-native-build.jsonl"
+          # Read Cargo's actual test artifact, not a stale matching filename.
+          python3 - "$RUNNER_TEMP/nexus-native-build.jsonl" <<'PYTHON' >> "$GITHUB_ENV"
+          import json, sys
+          from pathlib import Path
+          executables = set()
+          for line in Path(sys.argv[1]).read_text().splitlines():
+              row = json.loads(line)
+              if row.get("reason") == "compiler-artifact" and row.get("profile", {}).get("test") and row.get("executable"):
+                  executables.add(row["executable"])
+          if len(executables) != 1:
+              raise RuntimeError(f"Expected one actual native test harness, got {executables}")
+          print("NEXUS_NATIVE_TEST_BINARY=" + executables.pop())
+          PYTHON
+      - name: Execute focused native production and preservation regressions
+        if: steps.native_test_binary.outcome == 'success'
+        working-directory: vendor/asterion-format/native
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NEXUS_GALLERY_NATIVE_VISUALS="$RUNNER_TEMP/gallery-native-visuals"
+          mkdir -p "$NEXUS_GALLERY_NATIVE_VISUALS"
+          status=0
+          test -x "$NEXUS_NATIVE_TEST_BINARY"
+          exec > >(tee "$RUNNER_TEMP/nexus-focused-native.log") 2>&1
+          for test in \
+            masked_unseen_contrast_cycles_improve_cross_view_correspondence \
+            ordinary_k01_plan_preserves_contextually_corroborated_witnesses \
+            relative_source_appearance_survives_view_gain_and_independently_reduces_local_residual \
+            contradictory_reference_cycles_and_hidden_ring_bytes_do_not_create_identity \
+            principal_geometry_frames_generalize_independent_rotations \
+            reciprocal_geometry_generalizes_held_out_tessellations_without_false_transfer \
+            coincident_surfaces_require_every_displacement_witness \
+            unlabeled_remeshed_surface_recovers_actual_motion_field_and_rejects_misleading_interior \
+            actual_static_morph_surface_participates_in_body_contact_before_skinning \
+            learned_movement_discriminates_unseen_order_at_new_register_and_clock \
+            unresolved_single_note_breaks_cross_phrase_relation_without_prediction_feedback \
+            learns_order_beyond_equal_frequency_and_retains_novel_branches \
+            no_prior_no_bias_and_unknown_breaks_context \
+            cumulative_ensemble_admission_keeps_single_receipts_and_rejects_leaked_targets \
+            ordinary_motifs::tests \
+            complementary_measured_support_generalizes_despite_a_stronger_fit_confound \
+            separate_visual_and_motion_rows_fit_jointly_and_replay_unseen_keys_and_cardinalities \
+            dimensionally_typed_product_and_joint_affine_are_discovered_from_fit_only
+          do
+            log="$(mktemp)"
+            if "$NEXUS_NATIVE_TEST_BINARY" "$test" --test-threads=1 2>&1 | tee "$log" &&
+              grep -Eq '^running [1-9][0-9]* tests?$' "$log" &&
+              grep -Eq 'test result: ok. [1-9][0-9]* passed; 0 failed' "$log"; then
+              echo "PASS: $test" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "FAIL: $test" >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+            rm -f "$log"
+          done
+          exit "$status"
+      - name: Pin the precise native FFI build tree
+        if: ${{ !cancelled() && steps.native_typecheck.outcome == 'success' }}
+        id: ffi_tree
+        shell: bash
+        run: echo "tree=$(git rev-parse HEAD:vendor/asterion-format/native)" >> "$GITHUB_OUTPUT"
+      - name: Restore only the exact previously compiled host FFI library
+        if: ${{ !cancelled() && steps.ffi_tree.outcome == 'success' }}
+        id: ffi_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/nexus-native-ffi
+          key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
+      - name: Build and verify the actual native FFI library
+        id: ffi_build
+        if: ${{ !cancelled() && steps.ffi_tree.outcome == 'success' }}
+        working-directory: vendor/asterion-format
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/nexus-native-ffi"
+          expected="${{ steps.ffi_tree.outputs.tree }}"
+          if [[ "${{ steps.ffi_cache.outputs.cache-hit }}" == true ]]; then
+            test "$(cat "$target/native-tree.txt")" = "$expected"
+            (cd "$target"; sha256sum --check library.sha256)
+          else
+            cargo +1.101.0 build --manifest-path native/Cargo.toml --locked --lib -j1
+            library="$PWD/native/target/debug/libasterion_store.so"
+            if [ ! -f "$library" ]; then
+              mapfile -t libs < <(find "$PWD/native/target/debug" -type f -name 'libasterion_store.so')
+              [ "${#libs[@]}" = 1 ]
+              library="${libs[0]}"
+            fi
+            test -s "$library"
+            mkdir -p "$target"
+            cp "$library" "$target/libasterion_store.so"
+            printf '%s\n' "$expected" > "$target/native-tree.txt"
+            (cd "$target"; sha256sum libasterion_store.so > library.sha256; sha256sum --check library.sha256)
+          fi
+          echo "ASTERION_NATIVE_LIBRARY=$target/libasterion_store.so" >> "$GITHUB_ENV"
+      - name: Retain the exact compiled source library before exercising it
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && steps.ffi_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nexus-native-ffi
+          key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
+      - name: Exercise authored K02 compiler and signed native task recovery with actual FFI
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' }}
+        id: ffi_execution
+        working-directory: vendor/asterion-format
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$ASTERION_NATIVE_LIBRARY"
+          exec > >(tee "$RUNNER_TEMP/nexus-ffi-checks.log") 2>&1
+          status=0
+          python3 -m unittest discover -s tests -p test_methodology_selection_source_policy.py -v || status=1
+          export PYTHONPATH="$PWD:$PWD/tests"
+          python3 -m unittest test_knowledge_portable.PortableKnowledgeTests.test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input -v || status=1
+          python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once -v || status=1
+          python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_independent_signed_population_keeps_scoped_repeated_selections_and_exact_artifacts -v || status=1
+          python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_signed_scoped_semantic_evidence_retracts_only_dependent_conclusions -v || status=1
+          python3 ../../scripts/check_owner_k02_bundles.py --native-library "$ASTERION_NATIVE_LIBRARY" || status=1
+          if (( status != 0 )); then exit "$status"; fi
+          echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gallery-native-rendered-fixtures-${{ github.sha }}
+          path: ${{ runner.temp }}/gallery-native-visuals/
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intelligence-native-receipts-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nexus-focused-native.log
+            ${{ runner.temp }}/nexus-ffi-checks.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Keep source and device qualification distinct
+        if: always()
+        run: echo 'Host native typechecking and focused host regressions do not qualify an Android AAR, QAIRT acceleration, signed knowledge, or physical-device behavior.' >> "$GITHUB_STEP_SUMMARY"

@@ -598,6 +598,7 @@ public final class PackageView extends View implements AutoCloseable {
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>>> periodControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,EditText>>> intensityControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> featureControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.Spinner>>> lockControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner>> themeControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner[]>> drawingControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
@@ -607,6 +608,7 @@ public final class PackageView extends View implements AutoCloseable {
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>> periodsByOffer=new java.util.ArrayList<>();periodControls.put(id,periodsByOffer);
                 java.util.ArrayList<java.util.LinkedHashMap<String,EditText>> intensitiesByOffer=new java.util.ArrayList<>();intensityControls.put(id,intensitiesByOffer);
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> featuresByOffer=new java.util.ArrayList<>();featureControls.put(id,featuresByOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.Spinner>> locksByOffer=new java.util.ArrayList<>();lockControls.put(id,locksByOffer);
                 java.util.ArrayList<android.widget.Spinner> themesByOffer=new java.util.ArrayList<>();themeControls.put(id,themesByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=visibleContextSources(slot.getJSONArray("offers"));java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
@@ -680,6 +682,26 @@ public final class PackageView extends View implements AutoCloseable {
                     }
                     java.util.LinkedHashMap<String,android.widget.CheckBox> features=new java.util.LinkedHashMap<>();featuresByOffer.add(features);
                     JSONArray knowledge=offer.optJSONArray("knowledgeChoices");android.widget.Spinner versions=null;
+                    java.util.LinkedHashMap<String,android.widget.Spinner> rosterChoices=new java.util.LinkedHashMap<>();locksByOffer.add(rosterChoices);
+                    JSONObject roster=slot.optJSONObject("lockRoster");
+                    if(roster!=null&&knowledge!=null){
+                        JSONArray states=roster.getJSONArray("states");
+                        java.util.ArrayList<String> labels=new java.util.ArrayList<>();labels.add("Automatic");
+                        for(int k=0;k<states.length();k++)labels.add(states.getJSONObject(k).getString("label"));
+                        JSONArray priorLocks=inputs.optJSONArray(roster.getString("input"));
+                        for(int k=0;k<knowledge.length();k++){
+                            JSONObject feature=knowledge.getJSONObject(k);String key=feature.getString("id");
+                            android.widget.TextView label=new android.widget.TextView(getContext());label.setText(feature.optString("label",key));driverPane.addView(label);
+                            android.widget.Spinner lock=new android.widget.Spinner(getContext());lock.setContentDescription(feature.optString("label",key)+" source lock");
+                            lock.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));
+                            if(priorLocks!=null)for(int r=0;r<priorLocks.length();r++){
+                                JSONObject prior=priorLocks.getJSONObject(r);
+                                if(!offer.getString("namespace").equals(prior.optString("namespace"))||!offer.getString("revision").equals(prior.optString("revision"))||!key.equals(prior.optString("feature")))continue;
+                                for(int j2=0;j2<states.length();j2++)if(states.getJSONObject(j2).getString("id").equals(prior.optString("state")))lock.setSelection(j2+1);
+                            }
+                            rosterChoices.put(key,lock);driverPane.addView(lock);
+                        }
+                    }
                     if("characterSources".equals(id)&&knowledge!=null){
                         EditText filter=new EditText(getContext());filter.setSingleLine(true);filter.setHint("Find a Character feature");filter.setContentDescription("Find actual Character features");
                         driverPane.addView(filter);
@@ -896,6 +918,19 @@ public final class PackageView extends View implements AutoCloseable {
                             inputs.put("retainedSceneObject",scene.getString("object"));
                         }
                         selected.put(handle);
+                    }
+                    JSONObject roster=slot.optJSONObject("lockRoster");
+                    if(roster!=null){
+                        JSONArray locks=new JSONArray();JSONArray states=roster.getJSONArray("states");
+                        for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
+                            JSONObject offer=compatible.getJSONObject(j);
+                            for(java.util.Map.Entry<String,android.widget.Spinner> row:lockControls.get(id).get(j).entrySet()){
+                                int chosen=row.getValue().getSelectedItemPosition();
+                                if(chosen>0)locks.put(new JSONObject().put("namespace",offer.getString("namespace")).put("revision",offer.getString("revision"))
+                                    .put("feature",row.getKey()).put("state",states.getJSONObject(chosen-1).getString("id")));
+                            }
+                        }
+                        inputs.put(roster.getString("input"),locks);
                     }
                     if("characterSources".equals(id))inputs.put("characterSelections",selectedFeatures);
                     else if("themeSource".equals(id))inputs.put("themeSelection",selectedTheme==null?JSONObject.NULL:selectedTheme);

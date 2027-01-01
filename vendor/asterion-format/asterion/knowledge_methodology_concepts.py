@@ -287,6 +287,7 @@ def methodology_source_evidence(methodology):
             Q("eq",G(page,"/namespace"),G(handle,"/namespace")),Q("eq",G(page,"/revision"),G(handle,"/revision")),
             Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),"read-pinned-profile"),C(0)))],
             Require(Both(Q("eq",G(record,"/id"),G(handle,"/object")),Q("eq",G(record,"/type"),C("asterion:profile")),
+                Q("eq",Len(G(record,"/payload/content/character.identity",C([]))),C(1)),
                 Q("eq",G(handle,"/operation"),C(slot["requiredOperation"])),
                 Q("ne",G(record,slot["sourcePointer"],C(None)),C(None))),
                 R(source=R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),object=G(handle,"/object"),operation=G(handle,"/operation")),
@@ -305,6 +306,32 @@ def methodology_source_evidence(methodology):
     requirements=methodology.get("sourceRequirements",{})
     conditions=[]
     selected=Map(V("bindings"),G(V("item"),"/identity"))
+    if "originalAlternative" in requirements:
+        role=requirements["originalAlternative"]
+        original=G(I(""),"/nativeInputs/"+role["inputRole"],C([]))
+        count=Len(original)
+        source=G(V("verifiedSourceEvidence"),"/"+role["slot"])
+        conditions.append(T(Q("eq",source,C(None)),
+            T(Q("eq",count,C(1)),Both(Q("eq",G(At(original,C(0)),"/state"),C("observed_input")),
+                Q("eq",G(At(original,C(0)),"/object"),G(At(original,C(0)),"/resource"))),C(False)),
+            Q("eq",count,C(0))))
+        evidence=Merge(evidence,R(originalInput=original))
+    if "featureRoster" in requirements:
+        from .knowledge_providers import Entries
+        rule=requirements["featureRoster"]
+        locks=G(I(""),"/"+rule["input"],C([]))
+        parent=G(V("verifiedSourceEvidence"),"/"+rule["slot"])
+        source=G(parent,"/source")
+        features=G(parent,"/character/features")
+        identities=Map(Entries(features),At(V("item"),C(0)))
+        states=C([row["id"] for row in rule["states"]])
+        valid=Filter(locks,Both(Q("eq",G(V("item"),"/namespace"),G(source,"/namespace")),
+            Q("eq",G(V("item"),"/revision"),G(source,"/revision")),Q("in",G(V("item"),"/feature"),identities),
+            Q("in",G(V("item"),"/state"),states)))
+        distinct=Len({"op":"unique","value":Map(locks,G(V("item"),"/feature"))})
+        conditions.append(Both(Q("eq",Len(valid),Len(locks)),Q("eq",distinct,Len(locks))))
+        verified=Map(locks,R(id=G(V("item"),"/feature"),state=G(V("item"),"/state"),source=source,
+            feature=At(features,G(V("item"),"/feature"))))
     if "selectedGroup" in requirements:
         group=requirements["selectedGroup"]
         length=Len(Filter(selected,Q("in",V("item"),C(group["identities"]))))
@@ -316,7 +343,9 @@ def methodology_source_evidence(methodology):
         distinct=Len({"op":"unique","value":Map(forms,G(V("item"),"/character"+rule["identityPath"]))})
         roles=Map(forms,G(V("item"),"/character"+rule["formPath"]))
         required=rule["requiredForms"]
-        validated=Both(Q("eq",Len(forms),C(len(required))),Q("eq",distinct,C(len(required))),
+        primary=G(V("verifiedSourceEvidence"),"/"+rule["primary"]+"/character")
+        primary_family=G(primary,rule["familyPath"],G(primary,rule["identityPath"]))
+        validated=Both(Q("eq",primary_family,family),Q("eq",Len(forms),C(len(required))),Q("eq",distinct,C(len(required))),
             Q("gt",Len(family),C(0)),Q("eq",Len(Filter(forms,Q("eq",G(V("item"),"/character"+rule["familyPath"]),family))),C(len(required))),
             *[Q("in",C(role),roles) for role in required])
         conditions.append(T(Q("in",C(rule["identity"]),selected),
@@ -328,7 +357,10 @@ def methodology_source_evidence(methodology):
         parent_id=G(parent,rule["identityPath"]);original_id=G(original,rule["identityPath"])
         conditions.append(T(Q("eq",parent_id,original_id),C(True),
             Q("eq",G(parent,rule["familyPath"],C(None)),original_id)))
-    return L([("verifiedSourceEvidence",evidence)],Require(Both(*conditions),V("verifiedSourceEvidence"),
+    actual=V("verifiedSourceEvidence")
+    if "featureRoster" in requirements:
+        actual=Merge(actual,R(featureLocks=verified))
+    return L([("verifiedSourceEvidence",evidence)],Require(Both(*conditions),actual,
         "signed-source-relationship-requirements")) if conditions else evidence
 
 

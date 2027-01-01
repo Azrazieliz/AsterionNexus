@@ -25,19 +25,22 @@ internal object NexusMethodologyDerivative {
         if(row.optString("profile")!="K01"||!p.uuid.matches(pin.optString("namespace"))||
             !p.sha.matches(pin.optString("revision"))||pin.optString("object").isBlank()||
             row.optJSONObject("character")?.optJSONObject("identity")==null)return null
+        val identity=row.getJSONObject("character").getJSONObject("identity")
+        if(identity.optString("canonicalForm").isBlank()||parentSeries(identity)==null)return null
         return row
     }
+    private fun parentSeries(identity:JSONObject):String?=when(val value=identity.opt("series")){
+        is String->value
+        is JSONObject->listOf("name","canonicalId","code").map{value.optString(it)}.firstOrNull{it.isNotBlank()}
+        else->null
+    }?.takeIf{it.isNotBlank()}
     fun proof(work:String,saved:NexusIntegratedResults.Saved,intent:JSONObject,receiptSha:String):JSONObject?{
         val parent=primary(intent)?:return null
         val project=intent.getString("project")
         val scope="authored-methodology-derived-character"
         val title="Unnamed derived design "+work
         val identity=parent.getJSONObject("character").getJSONObject("identity")
-        val series=when(val value=identity.opt("series")){
-            is String->value
-            is JSONObject->listOf("name","canonicalId","code").map{value.optString(it)}.firstOrNull{it.isNotBlank()}
-            else->null
-        }?.takeIf{it.isNotBlank()}?:return null
+        val series=parentSeries(identity)?:return null
         require(p.uuid.matches(work)&&p.uuid.matches(project)&&saved.mime=="image/png"&&p.sha.matches(receiptSha))
         return JSONObject().put("schema",SCHEMA).put("work",work).put("project",project)
             .put("identity",title).put("scope",scope).put("series",series)

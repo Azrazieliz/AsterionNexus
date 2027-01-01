@@ -131,9 +131,25 @@ def _stages(methodology, operation_ids):
         Q("eq", Len(Filter(V("bindings"), Q("ne", G(V("item"), "/native", C(None)), C(None)))), Len(V("bindings"))),
         V("bindings"), "all-selected-concepts-have-owned-native-fragments")
     from .knowledge_methodology_concepts import methodology_source_evidence
+    from .knowledge_laboratory import REQUEST_INPUTS
+    declared_parameters={}
+    for parameter in methodology.get("laboratory",{}).get("parameterControls",[]):
+        identity=parameter["id"]
+        if identity in REQUEST_INPUTS or parameter.get("bindToConstruction") is not True:continue
+        value=G(I(""),"/"+identity,C(parameter["default"]))
+        kind=parameter["type"]
+        if kind=="choice":
+            value=Require(Q("in",value,C([row["value"] for row in parameter["options"]])),value,"authored-parameter-choice")
+        elif kind in ("integer","number"):
+            bounds=[]
+            if "minimum" in parameter:bounds.append(Q("ge",value,C(parameter["minimum"])))
+            if "maximum" in parameter:bounds.append(Q("le",value,C(parameter["maximum"])))
+            if bounds:value=Require(Both(*bounds),value,"authored-parameter-extent")
+        declared_parameters[identity]=value
     native_context = Merge(I("/context"), R(sourceEvidence=methodology_source_evidence(methodology), instruction=I("/instruction"), selectedBindings=V("bindings"), controls=G(state, "/controls"),
         seed=seed, frozenSlots=Map(V("bindings"), G(V("item"), "/slot")), previousNative=C(None), counterexamples=C([]),
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
+    if declared_parameters:native_context=Merge(native_context,R(authoredParameters=R(**declared_parameters)))
     # History is exact previous native designs, never a scalar score, preset
     # archetype or selected winner. File-owned authoring rules may inspect it.
     history = Map(G(state,"/population"),R(index=G(V("item"),"/index"),native=G(V("item"),"/native")))
@@ -179,6 +195,13 @@ def _stages(methodology, operation_ids):
         R(native=G(candidate, "/native"), constraints=G(candidate, "/validation"), integration=G(candidate, "/integrationEvidence"),
           source=R(authority=C(methodology["authority"]), operation=C(operation_ids["methodology.construct"])),
           retainedBindings=G(candidate, "/bindings"))))), R(seed=seed, revision=G(producer, "/revision"), instruction=I("/instruction")))
+    original_alternative=methodology.get("sourceRequirements",{}).get("originalAlternative")
+    if original_alternative:
+        role=original_alternative["inputRole"]
+        # The exact observed input is forwarded to the producing executable.
+        # It is never inferred from a title, a thumbnail or a missing file.
+        original=G(I(""),"/nativeInputs/"+role,C([]))
+        production_inputs=T(Q("eq",Len(original),C(1)),Merge(production_inputs,R(nativeInputs=R(**{role:original}))),production_inputs)
     produce = {"op": "native.invoke", "request": Merge(native_request_scope(producer), R(inputs=production_inputs,
         seed={"op": "digest", "domain": "Methodology-native-realization-seed/v1", "bytes": True, "value": seed}))}
     realize = L([("production", produce), ("result", G(V("production"), "/result", C(None)))],

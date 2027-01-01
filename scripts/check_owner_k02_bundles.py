@@ -104,6 +104,14 @@ def sign_reopen(library, which, literal):
                         value=session.request({"method":"nativeInvoke","operation":"methodology.controls",
                             "inputs":{"control":identity,"score":score}})["result"]
                         assert value["input"]==score or (score=="X" and value["input"] is None)
+                    from asterion.store import Fault
+                    try:
+                        session.request({"method":"nativeInvoke","operation":"methodology.controls",
+                            "inputs":{"control":identity,"score":control["minimum"]-1}})
+                    except Fault:
+                        pass
+                    else:
+                        raise AssertionError(f"{which}: {identity} accepted out-of-range numeric direction")
                 # Exercise the actual owned concept activation/constructor
                 # on one frozen selection. This is native source realization,
                 # not the external image producer or an artistic qualification.
