@@ -32,7 +32,7 @@ internal object NexusGeometryTraining {
         val available=NexusLibraryNativeTraining.available(c,source.account,signal,"E03")
         val prepared=available.prepared
         val review=NexusNativePreparation.review(c,source)
-        val capture=review.observation?.let{NexusLibraryPreparedTraining.capture(source,it).capturePin}
+        val capture=review.observation?.takeIf{it.capture!=null}?.let{NexusLibraryPreparedTraining.capture(source,it).capturePin}
         // Retained terminal work belongs to its frozen inventory. A later
         // inventory must not be blocked by an unrelated completed course.
         val active=available.started.filter{run->

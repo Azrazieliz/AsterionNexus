@@ -10,7 +10,18 @@ use sha2::{Digest,Sha256};
 const SCHEMA:&str="asterion.semantic-memory/1";
 type Substitution=BTreeMap<String,Value>;
 #[derive(Clone)]
-struct Fact{atom:Value,key:String,tier:u8,proof:Value}
+struct Fact{atom:Value,key:String,tier:u8,proof:Value,additional_source_proofs:Vec<Value>}
+type RelationKey=(String,String,bool);
+fn relation_key(atom:&Value)->RelationKey{
+    (atom["predicate"].as_str().unwrap_or_default().into(),atom["scope"].as_str().unwrap_or_default().into(),atom["negative"]==true)
+}
+fn index_fact(index:&mut BTreeMap<RelationKey,Vec<usize>>,fact:&Fact,i:usize,held:&mut u64,b:&mut Budget<'_>)->Result<()>{
+    let key=relation_key(&fact.atom);
+    let bytes=if index.contains_key(&key){16}else{key.0.len()as u64+key.1.len()as u64+192};
+    *held=held.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: exact scoped semantic relation index")?;
+    b.charge(bytes.div_ceil(8)+1,0)?;
+    index.entry(key).or_default().push(i);Ok(())
+}
 
 fn text<'a>(value:&'a Value,key:&str)->Result<&'a str>{
     value[key].as_str().filter(|s|!s.is_empty()&&!s.chars().any(char::is_control))
@@ -177,15 +188,24 @@ pub(crate) fn reason(state:&Value,request:&Value,b:&mut Budget<'_>)->Result<Valu
     let maximum_facts=request["limits"]["facts"].as_u64().unwrap_or(b.limits.memory_bytes/1024);
     let maximum_joins=request["limits"]["joins"].as_u64().unwrap_or(b.limits.work.saturating_sub(b.work));
     if maximum_facts==0||maximum_joins==0{return Err("E_RESOURCE_EXHAUSTED: semantic reasoning grant has no available frontier".into());}
-    let mut facts=Vec::<Fact>::new();let mut known=BTreeSet::<(String,u8)>::new();let mut record_ids=BTreeSet::new();
+    let mut facts=Vec::<Fact>::new();let mut known=BTreeMap::<(String,u8),usize>::new();let mut index=BTreeMap::<RelationKey,Vec<usize>>::new();let mut record_ids=BTreeSet::new();
     for row in rows(&next,"facts")?{
         b.branch()?;source_record(row,b)?;check_atom(&row["atom"],signatures,None,b)?;
         if !record_ids.insert(text(row,"id")?){return Err("E_CONFLICT: repeated retained semantic record identity".into());}
         account(row,&mut held,b)?;
         let tier=match row["origin"].as_str(){Some("hypothesis")=>2,Some("source-assertion")=>1,_=>0};let key=atom_key(&row["atom"])?;
-        if known.insert((key.clone(),tier)){
+        let proof=json!({"kind":"source","record":row["id"],"sources":row["sources"],"origin":row["origin"]});
+        if let Some(&i)=known.get(&(key.clone(),tier)){
+            // One logical fact can have several independent source records.
+            // Retain every exact witness, not several copies of the fact.
+            account(&proof,&mut held,b)?;
+            facts[i].additional_source_proofs.push(proof);
+        }else{
             if facts.len()as u64>=maximum_facts{return Err("E_RESOURCE_EXHAUSTED: semantic base evidence exceeds granted fact capacity".into());}
-            facts.push(Fact{atom:row["atom"].clone(),key,tier,proof:json!({"kind":"source","record":row["id"],"sources":row["sources"],"origin":row["origin"]})});
+            let i=facts.len();
+            let fact=Fact{atom:row["atom"].clone(),key:key.clone(),tier,proof,additional_source_proofs:vec![]};
+            index_fact(&mut index,&fact,i,&mut held,b)?;
+            known.insert((key,tier),i);facts.push(fact);
         }
     }
     for rule in rows(&next,"rules")?{
@@ -203,18 +223,20 @@ pub(crate) fn reason(state:&Value,request:&Value,b:&mut Budget<'_>)->Result<Valu
     }
     let mut joins=0u64;let mut complete=true;let mut rounds=0u64;
     'closure:loop{
-        b.check()?;let mut additions=Vec::<Fact>::new();
+        b.check()?;let mut additions=Vec::<Fact>::new();let mut added=BTreeSet::new();
         for rule in rows(&next,"rules")?{
-            let mut frontier=vec![(Substitution::new(),Vec::<String>::new(),match rule["origin"].as_str(){Some("hypothesis")=>2u8,Some("source-assertion")=>1u8,_=>0u8})];
+            let mut frontier=vec![(Substitution::new(),Vec::<(String,u8)>::new(),match rule["origin"].as_str(){Some("hypothesis")=>2u8,Some("source-assertion")=>1u8,_=>0u8})];
             let mut frontier_retained=256u64;
             for premise in rows(rule,"premises")?{
                 let mut following=Vec::new();let mut frontier_bytes=0;
+                let relation=relation_key(premise);
                 for(bindings,proof,tier)in &frontier{
-                    for fact in &facts{
+                    for &id in index.get(&relation).into_iter().flatten(){
+                        let fact=&facts[id];
                         if joins>=maximum_joins{complete=false;break 'closure;}
                         joins+=1;b.charge(1,0)?;
                         if let Some(bound)=match_atom(premise,&fact.atom,bindings){
-                            let mut support=proof.clone();support.push(fact.key.clone());
+                            let mut support=proof.clone();support.push((fact.key.clone(),fact.tier));
                             let row=json!({"bindings":bound,"proof":support});account(&row,&mut frontier_bytes,b)?;
                             if held.checked_add(frontier_retained).and_then(|n|n.checked_add(frontier_bytes)).is_none_or(|n|n>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: concurrent semantic join frontiers".into());}
                             following.push((bound,support,(*tier).max(fact.tier)));
@@ -225,15 +247,16 @@ pub(crate) fn reason(state:&Value,request:&Value,b:&mut Budget<'_>)->Result<Valu
             }
             for(bindings,support,tier)in frontier{
                 let atom=substitute(&rule["conclusion"],&bindings)?;let key=atom_key(&atom)?;
-                if known.contains(&(key.clone(),tier))||additions.iter().any(|fact|fact.key==key&&fact.tier==tier){continue;}
+                if known.contains_key(&(key.clone(),tier))||!added.insert((key.clone(),tier)){continue;}
                 if (facts.len()+additions.len())as u64>=maximum_facts{complete=false;break 'closure;}
-                let proof=json!({"kind":"rule","rule":rule["id"],"premises":support,"bindings":bindings,"sources":rule["sources"]});
+                let proof=json!({"kind":"rule","rule":rule["id"],"premises":support.iter().map(|(key,_)|key).collect::<Vec<_>>(),
+                    "premiseTiers":support.iter().map(|(_,tier)|*tier).collect::<Vec<_>>(),"bindings":bindings,"sources":rule["sources"]});
                 account(&json!({"atom":atom,"proof":proof}),&mut held,b)?;
-                additions.push(Fact{atom,key,tier,proof});
+                additions.push(Fact{atom,key,tier,proof,additional_source_proofs:vec![]});
             }
         }
         if additions.is_empty(){break;}
-        for fact in additions{known.insert((fact.key.clone(),fact.tier));facts.push(fact);}rounds+=1;
+        for fact in additions{let i=facts.len();index_fact(&mut index,&fact,i,&mut held,b)?;known.insert((fact.key.clone(),fact.tier),i);facts.push(fact);}rounds+=1;
     }
     let mut answers=Vec::new();
     if let Some(queries)=request["queries"].as_array(){for query in queries{
@@ -273,12 +296,16 @@ pub(crate) fn reason(state:&Value,request:&Value,b:&mut Budget<'_>)->Result<Valu
     let mut contradictions=Vec::new();
     for fact in facts.iter().filter(|f|f.atom["negative"]==false){
         b.charge(1,0)?;
-        if known.contains(&(atom_key(&opposite(&fact.atom))?,fact.tier)){
+        if known.contains_key(&(atom_key(&opposite(&fact.atom))?,fact.tier)){
             b.charge(facts.len()as u64*2+1,0)?;
             contradictions.push(json!({"atom":fact.atom,"evidenceTier":fact.tier,"truth":truth(&fact.atom,&facts,fact.tier)}));
         }
     }
-    let derivations=facts.iter().map(|fact|json!({"atom":fact.atom,"key":fact.key,"evidenceTier":fact.tier,"proof":fact.proof})).collect::<Vec<_>>();
+    let derivations=facts.iter().map(|fact|{
+        let mut row=json!({"atom":fact.atom,"key":fact.key,"evidenceTier":fact.tier,"proof":fact.proof});
+        if !fact.additional_source_proofs.is_empty(){row["additionalSourceProofs"]=json!(fact.additional_source_proofs);}
+        row
+    }).collect::<Vec<_>>();
     let revision=operative::digest("semantic-memory-revision/1",&next)?;next["revision"]=json!(revision);
     let result=json!({"schema":"asterion.semantic-reasoning/1","memory":next,"answers":answers,"quantified":quantified,"conclusions":derivations,
         "contradictions":contradictions,"retractedSources":invalidated,"dependentConclusionsRecomputed":true,
@@ -413,4 +440,55 @@ pub(crate) fn from_written_loaded(b:&mut Budget<'_>,load:&mut impl crate::knowle
     }
     if signatures.is_empty()&&facts.is_empty()&&rules.is_empty(){return Ok(Value::Null);}
     reason(&Value::Null,&json!({"signatures":signatures,"addFacts":facts,"addRules":rules}),b)
+}
+
+#[cfg(test)]
+mod indexed_provenance_tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    fn entity(name:&str)->Value{json!({"type":"person","entity":name})}
+    fn atom(predicate:&str,scope:&str,a:Value,z:Value)->Value{json!({"predicate":predicate,"scope":scope,"negative":false,"arguments":[a,z]})}
+    fn source(id:&str,origin:&str,atom:Value)->Value{json!({"id":id,"origin":origin,"sources":[format!("passage:{id}")],"atom":atom})}
+    #[test]
+    fn exact_scoped_relation_index_retains_independent_proofs_and_dependency_tiers()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Default::default(),&cancel);
+        let alias=atom("alias","scene-one",entity("Neri"),entity("N-17"));
+        let relationship=atom("knows","scene-one",entity("N-17"),entity("Ivo"));
+        let wanted=atom("knows","scene-one",entity("Neri"),entity("Ivo"));
+        let independent=atom("knows","scene-two",entity("Neri"),entity("Ivo"));
+        let mut opposing=wanted.clone();opposing["negative"]=json!(true);
+        let mut records=vec![source("alias-attestation-a","observed",alias.clone()),
+            source("alias-attestation-b","observed",alias.clone()),source("alias-hypothesis","hypothesis",alias.clone()),
+            source("relation","observed",relationship),source("same-label-other-scope","observed",independent.clone()),
+            source("mistaken-attribution","source-assertion",opposing)];
+        // Real unrelated scoped propositions cannot exhaust the join grant.
+        for i in 0..400{records.push(source(&format!("other-{i}"),"observed",
+            atom("knows","unrelated",entity(&format!("person-{i}")),entity("Ivo"))));}
+        let a=json!({"var":"a"});let x=json!({"var":"x"});let z=json!({"var":"z"});
+        let rule=json!({"id":"scoped-alias-rule","origin":"observed","sources":["authored:scope-rule"],
+            "variables":{"a":"person","x":"person","z":"person"},
+            "premises":[atom("alias","scene-one",a.clone(),x.clone()),atom("knows","scene-one",x,z.clone())],
+            "conclusion":atom("knows","scene-one",a,z)});
+        let initial=reason(&Value::Null,&json!({"signatures":{"alias":["person","person"],"knows":["person","person"]},
+            "addFacts":records,"addRules":[rule],"queries":[wanted,independent],"limits":{"joins":64}}),&mut b)?;
+        assert_eq!(initial["complete"],true);
+        assert_eq!(initial["answers"][0]["established"]["value"],"supported");
+        assert_eq!(initial["answers"][0]["attributed"]["value"],"refuted");
+        let facts=initial["conclusions"].as_array().unwrap();
+        let base=facts.iter().find(|f|f["atom"]==alias&&f["evidenceTier"]==0).unwrap();
+        assert_eq!(base["proof"]["record"],"alias-attestation-a");
+        assert_eq!(base["additionalSourceProofs"][0]["record"],"alias-attestation-b");
+        let inferred=facts.iter().find(|f|f["atom"]==wanted&&f["evidenceTier"]==2).unwrap();
+        assert_eq!(inferred["proof"]["premiseTiers"],json!([2,0]));
+        let first=reason(&initial["memory"],&json!({"baseRevision":initial["memory"]["revision"],
+            "removeFacts":["alias-attestation-a"],"queries":[wanted,independent],"limits":{"joins":64}}),&mut b)?;
+        assert_eq!(first["answers"],initial["answers"]);
+        let next=reason(&first["memory"],&json!({"baseRevision":first["memory"]["revision"],
+            "removeFacts":["alias-attestation-b"],"queries":[wanted,independent],"limits":{"joins":64}}),&mut b)?;
+        assert_eq!(next["answers"][0]["established"]["value"],"unknown");
+        assert_eq!(next["answers"][0]["hypothetical"]["value"],"supported");
+        assert_eq!(next["answers"][1],initial["answers"][1]);
+        Ok(())
+    }
 }
