@@ -1662,6 +1662,28 @@ def compile_selection(methodology):
     excluded = set(taxonomy.get("excludedLeaves", ())) | set(policy.get("excludedLeaves", ()))
     pools = pools_for_taxonomy({**taxonomy, "excludedLeaves": sorted(excluded)})
     functions = random_functions()
+    automatic = policy.get("automaticDraw")
+    if automatic is not None:
+        # A file-authored automatic sampler is separate from selecting
+        # primary concepts. No outside instruction, score, or reference
+        # participates in the pinned draw's seed or eligible population.
+        if (not isinstance(automatic,dict) or set(automatic)!={"minimumAtoms","maximumAtoms","population"} or
+                any(type(automatic.get(k)) is not int or automatic[k]<1 for k in automatic) or
+                automatic["maximumAtoms"]<automatic["minimumAtoms"] or len(pools["all"])<automatic["maximumAtoms"] or
+                policy.get("fixedCount")!=automatic["population"] or policy.get("allowedKinds")!=[] or
+                minimum!=0 or policy.get("maximumTerms")!=0):
+            fail("invalid_automatic_draw","An automatic sampler needs a pinned positive extent, exact population and no manual selections")
+        lo,hi=automatic["minimumAtoms"],automatic["maximumAtoms"]
+        extent=Z("add",C(lo),Call("drawIndex",C(hi-lo+1),R(seed=I("/seed"),candidate=V("candidate"),role=C("extent")),C(0)))
+        available=Filter(C(pools["all"]), Q("ne",Q("in",V("item"),Map(V("prior"),G(V("item"),"/identity"))),C(True)))
+        next_binding=L([("pool",available),("identity",Call("draw",V("pool"),R(seed=I("/seed"),candidate=V("candidate"),slot=V("slot")),C(0)))],
+            R(slot=V("slot"),identity=V("identity"),selection=R(kind=C("canonical"),state=C("bound"),pool=List(V("identity")),
+                requested=R(kind=C("automatic-draw"))),native=At(C(keyed(taxonomy["entries"])),V("identity"))))
+        bindings=Fold(Range(C(0),extent),C([]),Concat(V("prior"),List(next_binding)), "slot","prior")
+        candidates=Map(Range(C(0),I("/count")),R(index=V("candidate"),group=C(None),bindings=bindings,frozen=C(True)),"candidate")
+        return Program(Require(Both(Q("eq",I("/count"),C(automatic["population"])),Q("eq",Len(I("/selections")),C(0))),
+            R(state=C("bound-selection"),candidates=candidates,seed=I("/seed"),replacementAcrossCandidates=C(True),
+                taxonomyUnchanged=C(True),producedArtwork=C(False),selections=C([])),"owned-internal-automatic-draw"),functions)
     normalized = {"op": "normalize", "value": G(V("selection"), "/value", C("")), "lowercase": True, "trim": True}
     # `at` is evaluated only after membership, preserving an absent literal as
     # an explicitly scoped TLCR rather than converting it to a canonical SC.
@@ -4967,10 +4989,11 @@ class KnowledgeProvider:
             fixed_direct["instruction"]=""
         assembly.object("methodology/laboratory", "methodology:laboratory", {**cooperation, "title": laboratory.get("title",method["purpose"].get("title", "Construction")),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
-            "producerRole": producer_role, "inputSlots": method["laboratoryInputs"],
+            "producerRole": producer_role, "producerProfile":laboratory.get("producerProfile"), "producerOperation":laboratory.get("producerOperation"), "inputSlots": method["laboratoryInputs"],
             "hideInstruction": laboratory.get("hideInstruction", True),
             "parameterControls": list(parameters.values()),
-            "actions": {"Create" if direct else "Construct": {**task_action, "inputs": {"context": method["taskContext"], **fixed_direct}}}}, role="methodology.laboratory")
+            "presentation": laboratory.get("presentation"),
+            "actions": {} if laboratory.get("presentation")=="theme-plan" else {"Create" if direct else "Construct": {**task_action, "inputs": {"context": method["taskContext"], **fixed_direct}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
             assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget, retained=assembly.retained), role="methodology.experiments")
 

@@ -28,6 +28,11 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val ORDINARY_REFERENCE="nexus.ordinary-reference-study"
         private const val CATALOG_CHARACTER="nexus.catalog-character"
         private const val DIRECT_AUTHOR="nexus.direct-authoring-mode"
+        private const val THEME_METHOD="nexus.exact-theme-method"
+        internal fun themeMethod(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):Intent{
+            require(pin.kind=="knowledge"&&pin.profile=="K02")
+            return directAuthor(c,"K03",project,"theme").putExtra(THEME_METHOD,NexusPrivateReviewSource.uri(c,pin).toString())
+        }
         internal fun directAuthor(c:Context,type:String,project:String,source:String):Intent{
             require((type to source) in setOf("K01" to "character","K02" to "written","K03" to "theme","K03" to "concept","K03" to "references",
                 "K04" to "references","K05" to "references","K06" to "concept"))
@@ -69,7 +74,13 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             when(requested to source){
                 "K01" to "character"->setContent{NexusSkin{NexusDirectCharacterScreen(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
                 "K02" to "written"->setContent{NexusSkin{NexusDirectWrittenCreatorScreen(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
-                "K03" to "theme"->setContent{NexusSkin{NexusThemeCreationStudio(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
+                "K03" to "theme"->{
+                    val method=intent.getStringExtra(THEME_METHOD)?.let{raw->
+                        runCatching{NexusPrivateReviewSource.parse(this,android.net.Uri.parse(raw))}.getOrNull()
+                    }
+                    if(intent.hasExtra(THEME_METHOD)&&(method==null||method.kind!="knowledge"||method.profile!="K02")){finish();return}
+                    setContent{NexusSkin{NexusThemeCreationStudio(this@NexusKnowledgeCreationActivity,null,project,method){finish()}}}
+                }
                 "K03" to "concept","K06" to "concept"->setContent{NexusSkin{NexusDirectConceptCreatorScreen(this@NexusKnowledgeCreationActivity,checkNotNull(requested),null,project){finish()}}}
                 "K03" to "references","K04" to "references","K05" to "references"->setContent{NexusSkin{NexusDirectReferenceCreatorScreen(this@NexusKnowledgeCreationActivity,checkNotNull(requested),null,project){finish()}}}
                 else->finish()

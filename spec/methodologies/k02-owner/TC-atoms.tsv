@@ -1,0 +1,2401 @@
+id	atom	domain	family
+TA-0001	andesite	Rock, earth and crystal	Bedrock
+TA-0002	basalt	Rock, earth and crystal	Bedrock
+TA-0003	diorite	Rock, earth and crystal	Bedrock
+TA-0004	dolerite	Rock, earth and crystal	Bedrock
+TA-0005	gabbro	Rock, earth and crystal	Bedrock
+TA-0006	granite	Rock, earth and crystal	Bedrock
+TA-0007	lava	Rock, earth and crystal	Bedrock
+TA-0008	obsidian	Rock, earth and crystal	Bedrock
+TA-0009	pegmatite	Rock, earth and crystal	Bedrock
+TA-0010	peridotite	Rock, earth and crystal	Bedrock
+TA-0011	porphyry	Rock, earth and crystal	Bedrock
+TA-0012	pumice	Rock, earth and crystal	Bedrock
+TA-0013	rhyolite	Rock, earth and crystal	Bedrock
+TA-0014	scoria	Rock, earth and crystal	Bedrock
+TA-0015	tuff	Rock, earth and crystal	Bedrock
+TA-0016	breccia	Rock, earth and crystal	Sediment
+TA-0017	chalk	Rock, earth and crystal	Sediment
+TA-0018	chert	Rock, earth and crystal	Sediment
+TA-0019	coal	Rock, earth and crystal	Sediment
+TA-0020	conglomerate	Rock, earth and crystal	Sediment
+TA-0021	dolomite	Rock, earth and crystal	Sediment
+TA-0022	flint	Rock, earth and crystal	Sediment
+TA-0023	lignite	Rock, earth and crystal	Sediment
+TA-0024	limestone	Rock, earth and crystal	Sediment
+TA-0025	marl	Rock, earth and crystal	Sediment
+TA-0026	mudstone	Rock, earth and crystal	Sediment
+TA-0027	sandstone	Rock, earth and crystal	Sediment
+TA-0028	shale	Rock, earth and crystal	Sediment
+TA-0029	travertine	Rock, earth and crystal	Sediment
+TA-0030	anthracite	Rock, earth and crystal	Metamorphic
+TA-0031	gneiss	Rock, earth and crystal	Metamorphic
+TA-0032	hornfels	Rock, earth and crystal	Metamorphic
+TA-0033	marble	Rock, earth and crystal	Metamorphic
+TA-0034	phyllite	Rock, earth and crystal	Metamorphic
+TA-0035	quartzite	Rock, earth and crystal	Metamorphic
+TA-0036	schist	Rock, earth and crystal	Metamorphic
+TA-0037	serpentinite	Rock, earth and crystal	Metamorphic
+TA-0038	slate	Rock, earth and crystal	Metamorphic
+TA-0039	soapstone	Rock, earth and crystal	Metamorphic
+TA-0040	cinders	Rock, earth and crystal	Loose matter
+TA-0041	clay	Rock, earth and crystal	Loose matter
+TA-0042	cobbles	Rock, earth and crystal	Loose matter
+TA-0043	earth	Rock, earth and crystal	Loose matter
+TA-0044	gravel	Rock, earth and crystal	Loose matter
+TA-0045	grit	Rock, earth and crystal	Loose matter
+TA-0046	loam	Rock, earth and crystal	Loose matter
+TA-0047	mud	Rock, earth and crystal	Loose matter
+TA-0048	ochre	Rock, earth and crystal	Loose matter
+TA-0049	peat	Rock, earth and crystal	Loose matter
+TA-0050	sand	Rock, earth and crystal	Loose matter
+TA-0051	scree	Rock, earth and crystal	Loose matter
+TA-0052	silt	Rock, earth and crystal	Loose matter
+TA-0053	till	Rock, earth and crystal	Loose matter
+TA-0054	cluster	Rock, earth and crystal	Crystal habits
+TA-0055	concretion	Rock, earth and crystal	Crystal habits
+TA-0056	dendrite	Rock, earth and crystal	Crystal habits
+TA-0057	druse	Rock, earth and crystal	Crystal habits
+TA-0058	fault	Rock, earth and crystal	Crystal habits
+TA-0059	geode	Rock, earth and crystal	Crystal habits
+TA-0060	inclusion	Rock, earth and crystal	Crystal habits
+TA-0061	nodule	Rock, earth and crystal	Crystal habits
+TA-0062	prism	Rock, earth and crystal	Crystal habits
+TA-0063	rosette	Rock, earth and crystal	Crystal habits
+TA-0064	stalactite	Rock, earth and crystal	Crystal habits
+TA-0065	stalagmite	Rock, earth and crystal	Crystal habits
+TA-0066	stratum	Rock, earth and crystal	Crystal habits
+TA-0067	vein	Rock, earth and crystal	Crystal habits
+TA-0068	alabaster	Rock, earth and crystal	Minerals
+TA-0069	azurite	Rock, earth and crystal	Minerals
+TA-0070	bismuth	Rock, earth and crystal	Minerals
+TA-0071	calcite	Rock, earth and crystal	Minerals
+TA-0072	chrysocolla	Rock, earth and crystal	Minerals
+TA-0073	cinnabar	Rock, earth and crystal	Minerals
+TA-0074	fluorite	Rock, earth and crystal	Minerals
+TA-0075	galena	Rock, earth and crystal	Minerals
+TA-0076	graphite	Rock, earth and crystal	Minerals
+TA-0077	gypsum	Rock, earth and crystal	Minerals
+TA-0078	halite	Rock, earth and crystal	Minerals
+TA-0079	hematite	Rock, earth and crystal	Minerals
+TA-0080	magnetite	Rock, earth and crystal	Minerals
+TA-0081	malachite	Rock, earth and crystal	Minerals
+TA-0082	mica	Rock, earth and crystal	Minerals
+TA-0083	pyrite	Rock, earth and crystal	Minerals
+TA-0084	quartz	Rock, earth and crystal	Minerals
+TA-0085	selenite	Rock, earth and crystal	Minerals
+TA-0086	sulfur	Rock, earth and crystal	Minerals
+TA-0087	talc	Rock, earth and crystal	Minerals
+TA-0088	tourmaline	Rock, earth and crystal	Minerals
+TA-0089	agate	Rock, earth and crystal	Gemstones
+TA-0090	amethyst	Rock, earth and crystal	Gemstones
+TA-0091	aquamarine	Rock, earth and crystal	Gemstones
+TA-0092	beryl	Rock, earth and crystal	Gemstones
+TA-0093	carnelian	Rock, earth and crystal	Gemstones
+TA-0094	citrine	Rock, earth and crystal	Gemstones
+TA-0095	diamond	Rock, earth and crystal	Gemstones
+TA-0096	emerald	Rock, earth and crystal	Gemstones
+TA-0097	garnet	Rock, earth and crystal	Gemstones
+TA-0098	jade	Rock, earth and crystal	Gemstones
+TA-0099	jasper	Rock, earth and crystal	Gemstones
+TA-0100	labradorite	Rock, earth and crystal	Gemstones
+TA-0101	lapis	Rock, earth and crystal	Gemstones
+TA-0102	moonstone	Rock, earth and crystal	Gemstones
+TA-0103	onyx	Rock, earth and crystal	Gemstones
+TA-0104	opal	Rock, earth and crystal	Gemstones
+TA-0105	peridot	Rock, earth and crystal	Gemstones
+TA-0106	ruby	Rock, earth and crystal	Gemstones
+TA-0107	sapphire	Rock, earth and crystal	Gemstones
+TA-0108	spinel	Rock, earth and crystal	Gemstones
+TA-0109	topaz	Rock, earth and crystal	Gemstones
+TA-0110	turquoise	Rock, earth and crystal	Gemstones
+TA-0111	zircon	Rock, earth and crystal	Gemstones
+TA-0112	aluminium	Metals and manufactured matter	Elemental metals
+TA-0113	chrome	Metals and manufactured matter	Elemental metals
+TA-0114	cobalt	Metals and manufactured matter	Elemental metals
+TA-0115	copper	Metals and manufactured matter	Elemental metals
+TA-0116	gold	Metals and manufactured matter	Elemental metals
+TA-0117	iridium	Metals and manufactured matter	Elemental metals
+TA-0118	iron	Metals and manufactured matter	Elemental metals
+TA-0119	lead	Metals and manufactured matter	Elemental metals
+TA-0120	magnesium	Metals and manufactured matter	Elemental metals
+TA-0121	mercury	Metals and manufactured matter	Elemental metals
+TA-0122	nickel	Metals and manufactured matter	Elemental metals
+TA-0123	osmium	Metals and manufactured matter	Elemental metals
+TA-0124	palladium	Metals and manufactured matter	Elemental metals
+TA-0125	platinum	Metals and manufactured matter	Elemental metals
+TA-0126	silver	Metals and manufactured matter	Elemental metals
+TA-0127	sodium	Metals and manufactured matter	Elemental metals
+TA-0128	tin	Metals and manufactured matter	Elemental metals
+TA-0129	titanium	Metals and manufactured matter	Elemental metals
+TA-0130	tungsten	Metals and manufactured matter	Elemental metals
+TA-0131	vanadium	Metals and manufactured matter	Elemental metals
+TA-0132	zinc	Metals and manufactured matter	Elemental metals
+TA-0133	amalgam	Metals and manufactured matter	Alloys
+TA-0134	brass	Metals and manufactured matter	Alloys
+TA-0135	bronze	Metals and manufactured matter	Alloys
+TA-0136	cupronickel	Metals and manufactured matter	Alloys
+TA-0137	duralumin	Metals and manufactured matter	Alloys
+TA-0138	electrum	Metals and manufactured matter	Alloys
+TA-0139	gunmetal	Metals and manufactured matter	Alloys
+TA-0140	niello	Metals and manufactured matter	Alloys
+TA-0141	pewter	Metals and manufactured matter	Alloys
+TA-0142	solder	Metals and manufactured matter	Alloys
+TA-0143	steel	Metals and manufactured matter	Alloys
+TA-0144	billet	Metals and manufactured matter	Metalworking
+TA-0145	chainmail	Metals and manufactured matter	Metalworking
+TA-0146	filigree	Metals and manufactured matter	Metalworking
+TA-0147	foil	Metals and manufactured matter	Metalworking
+TA-0148	ingot	Metals and manufactured matter	Metalworking
+TA-0149	lamella	Metals and manufactured matter	Metalworking
+TA-0150	mesh	Metals and manufactured matter	Metalworking
+TA-0151	patina	Metals and manufactured matter	Metalworking
+TA-0152	repoussé	Metals and manufactured matter	Metalworking
+TA-0153	rivet	Metals and manufactured matter	Metalworking
+TA-0154	rust	Metals and manufactured matter	Metalworking
+TA-0155	slag	Metals and manufactured matter	Metalworking
+TA-0156	verdigris	Metals and manufactured matter	Metalworking
+TA-0157	wire	Metals and manufactured matter	Metalworking
+TA-0158	ceramic	Metals and manufactured matter	Glass and ceramics
+TA-0159	clinker	Metals and manufactured matter	Glass and ceramics
+TA-0160	earthenware	Metals and manufactured matter	Glass and ceramics
+TA-0161	enamel	Metals and manufactured matter	Glass and ceramics
+TA-0162	faience	Metals and manufactured matter	Glass and ceramics
+TA-0163	frit	Metals and manufactured matter	Glass and ceramics
+TA-0164	glass	Metals and manufactured matter	Glass and ceramics
+TA-0165	glaze	Metals and manufactured matter	Glass and ceramics
+TA-0166	majolica	Metals and manufactured matter	Glass and ceramics
+TA-0167	mirror	Metals and manufactured matter	Glass and ceramics
+TA-0168	mosaic	Metals and manufactured matter	Glass and ceramics
+TA-0169	porcelain	Metals and manufactured matter	Glass and ceramics
+TA-0170	stoneware	Metals and manufactured matter	Glass and ceramics
+TA-0171	terracotta	Metals and manufactured matter	Glass and ceramics
+TA-0172	tile	Metals and manufactured matter	Glass and ceramics
+TA-0173	adobe	Metals and manufactured matter	Construction materials
+TA-0174	asphalt	Metals and manufactured matter	Construction materials
+TA-0175	brick	Metals and manufactured matter	Construction materials
+TA-0176	cement	Metals and manufactured matter	Construction materials
+TA-0177	concrete	Metals and manufactured matter	Construction materials
+TA-0178	grout	Metals and manufactured matter	Construction materials
+TA-0179	mortar	Metals and manufactured matter	Construction materials
+TA-0180	plaster	Metals and manufactured matter	Construction materials
+TA-0181	rebar	Metals and manufactured matter	Construction materials
+TA-0182	rubble	Metals and manufactured matter	Construction materials
+TA-0183	shingle	Metals and manufactured matter	Construction materials
+TA-0184	stucco	Metals and manufactured matter	Construction materials
+TA-0185	terrazzo	Metals and manufactured matter	Construction materials
+TA-0186	thatch	Metals and manufactured matter	Construction materials
+TA-0187	wattle	Metals and manufactured matter	Construction materials
+TA-0188	acrylic	Metals and manufactured matter	Synthetics
+TA-0189	aerogel	Metals and manufactured matter	Synthetics
+TA-0190	bakelite	Metals and manufactured matter	Synthetics
+TA-0191	cellophane	Metals and manufactured matter	Synthetics
+TA-0192	fibreglass	Metals and manufactured matter	Synthetics
+TA-0193	foam	Metals and manufactured matter	Synthetics
+TA-0194	kevlar	Metals and manufactured matter	Synthetics
+TA-0195	latex	Metals and manufactured matter	Synthetics
+TA-0196	neoprene	Metals and manufactured matter	Synthetics
+TA-0197	nylon	Metals and manufactured matter	Synthetics
+TA-0198	plastic	Metals and manufactured matter	Synthetics
+TA-0199	polyester	Metals and manufactured matter	Synthetics
+TA-0200	polystyrene	Metals and manufactured matter	Synthetics
+TA-0201	polyurethane	Metals and manufactured matter	Synthetics
+TA-0202	resin	Metals and manufactured matter	Synthetics
+TA-0203	rubber	Metals and manufactured matter	Synthetics
+TA-0204	silicone	Metals and manufactured matter	Synthetics
+TA-0205	vinyl	Metals and manufactured matter	Synthetics
+TA-0206	amber	Metals and manufactured matter	Organic stock
+TA-0207	bamboo	Metals and manufactured matter	Organic stock
+TA-0208	bark	Metals and manufactured matter	Organic stock
+TA-0209	charcoal	Metals and manufactured matter	Organic stock
+TA-0210	cork	Metals and manufactured matter	Organic stock
+TA-0211	cotton	Metals and manufactured matter	Organic stock
+TA-0212	down	Metals and manufactured matter	Organic stock
+TA-0213	felt	Metals and manufactured matter	Organic stock
+TA-0214	flax	Metals and manufactured matter	Organic stock
+TA-0215	fur	Metals and manufactured matter	Organic stock
+TA-0216	hemp	Metals and manufactured matter	Organic stock
+TA-0217	horn	Metals and manufactured matter	Organic stock
+TA-0218	ivory	Metals and manufactured matter	Organic stock
+TA-0219	jute	Metals and manufactured matter	Organic stock
+TA-0220	leather	Metals and manufactured matter	Organic stock
+TA-0221	paper	Metals and manufactured matter	Organic stock
+TA-0222	papyrus	Metals and manufactured matter	Organic stock
+TA-0223	parchment	Metals and manufactured matter	Organic stock
+TA-0224	rattan	Metals and manufactured matter	Organic stock
+TA-0225	silk	Metals and manufactured matter	Organic stock
+TA-0226	sisal	Metals and manufactured matter	Organic stock
+TA-0227	suede	Metals and manufactured matter	Organic stock
+TA-0228	vellum	Metals and manufactured matter	Organic stock
+TA-0229	wax	Metals and manufactured matter	Organic stock
+TA-0230	wicker	Metals and manufactured matter	Organic stock
+TA-0231	wood	Metals and manufactured matter	Organic stock
+TA-0232	wool	Metals and manufactured matter	Organic stock
+TA-0233	acid	Fluids and suspended matter	Fluids
+TA-0234	bile	Fluids and suspended matter	Fluids
+TA-0235	blood	Fluids and suspended matter	Fluids
+TA-0236	brine	Fluids and suspended matter	Fluids
+TA-0237	dye	Fluids and suspended matter	Fluids
+TA-0238	gel	Fluids and suspended matter	Fluids
+TA-0239	glue	Fluids and suspended matter	Fluids
+TA-0240	honey	Fluids and suspended matter	Fluids
+TA-0241	ichor	Fluids and suspended matter	Fluids
+TA-0242	ink	Fluids and suspended matter	Fluids
+TA-0243	lacquer	Fluids and suspended matter	Fluids
+TA-0244	lymph	Fluids and suspended matter	Fluids
+TA-0245	milk	Fluids and suspended matter	Fluids
+TA-0246	nectar	Fluids and suspended matter	Fluids
+TA-0247	oil	Fluids and suspended matter	Fluids
+TA-0248	paint	Fluids and suspended matter	Fluids
+TA-0249	pitch	Fluids and suspended matter	Fluids
+TA-0250	plasma	Fluids and suspended matter	Fluids
+TA-0251	pus	Fluids and suspended matter	Fluids
+TA-0252	saliva	Fluids and suspended matter	Fluids
+TA-0253	sap	Fluids and suspended matter	Fluids
+TA-0254	slime	Fluids and suspended matter	Fluids
+TA-0255	sweat	Fluids and suspended matter	Fluids
+TA-0256	syrup	Fluids and suspended matter	Fluids
+TA-0257	tar	Fluids and suspended matter	Fluids
+TA-0258	tears	Fluids and suspended matter	Fluids
+TA-0259	varnish	Fluids and suspended matter	Fluids
+TA-0260	venom	Fluids and suspended matter	Fluids
+TA-0261	water	Fluids and suspended matter	Fluids
+TA-0262	bubble	Fluids and suspended matter	Fluid forms
+TA-0263	crest	Fluids and suspended matter	Fluid forms
+TA-0264	droplet	Fluids and suspended matter	Fluid forms
+TA-0265	eddy	Fluids and suspended matter	Fluid forms
+TA-0266	film	Fluids and suspended matter	Fluid forms
+TA-0267	froth	Fluids and suspended matter	Fluid forms
+TA-0268	jet	Fluids and suspended matter	Fluid forms
+TA-0269	lather	Fluids and suspended matter	Fluid forms
+TA-0270	meniscus	Fluids and suspended matter	Fluid forms
+TA-0271	plume	Fluids and suspended matter	Fluid forms
+TA-0272	pool	Fluids and suspended matter	Fluid forms
+TA-0273	puddle	Fluids and suspended matter	Fluid forms
+TA-0274	ripple	Fluids and suspended matter	Fluid forms
+TA-0275	rivulet	Fluids and suspended matter	Fluid forms
+TA-0276	slick	Fluids and suspended matter	Fluid forms
+TA-0277	splash	Fluids and suspended matter	Fluid forms
+TA-0278	spout	Fluids and suspended matter	Fluid forms
+TA-0279	spray	Fluids and suspended matter	Fluid forms
+TA-0280	stream	Fluids and suspended matter	Fluid forms
+TA-0281	surge	Fluids and suspended matter	Fluid forms
+TA-0282	torrent	Fluids and suspended matter	Fluid forms
+TA-0283	trickle	Fluids and suspended matter	Fluid forms
+TA-0284	undertow	Fluids and suspended matter	Fluid forms
+TA-0285	vortex	Fluids and suspended matter	Fluid forms
+TA-0286	wake	Fluids and suspended matter	Fluid forms
+TA-0287	wave	Fluids and suspended matter	Fluid forms
+TA-0288	whirlpool	Fluids and suspended matter	Fluid forms
+TA-0289	aerosol	Fluids and suspended matter	Suspensions
+TA-0290	ash	Fluids and suspended matter	Suspensions
+TA-0291	dust	Fluids and suspended matter	Suspensions
+TA-0292	exhaust	Fluids and suspended matter	Suspensions
+TA-0293	fog	Fluids and suspended matter	Suspensions
+TA-0294	fume	Fluids and suspended matter	Suspensions
+TA-0295	haze	Fluids and suspended matter	Suspensions
+TA-0296	miasma	Fluids and suspended matter	Suspensions
+TA-0297	mist	Fluids and suspended matter	Suspensions
+TA-0298	pollen	Fluids and suspended matter	Suspensions
+TA-0299	sediment	Fluids and suspended matter	Suspensions
+TA-0300	sludge	Fluids and suspended matter	Suspensions
+TA-0301	slurry	Fluids and suspended matter	Suspensions
+TA-0302	smog	Fluids and suspended matter	Suspensions
+TA-0303	smoke	Fluids and suspended matter	Suspensions
+TA-0304	soot	Fluids and suspended matter	Suspensions
+TA-0305	spores	Fluids and suspended matter	Suspensions
+TA-0306	steam	Fluids and suspended matter	Suspensions
+TA-0307	vapour	Fluids and suspended matter	Suspensions
+TA-0308	firn	Fluids and suspended matter	Frozen water
+TA-0309	floe	Fluids and suspended matter	Frozen water
+TA-0310	frost	Fluids and suspended matter	Frozen water
+TA-0311	glacier	Fluids and suspended matter	Frozen water
+TA-0312	hail	Fluids and suspended matter	Frozen water
+TA-0313	ice	Fluids and suspended matter	Frozen water
+TA-0314	iceberg	Fluids and suspended matter	Frozen water
+TA-0315	icicle	Fluids and suspended matter	Frozen water
+TA-0316	rime	Fluids and suspended matter	Frozen water
+TA-0317	sleet	Fluids and suspended matter	Frozen water
+TA-0318	slush	Fluids and suspended matter	Frozen water
+TA-0319	snow	Fluids and suspended matter	Frozen water
+TA-0320	snowball	Fluids and suspended matter	Frozen water
+TA-0321	snowdrift	Fluids and suspended matter	Frozen water
+TA-0322	snowflake	Fluids and suspended matter	Frozen water
+TA-0323	chip	Fluids and suspended matter	Particles
+TA-0324	confetti	Fluids and suspended matter	Particles
+TA-0325	debris	Fluids and suspended matter	Particles
+TA-0326	ember	Fluids and suspended matter	Particles
+TA-0327	fibre	Fluids and suspended matter	Particles
+TA-0328	filament	Fluids and suspended matter	Particles
+TA-0329	flake	Fluids and suspended matter	Particles
+TA-0330	fleck	Fluids and suspended matter	Particles
+TA-0331	fragment	Fluids and suspended matter	Particles
+TA-0332	glitter	Fluids and suspended matter	Particles
+TA-0333	grain	Fluids and suspended matter	Particles
+TA-0334	pellet	Fluids and suspended matter	Particles
+TA-0335	powder	Fluids and suspended matter	Particles
+TA-0336	shard	Fluids and suspended matter	Particles
+TA-0337	shrapnel	Fluids and suspended matter	Particles
+TA-0338	spark	Fluids and suspended matter	Particles
+TA-0339	speck	Fluids and suspended matter	Particles
+TA-0340	splinter	Fluids and suspended matter	Particles
+TA-0341	strand	Fluids and suspended matter	Particles
+TA-0342	thread	Fluids and suspended matter	Particles
+TA-0343	butte	Landscapes	Relief
+TA-0344	caldera	Landscapes	Relief
+TA-0345	canyon	Landscapes	Relief
+TA-0346	cliff	Landscapes	Relief
+TA-0347	crag	Landscapes	Relief
+TA-0348	crater	Landscapes	Relief
+TA-0349	escarpment	Landscapes	Relief
+TA-0350	gorge	Landscapes	Relief
+TA-0351	hill	Landscapes	Relief
+TA-0352	knoll	Landscapes	Relief
+TA-0353	mesa	Landscapes	Relief
+TA-0354	mountain	Landscapes	Relief
+TA-0355	pass	Landscapes	Relief
+TA-0356	pinnacle	Landscapes	Relief
+TA-0357	plateau	Landscapes	Relief
+TA-0358	ravine	Landscapes	Relief
+TA-0359	ridge	Landscapes	Relief
+TA-0360	spire	Landscapes	Relief
+TA-0361	summit	Landscapes	Relief
+TA-0362	valley	Landscapes	Relief
+TA-0363	volcano	Landscapes	Relief
+TA-0364	abyss	Landscapes	Landforms
+TA-0365	arch	Landscapes	Landforms
+TA-0366	archipelago	Landscapes	Landforms
+TA-0367	atoll	Landscapes	Landforms
+TA-0368	beach	Landscapes	Landforms
+TA-0369	cave	Landscapes	Landforms
+TA-0370	cavern	Landscapes	Landforms
+TA-0371	chasm	Landscapes	Landforms
+TA-0372	crevasse	Landscapes	Landforms
+TA-0373	delta	Landscapes	Landforms
+TA-0374	dune	Landscapes	Landforms
+TA-0375	fissure	Landscapes	Landforms
+TA-0376	grotto	Landscapes	Landforms
+TA-0377	island	Landscapes	Landforms
+TA-0378	isthmus	Landscapes	Landforms
+TA-0379	moraine	Landscapes	Landforms
+TA-0380	peninsula	Landscapes	Landforms
+TA-0381	reef	Landscapes	Landforms
+TA-0382	sandbar	Landscapes	Landforms
+TA-0383	sinkhole	Landscapes	Landforms
+TA-0384	spit	Landscapes	Landforms
+TA-0385	tunnel	Landscapes	Landforms
+TA-0386	bay	Landscapes	Waters
+TA-0387	bog	Landscapes	Waters
+TA-0388	brook	Landscapes	Waters
+TA-0389	cascade	Landscapes	Waters
+TA-0390	channel	Landscapes	Waters
+TA-0391	creek	Landscapes	Waters
+TA-0392	estuary	Landscapes	Waters
+TA-0393	fen	Landscapes	Waters
+TA-0394	fjord	Landscapes	Waters
+TA-0395	geyser	Landscapes	Waters
+TA-0396	gulf	Landscapes	Waters
+TA-0397	inlet	Landscapes	Waters
+TA-0398	lagoon	Landscapes	Waters
+TA-0399	lake	Landscapes	Waters
+TA-0400	mangrove	Landscapes	Waters
+TA-0401	marsh	Landscapes	Waters
+TA-0402	oasis	Landscapes	Waters
+TA-0403	ocean	Landscapes	Waters
+TA-0404	pond	Landscapes	Waters
+TA-0405	rapids	Landscapes	Waters
+TA-0406	river	Landscapes	Waters
+TA-0407	sea	Landscapes	Waters
+TA-0408	spring	Landscapes	Waters
+TA-0409	strait	Landscapes	Waters
+TA-0410	swamp	Landscapes	Waters
+TA-0411	tide	Landscapes	Waters
+TA-0412	tidepool	Landscapes	Waters
+TA-0413	waterfall	Landscapes	Waters
+TA-0414	badlands	Landscapes	Biomes
+TA-0415	clearing	Landscapes	Biomes
+TA-0416	copse	Landscapes	Biomes
+TA-0417	desert	Landscapes	Biomes
+TA-0418	forest	Landscapes	Biomes
+TA-0419	glade	Landscapes	Biomes
+TA-0420	grassland	Landscapes	Biomes
+TA-0421	grove	Landscapes	Biomes
+TA-0422	heath	Landscapes	Biomes
+TA-0423	jungle	Landscapes	Biomes
+TA-0424	meadow	Landscapes	Biomes
+TA-0425	moor	Landscapes	Biomes
+TA-0426	prairie	Landscapes	Biomes
+TA-0427	rainforest	Landscapes	Biomes
+TA-0428	savanna	Landscapes	Biomes
+TA-0429	steppe	Landscapes	Biomes
+TA-0430	taiga	Landscapes	Biomes
+TA-0431	thicket	Landscapes	Biomes
+TA-0432	tundra	Landscapes	Biomes
+TA-0433	wetland	Landscapes	Biomes
+TA-0434	woodland	Landscapes	Biomes
+TA-0435	allotment	Landscapes	Cultivated land
+TA-0436	dike	Landscapes	Cultivated land
+TA-0437	ditch	Landscapes	Cultivated land
+TA-0438	field	Landscapes	Cultivated land
+TA-0439	furrow	Landscapes	Cultivated land
+TA-0440	garden	Landscapes	Cultivated land
+TA-0441	haystack	Landscapes	Cultivated land
+TA-0442	hedge	Landscapes	Cultivated land
+TA-0443	lawn	Landscapes	Cultivated land
+TA-0444	levee	Landscapes	Cultivated land
+TA-0445	maze	Landscapes	Cultivated land
+TA-0446	nursery	Landscapes	Cultivated land
+TA-0447	orchard	Landscapes	Cultivated land
+TA-0448	paddock	Landscapes	Cultivated land
+TA-0449	paddy	Landscapes	Cultivated land
+TA-0450	pasture	Landscapes	Cultivated land
+TA-0451	plantation	Landscapes	Cultivated land
+TA-0452	terrace	Landscapes	Cultivated land
+TA-0453	vineyard	Landscapes	Cultivated land
+TA-0454	windbreak	Landscapes	Cultivated land
+TA-0455	aurora	Weather and cosmos	Weather
+TA-0456	blizzard	Weather and cosmos	Weather
+TA-0457	cyclone	Weather and cosmos	Weather
+TA-0458	downpour	Weather and cosmos	Weather
+TA-0459	drizzle	Weather and cosmos	Weather
+TA-0460	duststorm	Weather and cosmos	Weather
+TA-0461	gust	Weather and cosmos	Weather
+TA-0462	hailstone	Weather and cosmos	Weather
+TA-0463	hailstorm	Weather and cosmos	Weather
+TA-0464	hurricane	Weather and cosmos	Weather
+TA-0465	lightning	Weather and cosmos	Weather
+TA-0466	monsoon	Weather and cosmos	Weather
+TA-0467	rain	Weather and cosmos	Weather
+TA-0468	rainbow	Weather and cosmos	Weather
+TA-0469	sandstorm	Weather and cosmos	Weather
+TA-0470	snowstorm	Weather and cosmos	Weather
+TA-0471	squall	Weather and cosmos	Weather
+TA-0472	tempest	Weather and cosmos	Weather
+TA-0473	tornado	Weather and cosmos	Weather
+TA-0474	virga	Weather and cosmos	Weather
+TA-0475	waterspout	Weather and cosmos	Weather
+TA-0476	wind	Weather and cosmos	Weather
+TA-0477	afterglow	Weather and cosmos	Skies
+TA-0478	cirrus	Weather and cosmos	Skies
+TA-0479	cloud	Weather and cosmos	Skies
+TA-0480	cumulonimbus	Weather and cosmos	Skies
+TA-0481	cumulus	Weather and cosmos	Skies
+TA-0482	dawn	Weather and cosmos	Skies
+TA-0483	dusk	Weather and cosmos	Skies
+TA-0484	horizon	Weather and cosmos	Skies
+TA-0485	midnight	Weather and cosmos	Skies
+TA-0486	night	Weather and cosmos	Skies
+TA-0487	noon	Weather and cosmos	Skies
+TA-0488	overcast	Weather and cosmos	Skies
+TA-0489	overhang	Weather and cosmos	Skies
+TA-0490	sky	Weather and cosmos	Skies
+TA-0491	stratus	Weather and cosmos	Skies
+TA-0492	sunrise	Weather and cosmos	Skies
+TA-0493	sunset	Weather and cosmos	Skies
+TA-0494	twilight	Weather and cosmos	Skies
+TA-0495	zenith	Weather and cosmos	Skies
+TA-0496	asteroid	Weather and cosmos	Celestial bodies
+TA-0497	comet	Weather and cosmos	Celestial bodies
+TA-0498	constellation	Weather and cosmos	Celestial bodies
+TA-0499	corona	Weather and cosmos	Celestial bodies
+TA-0500	crescent	Weather and cosmos	Celestial bodies
+TA-0501	eclipse	Weather and cosmos	Celestial bodies
+TA-0502	exoplanet	Weather and cosmos	Celestial bodies
+TA-0503	firmament	Weather and cosmos	Celestial bodies
+TA-0504	galaxy	Weather and cosmos	Celestial bodies
+TA-0505	meteor	Weather and cosmos	Celestial bodies
+TA-0506	meteorite	Weather and cosmos	Celestial bodies
+TA-0507	moon	Weather and cosmos	Celestial bodies
+TA-0508	nebula	Weather and cosmos	Celestial bodies
+TA-0509	orbit	Weather and cosmos	Celestial bodies
+TA-0510	planet	Weather and cosmos	Celestial bodies
+TA-0511	pulsar	Weather and cosmos	Celestial bodies
+TA-0512	quasar	Weather and cosmos	Celestial bodies
+TA-0513	satellite	Weather and cosmos	Celestial bodies
+TA-0514	star	Weather and cosmos	Celestial bodies
+TA-0515	sun	Weather and cosmos	Celestial bodies
+TA-0516	sunspot	Weather and cosmos	Celestial bodies
+TA-0517	supernova	Weather and cosmos	Celestial bodies
+TA-0518	terminator	Weather and cosmos	Celestial bodies
+TA-0519	accretion	Weather and cosmos	Extraterrestrial formations
+TA-0520	belt	Weather and cosmos	Extraterrestrial formations
+TA-0521	ejecta	Weather and cosmos	Extraterrestrial formations
+TA-0522	flare	Weather and cosmos	Extraterrestrial formations
+TA-0523	prominence	Weather and cosmos	Extraterrestrial formations
+TA-0524	regolith	Weather and cosmos	Extraterrestrial formations
+TA-0525	singularity	Weather and cosmos	Extraterrestrial formations
+TA-0526	starfield	Weather and cosmos	Extraterrestrial formations
+TA-0527	sundog	Weather and cosmos	Extraterrestrial formations
+TA-0528	tail	Weather and cosmos	Extraterrestrial formations
+TA-0529	wormhole	Weather and cosmos	Extraterrestrial formations
+TA-0530	acacia	Plant life	Trees
+TA-0531	aspen	Plant life	Trees
+TA-0532	banyan	Plant life	Trees
+TA-0533	baobab	Plant life	Trees
+TA-0534	beech	Plant life	Trees
+TA-0535	birch	Plant life	Trees
+TA-0536	cedar	Plant life	Trees
+TA-0537	chestnut	Plant life	Trees
+TA-0538	cypress	Plant life	Trees
+TA-0539	elm	Plant life	Trees
+TA-0540	eucalyptus	Plant life	Trees
+TA-0541	fir	Plant life	Trees
+TA-0542	ginkgo	Plant life	Trees
+TA-0543	juniper	Plant life	Trees
+TA-0544	larch	Plant life	Trees
+TA-0545	magnolia	Plant life	Trees
+TA-0546	maple	Plant life	Trees
+TA-0547	oak	Plant life	Trees
+TA-0548	olive	Plant life	Trees
+TA-0549	palm	Plant life	Trees
+TA-0550	pine	Plant life	Trees
+TA-0551	poplar	Plant life	Trees
+TA-0552	rowan	Plant life	Trees
+TA-0553	sequoia	Plant life	Trees
+TA-0554	spruce	Plant life	Trees
+TA-0555	sycamore	Plant life	Trees
+TA-0556	willow	Plant life	Trees
+TA-0557	yew	Plant life	Trees
+TA-0558	amaryllis	Plant life	Flowers
+TA-0559	azalea	Plant life	Flowers
+TA-0560	buttercup	Plant life	Flowers
+TA-0561	camellia	Plant life	Flowers
+TA-0562	carnation	Plant life	Flowers
+TA-0563	chrysanthemum	Plant life	Flowers
+TA-0564	crocus	Plant life	Flowers
+TA-0565	daffodil	Plant life	Flowers
+TA-0566	dahlia	Plant life	Flowers
+TA-0567	daisy	Plant life	Flowers
+TA-0568	foxglove	Plant life	Flowers
+TA-0569	freesia	Plant life	Flowers
+TA-0570	gardenia	Plant life	Flowers
+TA-0571	hibiscus	Plant life	Flowers
+TA-0572	hollyhock	Plant life	Flowers
+TA-0573	hyacinth	Plant life	Flowers
+TA-0574	hydrangea	Plant life	Flowers
+TA-0575	iris	Plant life	Flowers
+TA-0576	jasmine	Plant life	Flowers
+TA-0577	lavender	Plant life	Flowers
+TA-0578	lily	Plant life	Flowers
+TA-0579	lotus	Plant life	Flowers
+TA-0580	marigold	Plant life	Flowers
+TA-0581	orchid	Plant life	Flowers
+TA-0582	peony	Plant life	Flowers
+TA-0583	poppy	Plant life	Flowers
+TA-0584	rose	Plant life	Flowers
+TA-0585	snowdrop	Plant life	Flowers
+TA-0586	sunflower	Plant life	Flowers
+TA-0587	tulip	Plant life	Flowers
+TA-0588	wisteria	Plant life	Flowers
+TA-0589	agave	Plant life	Low growth
+TA-0590	algae	Plant life	Low growth
+TA-0591	aloe	Plant life	Low growth
+TA-0592	bramble	Plant life	Low growth
+TA-0593	briar	Plant life	Low growth
+TA-0594	cactus	Plant life	Low growth
+TA-0595	clover	Plant life	Low growth
+TA-0596	duckweed	Plant life	Low growth
+TA-0597	fern	Plant life	Low growth
+TA-0598	grass	Plant life	Low growth
+TA-0599	heather	Plant life	Low growth
+TA-0600	horsetail	Plant life	Low growth
+TA-0601	ivy	Plant life	Low growth
+TA-0602	kelp	Plant life	Low growth
+TA-0603	lichen	Plant life	Low growth
+TA-0604	mint	Plant life	Low growth
+TA-0605	moss	Plant life	Low growth
+TA-0606	nettle	Plant life	Low growth
+TA-0607	reed	Plant life	Low growth
+TA-0608	sage	Plant life	Low growth
+TA-0609	seaweed	Plant life	Low growth
+TA-0610	sedge	Plant life	Low growth
+TA-0611	succulent	Plant life	Low growth
+TA-0612	thistle	Plant life	Low growth
+TA-0613	chanterelle	Plant life	Fungi
+TA-0614	fungus	Plant life	Fungi
+TA-0615	gill	Plant life	Fungi
+TA-0616	hypha	Plant life	Fungi
+TA-0617	morel	Plant life	Fungi
+TA-0618	mould	Plant life	Fungi
+TA-0619	mushroom	Plant life	Fungi
+TA-0620	mycelium	Plant life	Fungi
+TA-0621	puffball	Plant life	Fungi
+TA-0622	toadstool	Plant life	Fungi
+TA-0623	truffle	Plant life	Fungi
+TA-0624	blossom	Plant life	Botanical parts
+TA-0625	bough	Plant life	Botanical parts
+TA-0626	branch	Plant life	Botanical parts
+TA-0627	bud	Plant life	Botanical parts
+TA-0628	bulb	Plant life	Botanical parts
+TA-0629	calyx	Plant life	Botanical parts
+TA-0630	cone	Plant life	Botanical parts
+TA-0631	frond	Plant life	Botanical parts
+TA-0632	husk	Plant life	Botanical parts
+TA-0633	leaf	Plant life	Botanical parts
+TA-0634	petal	Plant life	Botanical parts
+TA-0635	pistil	Plant life	Botanical parts
+TA-0636	pod	Plant life	Botanical parts
+TA-0637	prickle	Plant life	Botanical parts
+TA-0638	rhizome	Plant life	Botanical parts
+TA-0639	root	Plant life	Botanical parts
+TA-0640	sapling	Plant life	Botanical parts
+TA-0641	seed	Plant life	Botanical parts
+TA-0642	sepal	Plant life	Botanical parts
+TA-0643	shell	Plant life	Botanical parts
+TA-0644	shoot	Plant life	Botanical parts
+TA-0645	spike	Plant life	Botanical parts
+TA-0646	sprout	Plant life	Botanical parts
+TA-0647	stamen	Plant life	Botanical parts
+TA-0648	stem	Plant life	Botanical parts
+TA-0649	tendril	Plant life	Botanical parts
+TA-0650	thorn	Plant life	Botanical parts
+TA-0651	trunk	Plant life	Botanical parts
+TA-0652	tuber	Plant life	Botanical parts
+TA-0653	twig	Plant life	Botanical parts
+TA-0654	vine	Plant life	Botanical parts
+TA-0655	acorn	Plant life	Fruit
+TA-0656	apple	Plant life	Fruit
+TA-0657	apricot	Plant life	Fruit
+TA-0658	blackberry	Plant life	Fruit
+TA-0659	cherry	Plant life	Fruit
+TA-0660	coconut	Plant life	Fruit
+TA-0661	fig	Plant life	Fruit
+TA-0662	gourd	Plant life	Fruit
+TA-0663	grape	Plant life	Fruit
+TA-0664	lemon	Plant life	Fruit
+TA-0665	lime	Plant life	Fruit
+TA-0666	lychee	Plant life	Fruit
+TA-0667	mango	Plant life	Fruit
+TA-0668	melon	Plant life	Fruit
+TA-0669	mulberry	Plant life	Fruit
+TA-0670	orange	Plant life	Fruit
+TA-0671	peach	Plant life	Fruit
+TA-0672	pear	Plant life	Fruit
+TA-0673	persimmon	Plant life	Fruit
+TA-0674	pineapple	Plant life	Fruit
+TA-0675	plum	Plant life	Fruit
+TA-0676	pomegranate	Plant life	Fruit
+TA-0677	pumpkin	Plant life	Fruit
+TA-0678	raspberry	Plant life	Fruit
+TA-0679	strawberry	Plant life	Fruit
+TA-0680	walnut	Plant life	Fruit
+TA-0681	watermelon	Plant life	Fruit
+TA-0682	bat	Animal life	Mammals
+TA-0683	bear	Animal life	Mammals
+TA-0684	boar	Animal life	Mammals
+TA-0685	buffalo	Animal life	Mammals
+TA-0686	bull	Animal life	Mammals
+TA-0687	cat	Animal life	Mammals
+TA-0688	cheetah	Animal life	Mammals
+TA-0689	deer	Animal life	Mammals
+TA-0690	dog	Animal life	Mammals
+TA-0691	dolphin	Animal life	Mammals
+TA-0692	donkey	Animal life	Mammals
+TA-0693	elephant	Animal life	Mammals
+TA-0694	elk	Animal life	Mammals
+TA-0695	fox	Animal life	Mammals
+TA-0696	gazelle	Animal life	Mammals
+TA-0697	giraffe	Animal life	Mammals
+TA-0698	goat	Animal life	Mammals
+TA-0699	hare	Animal life	Mammals
+TA-0700	horse	Animal life	Mammals
+TA-0701	hyena	Animal life	Mammals
+TA-0702	jaguar	Animal life	Mammals
+TA-0703	leopard	Animal life	Mammals
+TA-0704	lion	Animal life	Mammals
+TA-0705	lynx	Animal life	Mammals
+TA-0706	marten	Animal life	Mammals
+TA-0707	mouse	Animal life	Mammals
+TA-0708	orca	Animal life	Mammals
+TA-0709	otter	Animal life	Mammals
+TA-0710	panther	Animal life	Mammals
+TA-0711	rabbit	Animal life	Mammals
+TA-0712	ram	Animal life	Mammals
+TA-0713	rat	Animal life	Mammals
+TA-0714	rhinoceros	Animal life	Mammals
+TA-0715	seal	Animal life	Mammals
+TA-0716	stag	Animal life	Mammals
+TA-0717	tiger	Animal life	Mammals
+TA-0718	whale	Animal life	Mammals
+TA-0719	wolf	Animal life	Mammals
+TA-0720	zebra	Animal life	Mammals
+TA-0721	albatross	Animal life	Birds
+TA-0722	crane	Animal life	Birds
+TA-0723	crow	Animal life	Birds
+TA-0724	dove	Animal life	Birds
+TA-0725	duck	Animal life	Birds
+TA-0726	eagle	Animal life	Birds
+TA-0727	falcon	Animal life	Birds
+TA-0728	finch	Animal life	Birds
+TA-0729	flamingo	Animal life	Birds
+TA-0730	goose	Animal life	Birds
+TA-0731	gull	Animal life	Birds
+TA-0732	hawk	Animal life	Birds
+TA-0733	heron	Animal life	Birds
+TA-0734	hummingbird	Animal life	Birds
+TA-0735	kingfisher	Animal life	Birds
+TA-0736	magpie	Animal life	Birds
+TA-0737	owl	Animal life	Birds
+TA-0738	parrot	Animal life	Birds
+TA-0739	peacock	Animal life	Birds
+TA-0740	pheasant	Animal life	Birds
+TA-0741	raven	Animal life	Birds
+TA-0742	robin	Animal life	Birds
+TA-0743	sparrow	Animal life	Birds
+TA-0744	stork	Animal life	Birds
+TA-0745	swallow	Animal life	Birds
+TA-0746	swan	Animal life	Birds
+TA-0747	vulture	Animal life	Birds
+TA-0748	alligator	Animal life	Reptiles and amphibians
+TA-0749	axolotl	Animal life	Reptiles and amphibians
+TA-0750	chameleon	Animal life	Reptiles and amphibians
+TA-0751	cobra	Animal life	Reptiles and amphibians
+TA-0752	crocodile	Animal life	Reptiles and amphibians
+TA-0753	frog	Animal life	Reptiles and amphibians
+TA-0754	gecko	Animal life	Reptiles and amphibians
+TA-0755	iguana	Animal life	Reptiles and amphibians
+TA-0756	lizard	Animal life	Reptiles and amphibians
+TA-0757	newt	Animal life	Reptiles and amphibians
+TA-0758	python	Animal life	Reptiles and amphibians
+TA-0759	salamander	Animal life	Reptiles and amphibians
+TA-0760	snake	Animal life	Reptiles and amphibians
+TA-0761	toad	Animal life	Reptiles and amphibians
+TA-0762	tortoise	Animal life	Reptiles and amphibians
+TA-0763	turtle	Animal life	Reptiles and amphibians
+TA-0764	viper	Animal life	Reptiles and amphibians
+TA-0765	anemone	Animal life	Aquatic life
+TA-0766	carp	Animal life	Aquatic life
+TA-0767	clam	Animal life	Aquatic life
+TA-0768	coral	Animal life	Aquatic life
+TA-0769	crab	Animal life	Aquatic life
+TA-0770	eel	Animal life	Aquatic life
+TA-0771	goldfish	Animal life	Aquatic life
+TA-0772	jellyfish	Animal life	Aquatic life
+TA-0773	koi	Animal life	Aquatic life
+TA-0774	lobster	Animal life	Aquatic life
+TA-0775	mussel	Animal life	Aquatic life
+TA-0776	nautilus	Animal life	Aquatic life
+TA-0777	octopus	Animal life	Aquatic life
+TA-0778	oyster	Animal life	Aquatic life
+TA-0779	piranha	Animal life	Aquatic life
+TA-0780	salmon	Animal life	Aquatic life
+TA-0781	sardine	Animal life	Aquatic life
+TA-0782	seahorse	Animal life	Aquatic life
+TA-0783	shark	Animal life	Aquatic life
+TA-0784	shrimp	Animal life	Aquatic life
+TA-0785	sponge	Animal life	Aquatic life
+TA-0786	squid	Animal life	Aquatic life
+TA-0787	starfish	Animal life	Aquatic life
+TA-0788	tuna	Animal life	Aquatic life
+TA-0789	urchin	Animal life	Aquatic life
+TA-0790	ant	Animal life	Insects and other invertebrates
+TA-0791	bee	Animal life	Insects and other invertebrates
+TA-0792	beetle	Animal life	Insects and other invertebrates
+TA-0793	butterfly	Animal life	Insects and other invertebrates
+TA-0794	caterpillar	Animal life	Insects and other invertebrates
+TA-0795	centipede	Animal life	Insects and other invertebrates
+TA-0796	cicada	Animal life	Insects and other invertebrates
+TA-0797	cricket	Animal life	Insects and other invertebrates
+TA-0798	dragonfly	Animal life	Insects and other invertebrates
+TA-0799	firefly	Animal life	Insects and other invertebrates
+TA-0800	fly	Animal life	Insects and other invertebrates
+TA-0801	grasshopper	Animal life	Insects and other invertebrates
+TA-0802	hornet	Animal life	Insects and other invertebrates
+TA-0803	ladybird	Animal life	Insects and other invertebrates
+TA-0804	leech	Animal life	Insects and other invertebrates
+TA-0805	mantis	Animal life	Insects and other invertebrates
+TA-0806	millipede	Animal life	Insects and other invertebrates
+TA-0807	mosquito	Animal life	Insects and other invertebrates
+TA-0808	moth	Animal life	Insects and other invertebrates
+TA-0809	scorpion	Animal life	Insects and other invertebrates
+TA-0810	slug	Animal life	Insects and other invertebrates
+TA-0811	snail	Animal life	Insects and other invertebrates
+TA-0812	spider	Animal life	Insects and other invertebrates
+TA-0813	wasp	Animal life	Insects and other invertebrates
+TA-0814	worm	Animal life	Insects and other invertebrates
+TA-0815	antenna	Animal life	Animal structures
+TA-0816	antler	Animal life	Animal structures
+TA-0817	barb	Animal life	Animal structures
+TA-0818	beak	Animal life	Animal structures
+TA-0819	carapace	Animal life	Animal structures
+TA-0820	chrysalis	Animal life	Animal structures
+TA-0821	claw	Animal life	Animal structures
+TA-0822	cocoon	Animal life	Animal structures
+TA-0823	fang	Animal life	Animal structures
+TA-0824	feather	Animal life	Animal structures
+TA-0825	fin	Animal life	Animal structures
+TA-0826	flipper	Animal life	Animal structures
+TA-0827	hoof	Animal life	Animal structures
+TA-0828	mandible	Animal life	Animal structures
+TA-0829	mane	Animal life	Animal structures
+TA-0830	paw	Animal life	Animal structures
+TA-0831	pelt	Animal life	Animal structures
+TA-0832	plumage	Animal life	Animal structures
+TA-0833	quill	Animal life	Animal structures
+TA-0834	spine	Animal life	Animal structures
+TA-0835	sucker	Animal life	Animal structures
+TA-0836	talon	Animal life	Animal structures
+TA-0837	tentacle	Animal life	Animal structures
+TA-0838	tusk	Animal life	Animal structures
+TA-0839	web	Animal life	Animal structures
+TA-0840	whisker	Animal life	Animal structures
+TA-0841	wing	Animal life	Animal structures
+TA-0842	artery	Anatomy and surface marks	Anatomy
+TA-0843	bone	Anatomy and surface marks	Anatomy
+TA-0844	brain	Anatomy and surface marks	Anatomy
+TA-0845	capillary	Anatomy and surface marks	Anatomy
+TA-0846	cartilage	Anatomy and surface marks	Anatomy
+TA-0847	flesh	Anatomy and surface marks	Anatomy
+TA-0848	heart	Anatomy and surface marks	Anatomy
+TA-0849	jaw	Anatomy and surface marks	Anatomy
+TA-0850	joint	Anatomy and surface marks	Anatomy
+TA-0851	ligament	Anatomy and surface marks	Anatomy
+TA-0852	lung	Anatomy and surface marks	Anatomy
+TA-0853	marrow	Anatomy and surface marks	Anatomy
+TA-0854	muscle	Anatomy and surface marks	Anatomy
+TA-0855	nerve	Anatomy and surface marks	Anatomy
+TA-0856	pelvis	Anatomy and surface marks	Anatomy
+TA-0857	rib	Anatomy and surface marks	Anatomy
+TA-0858	sinew	Anatomy and surface marks	Anatomy
+TA-0859	skeleton	Anatomy and surface marks	Anatomy
+TA-0860	skin	Anatomy and surface marks	Anatomy
+TA-0861	skull	Anatomy and surface marks	Anatomy
+TA-0862	tendon	Anatomy and surface marks	Anatomy
+TA-0863	tissue	Anatomy and surface marks	Anatomy
+TA-0864	tooth	Anatomy and surface marks	Anatomy
+TA-0865	vertebra	Anatomy and surface marks	Anatomy
+TA-0866	braid	Anatomy and surface marks	Features
+TA-0867	brow	Anatomy and surface marks	Features
+TA-0868	cheek	Anatomy and surface marks	Features
+TA-0869	chin	Anatomy and surface marks	Features
+TA-0870	curl	Anatomy and surface marks	Features
+TA-0871	ear	Anatomy and surface marks	Features
+TA-0872	eye	Anatomy and surface marks	Features
+TA-0873	eyelash	Anatomy and surface marks	Features
+TA-0874	eyelid	Anatomy and surface marks	Features
+TA-0875	face	Anatomy and surface marks	Features
+TA-0876	fringe	Anatomy and surface marks	Features
+TA-0877	hair	Anatomy and surface marks	Features
+TA-0878	lip	Anatomy and surface marks	Features
+TA-0879	mouth	Anatomy and surface marks	Features
+TA-0880	neck	Anatomy and surface marks	Features
+TA-0881	nose	Anatomy and surface marks	Features
+TA-0882	pupil	Anatomy and surface marks	Features
+TA-0883	throat	Anatomy and surface marks	Features
+TA-0884	tongue	Anatomy and surface marks	Features
+TA-0885	abdomen	Anatomy and surface marks	Figure
+TA-0886	ankle	Anatomy and surface marks	Figure
+TA-0887	arm	Anatomy and surface marks	Figure
+TA-0888	back	Anatomy and surface marks	Figure
+TA-0889	calf	Anatomy and surface marks	Figure
+TA-0890	chest	Anatomy and surface marks	Figure
+TA-0891	collarbone	Anatomy and surface marks	Figure
+TA-0892	elbow	Anatomy and surface marks	Figure
+TA-0893	finger	Anatomy and surface marks	Figure
+TA-0894	fist	Anatomy and surface marks	Figure
+TA-0895	foot	Anatomy and surface marks	Figure
+TA-0896	forearm	Anatomy and surface marks	Figure
+TA-0897	hand	Anatomy and surface marks	Figure
+TA-0898	heel	Anatomy and surface marks	Figure
+TA-0899	hip	Anatomy and surface marks	Figure
+TA-0900	knee	Anatomy and surface marks	Figure
+TA-0901	leg	Anatomy and surface marks	Figure
+TA-0902	nail	Anatomy and surface marks	Figure
+TA-0903	shoulder	Anatomy and surface marks	Figure
+TA-0904	sole	Anatomy and surface marks	Figure
+TA-0905	thigh	Anatomy and surface marks	Figure
+TA-0906	thumb	Anatomy and surface marks	Figure
+TA-0907	toe	Anatomy and surface marks	Figure
+TA-0908	waist	Anatomy and surface marks	Figure
+TA-0909	wrist	Anatomy and surface marks	Figure
+TA-0910	bandage	Anatomy and surface marks	Marks
+TA-0911	birthmark	Anatomy and surface marks	Marks
+TA-0912	blister	Anatomy and surface marks	Marks
+TA-0913	brand	Anatomy and surface marks	Marks
+TA-0914	bruise	Anatomy and surface marks	Marks
+TA-0915	cut	Anatomy and surface marks	Marks
+TA-0916	footprint	Anatomy and surface marks	Marks
+TA-0917	freckle	Anatomy and surface marks	Marks
+TA-0918	handprint	Anatomy and surface marks	Marks
+TA-0919	mole	Anatomy and surface marks	Marks
+TA-0920	scar	Anatomy and surface marks	Marks
+TA-0921	scratch	Anatomy and surface marks	Marks
+TA-0922	smear	Anatomy and surface marks	Marks
+TA-0923	smudge	Anatomy and surface marks	Marks
+TA-0924	stain	Anatomy and surface marks	Marks
+TA-0925	streak	Anatomy and surface marks	Marks
+TA-0926	suture	Anatomy and surface marks	Marks
+TA-0927	tattoo	Anatomy and surface marks	Marks
+TA-0928	welt	Anatomy and surface marks	Marks
+TA-0929	wound	Anatomy and surface marks	Marks
+TA-0930	amphitheatre	Architecture and infrastructure	Buildings
+TA-0931	arena	Architecture and infrastructure	Buildings
+TA-0932	basilica	Architecture and infrastructure	Buildings
+TA-0933	bathhouse	Architecture and infrastructure	Buildings
+TA-0934	cabin	Architecture and infrastructure	Buildings
+TA-0935	castle	Architecture and infrastructure	Buildings
+TA-0936	cathedral	Architecture and infrastructure	Buildings
+TA-0937	chapel	Architecture and infrastructure	Buildings
+TA-0938	citadel	Architecture and infrastructure	Buildings
+TA-0939	cottage	Architecture and infrastructure	Buildings
+TA-0940	courthouse	Architecture and infrastructure	Buildings
+TA-0941	factory	Architecture and infrastructure	Buildings
+TA-0942	fortress	Architecture and infrastructure	Buildings
+TA-0943	foundry	Architecture and infrastructure	Buildings
+TA-0944	greenhouse	Architecture and infrastructure	Buildings
+TA-0945	hangar	Architecture and infrastructure	Buildings
+TA-0946	hotel	Architecture and infrastructure	Buildings
+TA-0947	keep	Architecture and infrastructure	Buildings
+TA-0948	library	Architecture and infrastructure	Buildings
+TA-0949	lighthouse	Architecture and infrastructure	Buildings
+TA-0950	mill	Architecture and infrastructure	Buildings
+TA-0951	monastery	Architecture and infrastructure	Buildings
+TA-0952	mosque	Architecture and infrastructure	Buildings
+TA-0953	museum	Architecture and infrastructure	Buildings
+TA-0954	observatory	Architecture and infrastructure	Buildings
+TA-0955	opera	Architecture and infrastructure	Buildings
+TA-0956	pagoda	Architecture and infrastructure	Buildings
+TA-0957	palace	Architecture and infrastructure	Buildings
+TA-0958	pavilion	Architecture and infrastructure	Buildings
+TA-0959	planetarium	Architecture and infrastructure	Buildings
+TA-0960	prison	Architecture and infrastructure	Buildings
+TA-0961	rotunda	Architecture and infrastructure	Buildings
+TA-0962	shrine	Architecture and infrastructure	Buildings
+TA-0963	silo	Architecture and infrastructure	Buildings
+TA-0964	skyscraper	Architecture and infrastructure	Buildings
+TA-0965	station	Architecture and infrastructure	Buildings
+TA-0966	temple	Architecture and infrastructure	Buildings
+TA-0967	theatre	Architecture and infrastructure	Buildings
+TA-0968	tower	Architecture and infrastructure	Buildings
+TA-0969	warehouse	Architecture and infrastructure	Buildings
+TA-0970	alley	Architecture and infrastructure	Enclosures
+TA-0971	apse	Architecture and infrastructure	Enclosures
+TA-0972	arcade	Architecture and infrastructure	Enclosures
+TA-0973	atrium	Architecture and infrastructure	Enclosures
+TA-0974	attic	Architecture and infrastructure	Enclosures
+TA-0975	avenue	Architecture and infrastructure	Enclosures
+TA-0976	balcony	Architecture and infrastructure	Enclosures
+TA-0977	boulevard	Architecture and infrastructure	Enclosures
+TA-0978	catacomb	Architecture and infrastructure	Enclosures
+TA-0979	cellar	Architecture and infrastructure	Enclosures
+TA-0980	cemetery	Architecture and infrastructure	Enclosures
+TA-0981	chamber	Architecture and infrastructure	Enclosures
+TA-0982	cloister	Architecture and infrastructure	Enclosures
+TA-0983	corridor	Architecture and infrastructure	Enclosures
+TA-0984	courtyard	Architecture and infrastructure	Enclosures
+TA-0985	crypt	Architecture and infrastructure	Enclosures
+TA-0986	dock	Architecture and infrastructure	Enclosures
+TA-0987	dungeon	Architecture and infrastructure	Enclosures
+TA-0988	gallery	Architecture and infrastructure	Enclosures
+TA-0989	hall	Architecture and infrastructure	Enclosures
+TA-0990	harbour	Architecture and infrastructure	Enclosures
+TA-0991	labyrinth	Architecture and infrastructure	Enclosures
+TA-0992	loggia	Architecture and infrastructure	Enclosures
+TA-0993	market	Architecture and infrastructure	Enclosures
+TA-0994	nave	Architecture and infrastructure	Enclosures
+TA-0995	pier	Architecture and infrastructure	Enclosures
+TA-0996	plaza	Architecture and infrastructure	Enclosures
+TA-0997	porch	Architecture and infrastructure	Enclosures
+TA-0998	quay	Architecture and infrastructure	Enclosures
+TA-0999	rooftop	Architecture and infrastructure	Enclosures
+TA-1000	street	Architecture and infrastructure	Enclosures
+TA-1001	tomb	Architecture and infrastructure	Enclosures
+TA-1002	vault	Architecture and infrastructure	Enclosures
+TA-1003	veranda	Architecture and infrastructure	Enclosures
+TA-1004	vestibule	Architecture and infrastructure	Enclosures
+TA-1005	altar	Architecture and infrastructure	Structures
+TA-1006	aqueduct	Architecture and infrastructure	Structures
+TA-1007	arbor	Architecture and infrastructure	Structures
+TA-1008	bath	Architecture and infrastructure	Structures
+TA-1009	bridge	Architecture and infrastructure	Structures
+TA-1010	canal	Architecture and infrastructure	Structures
+TA-1011	chimney	Architecture and infrastructure	Structures
+TA-1012	colonnade	Architecture and infrastructure	Structures
+TA-1013	dais	Architecture and infrastructure	Structures
+TA-1014	dam	Architecture and infrastructure	Structures
+TA-1015	fountain	Architecture and infrastructure	Structures
+TA-1016	frieze	Architecture and infrastructure	Structures
+TA-1017	gantry	Architecture and infrastructure	Structures
+TA-1018	gazebo	Architecture and infrastructure	Structures
+TA-1019	ladder	Architecture and infrastructure	Structures
+TA-1020	mast	Architecture and infrastructure	Structures
+TA-1021	minaret	Architecture and infrastructure	Structures
+TA-1022	monolith	Architecture and infrastructure	Structures
+TA-1023	monument	Architecture and infrastructure	Structures
+TA-1024	obelisk	Architecture and infrastructure	Structures
+TA-1025	pedestal	Architecture and infrastructure	Structures
+TA-1026	pergola	Architecture and infrastructure	Structures
+TA-1027	platform	Architecture and infrastructure	Structures
+TA-1028	plinth	Architecture and infrastructure	Structures
+TA-1029	podium	Architecture and infrastructure	Structures
+TA-1030	portico	Architecture and infrastructure	Structures
+TA-1031	pylon	Architecture and infrastructure	Structures
+TA-1032	ramp	Architecture and infrastructure	Structures
+TA-1033	relief	Architecture and infrastructure	Structures
+TA-1034	scaffold	Architecture and infrastructure	Structures
+TA-1035	staircase	Architecture and infrastructure	Structures
+TA-1036	statue	Architecture and infrastructure	Structures
+TA-1037	steeple	Architecture and infrastructure	Structures
+TA-1038	step	Architecture and infrastructure	Structures
+TA-1039	viaduct	Architecture and infrastructure	Structures
+TA-1040	well	Architecture and infrastructure	Structures
+TA-1041	archway	Architecture and infrastructure	Structural members
+TA-1042	baluster	Architecture and infrastructure	Structural members
+TA-1043	balustrade	Architecture and infrastructure	Structural members
+TA-1044	banister	Architecture and infrastructure	Structural members
+TA-1045	battlement	Architecture and infrastructure	Structural members
+TA-1046	beam	Architecture and infrastructure	Structural members
+TA-1047	brace	Architecture and infrastructure	Structural members
+TA-1048	bracket	Architecture and infrastructure	Structural members
+TA-1049	buttress	Architecture and infrastructure	Structural members
+TA-1050	capital	Architecture and infrastructure	Structural members
+TA-1051	column	Architecture and infrastructure	Structural members
+TA-1052	corbel	Architecture and infrastructure	Structural members
+TA-1053	cornice	Architecture and infrastructure	Structural members
+TA-1054	cupola	Architecture and infrastructure	Structural members
+TA-1055	dome	Architecture and infrastructure	Structural members
+TA-1056	eave	Architecture and infrastructure	Structural members
+TA-1057	foundation	Architecture and infrastructure	Structural members
+TA-1058	girder	Architecture and infrastructure	Structural members
+TA-1059	joist	Architecture and infrastructure	Structural members
+TA-1060	keystone	Architecture and infrastructure	Structural members
+TA-1061	ledge	Architecture and infrastructure	Structural members
+TA-1062	lintel	Architecture and infrastructure	Structural members
+TA-1063	parapet	Architecture and infrastructure	Structural members
+TA-1064	partition	Architecture and infrastructure	Structural members
+TA-1065	pillar	Architecture and infrastructure	Structural members
+TA-1066	rafter	Architecture and infrastructure	Structural members
+TA-1067	railing	Architecture and infrastructure	Structural members
+TA-1068	strut	Architecture and infrastructure	Structural members
+TA-1069	truss	Architecture and infrastructure	Structural members
+TA-1070	aperture	Architecture and infrastructure	Openings and boundaries
+TA-1071	barricade	Architecture and infrastructure	Openings and boundaries
+TA-1072	barrier	Architecture and infrastructure	Openings and boundaries
+TA-1073	breach	Architecture and infrastructure	Openings and boundaries
+TA-1074	ceiling	Architecture and infrastructure	Openings and boundaries
+TA-1075	curtain	Architecture and infrastructure	Openings and boundaries
+TA-1076	door	Architecture and infrastructure	Openings and boundaries
+TA-1077	drain	Architecture and infrastructure	Openings and boundaries
+TA-1078	fence	Architecture and infrastructure	Openings and boundaries
+TA-1079	floor	Architecture and infrastructure	Openings and boundaries
+TA-1080	gate	Architecture and infrastructure	Openings and boundaries
+TA-1081	grate	Architecture and infrastructure	Openings and boundaries
+TA-1082	grille	Architecture and infrastructure	Openings and boundaries
+TA-1083	gutter	Architecture and infrastructure	Openings and boundaries
+TA-1084	hatch	Architecture and infrastructure	Openings and boundaries
+TA-1085	lattice	Architecture and infrastructure	Openings and boundaries
+TA-1086	oculus	Architecture and infrastructure	Openings and boundaries
+TA-1087	pipe	Architecture and infrastructure	Openings and boundaries
+TA-1088	portcullis	Architecture and infrastructure	Openings and boundaries
+TA-1089	roof	Architecture and infrastructure	Openings and boundaries
+TA-1090	shutter	Architecture and infrastructure	Openings and boundaries
+TA-1091	skylight	Architecture and infrastructure	Openings and boundaries
+TA-1092	threshold	Architecture and infrastructure	Openings and boundaries
+TA-1093	transom	Architecture and infrastructure	Openings and boundaries
+TA-1094	trapdoor	Architecture and infrastructure	Openings and boundaries
+TA-1095	vent	Architecture and infrastructure	Openings and boundaries
+TA-1096	wall	Architecture and infrastructure	Openings and boundaries
+TA-1097	window	Architecture and infrastructure	Openings and boundaries
+TA-1098	cable	Architecture and infrastructure	Civil works
+TA-1099	causeway	Architecture and infrastructure	Civil works
+TA-1100	conduit	Architecture and infrastructure	Civil works
+TA-1101	crossing	Architecture and infrastructure	Civil works
+TA-1102	embankment	Architecture and infrastructure	Civil works
+TA-1103	freeway	Architecture and infrastructure	Civil works
+TA-1104	kerb	Architecture and infrastructure	Civil works
+TA-1105	lock	Architecture and infrastructure	Civil works
+TA-1106	overpass	Architecture and infrastructure	Civil works
+TA-1107	pavement	Architecture and infrastructure	Civil works
+TA-1108	pipeline	Architecture and infrastructure	Civil works
+TA-1109	rail	Architecture and infrastructure	Civil works
+TA-1110	railway	Architecture and infrastructure	Civil works
+TA-1111	reservoir	Architecture and infrastructure	Civil works
+TA-1112	road	Architecture and infrastructure	Civil works
+TA-1113	runway	Architecture and infrastructure	Civil works
+TA-1114	sewer	Architecture and infrastructure	Civil works
+TA-1115	sidewalk	Architecture and infrastructure	Civil works
+TA-1116	sluice	Architecture and infrastructure	Civil works
+TA-1117	subway	Architecture and infrastructure	Civil works
+TA-1118	track	Architecture and infrastructure	Civil works
+TA-1119	turbine	Architecture and infrastructure	Civil works
+TA-1120	bed	Implements and possessions	Furnishings
+TA-1121	bench	Implements and possessions	Furnishings
+TA-1122	blanket	Implements and possessions	Furnishings
+TA-1123	brazier	Implements and possessions	Furnishings
+TA-1124	cabinet	Implements and possessions	Furnishings
+TA-1125	candle	Implements and possessions	Furnishings
+TA-1126	canopy	Implements and possessions	Furnishings
+TA-1127	carpet	Implements and possessions	Furnishings
+TA-1128	chair	Implements and possessions	Furnishings
+TA-1129	chandelier	Implements and possessions	Furnishings
+TA-1130	clock	Implements and possessions	Furnishings
+TA-1131	cot	Implements and possessions	Furnishings
+TA-1132	counter	Implements and possessions	Furnishings
+TA-1133	cradle	Implements and possessions	Furnishings
+TA-1134	cushion	Implements and possessions	Furnishings
+TA-1135	desk	Implements and possessions	Furnishings
+TA-1136	drape	Implements and possessions	Furnishings
+TA-1137	drawer	Implements and possessions	Furnishings
+TA-1138	dresser	Implements and possessions	Furnishings
+TA-1139	fireplace	Implements and possessions	Furnishings
+TA-1140	hammock	Implements and possessions	Furnishings
+TA-1141	hearth	Implements and possessions	Furnishings
+TA-1142	lamp	Implements and possessions	Furnishings
+TA-1143	lantern	Implements and possessions	Furnishings
+TA-1144	mantel	Implements and possessions	Furnishings
+TA-1145	mattress	Implements and possessions	Furnishings
+TA-1146	pillow	Implements and possessions	Furnishings
+TA-1147	rug	Implements and possessions	Furnishings
+TA-1148	sconce	Implements and possessions	Furnishings
+TA-1149	shelf	Implements and possessions	Furnishings
+TA-1150	sofa	Implements and possessions	Furnishings
+TA-1151	stool	Implements and possessions	Furnishings
+TA-1152	table	Implements and possessions	Furnishings
+TA-1153	tapestry	Implements and possessions	Furnishings
+TA-1154	throne	Implements and possessions	Furnishings
+TA-1155	wardrobe	Implements and possessions	Furnishings
+TA-1156	amphora	Implements and possessions	Vessels
+TA-1157	bag	Implements and possessions	Vessels
+TA-1158	barrel	Implements and possessions	Vessels
+TA-1159	basin	Implements and possessions	Vessels
+TA-1160	basket	Implements and possessions	Vessels
+TA-1161	bottle	Implements and possessions	Vessels
+TA-1162	bowl	Implements and possessions	Vessels
+TA-1163	box	Implements and possessions	Vessels
+TA-1164	bucket	Implements and possessions	Vessels
+TA-1165	cage	Implements and possessions	Vessels
+TA-1166	canister	Implements and possessions	Vessels
+TA-1167	case	Implements and possessions	Vessels
+TA-1168	cask	Implements and possessions	Vessels
+TA-1169	cauldron	Implements and possessions	Vessels
+TA-1170	chalice	Implements and possessions	Vessels
+TA-1171	coffin	Implements and possessions	Vessels
+TA-1172	cup	Implements and possessions	Vessels
+TA-1173	envelope	Implements and possessions	Vessels
+TA-1174	flask	Implements and possessions	Vessels
+TA-1175	goblet	Implements and possessions	Vessels
+TA-1176	jar	Implements and possessions	Vessels
+TA-1177	jug	Implements and possessions	Vessels
+TA-1178	kettle	Implements and possessions	Vessels
+TA-1179	mug	Implements and possessions	Vessels
+TA-1180	plate	Implements and possessions	Vessels
+TA-1181	pot	Implements and possessions	Vessels
+TA-1182	purse	Implements and possessions	Vessels
+TA-1183	sack	Implements and possessions	Vessels
+TA-1184	sarcophagus	Implements and possessions	Vessels
+TA-1185	satchel	Implements and possessions	Vessels
+TA-1186	saucer	Implements and possessions	Vessels
+TA-1187	teapot	Implements and possessions	Vessels
+TA-1188	tray	Implements and possessions	Vessels
+TA-1189	tube	Implements and possessions	Vessels
+TA-1190	urn	Implements and possessions	Vessels
+TA-1191	vase	Implements and possessions	Vessels
+TA-1192	vial	Implements and possessions	Vessels
+TA-1193	atlas	Implements and possessions	Writing and print
+TA-1194	book	Implements and possessions	Writing and print
+TA-1195	bookmark	Implements and possessions	Writing and print
+TA-1196	brush	Implements and possessions	Writing and print
+TA-1197	card	Implements and possessions	Writing and print
+TA-1198	chart	Implements and possessions	Writing and print
+TA-1199	codex	Implements and possessions	Writing and print
+TA-1200	easel	Implements and possessions	Writing and print
+TA-1201	frame	Implements and possessions	Writing and print
+TA-1202	lens	Implements and possessions	Writing and print
+TA-1203	letter	Implements and possessions	Writing and print
+TA-1204	manuscript	Implements and possessions	Writing and print
+TA-1205	map	Implements and possessions	Writing and print
+TA-1206	newspaper	Implements and possessions	Writing and print
+TA-1207	page	Implements and possessions	Writing and print
+TA-1208	palette	Implements and possessions	Writing and print
+TA-1209	pen	Implements and possessions	Writing and print
+TA-1210	pencil	Implements and possessions	Writing and print
+TA-1211	photograph	Implements and possessions	Writing and print
+TA-1212	portrait	Implements and possessions	Writing and print
+TA-1213	poster	Implements and possessions	Writing and print
+TA-1214	print	Implements and possessions	Writing and print
+TA-1215	ruler	Implements and possessions	Writing and print
+TA-1216	scroll	Implements and possessions	Writing and print
+TA-1217	stamp	Implements and possessions	Writing and print
+TA-1218	stencil	Implements and possessions	Writing and print
+TA-1219	ticket	Implements and possessions	Writing and print
+TA-1220	anchor	Implements and possessions	Tools
+TA-1221	anvil	Implements and possessions	Tools
+TA-1222	awl	Implements and possessions	Tools
+TA-1223	bellows	Implements and possessions	Tools
+TA-1224	chisel	Implements and possessions	Tools
+TA-1225	clamp	Implements and possessions	Tools
+TA-1226	drill	Implements and possessions	Tools
+TA-1227	file	Implements and possessions	Tools
+TA-1228	hammer	Implements and possessions	Tools
+TA-1229	hoe	Implements and possessions	Tools
+TA-1230	hook	Implements and possessions	Tools
+TA-1231	key	Implements and possessions	Tools
+TA-1232	lathe	Implements and possessions	Tools
+TA-1233	loom	Implements and possessions	Tools
+TA-1234	mallet	Implements and possessions	Tools
+TA-1235	needle	Implements and possessions	Tools
+TA-1236	net	Implements and possessions	Tools
+TA-1237	oar	Implements and possessions	Tools
+TA-1238	padlock	Implements and possessions	Tools
+TA-1239	pickaxe	Implements and possessions	Tools
+TA-1240	pliers	Implements and possessions	Tools
+TA-1241	rake	Implements and possessions	Tools
+TA-1242	rod	Implements and possessions	Tools
+TA-1243	rope	Implements and possessions	Tools
+TA-1244	saw	Implements and possessions	Tools
+TA-1245	scissors	Implements and possessions	Tools
+TA-1246	scythe	Implements and possessions	Tools
+TA-1247	shears	Implements and possessions	Tools
+TA-1248	shovel	Implements and possessions	Tools
+TA-1249	sickle	Implements and possessions	Tools
+TA-1250	spade	Implements and possessions	Tools
+TA-1251	spindle	Implements and possessions	Tools
+TA-1252	tongs	Implements and possessions	Tools
+TA-1253	torch	Implements and possessions	Tools
+TA-1254	trowel	Implements and possessions	Tools
+TA-1255	vice	Implements and possessions	Tools
+TA-1256	wrench	Implements and possessions	Tools
+TA-1257	baton	Implements and possessions	Personal objects
+TA-1258	bishop	Implements and possessions	Personal objects
+TA-1259	cane	Implements and possessions	Personal objects
+TA-1260	chessboard	Implements and possessions	Personal objects
+TA-1261	chessman	Implements and possessions	Personal objects
+TA-1262	coin	Implements and possessions	Personal objects
+TA-1263	comb	Implements and possessions	Personal objects
+TA-1264	dice	Implements and possessions	Personal objects
+TA-1265	doll	Implements and possessions	Personal objects
+TA-1266	hairpin	Implements and possessions	Personal objects
+TA-1267	handkerchief	Implements and possessions	Personal objects
+TA-1268	hourglass	Implements and possessions	Personal objects
+TA-1269	king	Implements and possessions	Personal objects
+TA-1270	kite	Implements and possessions	Personal objects
+TA-1271	knight	Implements and possessions	Personal objects
+TA-1272	marionette	Implements and possessions	Personal objects
+TA-1273	mask	Implements and possessions	Personal objects
+TA-1274	medal	Implements and possessions	Personal objects
+TA-1275	parasol	Implements and possessions	Personal objects
+TA-1276	pawn	Implements and possessions	Personal objects
+TA-1277	puppet	Implements and possessions	Personal objects
+TA-1278	queen	Implements and possessions	Personal objects
+TA-1279	rook	Implements and possessions	Personal objects
+TA-1280	staff	Implements and possessions	Personal objects
+TA-1281	token	Implements and possessions	Personal objects
+TA-1282	top	Implements and possessions	Personal objects
+TA-1283	toy	Implements and possessions	Personal objects
+TA-1284	trophy	Implements and possessions	Personal objects
+TA-1285	umbrella	Implements and possessions	Personal objects
+TA-1286	watch	Implements and possessions	Personal objects
+TA-1287	accordion	Implements and possessions	Music
+TA-1288	bell	Implements and possessions	Music
+TA-1289	cello	Implements and possessions	Music
+TA-1290	chime	Implements and possessions	Music
+TA-1291	clarinet	Implements and possessions	Music
+TA-1292	cymbal	Implements and possessions	Music
+TA-1293	drum	Implements and possessions	Music
+TA-1294	flute	Implements and possessions	Music
+TA-1295	gong	Implements and possessions	Music
+TA-1296	gramophone	Implements and possessions	Music
+TA-1297	guitar	Implements and possessions	Music
+TA-1298	harp	Implements and possessions	Music
+TA-1299	lute	Implements and possessions	Music
+TA-1300	lyre	Implements and possessions	Music
+TA-1301	microphone	Implements and possessions	Music
+TA-1302	organ	Implements and possessions	Music
+TA-1303	piano	Implements and possessions	Music
+TA-1304	saxophone	Implements and possessions	Music
+TA-1305	shamisen	Implements and possessions	Music
+TA-1306	sitar	Implements and possessions	Music
+TA-1307	speaker	Implements and possessions	Music
+TA-1308	tambourine	Implements and possessions	Music
+TA-1309	trombone	Implements and possessions	Music
+TA-1310	trumpet	Implements and possessions	Music
+TA-1311	violin	Implements and possessions	Music
+TA-1312	amulet	Implements and possessions	Ceremonial forms
+TA-1313	banner	Implements and possessions	Ceremonial forms
+TA-1314	bouquet	Implements and possessions	Ceremonial forms
+TA-1315	censer	Implements and possessions	Ceremonial forms
+TA-1316	crown	Implements and possessions	Ceremonial forms
+TA-1317	diadem	Implements and possessions	Ceremonial forms
+TA-1318	effigy	Implements and possessions	Ceremonial forms
+TA-1319	flag	Implements and possessions	Ceremonial forms
+TA-1320	garland	Implements and possessions	Ceremonial forms
+TA-1321	halo	Implements and possessions	Ceremonial forms
+TA-1322	icon	Implements and possessions	Ceremonial forms
+TA-1323	idol	Implements and possessions	Ceremonial forms
+TA-1324	incense	Implements and possessions	Ceremonial forms
+TA-1325	orb	Implements and possessions	Ceremonial forms
+TA-1326	pennant	Implements and possessions	Ceremonial forms
+TA-1327	reliquary	Implements and possessions	Ceremonial forms
+TA-1328	sceptre	Implements and possessions	Ceremonial forms
+TA-1329	standard	Implements and possessions	Ceremonial forms
+TA-1330	talisman	Implements and possessions	Ceremonial forms
+TA-1331	tiara	Implements and possessions	Ceremonial forms
+TA-1332	totem	Implements and possessions	Ceremonial forms
+TA-1333	wreath	Implements and possessions	Ceremonial forms
+TA-1334	axe	Weapons and defence	Blades
+TA-1335	bayonet	Weapons and defence	Blades
+TA-1336	claymore	Weapons and defence	Blades
+TA-1337	cleaver	Weapons and defence	Blades
+TA-1338	dagger	Weapons and defence	Blades
+TA-1339	glaive	Weapons and defence	Blades
+TA-1340	halberd	Weapons and defence	Blades
+TA-1341	harpoon	Weapons and defence	Blades
+TA-1342	hatchet	Weapons and defence	Blades
+TA-1343	katana	Weapons and defence	Blades
+TA-1344	knife	Weapons and defence	Blades
+TA-1345	kukri	Weapons and defence	Blades
+TA-1346	lance	Weapons and defence	Blades
+TA-1347	longsword	Weapons and defence	Blades
+TA-1348	machete	Weapons and defence	Blades
+TA-1349	pike	Weapons and defence	Blades
+TA-1350	rapier	Weapons and defence	Blades
+TA-1351	sabre	Weapons and defence	Blades
+TA-1352	scimitar	Weapons and defence	Blades
+TA-1353	spear	Weapons and defence	Blades
+TA-1354	sword	Weapons and defence	Blades
+TA-1355	trident	Weapons and defence	Blades
+TA-1356	club	Weapons and defence	Impact weapons
+TA-1357	flail	Weapons and defence	Impact weapons
+TA-1358	mace	Weapons and defence	Impact weapons
+TA-1359	maul	Weapons and defence	Impact weapons
+TA-1360	morningstar	Weapons and defence	Impact weapons
+TA-1361	scourge	Weapons and defence	Impact weapons
+TA-1362	warhammer	Weapons and defence	Impact weapons
+TA-1363	whip	Weapons and defence	Impact weapons
+TA-1364	arrow	Weapons and defence	Ranged forms
+TA-1365	artillery	Weapons and defence	Ranged forms
+TA-1366	bolt	Weapons and defence	Ranged forms
+TA-1367	boomerang	Weapons and defence	Ranged forms
+TA-1368	bow	Weapons and defence	Ranged forms
+TA-1369	bullet	Weapons and defence	Ranged forms
+TA-1370	cannon	Weapons and defence	Ranged forms
+TA-1371	crossbow	Weapons and defence	Ranged forms
+TA-1372	javelin	Weapons and defence	Ranged forms
+TA-1373	missile	Weapons and defence	Ranged forms
+TA-1374	musket	Weapons and defence	Ranged forms
+TA-1375	pistol	Weapons and defence	Ranged forms
+TA-1376	revolver	Weapons and defence	Ranged forms
+TA-1377	rifle	Weapons and defence	Ranged forms
+TA-1378	shuriken	Weapons and defence	Ranged forms
+TA-1379	sling	Weapons and defence	Ranged forms
+TA-1380	torpedo	Weapons and defence	Ranged forms
+TA-1381	blade	Weapons and defence	Parts
+TA-1382	cartridge	Weapons and defence	Parts
+TA-1383	edge	Weapons and defence	Parts
+TA-1384	fletching	Weapons and defence	Parts
+TA-1385	grip	Weapons and defence	Parts
+TA-1386	guard	Weapons and defence	Parts
+TA-1387	handle	Weapons and defence	Parts
+TA-1388	hilt	Weapons and defence	Parts
+TA-1389	pommel	Weapons and defence	Parts
+TA-1390	quiver	Weapons and defence	Parts
+TA-1391	scabbard	Weapons and defence	Parts
+TA-1392	shaft	Weapons and defence	Parts
+TA-1393	sheath	Weapons and defence	Parts
+TA-1394	sight	Weapons and defence	Parts
+TA-1395	string	Weapons and defence	Parts
+TA-1396	tip	Weapons and defence	Parts
+TA-1397	trigger	Weapons and defence	Parts
+TA-1398	armour	Weapons and defence	Protection
+TA-1399	bracer	Weapons and defence	Protection
+TA-1400	breastplate	Weapons and defence	Protection
+TA-1401	buckler	Weapons and defence	Protection
+TA-1402	chausses	Weapons and defence	Protection
+TA-1403	cuirass	Weapons and defence	Protection
+TA-1404	gauntlet	Weapons and defence	Protection
+TA-1405	gorget	Weapons and defence	Protection
+TA-1406	greave	Weapons and defence	Protection
+TA-1407	helmet	Weapons and defence	Protection
+TA-1408	padding	Weapons and defence	Protection
+TA-1409	pauldron	Weapons and defence	Protection
+TA-1410	rampart	Weapons and defence	Protection
+TA-1411	shield	Weapons and defence	Protection
+TA-1412	vambrace	Weapons and defence	Protection
+TA-1413	visor	Weapons and defence	Protection
+TA-1414	apron	Dress and ornament	Dress
+TA-1415	blouse	Dress and ornament	Dress
+TA-1416	bodice	Dress and ornament	Dress
+TA-1417	bodysuit	Dress and ornament	Dress
+TA-1418	boots	Dress and ornament	Dress
+TA-1419	bustier	Dress and ornament	Dress
+TA-1420	cape	Dress and ornament	Dress
+TA-1421	chemise	Dress and ornament	Dress
+TA-1422	cloak	Dress and ornament	Dress
+TA-1423	coat	Dress and ornament	Dress
+TA-1424	corset	Dress and ornament	Dress
+TA-1425	dress	Dress and ornament	Dress
+TA-1426	gaiters	Dress and ornament	Dress
+TA-1427	garter	Dress and ornament	Dress
+TA-1428	gloves	Dress and ornament	Dress
+TA-1429	gown	Dress and ornament	Dress
+TA-1430	heels	Dress and ornament	Dress
+TA-1431	jacket	Dress and ornament	Dress
+TA-1432	kimono	Dress and ornament	Dress
+TA-1433	leggings	Dress and ornament	Dress
+TA-1434	leotard	Dress and ornament	Dress
+TA-1435	lingerie	Dress and ornament	Dress
+TA-1436	mantle	Dress and ornament	Dress
+TA-1437	poncho	Dress and ornament	Dress
+TA-1438	robe	Dress and ornament	Dress
+TA-1439	sandals	Dress and ornament	Dress
+TA-1440	sari	Dress and ornament	Dress
+TA-1441	shirt	Dress and ornament	Dress
+TA-1442	shorts	Dress and ornament	Dress
+TA-1443	skirt	Dress and ornament	Dress
+TA-1444	slippers	Dress and ornament	Dress
+TA-1445	socks	Dress and ornament	Dress
+TA-1446	stockings	Dress and ornament	Dress
+TA-1447	sweater	Dress and ornament	Dress
+TA-1448	swimsuit	Dress and ornament	Dress
+TA-1449	trousers	Dress and ornament	Dress
+TA-1450	tunic	Dress and ornament	Dress
+TA-1451	uniform	Dress and ornament	Dress
+TA-1452	vest	Dress and ornament	Dress
+TA-1453	waistcoat	Dress and ornament	Dress
+TA-1454	buckle	Dress and ornament	Construction
+TA-1455	button	Dress and ornament	Construction
+TA-1456	clasp	Dress and ornament	Construction
+TA-1457	collar	Dress and ornament	Construction
+TA-1458	cord	Dress and ornament	Construction
+TA-1459	cuff	Dress and ornament	Construction
+TA-1460	drapery	Dress and ornament	Construction
+TA-1461	fold	Dress and ornament	Construction
+TA-1462	hem	Dress and ornament	Construction
+TA-1463	hood	Dress and ornament	Construction
+TA-1464	knot	Dress and ornament	Construction
+TA-1465	lacing	Dress and ornament	Construction
+TA-1466	lapel	Dress and ornament	Construction
+TA-1467	lining	Dress and ornament	Construction
+TA-1468	neckline	Dress and ornament	Construction
+TA-1469	piping	Dress and ornament	Construction
+TA-1470	pleat	Dress and ornament	Construction
+TA-1471	ruffle	Dress and ornament	Construction
+TA-1472	sash	Dress and ornament	Construction
+TA-1473	scarf	Dress and ornament	Construction
+TA-1474	seam	Dress and ornament	Construction
+TA-1475	shawl	Dress and ornament	Construction
+TA-1476	sleeve	Dress and ornament	Construction
+TA-1477	strap	Dress and ornament	Construction
+TA-1478	tassel	Dress and ornament	Construction
+TA-1479	trim	Dress and ornament	Construction
+TA-1480	veil	Dress and ornament	Construction
+TA-1481	wrap	Dress and ornament	Construction
+TA-1482	zipper	Dress and ornament	Construction
+TA-1483	brocade	Dress and ornament	Fabrics
+TA-1484	canvas	Dress and ornament	Fabrics
+TA-1485	cashmere	Dress and ornament	Fabrics
+TA-1486	chiffon	Dress and ornament	Fabrics
+TA-1487	corduroy	Dress and ornament	Fabrics
+TA-1488	crepe	Dress and ornament	Fabrics
+TA-1489	damask	Dress and ornament	Fabrics
+TA-1490	denim	Dress and ornament	Fabrics
+TA-1491	gauze	Dress and ornament	Fabrics
+TA-1492	georgette	Dress and ornament	Fabrics
+TA-1493	lace	Dress and ornament	Fabrics
+TA-1494	linen	Dress and ornament	Fabrics
+TA-1495	muslin	Dress and ornament	Fabrics
+TA-1496	organza	Dress and ornament	Fabrics
+TA-1497	satin	Dress and ornament	Fabrics
+TA-1498	sequin	Dress and ornament	Fabrics
+TA-1499	tartan	Dress and ornament	Fabrics
+TA-1500	tulle	Dress and ornament	Fabrics
+TA-1501	tweed	Dress and ornament	Fabrics
+TA-1502	velvet	Dress and ornament	Fabrics
+TA-1503	anklet	Dress and ornament	Adornment
+TA-1504	appliqué	Dress and ornament	Adornment
+TA-1505	bead	Dress and ornament	Adornment
+TA-1506	border	Dress and ornament	Adornment
+TA-1507	bracelet	Dress and ornament	Adornment
+TA-1508	brooch	Dress and ornament	Adornment
+TA-1509	chain	Dress and ornament	Adornment
+TA-1510	choker	Dress and ornament	Adornment
+TA-1511	circlet	Dress and ornament	Adornment
+TA-1512	clip	Dress and ornament	Adornment
+TA-1513	earring	Dress and ornament	Adornment
+TA-1514	embroidery	Dress and ornament	Adornment
+TA-1515	inlay	Dress and ornament	Adornment
+TA-1516	jewel	Dress and ornament	Adornment
+TA-1517	medallion	Dress and ornament	Adornment
+TA-1518	necklace	Dress and ornament	Adornment
+TA-1519	pearl	Dress and ornament	Adornment
+TA-1520	pendant	Dress and ornament	Adornment
+TA-1521	pin	Dress and ornament	Adornment
+TA-1522	ribbon	Dress and ornament	Adornment
+TA-1523	ring	Dress and ornament	Adornment
+TA-1524	stitching	Dress and ornament	Adornment
+TA-1525	stud	Dress and ornament	Adornment
+TA-1526	axle	Machinery and vehicles	Mechanisms
+TA-1527	cogwheel	Machinery and vehicles	Mechanisms
+TA-1528	conveyor	Machinery and vehicles	Mechanisms
+TA-1529	counterweight	Machinery and vehicles	Mechanisms
+TA-1530	crank	Machinery and vehicles	Mechanisms
+TA-1531	crankshaft	Machinery and vehicles	Mechanisms
+TA-1532	engine	Machinery and vehicles	Mechanisms
+TA-1533	fan	Machinery and vehicles	Mechanisms
+TA-1534	flywheel	Machinery and vehicles	Mechanisms
+TA-1535	gear	Machinery and vehicles	Mechanisms
+TA-1536	hinge	Machinery and vehicles	Mechanisms
+TA-1537	hub	Machinery and vehicles	Mechanisms
+TA-1538	latch	Machinery and vehicles	Mechanisms
+TA-1539	lever	Machinery and vehicles	Mechanisms
+TA-1540	motor	Machinery and vehicles	Mechanisms
+TA-1541	nut	Machinery and vehicles	Mechanisms
+TA-1542	pendulum	Machinery and vehicles	Mechanisms
+TA-1543	pinion	Machinery and vehicles	Mechanisms
+TA-1544	piston	Machinery and vehicles	Mechanisms
+TA-1545	propeller	Machinery and vehicles	Mechanisms
+TA-1546	pulley	Machinery and vehicles	Mechanisms
+TA-1547	ratchet	Machinery and vehicles	Mechanisms
+TA-1548	rotor	Machinery and vehicles	Mechanisms
+TA-1549	screw	Machinery and vehicles	Mechanisms
+TA-1550	shackle	Machinery and vehicles	Mechanisms
+TA-1551	spoke	Machinery and vehicles	Mechanisms
+TA-1552	sprocket	Machinery and vehicles	Mechanisms
+TA-1553	valve	Machinery and vehicles	Mechanisms
+TA-1554	washer	Machinery and vehicles	Mechanisms
+TA-1555	wheel	Machinery and vehicles	Mechanisms
+TA-1556	winch	Machinery and vehicles	Mechanisms
+TA-1557	astrolabe	Machinery and vehicles	Instruments
+TA-1558	balance	Machinery and vehicles	Instruments
+TA-1559	barometer	Machinery and vehicles	Instruments
+TA-1560	binoculars	Machinery and vehicles	Instruments
+TA-1561	camera	Machinery and vehicles	Instruments
+TA-1562	compass	Machinery and vehicles	Instruments
+TA-1563	dial	Machinery and vehicles	Instruments
+TA-1564	gauge	Machinery and vehicles	Instruments
+TA-1565	gyroscope	Machinery and vehicles	Instruments
+TA-1566	meter	Machinery and vehicles	Instruments
+TA-1567	microscope	Machinery and vehicles	Instruments
+TA-1568	monitor	Machinery and vehicles	Instruments
+TA-1569	oscilloscope	Machinery and vehicles	Instruments
+TA-1570	periscope	Machinery and vehicles	Instruments
+TA-1571	projector	Machinery and vehicles	Instruments
+TA-1572	radar	Machinery and vehicles	Instruments
+TA-1573	scanner	Machinery and vehicles	Instruments
+TA-1574	sextant	Machinery and vehicles	Instruments
+TA-1575	sundial	Machinery and vehicles	Instruments
+TA-1576	telescope	Machinery and vehicles	Instruments
+TA-1577	terminal	Machinery and vehicles	Instruments
+TA-1578	thermometer	Machinery and vehicles	Instruments
+TA-1579	arc	Machinery and vehicles	Electrical forms
+TA-1580	battery	Machinery and vehicles	Electrical forms
+TA-1581	capacitor	Machinery and vehicles	Electrical forms
+TA-1582	circuit	Machinery and vehicles	Electrical forms
+TA-1583	diode	Machinery and vehicles	Electrical forms
+TA-1584	dish	Machinery and vehicles	Electrical forms
+TA-1585	electrode	Machinery and vehicles	Electrical forms
+TA-1586	fuse	Machinery and vehicles	Electrical forms
+TA-1587	generator	Machinery and vehicles	Electrical forms
+TA-1588	hologram	Machinery and vehicles	Electrical forms
+TA-1589	laser	Machinery and vehicles	Electrical forms
+TA-1590	magnet	Machinery and vehicles	Electrical forms
+TA-1591	motherboard	Machinery and vehicles	Electrical forms
+TA-1592	pixel	Machinery and vehicles	Electrical forms
+TA-1593	plug	Machinery and vehicles	Electrical forms
+TA-1594	screen	Machinery and vehicles	Electrical forms
+TA-1595	socket	Machinery and vehicles	Electrical forms
+TA-1596	switch	Machinery and vehicles	Electrical forms
+TA-1597	transformer	Machinery and vehicles	Electrical forms
+TA-1598	transistor	Machinery and vehicles	Electrical forms
+TA-1599	airship	Machinery and vehicles	Transport
+TA-1600	balloon	Machinery and vehicles	Transport
+TA-1601	bicycle	Machinery and vehicles	Transport
+TA-1602	boat	Machinery and vehicles	Transport
+TA-1603	bus	Machinery and vehicles	Transport
+TA-1604	canoe	Machinery and vehicles	Transport
+TA-1605	capsule	Machinery and vehicles	Transport
+TA-1606	car	Machinery and vehicles	Transport
+TA-1607	carriage	Machinery and vehicles	Transport
+TA-1608	cart	Machinery and vehicles	Transport
+TA-1609	chariot	Machinery and vehicles	Transport
+TA-1610	drone	Machinery and vehicles	Transport
+TA-1611	elevator	Machinery and vehicles	Transport
+TA-1612	escalator	Machinery and vehicles	Transport
+TA-1613	ferry	Machinery and vehicles	Transport
+TA-1614	frigate	Machinery and vehicles	Transport
+TA-1615	glider	Machinery and vehicles	Transport
+TA-1616	gondola	Machinery and vehicles	Transport
+TA-1617	helicopter	Machinery and vehicles	Transport
+TA-1618	kayak	Machinery and vehicles	Transport
+TA-1619	locomotive	Machinery and vehicles	Transport
+TA-1620	motorcycle	Machinery and vehicles	Transport
+TA-1621	plane	Machinery and vehicles	Transport
+TA-1622	raft	Machinery and vehicles	Transport
+TA-1623	rocket	Machinery and vehicles	Transport
+TA-1624	rover	Machinery and vehicles	Transport
+TA-1625	sailboat	Machinery and vehicles	Transport
+TA-1626	ship	Machinery and vehicles	Transport
+TA-1627	shuttle	Machinery and vehicles	Transport
+TA-1628	sled	Machinery and vehicles	Transport
+TA-1629	spaceship	Machinery and vehicles	Transport
+TA-1630	submarine	Machinery and vehicles	Transport
+TA-1631	tank	Machinery and vehicles	Transport
+TA-1632	train	Machinery and vehicles	Transport
+TA-1633	tram	Machinery and vehicles	Transport
+TA-1634	truck	Machinery and vehicles	Transport
+TA-1635	wagon	Machinery and vehicles	Transport
+TA-1636	bridle	Machinery and vehicles	Vehicle parts
+TA-1637	cockpit	Machinery and vehicles	Vehicle parts
+TA-1638	deck	Machinery and vehicles	Vehicle parts
+TA-1639	harness	Machinery and vehicles	Vehicle parts
+TA-1640	headlight	Machinery and vehicles	Vehicle parts
+TA-1641	hull	Machinery and vehicles	Vehicle parts
+TA-1642	keel	Machinery and vehicles	Vehicle parts
+TA-1643	nozzle	Machinery and vehicles	Vehicle parts
+TA-1644	pedal	Machinery and vehicles	Vehicle parts
+TA-1645	prow	Machinery and vehicles	Vehicle parts
+TA-1646	rein	Machinery and vehicles	Vehicle parts
+TA-1647	rudder	Machinery and vehicles	Vehicle parts
+TA-1648	saddle	Machinery and vehicles	Vehicle parts
+TA-1649	sail	Machinery and vehicles	Vehicle parts
+TA-1650	seat	Machinery and vehicles	Vehicle parts
+TA-1651	stirrup	Machinery and vehicles	Vehicle parts
+TA-1652	thruster	Machinery and vehicles	Vehicle parts
+TA-1653	tyre	Machinery and vehicles	Vehicle parts
+TA-1654	windshield	Machinery and vehicles	Vehicle parts
+TA-1655	backlight	Light, colour and optics	Light sources
+TA-1656	blaze	Light, colour and optics	Light sources
+TA-1657	candlelight	Light, colour and optics	Light sources
+TA-1658	daylight	Light, colour and optics	Light sources
+TA-1659	fire	Light, colour and optics	Light sources
+TA-1660	firelight	Light, colour and optics	Light sources
+TA-1661	flame	Light, colour and optics	Light sources
+TA-1662	flash	Light, colour and optics	Light sources
+TA-1663	glow	Light, colour and optics	Light sources
+TA-1664	inferno	Light, colour and optics	Light sources
+TA-1665	moonlight	Light, colour and optics	Light sources
+TA-1666	neon	Light, colour and optics	Light sources
+TA-1667	ray	Light, colour and optics	Light sources
+TA-1668	spotlight	Light, colour and optics	Light sources
+TA-1669	starlight	Light, colour and optics	Light sources
+TA-1670	sunlight	Light, colour and optics	Light sources
+TA-1671	torchlight	Light, colour and optics	Light sources
+TA-1672	afterimage	Light, colour and optics	Image formation
+TA-1673	blur	Light, colour and optics	Image formation
+TA-1674	bokeh	Light, colour and optics	Image formation
+TA-1675	caustic	Light, colour and optics	Image formation
+TA-1676	diffraction	Light, colour and optics	Image formation
+TA-1677	dispersion	Light, colour and optics	Image formation
+TA-1678	fluorescence	Light, colour and optics	Image formation
+TA-1679	glare	Light, colour and optics	Image formation
+TA-1680	glimmer	Light, colour and optics	Image formation
+TA-1681	glint	Light, colour and optics	Image formation
+TA-1682	incandescence	Light, colour and optics	Image formation
+TA-1683	interference	Light, colour and optics	Image formation
+TA-1684	iridescence	Light, colour and optics	Image formation
+TA-1685	mirage	Light, colour and optics	Image formation
+TA-1686	penumbra	Light, colour and optics	Image formation
+TA-1687	phosphorescence	Light, colour and optics	Image formation
+TA-1688	reflection	Light, colour and optics	Image formation
+TA-1689	refraction	Light, colour and optics	Image formation
+TA-1690	scintillation	Light, colour and optics	Image formation
+TA-1691	shadow	Light, colour and optics	Image formation
+TA-1692	shimmer	Light, colour and optics	Image formation
+TA-1693	silhouette	Light, colour and optics	Image formation
+TA-1694	sparkle	Light, colour and optics	Image formation
+TA-1695	umbra	Light, colour and optics	Image formation
+TA-1696	vignette	Light, colour and optics	Image formation
+TA-1697	clear	Light, colour and optics	Optical qualities
+TA-1698	dim	Light, colour and optics	Optical qualities
+TA-1699	faceted	Light, colour and optics	Optical qualities
+TA-1700	frosted	Light, colour and optics	Optical qualities
+TA-1701	glossy	Light, colour and optics	Optical qualities
+TA-1702	iridescent	Light, colour and optics	Optical qualities
+TA-1703	luminous	Light, colour and optics	Optical qualities
+TA-1704	matte	Light, colour and optics	Optical qualities
+TA-1705	metallic	Light, colour and optics	Optical qualities
+TA-1706	mirrored	Light, colour and optics	Optical qualities
+TA-1707	mottled	Light, colour and optics	Optical qualities
+TA-1708	opalescent	Light, colour and optics	Optical qualities
+TA-1709	opaque	Light, colour and optics	Optical qualities
+TA-1710	pearlescent	Light, colour and optics	Optical qualities
+TA-1711	polished	Light, colour and optics	Optical qualities
+TA-1712	prismatic	Light, colour and optics	Optical qualities
+TA-1713	radiant	Light, colour and optics	Optical qualities
+TA-1714	reflective	Light, colour and optics	Optical qualities
+TA-1715	refractive	Light, colour and optics	Optical qualities
+TA-1716	smoky	Light, colour and optics	Optical qualities
+TA-1717	tinted	Light, colour and optics	Optical qualities
+TA-1718	translucent	Light, colour and optics	Optical qualities
+TA-1719	transparent	Light, colour and optics	Optical qualities
+TA-1720	azure	Light, colour and optics	Hues
+TA-1721	beige	Light, colour and optics	Hues
+TA-1722	black	Light, colour and optics	Hues
+TA-1723	blue	Light, colour and optics	Hues
+TA-1724	brown	Light, colour and optics	Hues
+TA-1725	burgundy	Light, colour and optics	Hues
+TA-1726	carmine	Light, colour and optics	Hues
+TA-1727	chartreuse	Light, colour and optics	Hues
+TA-1728	crimson	Light, colour and optics	Hues
+TA-1729	cyan	Light, colour and optics	Hues
+TA-1730	green	Light, colour and optics	Hues
+TA-1731	grey	Light, colour and optics	Hues
+TA-1732	indigo	Light, colour and optics	Hues
+TA-1733	lilac	Light, colour and optics	Hues
+TA-1734	magenta	Light, colour and optics	Hues
+TA-1735	maroon	Light, colour and optics	Hues
+TA-1736	mauve	Light, colour and optics	Hues
+TA-1737	navy	Light, colour and optics	Hues
+TA-1738	pink	Light, colour and optics	Hues
+TA-1739	purple	Light, colour and optics	Hues
+TA-1740	red	Light, colour and optics	Hues
+TA-1741	scarlet	Light, colour and optics	Hues
+TA-1742	sepia	Light, colour and optics	Hues
+TA-1743	teal	Light, colour and optics	Hues
+TA-1744	vermilion	Light, colour and optics	Hues
+TA-1745	violet	Light, colour and optics	Hues
+TA-1746	white	Light, colour and optics	Hues
+TA-1747	yellow	Light, colour and optics	Hues
+TA-1748	bright	Light, colour and optics	Palette relations
+TA-1749	contrast	Light, colour and optics	Palette relations
+TA-1750	cool	Light, colour and optics	Palette relations
+TA-1751	dark	Light, colour and optics	Palette relations
+TA-1752	desaturation	Light, colour and optics	Palette relations
+TA-1753	duotone	Light, colour and optics	Palette relations
+TA-1754	gradient	Light, colour and optics	Palette relations
+TA-1755	monochrome	Light, colour and optics	Palette relations
+TA-1756	muted	Light, colour and optics	Palette relations
+TA-1757	negative	Light, colour and optics	Palette relations
+TA-1758	pale	Light, colour and optics	Palette relations
+TA-1759	pastel	Light, colour and optics	Palette relations
+TA-1760	saturation	Light, colour and optics	Palette relations
+TA-1761	solarized	Light, colour and optics	Palette relations
+TA-1762	spectrum	Light, colour and optics	Palette relations
+TA-1763	vivid	Light, colour and optics	Palette relations
+TA-1764	warm	Light, colour and optics	Palette relations
+TA-1765	chevron	Geometry and patterns	Flat geometry
+TA-1766	circle	Geometry and patterns	Flat geometry
+TA-1767	cross	Geometry and patterns	Flat geometry
+TA-1768	curve	Geometry and patterns	Flat geometry
+TA-1769	ellipse	Geometry and patterns	Flat geometry
+TA-1770	hexagon	Geometry and patterns	Flat geometry
+TA-1771	line	Geometry and patterns	Flat geometry
+TA-1772	loop	Geometry and patterns	Flat geometry
+TA-1773	octagon	Geometry and patterns	Flat geometry
+TA-1774	oval	Geometry and patterns	Flat geometry
+TA-1775	pentagon	Geometry and patterns	Flat geometry
+TA-1776	point	Geometry and patterns	Flat geometry
+TA-1777	polygon	Geometry and patterns	Flat geometry
+TA-1778	rectangle	Geometry and patterns	Flat geometry
+TA-1779	rhombus	Geometry and patterns	Flat geometry
+TA-1780	segment	Geometry and patterns	Flat geometry
+TA-1781	semicircle	Geometry and patterns	Flat geometry
+TA-1782	spiral	Geometry and patterns	Flat geometry
+TA-1783	square	Geometry and patterns	Flat geometry
+TA-1784	trapezoid	Geometry and patterns	Flat geometry
+TA-1785	triangle	Geometry and patterns	Flat geometry
+TA-1786	zigzag	Geometry and patterns	Flat geometry
+TA-1787	block	Geometry and patterns	Volumes
+TA-1788	coil	Geometry and patterns	Volumes
+TA-1789	cube	Geometry and patterns	Volumes
+TA-1790	cuboid	Geometry and patterns	Volumes
+TA-1791	cylinder	Geometry and patterns	Volumes
+TA-1792	disk	Geometry and patterns	Volumes
+TA-1793	dodecahedron	Geometry and patterns	Volumes
+TA-1794	ellipsoid	Geometry and patterns	Volumes
+TA-1795	funnel	Geometry and patterns	Volumes
+TA-1796	helix	Geometry and patterns	Volumes
+TA-1797	hemisphere	Geometry and patterns	Volumes
+TA-1798	icosahedron	Geometry and patterns	Volumes
+TA-1799	octahedron	Geometry and patterns	Volumes
+TA-1800	ovoid	Geometry and patterns	Volumes
+TA-1801	pyramid	Geometry and patterns	Volumes
+TA-1802	slab	Geometry and patterns	Volumes
+TA-1803	sphere	Geometry and patterns	Volumes
+TA-1804	tetrahedron	Geometry and patterns	Volumes
+TA-1805	torus	Geometry and patterns	Volumes
+TA-1806	wedge	Geometry and patterns	Volumes
+TA-1807	aligned	Geometry and patterns	Organization
+TA-1808	alternating	Geometry and patterns	Organization
+TA-1809	asymmetric	Geometry and patterns	Organization
+TA-1810	axial	Geometry and patterns	Organization
+TA-1811	branching	Geometry and patterns	Organization
+TA-1812	centred	Geometry and patterns	Organization
+TA-1813	clustered	Geometry and patterns	Organization
+TA-1814	concentric	Geometry and patterns	Organization
+TA-1815	converging	Geometry and patterns	Organization
+TA-1816	diagonal	Geometry and patterns	Organization
+TA-1817	diverging	Geometry and patterns	Organization
+TA-1818	floating	Geometry and patterns	Organization
+TA-1819	fractal	Geometry and patterns	Organization
+TA-1820	horizontal	Geometry and patterns	Organization
+TA-1821	interlocking	Geometry and patterns	Organization
+TA-1822	inverted	Geometry and patterns	Organization
+TA-1823	nested	Geometry and patterns	Organization
+TA-1824	offset	Geometry and patterns	Organization
+TA-1825	overlapping	Geometry and patterns	Organization
+TA-1826	parallel	Geometry and patterns	Organization
+TA-1827	perpendicular	Geometry and patterns	Organization
+TA-1828	radial	Geometry and patterns	Organization
+TA-1829	recursive	Geometry and patterns	Organization
+TA-1830	scattered	Geometry and patterns	Organization
+TA-1831	slanted	Geometry and patterns	Organization
+TA-1832	stacked	Geometry and patterns	Organization
+TA-1833	staggered	Geometry and patterns	Organization
+TA-1834	suspended	Geometry and patterns	Organization
+TA-1835	symmetric	Geometry and patterns	Organization
+TA-1836	tapering	Geometry and patterns	Organization
+TA-1837	tilted	Geometry and patterns	Organization
+TA-1838	vertical	Geometry and patterns	Organization
+TA-1839	arabesque	Geometry and patterns	Patterns
+TA-1840	band	Geometry and patterns	Patterns
+TA-1841	camouflage	Geometry and patterns	Patterns
+TA-1842	checkerboard	Geometry and patterns	Patterns
+TA-1843	crackle	Geometry and patterns	Patterns
+TA-1844	dot	Geometry and patterns	Patterns
+TA-1845	grid	Geometry and patterns	Patterns
+TA-1846	herringbone	Geometry and patterns	Patterns
+TA-1847	honeycomb	Geometry and patterns	Patterns
+TA-1848	mandala	Geometry and patterns	Patterns
+TA-1849	marbling	Geometry and patterns	Patterns
+TA-1850	patchwork	Geometry and patterns	Patterns
+TA-1851	spot	Geometry and patterns	Patterns
+TA-1852	stripe	Geometry and patterns	Patterns
+TA-1853	tessellation	Geometry and patterns	Patterns
+TA-1854	apex	Geometry and patterns	Spatial features
+TA-1855	axis	Geometry and patterns	Spatial features
+TA-1856	boundary	Geometry and patterns	Spatial features
+TA-1857	cavity	Geometry and patterns	Spatial features
+TA-1858	centre	Geometry and patterns	Spatial features
+TA-1859	core	Geometry and patterns	Spatial features
+TA-1860	corner	Geometry and patterns	Spatial features
+TA-1861	crack	Geometry and patterns	Spatial features
+TA-1862	fracture	Geometry and patterns	Spatial features
+TA-1863	gap	Geometry and patterns	Spatial features
+TA-1864	groove	Geometry and patterns	Spatial features
+TA-1865	hole	Geometry and patterns	Spatial features
+TA-1866	hollow	Geometry and patterns	Spatial features
+TA-1867	intersection	Geometry and patterns	Spatial features
+TA-1868	notch	Geometry and patterns	Spatial features
+TA-1869	opening	Geometry and patterns	Spatial features
+TA-1870	overlap	Geometry and patterns	Spatial features
+TA-1871	peak	Geometry and patterns	Spatial features
+TA-1872	rim	Geometry and patterns	Spatial features
+TA-1873	slit	Geometry and patterns	Spatial features
+TA-1874	slot	Geometry and patterns	Spatial features
+TA-1875	split	Geometry and patterns	Spatial features
+TA-1876	surface	Geometry and patterns	Spatial features
+TA-1877	underside	Geometry and patterns	Spatial features
+TA-1878	barbed	Construction and surface behaviour	Surfaces
+TA-1879	braided	Construction and surface behaviour	Surfaces
+TA-1880	chalky	Construction and surface behaviour	Surfaces
+TA-1881	coarse	Construction and surface behaviour	Surfaces
+TA-1882	corrugated	Construction and surface behaviour	Surfaces
+TA-1883	crystalline	Construction and surface behaviour	Surfaces
+TA-1884	damp	Construction and surface behaviour	Surfaces
+TA-1885	dry	Construction and surface behaviour	Surfaces
+TA-1886	fibrous	Construction and surface behaviour	Surfaces
+TA-1887	fine	Construction and surface behaviour	Surfaces
+TA-1888	fluted	Construction and surface behaviour	Surfaces
+TA-1889	furry	Construction and surface behaviour	Surfaces
+TA-1890	glassy	Construction and surface behaviour	Surfaces
+TA-1891	granular	Construction and surface behaviour	Surfaces
+TA-1892	greasy	Construction and surface behaviour	Surfaces
+TA-1893	gritty	Construction and surface behaviour	Surfaces
+TA-1894	jagged	Construction and surface behaviour	Surfaces
+TA-1895	knotted	Construction and surface behaviour	Surfaces
+TA-1896	oily	Construction and surface behaviour	Surfaces
+TA-1897	perforated	Construction and surface behaviour	Surfaces
+TA-1898	pitted	Construction and surface behaviour	Surfaces
+TA-1899	pleated	Construction and surface behaviour	Surfaces
+TA-1900	porous	Construction and surface behaviour	Surfaces
+TA-1901	powdery	Construction and surface behaviour	Surfaces
+TA-1902	ridged	Construction and surface behaviour	Surfaces
+TA-1903	rippled	Construction and surface behaviour	Surfaces
+TA-1904	rough	Construction and surface behaviour	Surfaces
+TA-1905	sandy	Construction and surface behaviour	Surfaces
+TA-1906	scaly	Construction and surface behaviour	Surfaces
+TA-1907	serrated	Construction and surface behaviour	Surfaces
+TA-1908	smooth	Construction and surface behaviour	Surfaces
+TA-1909	spongy	Construction and surface behaviour	Surfaces
+TA-1910	sticky	Construction and surface behaviour	Surfaces
+TA-1911	velvety	Construction and surface behaviour	Surfaces
+TA-1912	waxy	Construction and surface behaviour	Surfaces
+TA-1913	wet	Construction and surface behaviour	Surfaces
+TA-1914	woven	Construction and surface behaviour	Surfaces
+TA-1915	wrinkled	Construction and surface behaviour	Surfaces
+TA-1916	bent	Construction and surface behaviour	States
+TA-1917	broken	Construction and surface behaviour	States
+TA-1918	bruised	Construction and surface behaviour	States
+TA-1919	bubbling	Construction and surface behaviour	States
+TA-1920	buckled	Construction and surface behaviour	States
+TA-1921	burning	Construction and surface behaviour	States
+TA-1922	burnt	Construction and surface behaviour	States
+TA-1923	charred	Construction and surface behaviour	States
+TA-1924	chipped	Construction and surface behaviour	States
+TA-1925	collapsed	Construction and surface behaviour	States
+TA-1926	corroded	Construction and surface behaviour	States
+TA-1927	cracked	Construction and surface behaviour	States
+TA-1928	crushed	Construction and surface behaviour	States
+TA-1929	dented	Construction and surface behaviour	States
+TA-1930	dripping	Construction and surface behaviour	States
+TA-1931	eroded	Construction and surface behaviour	States
+TA-1932	foaming	Construction and surface behaviour	States
+TA-1933	frayed	Construction and surface behaviour	States
+TA-1934	frozen	Construction and surface behaviour	States
+TA-1935	glowing	Construction and surface behaviour	States
+TA-1936	liquid	Construction and surface behaviour	States
+TA-1937	molten	Construction and surface behaviour	States
+TA-1938	oxidized	Construction and surface behaviour	States
+TA-1939	ruined	Construction and surface behaviour	States
+TA-1940	rusted	Construction and surface behaviour	States
+TA-1941	scorched	Construction and surface behaviour	States
+TA-1942	shattered	Construction and surface behaviour	States
+TA-1943	smouldering	Construction and surface behaviour	States
+TA-1944	soaked	Construction and surface behaviour	States
+TA-1945	solid	Construction and surface behaviour	States
+TA-1946	splintered	Construction and surface behaviour	States
+TA-1947	stained	Construction and surface behaviour	States
+TA-1948	steaming	Construction and surface behaviour	States
+TA-1949	tarnished	Construction and surface behaviour	States
+TA-1950	torn	Construction and surface behaviour	States
+TA-1951	warped	Construction and surface behaviour	States
+TA-1952	bending	Construction and surface behaviour	Transformations
+TA-1953	blooming	Construction and surface behaviour	Transformations
+TA-1954	closing	Construction and surface behaviour	Transformations
+TA-1955	coiling	Construction and surface behaviour	Transformations
+TA-1956	condensing	Construction and surface behaviour	Transformations
+TA-1957	contracting	Construction and surface behaviour	Transformations
+TA-1958	crumbling	Construction and surface behaviour	Transformations
+TA-1959	crystallizing	Construction and surface behaviour	Transformations
+TA-1960	disintegrating	Construction and surface behaviour	Transformations
+TA-1961	dissolving	Construction and surface behaviour	Transformations
+TA-1962	evaporating	Construction and surface behaviour	Transformations
+TA-1963	expanding	Construction and surface behaviour	Transformations
+TA-1964	exploding	Construction and surface behaviour	Transformations
+TA-1965	folding	Construction and surface behaviour	Transformations
+TA-1966	freezing	Construction and surface behaviour	Transformations
+TA-1967	igniting	Construction and surface behaviour	Transformations
+TA-1968	imploding	Construction and surface behaviour	Transformations
+TA-1969	melting	Construction and surface behaviour	Transformations
+TA-1970	petrifying	Construction and surface behaviour	Transformations
+TA-1971	rising	Construction and surface behaviour	Transformations
+TA-1972	rolling	Construction and surface behaviour	Transformations
+TA-1973	shattering	Construction and surface behaviour	Transformations
+TA-1974	shrinking	Construction and surface behaviour	Transformations
+TA-1975	sinking	Construction and surface behaviour	Transformations
+TA-1976	splitting	Construction and surface behaviour	Transformations
+TA-1977	sprouting	Construction and surface behaviour	Transformations
+TA-1978	stretching	Construction and surface behaviour	Transformations
+TA-1979	swelling	Construction and surface behaviour	Transformations
+TA-1980	tearing	Construction and surface behaviour	Transformations
+TA-1981	twisting	Construction and surface behaviour	Transformations
+TA-1982	unfurling	Construction and surface behaviour	Transformations
+TA-1983	wilting	Construction and surface behaviour	Transformations
+TA-1984	anchored	Construction and surface behaviour	Contact
+TA-1985	balanced	Construction and surface behaviour	Contact
+TA-1986	bound	Construction and surface behaviour	Contact
+TA-1987	bridging	Construction and surface behaviour	Contact
+TA-1988	buried	Construction and surface behaviour	Contact
+TA-1989	chained	Construction and surface behaviour	Contact
+TA-1990	clasped	Construction and surface behaviour	Contact
+TA-1991	clinging	Construction and surface behaviour	Contact
+TA-1992	connecting	Construction and surface behaviour	Contact
+TA-1993	containing	Construction and surface behaviour	Contact
+TA-1994	draped	Construction and surface behaviour	Contact
+TA-1995	embedded	Construction and surface behaviour	Contact
+TA-1996	enclosing	Construction and surface behaviour	Contact
+TA-1997	entwined	Construction and surface behaviour	Contact
+TA-1998	fastened	Construction and surface behaviour	Contact
+TA-1999	gripping	Construction and surface behaviour	Contact
+TA-2000	hanging	Construction and surface behaviour	Contact
+TA-2001	hooked	Construction and surface behaviour	Contact
+TA-2002	pierced	Construction and surface behaviour	Contact
+TA-2003	pinned	Construction and surface behaviour	Contact
+TA-2004	pressing	Construction and surface behaviour	Contact
+TA-2005	resting	Construction and surface behaviour	Contact
+TA-2006	sealed	Construction and surface behaviour	Contact
+TA-2007	sliding	Construction and surface behaviour	Contact
+TA-2008	stuck	Construction and surface behaviour	Contact
+TA-2009	submerged	Construction and surface behaviour	Contact
+TA-2010	supporting	Construction and surface behaviour	Contact
+TA-2011	surrounding	Construction and surface behaviour	Contact
+TA-2012	tangled	Construction and surface behaviour	Contact
+TA-2013	tethered	Construction and surface behaviour	Contact
+TA-2014	threaded	Construction and surface behaviour	Contact
+TA-2015	touching	Construction and surface behaviour	Contact
+TA-2016	trapped	Construction and surface behaviour	Contact
+TA-2017	wrapped	Construction and surface behaviour	Contact
+TA-2018	arched	Pose, gesture and interaction	Posture
+TA-2019	bowed	Pose, gesture and interaction	Posture
+TA-2020	crouching	Pose, gesture and interaction	Posture
+TA-2021	curled	Pose, gesture and interaction	Posture
+TA-2022	dangling	Pose, gesture and interaction	Posture
+TA-2023	folded	Pose, gesture and interaction	Posture
+TA-2024	hunched	Pose, gesture and interaction	Posture
+TA-2025	kneeling	Pose, gesture and interaction	Posture
+TA-2026	leaning	Pose, gesture and interaction	Posture
+TA-2027	lying	Pose, gesture and interaction	Posture
+TA-2028	prone	Pose, gesture and interaction	Posture
+TA-2029	reclining	Pose, gesture and interaction	Posture
+TA-2030	seated	Pose, gesture and interaction	Posture
+TA-2031	slumped	Pose, gesture and interaction	Posture
+TA-2032	sprawled	Pose, gesture and interaction	Posture
+TA-2033	squatting	Pose, gesture and interaction	Posture
+TA-2034	standing	Pose, gesture and interaction	Posture
+TA-2035	straddling	Pose, gesture and interaction	Posture
+TA-2036	stretched	Pose, gesture and interaction	Posture
+TA-2037	supine	Pose, gesture and interaction	Posture
+TA-2038	tiptoe	Pose, gesture and interaction	Posture
+TA-2039	twisted	Pose, gesture and interaction	Posture
+TA-2040	balancing	Pose, gesture and interaction	Gesture
+TA-2041	beckoning	Pose, gesture and interaction	Gesture
+TA-2042	bracing	Pose, gesture and interaction	Gesture
+TA-2043	carrying	Pose, gesture and interaction	Gesture
+TA-2044	clasping	Pose, gesture and interaction	Gesture
+TA-2045	clenching	Pose, gesture and interaction	Gesture
+TA-2046	covering	Pose, gesture and interaction	Gesture
+TA-2047	cradling	Pose, gesture and interaction	Gesture
+TA-2048	cupping	Pose, gesture and interaction	Gesture
+TA-2049	drawing	Pose, gesture and interaction	Gesture
+TA-2050	extending	Pose, gesture and interaction	Gesture
+TA-2051	flexing	Pose, gesture and interaction	Gesture
+TA-2052	grasping	Pose, gesture and interaction	Gesture
+TA-2053	holding	Pose, gesture and interaction	Gesture
+TA-2054	lifting	Pose, gesture and interaction	Gesture
+TA-2055	lowering	Pose, gesture and interaction	Gesture
+TA-2056	nodding	Pose, gesture and interaction	Gesture
+TA-2057	offering	Pose, gesture and interaction	Gesture
+TA-2058	pointing	Pose, gesture and interaction	Gesture
+TA-2059	raising	Pose, gesture and interaction	Gesture
+TA-2060	reaching	Pose, gesture and interaction	Gesture
+TA-2061	saluting	Pose, gesture and interaction	Gesture
+TA-2062	shielding	Pose, gesture and interaction	Gesture
+TA-2063	shrugging	Pose, gesture and interaction	Gesture
+TA-2064	spreading	Pose, gesture and interaction	Gesture
+TA-2065	tilting	Pose, gesture and interaction	Gesture
+TA-2066	turning	Pose, gesture and interaction	Gesture
+TA-2067	uncovering	Pose, gesture and interaction	Gesture
+TA-2068	waving	Pose, gesture and interaction	Gesture
+TA-2069	blinking	Pose, gesture and interaction	Face and gaze
+TA-2070	blushing	Pose, gesture and interaction	Face and gaze
+TA-2071	closed	Pose, gesture and interaction	Face and gaze
+TA-2072	crying	Pose, gesture and interaction	Face and gaze
+TA-2073	downcast	Pose, gesture and interaction	Face and gaze
+TA-2074	frowning	Pose, gesture and interaction	Face and gaze
+TA-2075	gasping	Pose, gesture and interaction	Face and gaze
+TA-2076	glaring	Pose, gesture and interaction	Face and gaze
+TA-2077	grimacing	Pose, gesture and interaction	Face and gaze
+TA-2078	grinning	Pose, gesture and interaction	Face and gaze
+TA-2079	laughing	Pose, gesture and interaction	Face and gaze
+TA-2080	looking	Pose, gesture and interaction	Face and gaze
+TA-2081	open	Pose, gesture and interaction	Face and gaze
+TA-2082	peering	Pose, gesture and interaction	Face and gaze
+TA-2083	pouting	Pose, gesture and interaction	Face and gaze
+TA-2084	scowling	Pose, gesture and interaction	Face and gaze
+TA-2085	sidelong	Pose, gesture and interaction	Face and gaze
+TA-2086	smiling	Pose, gesture and interaction	Face and gaze
+TA-2087	smirking	Pose, gesture and interaction	Face and gaze
+TA-2088	squinting	Pose, gesture and interaction	Face and gaze
+TA-2089	staring	Pose, gesture and interaction	Face and gaze
+TA-2090	upturned	Pose, gesture and interaction	Face and gaze
+TA-2091	weeping	Pose, gesture and interaction	Face and gaze
+TA-2092	winking	Pose, gesture and interaction	Face and gaze
+TA-2093	yawning	Pose, gesture and interaction	Face and gaze
+TA-2094	catching	Pose, gesture and interaction	Pairs and groups
+TA-2095	dancing	Pose, gesture and interaction	Pairs and groups
+TA-2096	dragging	Pose, gesture and interaction	Pairs and groups
+TA-2097	embracing	Pose, gesture and interaction	Pairs and groups
+TA-2098	entwining	Pose, gesture and interaction	Pairs and groups
+TA-2099	facing	Pose, gesture and interaction	Pairs and groups
+TA-2100	following	Pose, gesture and interaction	Pairs and groups
+TA-2101	gathering	Pose, gesture and interaction	Pairs and groups
+TA-2102	grappling	Pose, gesture and interaction	Pairs and groups
+TA-2103	kissing	Pose, gesture and interaction	Pairs and groups
+TA-2104	opposing	Pose, gesture and interaction	Pairs and groups
+TA-2105	passing	Pose, gesture and interaction	Pairs and groups
+TA-2106	pinning	Pose, gesture and interaction	Pairs and groups
+TA-2107	pulling	Pose, gesture and interaction	Pairs and groups
+TA-2108	pushing	Pose, gesture and interaction	Pairs and groups
+TA-2109	sheltering	Pose, gesture and interaction	Pairs and groups
+TA-2110	wrestling	Pose, gesture and interaction	Pairs and groups
+TA-2111	charging	Pose, gesture and interaction	Body movement
+TA-2112	climbing	Pose, gesture and interaction	Body movement
+TA-2113	collapsing	Pose, gesture and interaction	Body movement
+TA-2114	crawling	Pose, gesture and interaction	Body movement
+TA-2115	diving	Pose, gesture and interaction	Body movement
+TA-2116	dodging	Pose, gesture and interaction	Body movement
+TA-2117	drifting	Pose, gesture and interaction	Body movement
+TA-2118	falling	Pose, gesture and interaction	Body movement
+TA-2119	jumping	Pose, gesture and interaction	Body movement
+TA-2120	kicking	Pose, gesture and interaction	Body movement
+TA-2121	landing	Pose, gesture and interaction	Body movement
+TA-2122	leaping	Pose, gesture and interaction	Body movement
+TA-2123	lunging	Pose, gesture and interaction	Body movement
+TA-2124	running	Pose, gesture and interaction	Body movement
+TA-2125	skating	Pose, gesture and interaction	Body movement
+TA-2126	soaring	Pose, gesture and interaction	Body movement
+TA-2127	spinning	Pose, gesture and interaction	Body movement
+TA-2128	sprinting	Pose, gesture and interaction	Body movement
+TA-2129	staggering	Pose, gesture and interaction	Body movement
+TA-2130	striding	Pose, gesture and interaction	Body movement
+TA-2131	striking	Pose, gesture and interaction	Body movement
+TA-2132	stumbling	Pose, gesture and interaction	Body movement
+TA-2133	swimming	Pose, gesture and interaction	Body movement
+TA-2134	swinging	Pose, gesture and interaction	Body movement
+TA-2135	throwing	Pose, gesture and interaction	Body movement
+TA-2136	tumbling	Pose, gesture and interaction	Body movement
+TA-2137	walking	Pose, gesture and interaction	Body movement
+TA-2138	cascading	Direction, contact and momentum	Liquid behaviour
+TA-2139	draining	Direction, contact and momentum	Liquid behaviour
+TA-2140	flooding	Direction, contact and momentum	Liquid behaviour
+TA-2141	flowing	Direction, contact and momentum	Liquid behaviour
+TA-2142	gushing	Direction, contact and momentum	Liquid behaviour
+TA-2143	leaking	Direction, contact and momentum	Liquid behaviour
+TA-2144	overflowing	Direction, contact and momentum	Liquid behaviour
+TA-2145	pooling	Direction, contact and momentum	Liquid behaviour
+TA-2146	pouring	Direction, contact and momentum	Liquid behaviour
+TA-2147	raining	Direction, contact and momentum	Liquid behaviour
+TA-2148	rippling	Direction, contact and momentum	Liquid behaviour
+TA-2149	soaking	Direction, contact and momentum	Liquid behaviour
+TA-2150	spilling	Direction, contact and momentum	Liquid behaviour
+TA-2151	splashing	Direction, contact and momentum	Liquid behaviour
+TA-2152	spraying	Direction, contact and momentum	Liquid behaviour
+TA-2153	streaming	Direction, contact and momentum	Liquid behaviour
+TA-2154	surging	Direction, contact and momentum	Liquid behaviour
+TA-2155	swirling	Direction, contact and momentum	Liquid behaviour
+TA-2156	trickling	Direction, contact and momentum	Liquid behaviour
+TA-2157	washing	Direction, contact and momentum	Liquid behaviour
+TA-2158	billowing	Direction, contact and momentum	Air and fabric
+TA-2159	curling	Direction, contact and momentum	Air and fabric
+TA-2160	fanning	Direction, contact and momentum	Air and fabric
+TA-2161	flapping	Direction, contact and momentum	Air and fabric
+TA-2162	flaring	Direction, contact and momentum	Air and fabric
+TA-2163	fluttering	Direction, contact and momentum	Air and fabric
+TA-2164	sagging	Direction, contact and momentum	Air and fabric
+TA-2165	scattering	Direction, contact and momentum	Air and fabric
+TA-2166	spiralling	Direction, contact and momentum	Air and fabric
+TA-2167	swaying	Direction, contact and momentum	Air and fabric
+TA-2168	trailing	Direction, contact and momentum	Air and fabric
+TA-2169	whipping	Direction, contact and momentum	Air and fabric
+TA-2170	avalanche	Direction, contact and momentum	Force and impact
+TA-2171	collapse	Direction, contact and momentum	Force and impact
+TA-2172	collision	Direction, contact and momentum	Force and impact
+TA-2173	displacement	Direction, contact and momentum	Force and impact
+TA-2174	eruption	Direction, contact and momentum	Force and impact
+TA-2175	explosion	Direction, contact and momentum	Force and impact
+TA-2176	impact	Direction, contact and momentum	Force and impact
+TA-2177	indentation	Direction, contact and momentum	Force and impact
+TA-2178	landslide	Direction, contact and momentum	Force and impact
+TA-2179	oscillation	Direction, contact and momentum	Force and impact
+TA-2180	rebound	Direction, contact and momentum	Force and impact
+TA-2181	recoil	Direction, contact and momentum	Force and impact
+TA-2182	ricochet	Direction, contact and momentum	Force and impact
+TA-2183	rotation	Direction, contact and momentum	Force and impact
+TA-2184	rupture	Direction, contact and momentum	Force and impact
+TA-2185	shockwave	Direction, contact and momentum	Force and impact
+TA-2186	strain	Direction, contact and momentum	Force and impact
+TA-2187	thrust	Direction, contact and momentum	Force and impact
+TA-2188	vibration	Direction, contact and momentum	Force and impact
+TA-2189	bisecting	Direction, contact and momentum	Routes
+TA-2190	encircling	Direction, contact and momentum	Routes
+TA-2191	flanking	Direction, contact and momentum	Routes
+TA-2192	intersecting	Direction, contact and momentum	Routes
+TA-2193	piercing	Direction, contact and momentum	Routes
+TA-2194	separating	Direction, contact and momentum	Routes
+TA-2195	spanning	Direction, contact and momentum	Routes
+TA-2196	traversing	Direction, contact and momentum	Routes
+TA-2197	ascending	Direction, contact and momentum	Direction
+TA-2198	curving	Direction, contact and momentum	Direction
+TA-2199	descending	Direction, contact and momentum	Direction
+TA-2200	narrowing	Direction, contact and momentum	Direction
+TA-2201	radiating	Direction, contact and momentum	Direction
+TA-2202	receding	Direction, contact and momentum	Direction
+TA-2203	widening	Direction, contact and momentum	Direction
+TA-2204	aerial	Framing and visible scale	Framing
+TA-2205	anamorphic	Framing and visible scale	Framing
+TA-2206	asymmetrical	Framing and visible scale	Framing
+TA-2207	closeup	Framing and visible scale	Framing
+TA-2208	cropped	Framing and visible scale	Framing
+TA-2209	distant	Framing and visible scale	Framing
+TA-2210	elevated	Framing and visible scale	Framing
+TA-2211	fisheye	Framing and visible scale	Framing
+TA-2212	frontal	Framing and visible scale	Framing
+TA-2213	high	Framing and visible scale	Framing
+TA-2214	landscape	Framing and visible scale	Framing
+TA-2215	low	Framing and visible scale	Framing
+TA-2216	narrow	Framing and visible scale	Framing
+TA-2217	oblique	Framing and visible scale	Framing
+TA-2218	overhead	Framing and visible scale	Framing
+TA-2219	panorama	Framing and visible scale	Framing
+TA-2220	profile	Framing and visible scale	Framing
+TA-2221	symmetrical	Framing and visible scale	Framing
+TA-2222	wide	Framing and visible scale	Framing
+TA-2223	alignment	Framing and visible scale	Spatial composition
+TA-2224	background	Framing and visible scale	Spatial composition
+TA-2225	defocus	Framing and visible scale	Spatial composition
+TA-2226	depth	Framing and visible scale	Spatial composition
+TA-2227	focus	Framing and visible scale	Spatial composition
+TA-2228	foreground	Framing and visible scale	Spatial composition
+TA-2229	foreshortening	Framing and visible scale	Spatial composition
+TA-2230	margin	Framing and visible scale	Spatial composition
+TA-2231	midground	Framing and visible scale	Spatial composition
+TA-2232	occlusion	Framing and visible scale	Spatial composition
+TA-2233	parallax	Framing and visible scale	Spatial composition
+TA-2234	perspective	Framing and visible scale	Spatial composition
+TA-2235	repetition	Framing and visible scale	Spatial composition
+TA-2236	scale	Framing and visible scale	Spatial composition
+TA-2237	broad	Framing and visible scale	Relative size
+TA-2238	colossal	Framing and visible scale	Relative size
+TA-2239	compact	Framing and visible scale	Relative size
+TA-2240	compressed	Framing and visible scale	Relative size
+TA-2241	deep	Framing and visible scale	Relative size
+TA-2242	delicate	Framing and visible scale	Relative size
+TA-2243	dense	Framing and visible scale	Relative size
+TA-2244	elongated	Framing and visible scale	Relative size
+TA-2245	expansive	Framing and visible scale	Relative size
+TA-2246	flattened	Framing and visible scale	Relative size
+TA-2247	foreshortened	Framing and visible scale	Relative size
+TA-2248	gigantic	Framing and visible scale	Relative size
+TA-2249	massive	Framing and visible scale	Relative size
+TA-2250	miniature	Framing and visible scale	Relative size
+TA-2251	monumental	Framing and visible scale	Relative size
+TA-2252	oversized	Framing and visible scale	Relative size
+TA-2253	shallow	Framing and visible scale	Relative size
+TA-2254	slender	Framing and visible scale	Relative size
+TA-2255	sparse	Framing and visible scale	Relative size
+TA-2256	thick	Framing and visible scale	Relative size
+TA-2257	thin	Framing and visible scale	Relative size
+TA-2258	tiny	Framing and visible scale	Relative size
+TA-2259	towering	Framing and visible scale	Relative size
+TA-2260	ancient	Visual genres and forms	Architectural language
+TA-2261	baroque	Visual genres and forms	Architectural language
+TA-2262	brutalist	Visual genres and forms	Architectural language
+TA-2263	byzantine	Visual genres and forms	Architectural language
+TA-2264	classical	Visual genres and forms	Architectural language
+TA-2265	futuristic	Visual genres and forms	Architectural language
+TA-2266	gothic	Visual genres and forms	Architectural language
+TA-2267	industrial	Visual genres and forms	Architectural language
+TA-2268	megalithic	Visual genres and forms	Architectural language
+TA-2269	minimalist	Visual genres and forms	Architectural language
+TA-2270	modular	Visual genres and forms	Architectural language
+TA-2271	monolithic	Visual genres and forms	Architectural language
+TA-2272	neoclassical	Visual genres and forms	Architectural language
+TA-2273	ornamental	Visual genres and forms	Architectural language
+TA-2274	rococo	Visual genres and forms	Architectural language
+TA-2275	romanesque	Visual genres and forms	Architectural language
+TA-2276	ruinous	Visual genres and forms	Architectural language
+TA-2277	rustic	Visual genres and forms	Architectural language
+TA-2278	abstract	Visual genres and forms	Design language
+TA-2279	anatomical	Visual genres and forms	Design language
+TA-2280	angelic	Visual genres and forms	Design language
+TA-2281	aquatic	Visual genres and forms	Design language
+TA-2282	biomechanical	Visual genres and forms	Design language
+TA-2283	botanical	Visual genres and forms	Design language
+TA-2284	celestial	Visual genres and forms	Design language
+TA-2285	ceremonial	Visual genres and forms	Design language
+TA-2286	clockwork	Visual genres and forms	Design language
+TA-2287	cybernetic	Visual genres and forms	Design language
+TA-2288	cyberpunk	Visual genres and forms	Design language
+TA-2289	demonic	Visual genres and forms	Design language
+TA-2290	ethereal	Visual genres and forms	Design language
+TA-2291	floral	Visual genres and forms	Design language
+TA-2292	geometric	Visual genres and forms	Design language
+TA-2293	grotesque	Visual genres and forms	Design language
+TA-2294	infernal	Visual genres and forms	Design language
+TA-2295	marine	Visual genres and forms	Design language
+TA-2296	martial	Visual genres and forms	Design language
+TA-2297	mechanical	Visual genres and forms	Design language
+TA-2298	nautical	Visual genres and forms	Design language
+TA-2299	organic	Visual genres and forms	Design language
+TA-2300	regal	Visual genres and forms	Design language
+TA-2301	robotic	Visual genres and forms	Design language
+TA-2302	skeletal	Visual genres and forms	Design language
+TA-2303	spectral	Visual genres and forms	Design language
+TA-2304	steampunk	Visual genres and forms	Design language
+TA-2305	surreal	Visual genres and forms	Design language
+TA-2306	volcanic	Visual genres and forms	Design language
+TA-2307	angel	Visual genres and forms	Fantastical figures
+TA-2308	automaton	Visual genres and forms	Fantastical figures
+TA-2309	basilisk	Visual genres and forms	Fantastical figures
+TA-2310	centaur	Visual genres and forms	Fantastical figures
+TA-2311	chimera	Visual genres and forms	Fantastical figures
+TA-2312	demon	Visual genres and forms	Fantastical figures
+TA-2313	dragon	Visual genres and forms	Fantastical figures
+TA-2314	fairy	Visual genres and forms	Fantastical figures
+TA-2315	gargoyle	Visual genres and forms	Fantastical figures
+TA-2316	ghost	Visual genres and forms	Fantastical figures
+TA-2317	giant	Visual genres and forms	Fantastical figures
+TA-2318	golem	Visual genres and forms	Fantastical figures
+TA-2319	griffin	Visual genres and forms	Fantastical figures
+TA-2320	hydra	Visual genres and forms	Fantastical figures
+TA-2321	kraken	Visual genres and forms	Fantastical figures
+TA-2322	leviathan	Visual genres and forms	Fantastical figures
+TA-2323	mermaid	Visual genres and forms	Fantastical figures
+TA-2324	minotaur	Visual genres and forms	Fantastical figures
+TA-2325	phoenix	Visual genres and forms	Fantastical figures
+TA-2326	serpent	Visual genres and forms	Fantastical figures
+TA-2327	sphinx	Visual genres and forms	Fantastical figures
+TA-2328	spirit	Visual genres and forms	Fantastical figures
+TA-2329	unicorn	Visual genres and forms	Fantastical figures
+TA-2330	wraith	Visual genres and forms	Fantastical figures
+TA-2331	wyvern	Visual genres and forms	Fantastical figures
+TA-2332	gateway	Visual genres and forms	Unusual structures
+TA-2333	kaleidoscope	Visual genres and forms	Unusual structures
+TA-2334	levitation	Visual genres and forms	Unusual structures
+TA-2335	portal	Visual genres and forms	Unusual structures
+TA-2336	recursion	Visual genres and forms	Unusual structures
+TA-2337	rift	Visual genres and forms	Unusual structures
+TA-2338	tesseract	Visual genres and forms	Unusual structures
+TA-2339	void	Visual genres and forms	Unusual structures
+TA-2340	biscuit	Food and handmade objects	Food
+TA-2341	bread	Food and handmade objects	Food
+TA-2342	butter	Food and handmade objects	Food
+TA-2343	cake	Food and handmade objects	Food
+TA-2344	candy	Food and handmade objects	Food
+TA-2345	cheese	Food and handmade objects	Food
+TA-2346	chocolate	Food and handmade objects	Food
+TA-2347	coffee	Food and handmade objects	Food
+TA-2348	cream	Food and handmade objects	Food
+TA-2349	croissant	Food and handmade objects	Food
+TA-2350	dumpling	Food and handmade objects	Food
+TA-2351	egg	Food and handmade objects	Food
+TA-2352	flour	Food and handmade objects	Food
+TA-2353	fruit	Food and handmade objects	Food
+TA-2354	jelly	Food and handmade objects	Food
+TA-2355	juice	Food and handmade objects	Food
+TA-2356	lemonade	Food and handmade objects	Food
+TA-2357	meat	Food and handmade objects	Food
+TA-2358	noodles	Food and handmade objects	Food
+TA-2359	pastry	Food and handmade objects	Food
+TA-2360	pepper	Food and handmade objects	Food
+TA-2361	rice	Food and handmade objects	Food
+TA-2362	salt	Food and handmade objects	Food
+TA-2363	soup	Food and handmade objects	Food
+TA-2364	spice	Food and handmade objects	Food
+TA-2365	sugar	Food and handmade objects	Food
+TA-2366	sushi	Food and handmade objects	Food
+TA-2367	tart	Food and handmade objects	Food
+TA-2368	tea	Food and handmade objects	Food
+TA-2369	wine	Food and handmade objects	Food
+TA-2370	yogurt	Food and handmade objects	Food
+TA-2371	beadwork	Food and handmade objects	Craft
+TA-2372	calligraphy	Food and handmade objects	Craft
+TA-2373	carving	Food and handmade objects	Craft
+TA-2374	engraving	Food and handmade objects	Craft
+TA-2375	etching	Food and handmade objects	Craft
+TA-2376	figurine	Food and handmade objects	Craft
+TA-2377	fresco	Food and handmade objects	Craft
+TA-2378	graffiti	Food and handmade objects	Craft
+TA-2379	jewellery	Food and handmade objects	Craft
+TA-2380	lettering	Food and handmade objects	Craft
+TA-2381	mural	Food and handmade objects	Craft
+TA-2382	origami	Food and handmade objects	Craft
+TA-2383	painting	Food and handmade objects	Craft
+TA-2384	pottery	Food and handmade objects	Craft
+TA-2385	sculpture	Food and handmade objects	Craft
+TA-2386	sign	Food and handmade objects	Craft
+TA-2387	weaving	Food and handmade objects	Craft
+TA-2388	wickerwork	Food and handmade objects	Craft
+TA-2389	woodcut	Food and handmade objects	Craft
+TA-2390	beacon	Food and handmade objects	Navigation and signs
+TA-2391	buoy	Food and handmade objects	Navigation and signs
+TA-2392	diagram	Food and handmade objects	Navigation and signs
+TA-2393	emblem	Food and handmade objects	Navigation and signs
+TA-2394	globe	Food and handmade objects	Navigation and signs
+TA-2395	glyph	Food and handmade objects	Navigation and signs
+TA-2396	marker	Food and handmade objects	Navigation and signs
+TA-2397	number	Food and handmade objects	Navigation and signs
+TA-2398	rune	Food and handmade objects	Navigation and signs
+TA-2399	sigil	Food and handmade objects	Navigation and signs
+TA-2400	signpost	Food and handmade objects	Navigation and signs

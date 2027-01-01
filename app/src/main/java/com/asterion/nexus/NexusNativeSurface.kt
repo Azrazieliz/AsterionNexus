@@ -87,6 +87,7 @@ internal class NexusNativeSurface(
     private val integratedExecutable get()=privateReview?.kind=="integrated"
     private val ownedKnowledge get()=privateReview?.kind=="knowledge"
     private var completeMethodology=false
+    private var themeMethodCreation=false
     private val savedMethodology get()=ownedKnowledge&&privateReview?.profile=="K02"&&completeMethodology
     private var completeTheme=false
     private val savedTheme get()=ownedKnowledge&&privateReview?.profile=="K03"&&completeTheme
@@ -271,6 +272,12 @@ internal class NexusNativeSurface(
             contentDescription="Open actual retained native production tasks"
             setOnClickListener{
                 if(!busy&&!pickerPending()&&recognitionReview==null){
+                    if(savedMethodology&&themeMethodCreation){
+                        val pin=checkNotNull(privateReview)
+                        activity.startActivity(NexusKnowledgeCreationActivity.themeMethod(activity,pin,
+                            this@NexusNativeSurface.intent.getStringExtra("project").orEmpty()))
+                        return@setOnClickListener
+                    }
                     if(savedCreativeKnowledge){view?.showRetainedTasks();return@setOnClickListener}
                     AlertDialog.Builder(this@NexusNativeSurface).setTitle("Native production")
                         .setItems(arrayOf("Inspect retained tasks","Continue a task in background","Open native jobs")){_,which->
@@ -393,7 +400,7 @@ internal class NexusNativeSurface(
     private fun updateKnowledgeWorkspace(row:JSONObject){
         val available=NexusKnowledgeWorkspace.available(row)
         when(row.getString("profile")){
-            "K02"->completeMethodology=available
+            "K02"->{completeMethodology=available;themeMethodCreation=row.optJSONObject("themeAutomaticDraw")!=null}
             "K03"->completeTheme=available
             "K04"->completeStyle=available
             "K05"->completeArtist=available
@@ -587,7 +594,8 @@ internal class NexusNativeSurface(
                 dependencyIssue?.let{issue->if(canChooseCooperators&&session!=null)status.append(" · "+issue)}
                 session?.cooperationNotice?.let{status.append(" · "+it)}
                 retainedState?.getString("nexus.presentationNotice")?.let{status.append(" · "+it)}
-                productionAction.visibility=if(session?.durableTasks==true)android.view.View.VISIBLE else android.view.View.GONE
+                productionAction.text=if(themeMethodCreation)"Create" else "Production"
+                productionAction.visibility=if(session?.durableTasks==true||savedMethodology&&themeMethodCreation)android.view.View.VISIBLE else android.view.View.GONE
                 if(session!=null){
                     runCatching{inspected(session.inspection)}.onFailure{status.text="Workspace state could not be retained: "+it.javaClass.simpleName}
                     if(selectedArtwork!=null)status.append(" · selected artwork available in native image input")

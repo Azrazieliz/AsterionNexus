@@ -21,7 +21,7 @@ import org.json.JSONObject
  * molecular drafts, explicit selection and one retained K03 result. */
 @Composable
 internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,producer:NexusPrivateReviewSource.Binding?,
-                                     project:String,onBack:()->Unit){
+                                     project:String,exactMethod:NexusPrivateReviewSource.Binding?=null,onBack:()->Unit){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
     var methods by remember{mutableStateOf<List<JSONObject>>(emptyList())}
@@ -51,8 +51,11 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
         try{
             withContext(Dispatchers.IO){
                 val signal=CancellationSignal()
-                NexusKnowledgeFiles.entries(app,signal).filter{it.optString("profile")=="K02"&&!it.optBoolean("incomplete")}.filter{row->
-                    try{NexusThemeCreation.automaticDraw(app,row,signal)!=null}
+                try{NexusBundledMethodologies.ensure(app,signal)}catch(e:OperationCanceledException){throw e}
+                catch(_:Exception){signal.throwIfCanceled()}
+                val rows=if(exactMethod==null)NexusKnowledgeFiles.entries(app,signal)else listOf(NexusKnowledgeFiles.resolve(app,exactMethod.namespace,exactMethod.sha))
+                rows.filter{it.optString("profile")=="K02"&&!it.optBoolean("incomplete")}.filter{row->
+                    try{(exactMethod==null||NexusKnowledgeFiles.binding(row)==exactMethod)&&NexusThemeCreation.automaticDraw(app,row,signal)!=null}
                     catch(e:OperationCanceledException){throw e}
                     catch(_:Exception){false}
                 } to NexusThemeCreation.stored(app,project)

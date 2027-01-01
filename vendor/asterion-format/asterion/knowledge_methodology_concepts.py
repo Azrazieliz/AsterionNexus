@@ -336,6 +336,61 @@ def with_predecessors(methodology, selected):
             "Grand-Convergence-needs-four-distinct-K01-forms-of-one-identity")), "nonempty-Grand-Convergence-population")
 
 
+def _compile_shared_leaf_materialization(methodology, profile_id, operations, entries):
+    """Compile one exact common owned leaf operation without cloning it for
+    every lexical entry. Actual source records remain independently queried
+    from the signed profile. Other heterogeneous recipes use the general
+    compilation below."""
+    if ("writtenPolicy" in methodology or predecessor_slots(methodology) or not entries or
+            any("practiceWitness" in rule for rule in keyed(methodology.get("rules", {})).values())):
+        return None
+    signatures={tuple(entry.get("constructionOperations",())) for entry in entries.values()}
+    if len(signatures)!=1 or any(entry.get("constructionBindings") for entry in entries.values()):
+        return None
+    (signature,)=signatures
+    if len(signature)!=1 or signature[0] not in operations:
+        return None
+    operation, contract=operations[signature[0]]
+    if contract.get("effects") or set(contract["inputs"])!={"state"} or not {"native","receiverModified"}<=set(contract["outputs"]):
+        return None
+    binding,state,leaf=V("binding"),V("state"),V("leaf")
+    call={"op":"native.invoke","request":R(operation=C(operation),revision=C("self"),
+        inputs=R(state=Merge(state,R(selectedBindings=List(binding),conceptBinding=binding,
+            fragment=G(leaf,"/fragment"),sharedContext=state))),
+        seed={"op":"digest","bytes":True,"domain":"Methodology-leaf-operation-seed/v1","value":R(
+            seed=G(state,"/seed"),slot=G(binding,"/slot"),leaf=G(binding,"/identity"),operation=C(operation),ordinal=C(0))})}
+    result=G(V("call"),"/result/native",C(None))
+    available=Q("ne",result,C(None))
+    contribution=R(leaf=G(binding,"/identity"),operation=C(operation),kind=C("construct"),
+        nativeResult=G(V("call"),"/result"),resultPath=C("/native"),receipt=G(V("call"),"/receipt"),
+        available=available,canonicalWrite=C(False))
+    constructed=L([("call",call),("contributions",List(contribution))],
+        R(available=available,binding=Merge(binding,R(native=Merge(leaf,R(fragment=result)),
+            materialization=V("contributions"),taxonomyUnchanged=C(True))),
+            contributions=V("contributions"),unavailable=T(available,C(None),C("owned-leaf-construction-unavailable"))))
+    unknown=R(available=C(False),binding=binding,contributions=C([]),unavailable=C("unknown-canonical-methodology-leaf"))
+    exact=L([("leaf",At(V("entries"),G(binding,"/identity")))],
+        Require(Q("eq",G(binding,"/native"),leaf),constructed,"selected-canonical-leaf-must-be-the-current-owned-entry"))
+    literal=R(available=Q("ne",G(binding,"/native",C(None)),C(None)),binding=binding,
+        contributions=List(R(kind=C("temporary-literal"),fragment=G(binding,"/native",C(None)),
+            evidence=G(binding,"/literalEvidence",C(None)),receipt=G(binding,"/literalReceipt",C(None)),canonicalAdmission=C(False))),
+        unavailable=T(Q("eq",G(binding,"/native",C(None)),C(None)),C("unresolved-temporary-literal"),C(None)))
+    functions={"methodology.bind-shared":{"parameters":["binding","state","entries"],"body":
+        T(Q("eq",G(binding,"/selection/kind"),C("canonical")),
+            T(Q("in",G(binding,"/identity"),{"op":"keys","value":V("entries")}),exact,unknown),
+            Require(Q("eq",G(binding,"/selection/kind"),C("temporary-literal")),literal,"explicit-canonical-or-temporary-concept-scope"))}}
+    # The current signed taxonomy is pinned by the source revision and exact
+    # declaration. One constant, not thousands of duplicate leaf closures.
+    current=owned_profile_domain(profile_id,"methodology")
+    rows=Map(G(I("/state"),"/selectedBindings"),Call("methodology.bind-shared",V("item"),I("/state"),G(V("current"),"/taxonomy/entries")))
+    return Program(L([("current",current)],Require(
+        Q("eq",G(V("current"),"/taxonomy"),C(methodology["taxonomy"])),
+        L([("rows",rows)],R(state=Merge(I("/state"),R(selectedBindings=Map(V("rows"),G(V("item"),"/binding")),
+            conceptMaterializations=V("rows"))),available=Q("eq",Len(Filter(V("rows"),G(V("item"),"/available"))),Len(V("rows"))),
+            contributions=V("rows"),unavailable=Filter(V("rows"),{"op":"not","value":G(V("item"),"/available")}),
+            taxonomyUnchanged=C(True),canonicalMutation=C(False))),"current-owned-specialist-taxonomy")),functions)
+
+
 def compile_concept_materialization(methodology, profile_id, operations):
     """Bind every actual local signature; preserve returned native state.
 
@@ -346,6 +401,9 @@ def compile_concept_materialization(methodology, profile_id, operations):
     All supplied signatures are reconciled against the enrolled owned contract.
     """
     entries = keyed(methodology["taxonomy"]["entries"])
+    shared=_compile_shared_leaf_materialization(methodology,profile_id,operations,entries)
+    if shared is not None:
+        return shared
     from .knowledge_written_methodology import compile_guarded_order, guarded_leaf_orders, ordered_leaf_operations
     orders = ordered_leaf_operations(methodology, entries)
     guarded = guarded_leaf_orders(methodology, entries)

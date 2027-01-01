@@ -909,6 +909,22 @@ internal object NexusKnowledgeFiles {
     fun importMethodology(c:Context,uri:android.net.Uri,admission:NexusNativeTaskOptions.Admission,
                           signal:CancellationSignal):JSONObject=
         NexusSignedCarrierStage.stageWithAdmission(c,uri,admission,setOf("K02"),signal).use{stage->
+            retainMethodologyCarrier(c,stage,admission,signal,null)
+        }
+
+    internal fun ownerMethodologyHead(c:Context,namespace:String):JSONObject?=selected(c,folder(c,namespace))
+
+    internal fun importOwnerMethodology(c:Context,file:File,namespace:String,sourceSha:String,admission:NexusNativeTaskOptions.Admission,
+                               signal:CancellationSignal):JSONObject{
+        require(p.sha.matches(sourceSha))
+        return NexusSignedCarrierStage.bundledMethodology(c,file,admission,signal).use{stage->
+            require(stage.descriptor().getString("namespace")==namespace)
+            retainMethodologyCarrier(c,stage,admission,signal,sourceSha)
+        }
+    }
+
+    private fun retainMethodologyCarrier(c:Context,stage:NexusSignedCarrierStage,admission:NexusNativeTaskOptions.Admission,
+                                signal:CancellationSignal,bundledSourceSha:String?):JSONObject=run{
             stage.requireCurrent(c)
             val source=stage.file();val descriptor=stage.descriptor()
             val namespace=descriptor.getString("namespace");val revision=descriptor.getString("revision")
@@ -948,6 +964,14 @@ internal object NexusKnowledgeFiles {
                 val exactPin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,"K02",revision,sha,bytes)
                 JSONObject().put("title",title).put("dependencies",metadata.getJSONArray("dependencies"))
                     .put("signedCapabilities",NexusKnowledgeCapabilities.fromVerified(native,exactPin,manifest,signal)).apply{
+                    val draw=JSONObject(native.request(query("get").put("kind","objects").put("id",root)
+                        .put("pointer","/payload/data/methodology/themeInterpretation/automaticDraw").put("limit",1).toString()))
+                    val drawRows=draw.getJSONArray("records")
+                    require(draw.getBoolean("complete")&&drawRows.length()==1&&drawRows.getJSONObject(0).getString("id")==root)
+                    drawRows.getJSONObject(0).takeIf{it.getBoolean("present")}?.optJSONObject("value")?.let{policy->
+                        require(policy.getInt("minimumAtoms")>0&&policy.getInt("maximumAtoms")>=policy.getInt("minimumAtoms")&&policy.getInt("population")>0)
+                        put("themeAutomaticDraw",policy)
+                    }
                     // A separately imported signed written K02 is useful
                     // directly to E07, without E09 or a visual-study proxy.
                     if(exports.has("methodology.evaluate-written")){
@@ -973,6 +997,7 @@ internal object NexusKnowledgeFiles {
                     require(target.canonicalFile==target&&rowFile.canonicalFile==rowFile)
                     val previous=selected(c,directory)
                     require(previous==null||previous.getString("profile")=="K02")
+                    if(bundledSourceSha!=null&&previous!=null)return@run previous
                     val existing=if(rowFile.exists())metadata(c,pin).also{
                         require(it.getString("manifestChunk")==manifest)
                     }else null
@@ -994,13 +1019,15 @@ internal object NexusKnowledgeFiles {
                             .put("namespace",namespace).put("revision",revision).put("sha256",sha).put("bytes",bytes)
                             .put("opening",opening).put("manifestChunk",manifest).put("title",observed.getString("title"))
                             .put("signedDependencies",observed.getJSONArray("dependencies")).put("project","")
-                            .put("externalMethodology",true).put("publisherNamespace",namespace)
+                            .put("externalMethodology",bundledSourceSha==null).put("publisherNamespace",namespace)
                             .put("qualityAccepted",false).put("previousRevision",previous?.optString("revision")?:JSONObject.NULL)
                             .put("previousSha",previous?.optString("sha256")?:"").put("created",System.currentTimeMillis())
                         observed.optString("writtenSourceSha256").takeIf(p.sha::matches)?.let{
                             row.put("writtenSourceSha256",it).put("writtenRuleCount",observed.getInt("writtenRuleCount"))
                         }
                         row.put("writtenPolicyInspected",true)
+                        observed.optJSONObject("themeAutomaticDraw")?.let{row.put("themeAutomaticDraw",it)}
+                        bundledSourceSha?.let{row.put("bundledOwnerMethodology",true).put("bundledSourceSha256",it)}
                         NexusKnowledgeCapabilities.apply(row,observed.getJSONObject("signedCapabilities"))
                         signal.throwIfCanceled()
                         save(c,rowFile,row)

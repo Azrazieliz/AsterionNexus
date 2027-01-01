@@ -60,6 +60,15 @@ internal object NexusAstraProfiles {
     val activity=LocalContext.current as Activity
     val prefs=remember(activity){activity.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
+    // Source-authored K02 files enter the ordinary private Knowledge
+    // catalogue on first Astra use, verified and signed by this installation.
+    // The operation is resumable and never replaces an existing revision.
+    LaunchedEffect(Unit){
+        val signal=android.os.CancellationSignal()
+        try{withContext(Dispatchers.IO){NexusBundledMethodologies.ensure(activity.applicationContext,signal)}}
+        catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
+        catch(_:Exception){signal.throwIfCanceled()} // The exact stage remains available at next use.
+    }
     val creative=NexusAstraNavigation.creative
     val legacyRoute=remember(specialist){prefs.getString("legacyRoute",null)}
     // Retain already-active project identity privately. No project selection

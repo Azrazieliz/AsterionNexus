@@ -180,6 +180,26 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
             NexusSignedCarrierStage(local,null,null,descriptor,choice).also{it.requireCurrent(c)}
         }
 
+        /** The built-in source compiler runs only through the app-private
+         * signed writer. This is not a general file:// import or a trust
+         * shortcut. Reopen and verify the actual local signed candidate by
+         * the same carrier probe used for external Knowledge. */
+        fun bundledMethodology(c:Context,local:File,admission:NexusNativeTaskOptions.Admission,
+                               signal:CancellationSignal):NexusSignedCarrierStage{
+            val directory=File(c.noBackupFilesDir.canonicalFile,"nexus-owner-methodology-stage")
+            require(directory.canonicalFile==directory&&local.canonicalFile==local&&local.parentFile==directory&&local.isFile)
+            val extent=local.length()
+            require(extent>0&&extent<=admission.maximumStoreBytes&&extent<=admission.resources.getLong("read_bytes"))
+            val digest=MessageDigest.getInstance("SHA-256")
+            local.inputStream().buffered().use{input->
+                val block=ByteArray(128*1024);var read=0L
+                while(true){signal.throwIfCanceled();val n=input.read(block);if(n<0)break
+                    require(n>0&&n.toLong()<=extent-read);digest.update(block,0,n);read+=n}
+                require(read==extent)
+            }
+            return NexusSignedCarrierStage(local,null,null,probe(c,local,p.hex(digest.digest()),extent,admission,setOf("K02"),signal))
+        }
+
         private fun probe(c:Context,local:File,sha:String,extent:Long,admission:NexusNativeTaskOptions.Admission,
                           profiles:Set<String>,signal:CancellationSignal):JSONObject=
             open(c,local,admission,signal,null,null,methodology=profiles==setOf("K02")){native->

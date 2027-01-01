@@ -646,7 +646,7 @@ impl NativeSession{
         if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
         let available=self.contextual_clips_metered(Some(Arc::clone(cancel)),b)?.into_iter().flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default())
             .filter(|offer|offer["bindingStatus"]=="bound").collect::<Vec<_>>();
-        let producers=available.iter().filter(|offer|payload["producerRole"].is_string()&&offer["semanticRole"]==payload["producerRole"]).cloned().collect();
+        let producers=available.iter().filter(|offer|payload["producerRole"].is_string()&&offer["semanticRole"]==payload["producerRole"]&&payload["producerProfile"].as_str().is_none_or(|profile|offer["profile"]==profile)&&payload["producerOperation"].as_str().is_none_or(|op|offer["operation"]==op)).cloned().collect();
         let mut slots=Vec::new();let mut ids=BTreeSet::new();
         for declaration in declared.into_iter().flatten(){
             b.charge(1,0)?;let id=operative::field(declaration,"id")?;let role=operative::field(declaration,"semanticRole")?;
