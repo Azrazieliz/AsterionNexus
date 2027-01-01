@@ -83,6 +83,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             if(lane=="improvement"&&autonomous){
                 // Re-arm the independently scoped E08 curricula once per
                 // idle activation. They preserve their durable frontiers.
+                independent(signal){NexusInitialEditionPreparation.advance(c,signal)}
                 independent(signal){NexusE08VisualTraining.automatic(c,signal);false}
                 independent(signal){NexusE08LibraryTraining.automatic(c,signal);false}
             }

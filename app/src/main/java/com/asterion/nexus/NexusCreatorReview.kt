@@ -233,8 +233,9 @@ internal object NexusCreatorReview {
         require(p.same(identity(consumer),marker.getJSONObject("consumer")))
         val file=store.retained(c,consumer)
         val row=store.evidence(c,consumer)
-        val auth=checkNotNull(store.learningEvidence(row)){"The Illustration interpreter provenance is missing."}
-        val resolver=auth.getString("resolverCheckpoint").also{require(p.sha.matches(it))}
+        val auth=checkNotNull(store.learningEvidence(row)){"The Illustration acquisition provenance is missing."}
+        val resolver=if(NexusJointActivation.directSpecialist("E01",auth))""
+            else auth.getString("resolverCheckpoint").also{require(p.sha.matches(it))}
         val reference=marker.getJSONObject("competing")
         val rival=NexusKnowledgeFiles.resolve(c,reference.getString("namespace"),reference.getString("sha256"))
         val rule=NexusKnowledgeFiles.binding(rival)
@@ -270,7 +271,11 @@ internal object NexusCreatorReview {
     fun pins(vector:JSONObject,control:JSONObject){
         require(vector.length()==0||vector.length()==1&&vector.has("E07"))
         val consumer=control.getJSONObject("consumer")
-        vector.put("consumer:E01",consumer.getString("sha256")).put("consumer:E07",consumer.getString("resolver"))
-            .put("competing:K03",control.getJSONObject("competing").getString("sha256"))
+        vector.put("consumer:E01",consumer.getString("sha256"))
+        val resolver=consumer.getString("resolver")
+        if(resolver.isNotEmpty()){
+            require(p.sha.matches(resolver));vector.put("consumer:E07",resolver)
+        }
+        vector.put("competing:K03",control.getJSONObject("competing").getString("sha256"))
     }
 }

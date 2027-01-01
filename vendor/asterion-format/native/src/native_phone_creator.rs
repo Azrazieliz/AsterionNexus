@@ -150,11 +150,13 @@ pub(super) fn vector(q:&Value,pins:&BTreeMap<String,String>,b:&mut Budget<'_>)->
     let binding=&q["edition"]["composition"];
     let consumer=&binding["consumer"];
     let competing=&binding["competing"];
+    let resolver=operative::field(consumer,"resolver")?;
+    let expected_pins=2+usize::from(pins.contains_key("E07"))+usize::from(!resolver.is_empty());
     if binding["issuePrivate"]!=true||binding["schema"]!="nexus.composition-consumer/1"||consumer["profile"]!="E01"||competing["profile"]!="K03"||
         consumer["namespace"]==competing["namespace"]||consumer["namespace"]==q["target"]["namespace"]||
-        competing["namespace"]==q["target"]["namespace"]||pins.len()!=(if pins.contains_key("E07"){4}else{3})||
+        competing["namespace"]==q["target"]["namespace"]||pins.len()!=expected_pins||
         pins.get("consumer:E01").map(String::as_str)!=Some(operative::field(consumer,"sha256")?)||
-        pins.get("consumer:E07").map(String::as_str)!=Some(operative::field(consumer,"resolver")?)||
+        pins.get("consumer:E07").map(String::as_str)!=(if resolver.is_empty(){None}else{Some(resolver)})||
         pins.get("competing:K03").map(String::as_str)!=Some(operative::field(competing,"sha256")?){
         return Err("E_SCOPE: exact composition consumer, interpreter and competing rule".into())
     }
@@ -360,7 +362,11 @@ fn consumer_pass(pin:&Value,rule:Option<&Value>,row:&Value,a:&Authority,id:&str,
     let result=(||->Result<Value>{
         let session=opened(pin,b)?;
         let input=&row["consumer"];
-        let interpreted=session.phone_interpret(operative::field(input,"utterance")?,"E01",operative::field(pin,"resolver")?,b,flag.clone())?;
+        let resolver=operative::field(pin,"resolver")?;
+        let interpreted=if resolver.is_empty(){
+            session.phone_edition("E01","",b)?;
+            json!({"brief":operative::field(input,"brief")?})
+        }else{session.phone_interpret(operative::field(input,"utterance")?,"E01",resolver,b,flag.clone())?};
         if interpreted!=json!({"brief":input["brief"]}){return Err("E_INTERPRETATION: sealed consumer intent differs".into())}
         let mut page=modalities::media(a,row,b)?;
         let mut request=json!({"expected":pin["revision"],"namespace":pin["namespace"],"profile":"E01",

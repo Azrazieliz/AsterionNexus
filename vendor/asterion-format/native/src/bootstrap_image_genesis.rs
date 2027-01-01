@@ -378,8 +378,7 @@ fn production(
 
 pub(super) fn compile(
     target: Acquired<'_>,
-    resolver: Acquired<'_>,
-    scope_sha256: &str,
+    resolver: Option<(Acquired<'_>, &str)>,
     namespace: &str,
     epoch: u64,
     maximum: u64,
@@ -393,21 +392,9 @@ pub(super) fn compile(
         Some("E02") => "e02",
         _ => return Err("E_PERMISSION: private visual target required".into()),
     };
-    if scope_sha256.parse::<Digest>()? == Digest::default()
-        || maximum == 0
-        || target.request["profile"] != registry["profile"]
-        || resolver.registry["profile"] != "E07"
-        || registry["productionSourceBound"] != true
-        || resolver.registry["productionSourceBound"] != true
-        || registry["signerSha256"] != resolver.registry["signerSha256"]
-        || registry["job"] == resolver.registry["job"]
-        || registry["job"] == namespace
-        || resolver.registry["job"] == namespace
-        || registry["modelRevision"] == resolver.registry["modelRevision"]
-    {
-        return Err(
-            "E_PERMISSION: independent signed visual and resolver journals required".into(),
-        );
+    if maximum == 0 || target.request["profile"] != registry["profile"]
+        || registry["productionSourceBound"] != true || registry["job"] == namespace {
+        return Err("E_PERMISSION: authenticated visual target required".into());
     }
     let arch = &target.request["proposal"]["architecture"];
     let source = &arch["source"];
@@ -499,9 +486,13 @@ pub(super) fn compile(
         if domain=="e02"{"Physical scene and inverse hypotheses are proposals, not observed calibration."}
         else if source["imageProfile"].get("drawingFrame").is_some(){"Analytic drawing proposals have no independent anatomical acceptance."}
         else{"Single curve command supervision is not full anatomical construction."}]);
+    // Explicit studio inputs use the target's own learned context encoder.
+    // Preserve a previously paired edition only when the exact separate
+    // interpreter was actually supplied under its authenticated lease.
+    if let Some((writer, scope_sha256)) = resolver {
     finish::paired(
         em,
-        resolver,
+        writer,
         scope_sha256,
         epoch,
         &catalog,
@@ -512,4 +503,17 @@ pub(super) fn compile(
         b,
         c,
     )
+    } else {
+    finish::direct_specialist(
+        em,
+        epoch,
+        &catalog,
+        &token_pin,
+        studies,
+        roots,
+        &boundaries,
+        b,
+        c,
+    )
+    }
 }

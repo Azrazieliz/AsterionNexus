@@ -7,11 +7,13 @@ use sha2::{Digest,Sha256};
 const SCHEMA:&str="asterion.closed-production-matrix/1";
 const FAMILY:&str="asterion.crossed-family-effects/1";
 const RESOLVE:&str="asterion.request.resolve";
+const DIRECT_SPECIALIST:&str="asterion.specialist.direct-input";
 const DIRECT_VOICE:&str="asterion.voice.direct-input";
 const DIRECT_RECOGNITION:&str="asterion.identification.direct-input";
 const DIRECT_CREATOR:&str="asterion.creator.direct-input";
 fn input_role(c:&Contract)->&'static str{
     if !c.dependencies_before.contains_key("E07")&&!c.dependencies_after.contains_key("E07"){
+        if matches!(c.profile.as_str(),"E01"|"E02"|"E03"|"E04"|"E05"){return DIRECT_SPECIALIST}
         if c.profile=="E06"{return DIRECT_VOICE}
         if c.profile=="E08"{return DIRECT_RECOGNITION}
         if c.profile=="E09"{return DIRECT_CREATOR}
@@ -30,7 +32,10 @@ fn shape<'a>(c:&'a Contract,p:&ReleasePolicy)->Result<&'a str>{
         cap.conditions!=p.metrics[0].strata||cap.exact_checks!=p.exact_checks||
         p.metrics[0].minimum_groups<12||p.metrics[0].loss_min!=0.||p.metrics[0].loss_max!=1.||
         cap.requirement!="improve"||!cap.critical||!cap.exact_checks.contains(MATRIX)||role==RESOLVE||
-        cap.exact_checks.len()<2||(!c.dependencies_before.contains_key("E07")&&!((input_role(c)==DIRECT_VOICE&&role=="produce/voice")||(input_role(c)==DIRECT_RECOGNITION&&role=="produce/identification")||(input_role(c)==DIRECT_CREATOR&&role=="nativeVisualStudy/K03")))||
+        cap.exact_checks.len()<2||(!c.dependencies_before.contains_key("E07")&&!((input_role(c)==DIRECT_VOICE&&role=="produce/voice")||(input_role(c)==DIRECT_RECOGNITION&&role=="produce/identification")||(input_role(c)==DIRECT_CREATOR&&role=="nativeVisualStudy/K03")||
+            (input_role(c)==DIRECT_SPECIALIST&&match c.profile.as_str(){
+                "E01"|"E02"=>role=="produce/image","E03"=>role=="produce/geometry",
+                "E04"=>role=="produce/animation","E05"=>role=="produce/sound",_=>false})))||
         c.dependencies_before.contains_key("E07")!=c.dependencies_after.contains_key("E07"){
         return Err("E_SCOPE: matched production requires the complete original technical policy and exact request path".into())
     }
@@ -201,8 +206,14 @@ mod tests{
         assert_eq!(input_role(&c),DIRECT_VOICE);
         c.dependencies_before.insert("E07".into(),"a".repeat(64));c.dependencies_after=c.dependencies_before.clone();
         assert_eq!(input_role(&c),RESOLVE);
-        c.dependencies_before.clear();c.dependencies_after.clear();c.profile="E05".into();
-        assert_eq!(input_role(&c),RESOLVE);
+        c.dependencies_before.clear();c.dependencies_after.clear();
+        for profile in ["E01","E02","E03","E04","E05"] {
+            c.profile=profile.into();
+            assert_eq!(input_role(&c),DIRECT_SPECIALIST);
+            c.dependencies_before.insert("E07".into(),"a".repeat(64));c.dependencies_after=c.dependencies_before.clone();
+            assert_eq!(input_role(&c),RESOLVE);
+            c.dependencies_before.clear();c.dependencies_after.clear();
+        }
     }
     #[test] fn an_overrepresented_family_does_not_outvote_another(){
         let mut row=Condition::default();

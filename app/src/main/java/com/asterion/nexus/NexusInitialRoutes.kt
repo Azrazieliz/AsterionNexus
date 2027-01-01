@@ -58,7 +58,8 @@ internal object NexusInitialRoutes {
         require(remaining == 0L) { "Incomplete parameter bytes." }
     }
 
-    internal fun learned(body: JSONObject, revision: String, program: JSONObject): Boolean {
+    internal fun learned(body: JSONObject, revision: String, program: JSONObject,
+                         inventory:NexusExecutableParameterInventory?=null): Boolean {
         require(body.hash("nativeModelRevision") == revision &&
             body.text("acquisitionState") in setOf("trained_candidate", "accepted") &&
             body.text("origin") == "asterion-developed" && body.getJSONArray("evidence").length() > 0)
@@ -79,6 +80,7 @@ internal object NexusInitialRoutes {
                 val row = table.getJSONObject(entry)
                 val name = row.text("owned_name")
                 parameter(row, owned.getJSONObject(name))
+                inventory?.add(revision,name,row.getString("sha256"),row.getLong("bytes"))
                 actual.add(name)
             }
         }
@@ -111,7 +113,9 @@ internal object NexusInitialRoutes {
 
     fun read(pin: JSONObject, request: (String) -> String): Map<String, String> = observe(pin, request).operations
 
-    internal fun observe(pin: JSONObject, request: (String) -> String): Observation {
+    internal fun observe(pin:JSONObject,request:(String)->String):Observation=observe(pin,null,request)
+
+    internal fun observe(pin: JSONObject, inventory:NexusExecutableParameterInventory?,request: (String) -> String): Observation {
         val profile = pin.text("profile")
         val owner = pin.text("namespace")
         val revision = pin.hash("revision")
@@ -181,7 +185,7 @@ internal object NexusInitialRoutes {
             val mechanism = bind(name)
             val body = record("mechanisms", mechanism, "owned:learned-closure")
             val program = record("objects", body.text("program"), "owned:sequence-program", "owned:tensor-program")
-            val usesParameters = learned(body, model, program)
+            val usesParameters = learned(body, model, program,inventory)
             if (usesParameters) { weighted.add(model); count++ }
             if (profile !in domains) {
                 dispatch(body)

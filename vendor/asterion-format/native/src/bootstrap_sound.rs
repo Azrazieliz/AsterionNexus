@@ -458,8 +458,7 @@ fn pin(registry: &Value) -> Value {
 
 pub(super) fn compile(
     target: Acquired<'_>,
-    resolver: Acquired<'_>,
-    scope_sha256: &str,
+    resolver: Option<(Acquired<'_>, &str)>,
     namespace: &str,
     epoch: u64,
     maximum: u64,
@@ -468,19 +467,18 @@ pub(super) fn compile(
     c: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let registry = target.registry;
-    if scope_sha256.parse::<Digest>()? == Digest::default()
-        || maximum == 0
-        || registry["profile"] != "E05"
-        || resolver.registry["profile"] != "E07"
-        || registry["productionSourceBound"] != true
-        || resolver.registry["productionSourceBound"] != true
-        || registry["signerSha256"] != resolver.registry["signerSha256"]
-        || registry["job"] == resolver.registry["job"]
-        || registry["job"] == namespace
-        || resolver.registry["job"] == namespace
-        || registry["modelRevision"] == resolver.registry["modelRevision"]
-    {
-        return Err("E_PERMISSION: distinct signed Sound and resolver journals required".into());
+    if maximum == 0 || registry["profile"] != "E05" || target.request["profile"] != "E05"
+        || registry["productionSourceBound"] != true || registry["job"] == namespace {
+        return Err("E_PERMISSION: exact signed Sound journal required".into());
+    }
+    if let Some((writer,scope_sha256))=resolver.as_ref(){
+        if scope_sha256.parse::<Digest>()? == Digest::default() || writer.registry["profile"] != "E07"
+            || writer.registry["productionSourceBound"] != true
+            || registry["signerSha256"] != writer.registry["signerSha256"]
+            || registry["job"] == writer.registry["job"] || writer.registry["job"] == namespace
+            || registry["modelRevision"] == writer.registry["modelRevision"] {
+            return Err("E_PERMISSION: distinct signed Sound and resolver journals required".into());
+        }
     }
     let arch = &target.request["proposal"]["architecture"];
     let source = &arch["source"];
@@ -506,8 +504,11 @@ pub(super) fn compile(
     let primary = std::mem::take(&mut em.primary);
     let catalog = window(&mut em, arch, namespace, refs.clone(), &mut templates, b)?;
 
-    // Never inherit the Writing export, its general heads, its examples,
-    // a namespace identity, or a requester's unverified language graph.
+    // Complete exact standalone Sound is a score-and-brief studio, not
+    // an implicitly paired natural-language request interpreter.
+    let own_count=object(&registry["manifest"],"parameters")?.len();
+    let mut parameter_count=own_count;
+    let resolver_pin=if let Some((resolver,scope_sha256))=resolver {
     let (_, tokens, vocab) = selectors(resolver.request)?;
     let res = &resolver.request["proposal"]["architecture"];
     let only = object(&res["programs"]["request-encoder"], "parameters")?
@@ -537,9 +538,21 @@ pub(super) fn compile(
         b,
     )?;
     attach_resolver(&mut em, namespace, &catalog, &decoder, b)?;
-    let (learn, graph_names, parameter_names) = learning(&mut em, b)?;
-    if parameter_names.len() != object(&registry["manifest"], "parameters")?.len() + only.len() {
-        return Err("E_INTEGRITY: Sound or resolver parameter not in the live closure".into());
+        parameter_count=parameter_count.checked_add(only.len()).ok_or("E_LIMIT: parameter inventory")?;
+        let mut resolver_pin=pin(resolver.registry);
+        resolver_pin["job"]=resolver.registry["job"].clone();
+        resolver_pin["tokenizerRevision"]=json!(res_pin);
+        resolver_pin["scopeSha256"]=json!(scope_sha256);
+        Some(resolver_pin)
+    }else{
+        if em.exports.get("asterion.request.resolve").is_some(){
+            return Err("E_INTEGRITY: direct Sound cannot claim a resolver".into());
+        }
+        None
+    };
+    let (learn, graph_names, parameter_names)=learning(&mut em,b)?;
+    if parameter_names.len()!=parameter_count {
+        return Err("E_INTEGRITY: Sound or resolver parameters not in the live closure".into());
     }
     let mut evidence_roots = BTreeSet::new();
     let mut evidence = vec![];
@@ -574,10 +587,11 @@ pub(super) fn compile(
                 .map(|id| json!({"table":"mechanisms","id":id}))
                 .collect::<Vec<_>>()
         })?;
-    let mut resolver_pin = pin(resolver.registry);
-    resolver_pin["job"] = resolver.registry["job"].clone();
-    resolver_pin["tokenizerRevision"] = json!(res_pin);
-    resolver_pin["scopeSha256"] = json!(scope_sha256);
+    let mut acquisition=json!({"profile":"E05","modelRevision":registry["modelRevision"],
+        "selectorDigest":registry["selectorDigest"],"tokenizerRevision":token_pin,
+        "qualityAccepted":false,"primaryOperations":primary});
+    if let Some(ref pin)=resolver_pin{acquisition["requestResolver"]=pin.clone();}
+    else{acquisition["directProductionOnly"]=json!(true);acquisition["requestInterpreter"]=json!("not-included");}
     let profile=em.object("asterion.profile","asterion:profile",json!({
         "content":{"executable.production":[em.id("production")],"executable.mechanisms":evidence,"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":"E05","ownedModelState":"trained_candidate","acquisitionSteps":registry["step"],
@@ -594,9 +608,7 @@ pub(super) fn compile(
                 "score":arch["source"]["soundProfile"]["token_capacity"],
                 "form":arch["source"]["soundProfile"]["long_form"]["formTokenCapacity"]},
             "ownedArchitecture":registry["manifest"]["architecture"],
-            "initialOwnedAcquisition":{"profile":"E05","modelRevision":registry["modelRevision"],
-                "selectorDigest":registry["selectorDigest"],"tokenizerRevision":token_pin,
-                "qualityAccepted":false,"primaryOperations":primary,"requestResolver":resolver_pin},
+            "initialOwnedAcquisition":acquisition,
             "nativeAcquisitionOperations":{"asterion.acquire.parameters":{"mechanism":learn,
                 "program":em.id("program/asterion.acquire.parameters"),"source":"authenticated-operational-episodes",
                 "graphs":graph_names,"parameters":parameter_names,"canonicalWrite":false,"independentReleaseRequired":true}}
@@ -606,7 +618,9 @@ pub(super) fn compile(
         "policy":{"scope":"private","publication":false},"closureRoots":roots});
     let mut plan = json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":"E05",
         "authorityEpoch":epoch,"ownedRoots":em.roots,"evidenceRoots":evidence_roots,
-        "dependencies":[],"discovery":{"initialOwnedRegistry":pin(registry),"requestResolver":resolver_pin}});
+        "dependencies":[],"discovery":{"initialOwnedRegistry":pin(registry)}});
+    if let Some(resolver_pin)=resolver_pin{plan["discovery"]["requestResolver"]=resolver_pin;}
+    else{plan["discovery"]["directProductionOnly"]=json!(true);}
     plan["records"] = em.records;
     plan["exports"] = em.exports;
     plan["chunks"] = Value::Array(em.chunks);

@@ -20,7 +20,10 @@ impl NativeSession{
         // Writing owns its interpreter. Bind the whole signed package on
         // that arm, not an absent external E07 checkpoint or today's default.
         let pinned=if profile=="E07"{self.source.reader.preserved_sha256().is_some_and(|sha|sha.to_string()==resolver)}
-            else if profile=="E06"&&resolver.is_empty(){
+            else if matches!(profile,"E01"|"E02"|"E03"|"E04"|"E05")&&resolver.is_empty(){
+                acquisition["directProductionOnly"]==true&&acquisition["requestInterpreter"]=="not-included"&&
+                    acquisition.get("requestResolver").is_none()&&!m.exports.contains_key("asterion.request.resolve")
+            }else if profile=="E06"&&resolver.is_empty(){
                 acquisition["directVoiceOnly"]==true&&acquisition["requestInterpreter"]=="not-included"&&
                     acquisition.get("requestResolver").is_none()&&!m.exports.contains_key("asterion.request.resolve")&&m.exports.contains_key("plan/voice")
             }else if profile=="E08"&&resolver.is_empty(){

@@ -179,14 +179,16 @@ internal object NexusAstraTrainingState {
         val id=state.job?.optString("id")?.takeIf{state.jobState in setOf("running","queued","waiting")&&it.isNotBlank()}
         if(id!=null)NexusNativeAcquisitionJobs.pause(c,id)
     }
-    data class Validation(val active:NexusIntegratedExecutables.Revision?,val report:JSONObject?,val qualification:JSONObject?,val trial:Boolean)
+    data class Validation(val active:NexusIntegratedExecutables.Revision?,val report:JSONObject?,val qualification:JSONObject?,val trial:Boolean,
+                          val readiness:NexusExecutableInitialReadiness.Ready?)
     fun validation(c:Context,profile:String):Validation{
         val signal=CancellationSignal()
         val current=NexusIntegratedExecutables.current(c,profile,signal)
         val candidate=NexusIntegratedExecutables.candidates(c,profile).firstOrNull()
         val pin=candidate?.binding?:current?.binding
         return Validation(current,pin?.let{NexusIntegratedExecutables.comparison(c,it)},
-            pin?.let{NexusIntegratedExecutables.qualification(c,it)},candidate!=null)
+            pin?.let{NexusIntegratedExecutables.qualification(c,it)},candidate!=null,
+            runCatching{NexusExecutableInitialReadiness.read(c,profile,signal)}.getOrNull())
     }
 }
 
@@ -409,6 +411,20 @@ internal object NexusAstraTrainingState {
                 else{
                     Text(if(checked.trial)"Learned revision awaiting comparison" else if(checked.report!=null||checked.qualification!=null)"Recorded comparison" else "No equivalent held-out comparison recorded",
                         style=MaterialTheme.typography.headlineMedium,color=NexusVisual.text,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(top=14.dp))
+                    checked.readiness?.let{ready->
+                        Spacer(Modifier.height(20.dp))
+                        TrainingLabel("Operational readiness")
+                        Text(ready.phase,color=NexusVisual.text,style=MaterialTheme.typography.titleLarge)
+                        Text(ready.detail,color=NexusVisual.muted)
+                        val acquired=ready.acquiredValues
+                        Text(if(acquired==null)"Actual acquired value inventory is unavailable."
+                            else "$acquired acquired values in the active verified edition",color=NexusVisual.text)
+                        ready.acquiredLogicalBytes?.let{bytes->Text(
+                            android.text.format.Formatter.formatFileSize(host,bytes)+" logical learned data",
+                            color=NexusVisual.muted)}
+                        Text("Packaged base architecture: "+ready.template.valueSlots+" parameter positions; architecture is not learned evidence.",
+                            color=NexusVisual.muted)
+                    }
                     Spacer(Modifier.height(32.dp))
                     checked.report?.let{NexusNativeReceiptDetails(it,"Inspect comparisons")}
                     checked.qualification?.let{NexusNativeReceiptDetails(it,"Inspect independent competence evidence")}

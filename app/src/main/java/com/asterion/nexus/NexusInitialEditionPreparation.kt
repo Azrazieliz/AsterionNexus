@@ -1,0 +1,47 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+
+/** Charging-and-idle initial preparation. The existing per-profile learner
+ * and signed checkpoints own all numerical work. This merely enrolls missing
+ * neutral local courses (never a new personal source grant), or resumes an
+ * already authorized complete acquisition without waiting for another UI
+ * visit. Every profile may progress independently of the others. */
+internal object NexusInitialEditionPreparation {
+    private val store=NexusIntegratedExecutables
+    private val neutralLocal=setOf("E03","E04","E06","E09")
+    fun advance(c:Context,signal:CancellationSignal):Boolean {
+        if(!NexusInitiativePower.intensiveReady(c)||!NexusGenesisInput.available())return false
+        var progressed=false
+        for(profile in NexusExecutableInitialReadiness.templates.keys){
+            signal.throwIfCanceled()
+            if(!NexusInitiativePower.intensiveReady(c))break
+            try {
+                val state=store.firstUse(c,profile)
+                val checkpoint=store.acquisition(c,profile)
+                if(state.pending&&!state.trial&&checkpoint?.optBoolean("complete")==true&&
+                    state.learning!="paused"&&state.learning!="interrupted"&&state.learning!="failed"){
+                    // Per-profile lock and exact checkpoint prevent a second
+                    // lowering or overwrite of a concurrently running study.
+                    store.learningLease(c,profile){
+                        val exact=store.acquisition(c,profile)
+                        if(exact?.optString("checkpointSha256")==checkpoint.getString("checkpointSha256")){
+                            val old=store.preparationHead(c,profile)?.sha
+                            val prepared=store.reconcile(c,profile,signal,allowCampaignBudget=false)
+                            if(prepared!=null&&prepared.binding.sha!=old)progressed=true
+                        }
+                    }
+                }else if(profile in neutralLocal&&!state.edition&&!state.trial&&!state.checkpoint&&state.learning==null){
+                    if(NexusSelfTraining.prepareInitial(c,profile))progressed=true
+                }
+                // Owner-paused/revoked/absent Library scopes are not bypassed.
+                // Existing authorized automatic Library workers already own
+                // their enrollment and can independently acquire missing data.
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled()}
+            catch(_:LinkageError){signal.throwIfCanceled()}
+        }
+        return progressed
+    }
+}

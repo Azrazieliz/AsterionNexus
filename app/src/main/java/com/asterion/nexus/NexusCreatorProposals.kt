@@ -29,7 +29,8 @@ internal object NexusCreatorProposals {
             val approved=report.getJSONObject("qualification")
             val contract=approved.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
             route.pins==null&&report.getString("state")=="beneficial"&&
-                approved.getJSONObject("verification").getString("certificateDigest")==route.certificate&&NexusCreatorReview.complete(contract)
+                approved.getJSONObject("verification").getString("certificateDigest")==route.certificate&&
+                p.sha.matches(approved.getJSONObject("verification").optJSONObject("dependenciesAfter")?.optString("E07").orEmpty())&&NexusCreatorReview.complete(contract)
         }
     }
 

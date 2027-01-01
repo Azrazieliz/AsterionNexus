@@ -218,8 +218,7 @@ fn window(
 
 pub(super) fn compile(
     target: Acquired<'_>,
-    resolver: Acquired<'_>,
-    scope_sha256: &str,
+    resolver: Option<(Acquired<'_>, &str)>,
     namespace: &str,
     epoch: u64,
     maximum: u64,
@@ -325,9 +324,13 @@ pub(super) fn compile(
         studies.push(em.object(&format!("study/{role}"),"owned:mechanism-study",json!({
             "title":role,"competencies":[role],"mechanism":mechanisms,"evidence":hashes,"status":"construction-evidence","demonstrations":examples}),b)?);
     }
+    // Explicit studio inputs use the target's own learned context encoder.
+    // Preserve a previously paired edition only when the exact separate
+    // interpreter was actually supplied under its authenticated lease.
+    if let Some((writer, scope_sha256)) = resolver {
     finish::paired(
         em,
-        resolver,
+        writer,
         scope_sha256,
         epoch,
         &catalog,
@@ -338,6 +341,19 @@ pub(super) fn compile(
         b,
         c,
     )
+    } else {
+    finish::direct_specialist(
+        em,
+        epoch,
+        &catalog,
+        &token_pin,
+        studies,
+        roots,
+        &assets["initialGeometry"]["declaredBoundaries"],
+        b,
+        c,
+    )
+    }
 }
 
 /// Recover the actual full E03 production head cuts from the optimizer's

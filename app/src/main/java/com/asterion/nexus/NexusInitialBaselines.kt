@@ -8,7 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** The portable Files initial_seed manifest is a pin set, never a capability. */
+/** The historical portable Files initial_seed benchmark manifest is a pin
+ * set, never a capability or an ordinary Executable setup requirement. */
 internal object NexusInitialBaselines {
     private val P = NexusCorpusProtocol
     private val D = NexusBaselineDocuments

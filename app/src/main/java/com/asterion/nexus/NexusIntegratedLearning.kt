@@ -181,23 +181,21 @@ internal object NexusIntegratedLearning {
         }
     }
 
-    /** Direct Voice owns the acquired pronunciation and timing producer.
-     * Other paired Executables retain their existing Writing prerequisite;
-     * general Voice interpretation still uses a real E07 if retained. */
-    internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07","E08","E09")
-    /** A direct E06 lineage stays direct after E07 becomes available. Preserve
-     * the existing interpreted route only for an actual paired predecessor. */
-    internal fun retainsWriting(profile:String,voice:JSONObject?):Boolean=when(profile){
-        "E07"->false
-        "E06"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directVoiceOnly")
-        "E08"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directRecognitionOnly")
-        "E09"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directCreatorOnly")
-        else->true
+    /** New complete specialist journals all have direct typed-control
+     * production. A historical paired lineage still needs the same learned
+     * interpreter; neither its scope nor its weights are silently dropped. */
+    internal fun requiresWriting(profile:String):Boolean {
+        require(profile.matches(Regex("E0[1-9]")))
+        return false
     }
-    internal fun requiresRetainedWriting(c:Context,profile:String):Boolean{
-        val prior=if(profile in setOf("E06","E08","E09"))NexusIntegratedExecutables.operationalJournal(c,profile)else null
-        return retainsWriting(profile,prior)
+    internal fun retainsWriting(profile:String,journal:JSONObject?):Boolean {
+        require(profile.matches(Regex("E0[1-9]")))
+        if(profile=="E07"||journal==null)return false
+        if(NexusJointActivation.direct(profile,journal))return false
+        return journal.has("resolverCheckpoint")
     }
+    internal fun requiresRetainedWriting(c:Context,profile:String):Boolean =
+        profile!="E07"&&retainsWriting(profile,NexusIntegratedExecutables.operationalJournal(c,profile))
     internal fun writingFor(c:Context,profile:String):JSONObject?=
         if(requiresRetainedWriting(c,profile))NexusIntegratedExecutables.operationalJournal(c,"E07")else null
 
@@ -478,7 +476,7 @@ internal object NexusIntegratedLearning {
                         // Retain only the authenticated checkpoint and candidate.
                         check(source.delete()){"Could not release the private source pack"}
                         signal.throwIfCanceled()
-                        val image=if(profile in setOf("E01","E02"))target.imageEvidence(learned,checkNotNull(writing))else null
+                        val image=if(profile in setOf("E01","E02"))target.imageEvidence(learned,writing)else null
                         val history=p.copy(learned)
                         if(refresh){
                             val bound=checkNotNull(baseline).binding
@@ -507,7 +505,10 @@ internal object NexusIntegratedLearning {
                             history.put("acquiredRoots",JSONArray(known.toList()))
                         }
                         if(writing!=null)history.put("resolverCheckpoint",writing.checkpointSha)
-                        else if(profile=="E06"){
+                        else if(profile in setOf("E01","E02","E03","E04","E05")){
+                            require(literal["discovery"]?.jsonObject?.get("directProductionOnly")==JsonPrimitive(true))
+                            history.put("directProductionOnly",true)
+                        }else if(profile=="E06"){
                             require(literal["discovery"]?.jsonObject?.get("directVoiceOnly")==JsonPrimitive(true))
                             history.put("directVoiceOnly",true)
                         }else if(profile=="E08"){

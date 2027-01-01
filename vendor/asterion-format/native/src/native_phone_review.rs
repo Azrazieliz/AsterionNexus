@@ -45,10 +45,10 @@ fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,
     let binding=&q["edition"][side];
     let pins:BTreeMap<String,String>=serde_json::from_value(binding["dependencies"].clone())?;
     let profile=operative::field(q,"profile")?;
-    let resolver=match pins.get("E07"){Some(pin)=>pin.as_str(),None if matches!(profile,"E06"|"E08"|"E09")=>"",_=>return Err("E_INCOMPLETE: embedded E07 checkpoint".into())};
+    let resolver=match pins.get("E07"){Some(pin)=>pin.as_str(),None if profile!="E07"=>"",_=>return Err("E_INCOMPLETE: embedded E07 checkpoint".into())};
     let session=open(q,side,b)?;
     // An empty resolver is allowed only for a physically reopened signed
-    // direct Voice edition with no interpreter export.
+    // direct specialist edition with no interpreter export.
     session.phone_edition(profile,resolver,b)?;
     let rules=binding["operators"].as_array().ok_or("E_INCOMPLETE: exact approved Knowledge")?;
     if q["profile"]=="E09"{
@@ -114,7 +114,7 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
     let dependencies_before=edition_vector(q,"baseline",b)?;
     let dependencies_after=edition_vector(q,"candidate",b)?;
-    if matches!(sensor.profile,"E06"|"E08"|"E09")&&sensor.whole&&dependencies_before.contains_key("E07")!=dependencies_after.contains_key("E07"){
+    if sensor.profile!="E07"&&sensor.whole&&dependencies_before.contains_key("E07")!=dependencies_after.contains_key("E07"){
         return Err("E_SCOPE: compare like-for-like direct or interpreted editions".into())
     }
     if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
@@ -415,7 +415,16 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
                 // The exact approved case is compared outside both sessions.
                 let mut expected=row["case"].clone();
                 expected.as_object_mut().ok_or("E_TYPE: expected instruction")?.remove("utterance");
-                if q["profile"]=="E06"&&binding["dependencies"].get("E07").is_none(){
+                if matches!(q["profile"].as_str(),Some("E01"|"E02"|"E03"|"E04"|"E05"))&&binding["dependencies"].get("E07").is_none(){
+                    // A standalone specialist receives exactly the approved
+                    // studio controls, not the held reference or an invented
+                    // interpreter. Reopen the signed direct marker before
+                    // execution and bind these actual inputs to each arm.
+                    let producer=open(q,side,b)?;
+                    producer.phone_edition(operative::field(q,"profile")?,"",b)?;drop(producer);
+                    interpreted=Some(operative::digest("phone-direct-specialist-input/1",&expected)?);
+                    input_field="directInput";probe["case"]=expected;
+                }else if q["profile"]=="E06"&&binding["dependencies"].get("E07").is_none(){
                     // The direct studio explicitly receives the reviewed
                     // public controls, never the independent phoneme target.
                     // Reopen the exact signed direct path on the crossed arm.
@@ -556,7 +565,8 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
         let mut expected=row["case"].clone();
         expected.as_object_mut().ok_or("E_TYPE: expected production arguments")?.remove("utterance");
         let direct=!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
-        let (domain,field,role)=if direct&&contract.profile=="E06"{("phone-direct-voice-input/1","directInput","asterion.voice.direct-input")}
+        let (domain,field,role)=if direct&&matches!(contract.profile.as_str(),"E01"|"E02"|"E03"|"E04"|"E05"){("phone-direct-specialist-input/1","directInput","asterion.specialist.direct-input")}
+            else if direct&&contract.profile=="E06"{("phone-direct-voice-input/1","directInput","asterion.voice.direct-input")}
             else if direct&&contract.profile=="E08"{("phone-direct-identification-input/1","directInput","asterion.identification.direct-input")}
             else if direct&&contract.profile=="E09"{("phone-direct-creator-input/1","directInput","asterion.creator.direct-input")}
             else{("phone-interpreted-input","resolvedInput","asterion.request.resolve")};

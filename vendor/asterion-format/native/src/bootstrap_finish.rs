@@ -358,6 +358,21 @@ pub(super) fn direct_recognition<'a>(em:Emitter<'a>,epoch:u64,catalog:&str,token
     b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
     direct_observed_domain(em,"E08","Identification","produce/identification","directRecognitionOnly",None,epoch,catalog,token_pin,studies,evidence_roots,boundaries,b,c)
 }
+/// Complete a learned typed-control studio without claiming general
+/// request interpretation. No E07 weights enter the producer's closure.
+pub(super) fn direct_specialist<'a>(em:Emitter<'a>,epoch:u64,catalog:&str,token_pin:&str,
+    studies:Vec<String>,evidence_roots:BTreeSet<String>,boundaries:&Value,
+    b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>> {
+    let (profile,title,operation,auxiliary)=match em.registry["profile"].as_str(){
+        Some("E01")=>("E01","Illustration","produce/image",Some("produce/image-edit")),
+        Some("E02")=>("E02","Realistic image","produce/image",Some("produce/image-edit")),
+        Some("E03")=>("E03","Geometry","produce/geometry",None),
+        Some("E04")=>("E04","Animation","produce/animation",None),
+        _=>return Err("E_SCOPE: unsupported direct studio".into())
+    };
+    direct_observed_domain(em,profile,title,operation,"directProductionOnly",auxiliary,
+        epoch,catalog,token_pin,studies,evidence_roots,boundaries,b,c)
+}
 fn direct_observed_domain<'a>(mut em:Emitter<'a>,profile:&str,title:&str,operation:&str,marker:&str,auxiliary:Option<&str>,
     epoch:u64,catalog:&str,token_pin:&str,studies:Vec<String>,evidence_roots:BTreeSet<String>,boundaries:&Value,
     b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{

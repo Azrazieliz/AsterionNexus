@@ -5,7 +5,9 @@ import android.os.CancellationSignal
 import org.asterion.runtime.NativePackage
 import org.json.JSONObject
 
-/** Use the exact initial_seed roster and the pre-Creator observation, not
+/** Historical independently reviewed benchmark roster only. Ordinary
+ * integrated preparation does not call this predecessor verifier.
+ * Use the exact initial_seed roster and the pre-Creator observation, not
  * the final D23 proof (which necessarily includes the not-yet-built E09). */
 internal object NexusFirstOrder {
     private val p=NexusCorpusProtocol

@@ -41,7 +41,8 @@ internal object NexusE09ArtworkAdmission {
         require(remaining==0L)
         return p.digest(JSONObject().put("sha256",sha).put("bytes",bytes).put("shape",shape).put("chunks",chunks))
     }
-    internal fun acquiredHead(body:JSONObject,program:JSONObject,profile:String="E01"):String{
+    internal fun acquiredHead(body:JSONObject,program:JSONObject,profile:String="E01",
+                              inventory:NexusExecutableParameterInventory?=null):String{
         require(profile in setOf("E01","E02","E03","E04","E05"))
         require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="trained_candidate"&&
             body.getString("abi")=="asterion.native/1"&&body.getJSONArray("effects").length()==0)
@@ -58,6 +59,14 @@ internal object NexusE09ArtworkAdmission {
         for(part in listOf(program)+listOf("field","encoder","forward").mapNotNull{program.optJSONObject(it)})
             part.optJSONObject("parameters")?.let{parameters->for(k in parameters.keys())actual.add(descriptor(parameters.getJSONObject(k)))}
         require(expected==actual&&actual.isNotEmpty()&&models.size==1){"Acquired Artwork parameter descriptors do not match the actual signed head"}
+        if(inventory!=null){
+            for(part in listOf(program)+listOf("field","encoder","forward").mapNotNull{program.optJSONObject(it)})
+                part.optJSONObject("parameters")?.let{parameters->for(k in parameters.keys()){
+                    val row=parameters.getJSONObject(k)
+                    inventory.add(models.single(),row.optString("owned_name",k).removePrefix("parameter/"),
+                        row.getString("sha256"),row.getLong("bytes"))
+                }}
+        }
         return models.single()
     }
     fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
@@ -72,7 +81,8 @@ internal object NexusE09ArtworkAdmission {
         val witnesses=actual.getJSONObject("witnesses")
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
-    fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
+    fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String,
+                inventory:NexusExecutableParameterInventory?=null):String{
         require(pin.profile in publishedProfiles&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
@@ -103,7 +113,7 @@ internal object NexusE09ArtworkAdmission {
             // implicit E07 dependency. Other published packages remain intact.
             val metadata=JSONObject().put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("manifestChunk",manifest)
-            val actual=checkNotNull(NexusInitialRoutes.observe(metadata,native::request).executable)
+            val actual=checkNotNull(NexusInitialRoutes.observe(metadata,inventory,native::request).executable)
             val acquisition=root.getJSONObject("data").getJSONObject("initialOwnedAcquisition")
             val role=NexusJointActivation.operation(pin.profile)
             require(exports.keys().asSequence().filter{it.startsWith("produce/")}.toList()==listOf(role))
@@ -135,7 +145,7 @@ internal object NexusE09ArtworkAdmission {
             for(role in roles){
                 val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
                 val program=record("objects",body.getString("program"),"owned:constructed-program")
-                models.add(acquiredHead(body,program,"E05"));graphs[role]=program;roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+                models.add(acquiredHead(body,program,"E05",inventory));graphs[role]=program;roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
             }
             require(models.size==1)
             for(name in listOf("owned/$label/score-tokens","owned/$label/wav","produce/sound")){
@@ -191,7 +201,7 @@ internal object NexusE09ArtworkAdmission {
                     val name="owned/$label/$role"
                     val body=mechanism(name,"owned:learned-closure")
                     val program=record("objects",body.getString("program"),"owned:constructed-program")
-                    headModels.add(acquiredHead(body,program,"E03"))
+                    headModels.add(acquiredHead(body,program,"E03",inventory))
                     roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
                 }
                 require(headModels.size==1)
@@ -230,7 +240,7 @@ internal object NexusE09ArtworkAdmission {
             for(role in actualRoles.sorted()){
                 val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
                 val program=record("objects",body.getString("program"),"owned:constructed-program")
-                headModels.add(acquiredHead(body,program,pin.profile));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+                headModels.add(acquiredHead(body,program,pin.profile,inventory));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
             }
             require(headModels.size==1);models.add(headModels.single())
             val exporter=mechanism("owned/$label/export","owned:program-closure")

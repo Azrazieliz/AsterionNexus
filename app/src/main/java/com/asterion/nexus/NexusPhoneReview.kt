@@ -98,8 +98,11 @@ internal object NexusPhoneReview {
                 before.getString("checkpoint")==after.getString("parent")&&
                 before.getString("checkpoint")==prior.getString("checkpointSha256")&&
                 after.getString("checkpoint")==journal.getString("checkpointSha256")&&
-                (if(edition)p.sha.matches(prior.getString("resolverCheckpoint"))&&p.sha.matches(journal.getString("resolverCheckpoint"))
-                    else after.getString("resolver")==before.getString("resolver"))&&
+                (if(NexusJointActivation.direct(pin.profile,prior)&&NexusJointActivation.direct(pin.profile,journal))
+                    before.getString("resolver").isEmpty()&&after.getString("resolver").isEmpty()
+                 else !NexusJointActivation.direct(pin.profile,prior)&&!NexusJointActivation.direct(pin.profile,journal)&&
+                    (if(edition)p.sha.matches(prior.getString("resolverCheckpoint"))&&p.sha.matches(journal.getString("resolverCheckpoint"))
+                     else after.getString("resolver")==before.getString("resolver")))&&
                 after.getJSONArray("roots").strings().containsAll(before.getJSONArray("roots").strings())){
                 "Complete image history and an unchanged or jointly reviewed interpreter are required"
             }
@@ -128,7 +131,7 @@ internal object NexusPhoneReview {
             val earlier=prior.getJSONArray("acquiredRoots")
             require(excluded.isNotEmpty()&&earlier.strings().all{it in excluded})
             val direct=NexusJointActivation.direct(pin.profile,journal)
-            if(pin.profile in setOf("E06","E08","E09"))require(direct==NexusJointActivation.direct(pin.profile,prior)){
+            if(pin.profile!="E07")require(direct==NexusJointActivation.direct(pin.profile,prior)){
                 "Direct and interpreted editions require separate like-for-like evaluation."
             }
             if(pin.profile!="E07"&&!direct){

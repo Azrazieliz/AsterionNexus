@@ -73,7 +73,31 @@ internal fun NexusAstraCreator(host:Activity,project:String="",onTraining:()->Un
     fun launchProfile(){
         if(!idle)return
         when {
-            family=="Executable"&&operation=="Create"->host.startActivity(NexusFirstFilesActivity.forCreativeExecutable(host,profile))
+            family=="Executable"&&operation=="Create"->{
+                val signal=CancellationSignal();running=signal;notice="Checking the exact learned edition…"
+                scope.launch{
+                    try{
+                        val ready=withContext(Dispatchers.IO){NexusExecutableInitialReadiness.prepare(app,profile,signal)}
+                        if(ready.revision!=null){
+                            val binding=ready.revision.binding
+                            host.startActivity(Intent(host,NexusNativeAsterionActivity::class.java)
+                                .setData(NexusPrivateReviewSource.uri(host,binding)))
+                            notice=ready.detail
+                        }else{
+                            // A fresh profile with no learned evidence must
+                            // actually acquire its own skills before signing.
+                            // The normal Train route owns the acquisition
+                            // and automatic exact preparation; the historic
+                            // sixteen-role benchmark is not an issuance gate.
+                            notice=ready.detail
+                            host.startActivity(NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()}))
+                        }
+                    }catch(e:CancellationException){signal.cancel();throw e}
+                    catch(e:Exception){notice=e.message?:"The retained edition could not be prepared."}
+                    catch(_:LinkageError){notice="The native runtime could not prepare the executable."}
+                    finally{if(running===signal)running=null}
+                }
+            }
             family=="Executable"&&operation=="Acquire"->host.startActivity(NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()}))
             family=="Executable"&&operation=="Improve"->{
                 val signal=CancellationSignal();running=signal;notice="Opening exact Executable…"

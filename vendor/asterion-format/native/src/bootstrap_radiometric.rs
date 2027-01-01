@@ -477,8 +477,7 @@ pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> 
 
 pub(super) fn compile(
     target: Acquired<'_>,
-    resolver: Acquired<'_>,
-    scope_sha256: &str,
+    resolver: Option<(Acquired<'_>, &str)>,
     namespace: &str,
     epoch: u64,
     maximum: u64,
@@ -493,7 +492,6 @@ pub(super) fn compile(
     image_genesis::compile(
         target,
         resolver,
-        scope_sha256,
         namespace,
         epoch,
         maximum,

@@ -246,8 +246,7 @@ fn retain(
 
 pub(super) fn compile(
     target: Acquired<'_>,
-    resolver: Acquired<'_>,
-    scope_sha256: &str,
+    resolver: Option<(Acquired<'_>, &str)>,
     namespace: &str,
     epoch: u64,
     maximum: u64,
@@ -281,9 +280,13 @@ pub(super) fn compile(
     let refs = add_heads(&mut em, arch, &lex, b)?;
     let catalog = production(&mut em, arch, namespace, refs.clone(), &mut templates, b)?;
     let (studies, roots) = retain(&mut em, observed, &refs, b)?;
+    // Explicit studio inputs use the target's own learned context encoder.
+    // Preserve a previously paired edition only when the exact separate
+    // interpreter was actually supplied under its authenticated lease.
+    if let Some((writer, scope_sha256)) = resolver {
     finish::paired(
         em,
-        resolver,
+        writer,
         scope_sha256,
         epoch,
         &catalog,
@@ -294,6 +297,19 @@ pub(super) fn compile(
         b,
         c,
     )
+    } else {
+    finish::direct_specialist(
+        em,
+        epoch,
+        &catalog,
+        &token_pin,
+        studies,
+        roots,
+        &assets["initialAnimation"]["declaredBoundaries"],
+        b,
+        c,
+    )
+    }
 }
 
 /// Exact inference cuts from the optimizer's seven owned training graphs.

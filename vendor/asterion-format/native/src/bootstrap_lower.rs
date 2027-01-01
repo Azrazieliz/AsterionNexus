@@ -112,8 +112,7 @@ pub(super) fn compile_paired(
     match target.request["profile"].as_str() {
         Some("E01") => image_genesis::compile(
             target,
-            resolver,
-            scope_sha256,
+            Some((resolver, scope_sha256)),
             namespace,
             epoch,
             maximum,
@@ -123,8 +122,7 @@ pub(super) fn compile_paired(
         ),
         Some("E02") => radiometric::compile(
             target,
-            resolver,
-            scope_sha256,
+            Some((resolver, scope_sha256)),
             namespace,
             epoch,
             maximum,
@@ -134,8 +132,7 @@ pub(super) fn compile_paired(
         ),
         Some("E03") => geometry::compile(
             target,
-            resolver,
-            scope_sha256,
+            Some((resolver, scope_sha256)),
             namespace,
             epoch,
             maximum,
@@ -145,8 +142,7 @@ pub(super) fn compile_paired(
         ),
         Some("E04") => animation::compile(
             target,
-            resolver,
-            scope_sha256,
+            Some((resolver, scope_sha256)),
             namespace,
             epoch,
             maximum,
@@ -156,8 +152,7 @@ pub(super) fn compile_paired(
         ),
         Some("E05") => sound::compile(
             target,
-            resolver,
-            scope_sha256,
+            Some((resolver, scope_sha256)),
             namespace,
             epoch,
             maximum,
@@ -1043,6 +1038,22 @@ pub(super) fn compile(
     let owner: NamespaceId = namespace.parse()?;
     if namespace == request["job"] || maximum == 0 {
         return Err("E_PERMISSION: distinct first-edition namespace".into());
+    }
+    // All five specialist studios already own a learned text/context and
+    // typed input path. A new complete target may lower from its own verified
+    // acquisition; optional general request interpretation remains a distinct
+    // paired route and is not conjured by single-job lowering.
+    if matches!(request["profile"].as_str(),Some("E01"|"E02"|"E03"|"E04"|"E05")){
+        if seed.is_some(){return Err("E_PERMISSION: direct studio does not accept a Creator seed".into())}
+        let target=Acquired{request,proof,registry,work};
+        return match request["profile"].as_str(){
+            Some("E01")=>image_genesis::compile(target,None,namespace,epoch,maximum,sink,b,c),
+            Some("E02")=>radiometric::compile(target,None,namespace,epoch,maximum,sink,b,c),
+            Some("E03")=>geometry::compile(target,None,namespace,epoch,maximum,sink,b,c),
+            Some("E04")=>animation::compile(target,None,namespace,epoch,maximum,sink,b,c),
+            Some("E05")=>sound::compile(target,None,namespace,epoch,maximum,sink,b,c),
+            _=>unreachable!()
+        };
     }
     if request["profile"]=="E06"{
         if seed.is_some(){return Err("E_PERMISSION: Voice direct lowering does not accept a Creator seed".into())}

@@ -1,0 +1,40 @@
+package com.asterion.nexus
+
+import java.io.File
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusExecutableInitialReadinessTest {
+    @Test fun shippedSymbolicShapesAreMeasuredSeparatelyFromLearnedValues() {
+        val root=listOf(File("src/main/assets/asterion"),File("app/src/main/assets/asterion")).first{it.isDirectory}
+        val roster=linkedMapOf("image" to 41589L,"radiometric" to 72125L,"geometry" to 53016L,
+            "animation" to 63069L,"sound" to 41558L,"voice" to 24638L,
+            "writing" to 38811L,"recognition" to 32981L,"creator" to 18819L)
+        roster.entries.forEachIndexed{i,(name,slots)->
+            val template=NexusExecutableArchitecture.template(JSONObject(File(root,"$name-graphs-v1.json").readText()),"E0${i+1}")
+            assertEquals(slots,template.valueSlots)
+            assertEquals(slots,template.trainableValueSlots)
+        }
+        assertEquals(0L,NexusExecutableParameterInventory().values)
+    }
+    @Test fun sharedHeadsCountOnceButDifferentOwnedSlotsCountIndependently() {
+        val inventory=NexusExecutableParameterInventory()
+        val model="a".repeat(64);val sha="b".repeat(64)
+        repeat(5){inventory.add(model,"decoder",sha,40)}
+        inventory.add(model,"output",sha,40)
+        inventory.add("c".repeat(64),"decoder",sha,40)
+        assertEquals(3,inventory.parameters)
+        assertEquals(120L,inventory.logicalBytes)
+        assertEquals(30L,inventory.values)
+    }
+    @Test fun contradictoryAndIncompleteAcquisitionDescriptorsNeverCount() {
+        val inventory=NexusExecutableParameterInventory()
+        val model="a".repeat(64);val sha="b".repeat(64)
+        assertThrows(IllegalArgumentException::class.java){inventory.add(model,"decoder",sha,31)}
+        assertThrows(IllegalArgumentException::class.java){inventory.add(model,"decoder","",32)}
+        inventory.add(model,"decoder",sha,32)
+        assertThrows(IllegalArgumentException::class.java){inventory.add(model,"decoder","c".repeat(64),32)}
+        assertEquals(8L,inventory.values)
+    }
+}

@@ -68,8 +68,8 @@ internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
         LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(), contentPadding = PaddingValues(18.dp)) {
             item {
                 TextButton(onClick = { exit(null) }) { Text("‹  First editions") }
-                Text("Create an Executable", style = MaterialTheme.typography.headlineSmall)
-                Text("Choose a role to acquire from local originals or reopen a complete saved run. Component studies cannot supply a whole file.",
+                Text("Historical first-edition benchmark", style = MaterialTheme.typography.headlineSmall)
+                Text("This retained role sequence is for the original independent benchmark archive. Ordinary Executable preparation and signing use the permanent profile in Training without this roster.",
                     Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
             }
             items(NexusExecutableStream.roles.filter{!creativeOnly||it in NexusAstraCreatorChoices.executables}, key = { it }) { role ->
@@ -89,7 +89,8 @@ internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
 @Composable
 private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -> Unit,
                             acquireWriting: () -> Unit, finished: Candidate?, exit: (NexusPrivateReviewSource.Binding?) -> Unit) {
-    val app = LocalContext.current.applicationContext
+    val context = LocalContext.current
+    val app = context.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val type = MaterialTheme.typography
@@ -256,7 +257,7 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("FIRST EDITION   /   $profile", Modifier.weight(1f), style = type.labelLarge,
+                Text("BENCHMARK EDITION   /   $profile", Modifier.weight(1f), style = type.labelLarge,
                     color = MaterialTheme.colorScheme.primary)
                 TextButton(onClick = ::back) {
                     Text(if (running != null) "Stop at boundary" else if (source == null) "Roles" else "Runs")
@@ -277,15 +278,20 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                     item {
                         Text("Full acquisition", style = type.titleMedium)
                         Text(when {
-                            profile == "E05" -> "Sound needs an E05 audio run and a separately approved E07 Writing run. This screen can’t create Sound from one run. You can still open saved files in First editions."
+                            profile == "E05" -> "This historical benchmark variant combines separate Sound and Writing runs. Ordinary Music can prepare its own complete audio acquisition in Training."
                             profile == "E09" && !NexusCreatorTraining.fullAvailable(profile) -> "This runtime lacks the private Creator interface. No new E09 run can start here."
-                            profile == "E09" -> "Learn from approved originals now. Issuing File Creator is separate: it needs the signed chain of 15 earlier roles, an E07 resolver and independent Motion evidence."
+                            profile == "E09" -> "The historical independent benchmark requires the exact 15 predecessor pins and its Motion observation. Ordinary File Creator learns and prepares from its own complete acquisition without them."
                             !NexusGenesisJobs.singleJob(profile) -> "This screen can’t create this Executable from one run. You can still open saved files in First editions."
                             !current.available -> "This runtime lacks native first-edition preparation or verification. It cannot turn a study into an Executable."
                             current.sources.isEmpty() -> "No complete $profile acquisition could be verified on this device. A component study or a signed plan alone is not enough."
                             current.missing.isNotEmpty() -> "Saved runs are listed below. The private prerequisites must be restored before you can continue."
                             else -> "Choose a retained run. This list does not authorize creation or establish quality."
                         }, style = type.bodyMedium)
+                    }
+                    item {
+                        TextButton(onClick={
+                            context.startActivity(NexusExecutableLearningActivity.training(context,profile))
+                        },enabled=idle){Text("Open ordinary training")}
                     }
                     if (finished != null) item {
                         Text(if (finished in current.sources) "Your exact writing checkpoint is marked in the list below."
@@ -319,12 +325,12 @@ private fun AttachedEdition(profile: String, protect: (Uri) -> Unit, roles: () -
                     }
                     item {
                         HorizontalDivider()
-                        Text("Private prerequisites", style = type.titleMedium, modifier = Modifier.padding(top = 12.dp))
+                        Text("Historical benchmark prerequisites", style = type.titleMedium, modifier = Modifier.padding(top = 12.dp))
                         Text(if (current.missing.isEmpty()) "Preceding roles indexed: " + before.size + ". Their exact signed chain must still be verified."
                             else "Not indexed: " + current.missing.joinToString(" · "), style = type.bodyMedium)
                         if (current.damaged > 0) Text("Unreadable receipts: " + current.damaged + ". Recover the original editions before continuing.")
-                        if (profile == "E09") Text("Signing E09 requires the independently verified K06 Motion observation (D23 / G11). It is not a learning input.")
-                        Text("The seven Knowledge roles are private prerequisites, not personal content bundled in an app.", style = type.bodySmall)
+                        if (profile == "E09") Text("The historical benchmark E09 signature requires its K06 Motion observation (D23 / G11). It is not an ordinary learning or production prerequisite.")
+                        Text("The historical seven Knowledge receipts are benchmark evidence only. Ordinary Executables do not need to recreate this collection.", style = type.bodySmall)
                         TextButton(onClick = { exit(null) }, enabled = idle) { Text("View first editions") }
                     }
                     current.operator?.let { pin -> item { CreatorPin("Local operator · public key SHA-256", pin) } }

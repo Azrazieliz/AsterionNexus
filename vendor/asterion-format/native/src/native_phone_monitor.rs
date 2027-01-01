@@ -51,7 +51,8 @@ fn result(q:&Value,a:&Authority,allocation:&Allocation,contract:&Contract,row:&V
     let observed=observe(q,a,&allocation.id,slot,row,side,b,flag,previous.as_ref())?;
     let revision=if side=="baseline"{&contract.baseline}else{&contract.candidate};
     let direct=!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
-    let (field,role)=if direct&&contract.profile=="E06"{("directInput","asterion.voice.direct-input")}
+    let (field,role)=if direct&&matches!(contract.profile.as_str(),"E01"|"E02"|"E03"|"E04"|"E05"){("directInput","asterion.specialist.direct-input")}
+        else if direct&&contract.profile=="E06"{("directInput","asterion.voice.direct-input")}
         else if direct&&contract.profile=="E08"{("directInput","asterion.identification.direct-input")}
         else if direct&&contract.profile=="E09"{("directInput","asterion.creator.direct-input")}else{("resolvedInput","asterion.request.resolve")};
     if observed["revision"]!=revision.as_str()||observed["canonicalWrite"]!=false||observed["qualityAccepted"]!=false||
