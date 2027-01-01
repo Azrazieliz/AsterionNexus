@@ -72,7 +72,7 @@ internal fun NexusDownloadPreview(
     val resume=rememberDownloadViewResume()
     val witness=remember(work.id,work.metadata){
         val m=runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())
-        listOf("cover","preview","thumbnail","thumbnailUrl","coverUrl","poster","image","workUrl","url","page","account")
+        listOf("cover","preview","thumbnail","thumbnailUrl","coverUrl","poster","image","previewReferer","workUrl","url","page","account")
             .map{m.optString(it)}.joinToString("\u0000")
     }
     val image by produceState<Bitmap?>(null,work.id,witness,resume){
@@ -97,6 +97,21 @@ internal fun NexusDownloadPreview(
         value=downloadVisualRead{NexusDownloadPreviewCache.loadRaw(app,ref)}
     }
     DownloadPreviewSurface(image,null,modifier,crop)
+}
+@Composable internal fun NexusDownloadMemberPreview(
+    work:NexusDownloadV11Contract.Work,member:NexusDownloadV11Contract.Member,
+    modifier:Modifier=Modifier,onAvailable:(Boolean)->Unit={}
+){
+    val app=LocalContext.current.applicationContext
+    val resume=rememberDownloadViewResume()
+    val image by produceState<Bitmap?>(null,work.id,member.id,member.metadata,member.sha256,resume){
+        value=null
+        val cached=downloadVisualRead{NexusDownloadPreviewCache.loadMember(app,work,member,false)}
+        value=cached?:downloadVisualRead{NexusDownloadPreviewCache.loadMember(app,work,member,true)}
+    }
+    val available=image!=null
+    LaunchedEffect(available){onAvailable(available)}
+    DownloadPreviewSurface(image,member.name,modifier,false)
 }
 @Composable private fun DownloadPreviewSurface(image:Bitmap?,description:String?,modifier:Modifier,crop:Boolean){
     Box(modifier.background(NexusVisual.canvas)){

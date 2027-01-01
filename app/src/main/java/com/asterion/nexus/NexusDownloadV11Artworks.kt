@@ -165,6 +165,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             .put("url","$pixivOrigin/artworks/$id").put("workUrl","$pixivOrigin/artworks/$id").put("preview",d.thumbnailUrl).put("tags",JSONArray(d.tags))
             .put("followedArtist",followed).put("platformRecommendation",scope=="recommendation").put("originalPages",d.pageCount).put("illustrationType",d.illustType)
             .put("destinationCategory",if(manga)"comics" else "kuroha")
+            .apply{if(d.width!=null&&d.height!=null)put("previewWidth",d.width).put("previewHeight",d.height)}
             // External bookmarks are completion markers only; never taste
             // evidence or authority to skip original acquisition.
         return NexusDownloadV11Contract.Work(digest(source.id+"\u0000pixiv:$id:$edition"),source.id,"Artworks",
@@ -513,6 +514,11 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             .put("references",post.optJSONArray("references")?:JSONArray()).put("promoted",post.optBoolean("promoted")).put("replyTo",post.optString("replyTo")).put("platformRecommendation",scope=="recommendation")
             .put("preview",members.firstOrNull{it.mime.startsWith("image/")}?.url)
             .put("observedAttachmentCount",total).put("completeAttachmentCount",members.size).put("destinationCategory","x")
+            .apply{members.firstOrNull{it.mime.startsWith("image/")}?.let{member->
+                val observed=JSONObject(member.metadata)
+                val width=observed.optInt("width",0);val height=observed.optInt("height",0)
+                if(width>0&&height>0)put("previewWidth",width).put("previewHeight",height)
+            }}
         return NexusDownloadV11Contract.Work(digest(source.id+"\u0000x:$id:$edition"),source.id,"Artworks",
             post.optString("text").take(150).ifBlank{"X $id"},"x:post:$id",edition,members,complete&&members.size==total,
             metadata.toString(),followed=followed,required=scope in setOf("history","recommendation","following"))

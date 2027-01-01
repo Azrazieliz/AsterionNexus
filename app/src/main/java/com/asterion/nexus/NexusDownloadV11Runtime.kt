@@ -678,14 +678,26 @@ internal object NexusDownloadV11Runtime {
                 .put("intendedModule",intended).put("ownerSelectedDescriptor",ownerSelection).toString())
             temporary to NexusDownloadV11Torrents.discover(c,temporary,Scope.SEARCH,null,url,stop)
         }
+        // An exact pending release's actual publisher cover is a display
+        // fact only. Keep it when its one descriptor resolves; never copy
+        // one release image across multiple unrelated resolved works.
+        val releasePage=if(page.works.size==1&&data.optString("cover").isNotBlank()&&
+            com.azrael.galleryflow.GalleryListing.retainable(data.optString("cover"))&&
+            com.azrael.galleryflow.GalleryListing.retainable(data.optString("previewReferer"))){
+            page.copy(works=page.works.map{w->w.copy(metadata=json(w.metadata).apply{
+                if(optString("cover").isBlank()){
+                    put("cover",data.getString("cover"));put("previewReferer",data.getString("previewReferer"))
+                }
+            }.toString())})
+        }else page
         val resolved=if(registered!=null){
             // A stalled descriptor from a subscribed website keeps its
             // original automatic acquisition authority and receiving rules;
             // an explicitly pasted/magnet work remains selection-only.
-            val bound=page.copy(works=page.works.map{w->w.copy(sourceId=registered.id,id=digest(registered.id+"\n"+w.identity))})
+            val bound=releasePage.copy(works=releasePage.works.map{w->w.copy(sourceId=registered.id,id=digest(registered.id+"\n"+w.identity))})
             recordDiscovery(c,registered,Scope.OBJECTIVE,"descriptor:"+work.id,bound)
             bound.works
-        }else retainTorrent(c,source,page)
+        }else retainTorrent(c,source,releasePage)
         val exact=resolved.filter{it.completeInventory&&it.members.isNotEmpty()}
         if(exact.isNotEmpty())NexusDownloadV11Store(c).use{store->
             val old=store.work(work.id)

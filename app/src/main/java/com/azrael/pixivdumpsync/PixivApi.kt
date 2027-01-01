@@ -54,7 +54,9 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         val tags: List<String>,
         // Actual provider-selected post author display name. Numeric
         // userId remains the identity; this is lexical discovery evidence.
-        val artistName: String? = null
+        val artistName: String? = null,
+        val width: Int? = null,
+        val height: Int? = null
     )
 
     private var csrfToken: String? = null
@@ -302,7 +304,9 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
                     if (translated.isNotEmpty()) add(translated)
                 }
             },
-            artistName=artworkArtistName(body)
+            artistName=artworkArtistName(body),
+            width=body.optInt("width",0).takeIf{it>0},
+            height=body.optInt("height",0).takeIf{it>0}
         )
     }
 

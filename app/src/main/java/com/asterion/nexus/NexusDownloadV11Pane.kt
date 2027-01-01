@@ -212,6 +212,7 @@ private fun downloadIssue(error:String):String{
     var selectedSeriesName by rememberSaveable(section){mutableStateOf<String?>(null)}
     var seriesFromSearch by rememberSaveable(section){mutableStateOf(false)}
     var personFromSearch by rememberSaveable(section){mutableStateOf(false)}
+    var drillQuery by rememberSaveable(section){mutableStateOf("")}
     var encodedPerson by rememberSaveable(section){mutableStateOf<String?>(null)}
     var selectedPerson by remember(section){mutableStateOf<NexusDownloadPerson?>(NexusDownloadPerson.decode(encodedPerson))}
     LaunchedEffect(selectedPerson){encodedPerson=selectedPerson?.encode()}
@@ -279,27 +280,43 @@ private fun downloadIssue(error:String):String{
     val visibleRows=remember{mutableStateMapOf<String,Long>()}
     val catalogueIdentity=remember(scopeKey){scopeKey}
     LaunchedEffect(refresh,fixedModule){
-        val observed=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{it.modules() to it.sources(fixedModule)}}
-        moduleRows=observed.first;sites=observed.second
-        if(entry!=null&&sites.none{it.id==entry})entry=null
-        if(fixedModule=="Artworks"&&entry!=null){
-            sites.firstOrNull{it.id==entry}?.let{source->NexusDownloadRoutes.sourceView(source)?.let{view=it}}
-        }
+        try{
+            val observed=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{it.modules() to it.sources(fixedModule)}}
+            moduleRows=observed.first;sites=observed.second
+            if(entry!=null&&sites.none{it.id==entry})entry=null
+            if(fixedModule=="Artworks"&&entry!=null){
+                sites.firstOrNull{it.id==entry}?.let{source->view=NexusDownloadRoutes.sourceView(source)?:"Other";if(view=="Other")feed="Catalogue"}
+            }
+        }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+        catch(_:Exception){/* Preserve currently retained website selection and catalogue. */}
     }
     LaunchedEffect(settingsRequest){if(settingsRequest>0&&settingsRequest!=observedSettings){observedSettings=settingsRequest;settings="Download"}}
     LaunchedEffect(searchVisible){
         if(!searchVisible){localSearchTerms="";moduleFilter=fixedModule;error=null}
-        else {selectedWorkId=null}
+
     }
+    LaunchedEffect(searchQuery){if(searchVisible&&searchQuery!=drillQuery){
+        if(personFromSearch){selectedPerson=null;personFromSearch=false}
+        if(seriesFromSearch){selectedSeriesKey=null;selectedSeriesName=null;seriesFromSearch=false}
+    }}
     fun matches(work:NexusDownloadV11Contract.Work,sources:List<NexusDownloadV11Contract.Source>):Boolean{
         val meta=runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())
         if(meta.optString("resolvedTo").isNotBlank())return false
         if(fixedModule=="3D Assets"){
             val kind=meta.optString("assetKind").lowercase()
             val format=meta.optString("format").lowercase()
-            if(assetKind!="All"&&kind.isNotBlank()&&!kind.contains(assetKind.removeSuffix("s").lowercase()))return false
-            if(assetKind!="All"&&kind.isBlank())return false
-            if(assetFormat!="All formats"&&format!=assetFormat.lowercase())return false
+            val category=when(assetKind){
+                "Characters"->listOf("character","avatar","koikatsu-card")
+                "Clothing"->listOf("clothing","outfit","garment")
+                "Accessories"->listOf("accessory","accessories")
+                "Objects"->listOf("object","prop")
+                "Environments"->listOf("environment","scene","landscape")
+                "Animations"->listOf("animation","motion")
+                else->emptyList()
+            }
+            if(category.isNotEmpty()&&category.none{kind.contains(it)})return false
+            val wanted=assetFormat.lowercase()
+            if(assetFormat!="All formats"&&format!=wanted&&!format.startsWith(wanted+"-"))return false
         }
         if(activeSeries!=null&&NexusDownloadCataloguePresentation.seriesKey(work)!=activeSeries)return false
         if(searchVisible)return true // Search scope is the actual registered website or receiving module, not a local feed.
@@ -339,20 +356,30 @@ private fun downloadIssue(error:String):String{
         var previous=emptyList<String>()
         var wait=250L
         try{
-            do {
-                val found=runInterruptible(Dispatchers.IO){
-                    NexusDownloadV11Runtime.search(app,searchScope,concreteSearchSource,requestedQuery){Thread.currentThread().isInterrupted}
+            while(true){
+                try{
+                    val found=runInterruptible(Dispatchers.IO){
+                        NexusDownloadV11Runtime.search(app,searchScope,concreteSearchSource,requestedQuery){Thread.currentThread().isInterrupted}
+                    }
+                    searchIncomplete=withContext(Dispatchers.IO){NexusDownloadV11Runtime.searchCanContinue(app,searchScope,concreteSearchSource,requestedQuery)}
+                    val ids=found.map{it.id}
+                    error=null;searching=true
+                    if(ids!=previous||!searchIncomplete){generation++;wait=250L}else wait=(wait*2).coerceAtMost(30_000L)
+                    previous=ids
+                    if(!searchIncomplete)break
+                    delay(wait)
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){
+                    // Current search and exact catalogue frontier are durable.
+                    // Retry genuine route/provider failures without spinning,
+                    // losing the query or requiring the owner to reopen Download.
+                    searching=false;searchIncomplete=true
+                    error="Search is temporarily unavailable. Discovery will resume automatically."
+                    wait=(wait*2).coerceIn(2_000L,30_000L);delay(wait)
                 }
-                searchIncomplete=withContext(Dispatchers.IO){NexusDownloadV11Runtime.searchCanContinue(app,searchScope,concreteSearchSource,requestedQuery)}
-                val ids=found.map{it.id}
-                if(ids!=previous||!searchIncomplete){generation++;wait=250L}else wait=(wait*2).coerceAtMost(30_000L)
-                previous=ids
-                if(searchIncomplete)delay(wait)
-            }while(searchIncomplete)
+            }
             if(previous.isEmpty())error="No qualifying downloadable media found in the observed sources."
-        }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-        catch(_:Exception){error="Search is temporarily unavailable. Saved results remain accessible."}
-        finally{searching=false}
+        }finally{searching=false}
     }
     LaunchedEffect(actualCatalogue,catalogueIdentity,pageRequest,generation){
         if(!actualCatalogue||searchVisible&&activeSeries==null&&requestedQuery.isBlank())return@LaunchedEffect
@@ -361,7 +388,9 @@ private fun downloadIssue(error:String):String{
         if(!initial&&!append&&workRows.isNotEmpty())return@LaunchedEffect
         val previous=if(loadedKey==catalogueIdentity)workRows else emptyList()
         val seen=if(append)previous.mapTo(hashSetOf()){it.work.id}else emptySet()
+        val retainedFrontier=frontier
         val oldFrontier=if(append)frontier else null
+        val refreshing=loadedKey==catalogueIdentity&&previous.isNotEmpty()&&!append
         pageBusy=true
         try{
             val window=runInterruptible(Dispatchers.IO){
@@ -386,11 +415,18 @@ private fun downloadIssue(error:String):String{
                 append->(previous+window.first).distinctBy{it.work.id}
                 loadedKey==catalogueIdentity&&previous.isNotEmpty()->{
                     val latest=window.first.associateBy{it.work.id}
-                    (window.first+previous.map{latest[it.work.id]?:it}).distinctBy{it.work.id}
+                    (previous.map{latest[it.work.id]?:it}+window.first).distinctBy{it.work.id}
                 }
                 else->window.first
             }
-            frontier=window.second;more=window.second!=null;loadedKey=catalogueIdentity;loadedGeneration=generation
+            // Do not reset a deep continuation merely because the same
+            // ordinary catalogue has a new status or newly published rows.
+            // If the refreshed head overlaps the retained list, no unseen gap
+            // was introduced ahead of that retained continuation.
+            val previousIds=if(refreshing)previous.mapTo(hashSetOf()){it.work.id}else emptySet()
+            val overlaps=refreshing&&window.first.any{it.work.id in previousIds}
+            frontier=if(overlaps&&!searchVisible)retainedFrontier else window.second
+            more=frontier!=null;loadedKey=catalogueIdentity;loadedGeneration=generation
         }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
         catch(_:Exception){error="Catalogue unavailable. Existing saved work is unchanged."}
         finally{pageBusy=false}
@@ -401,10 +437,13 @@ private fun downloadIssue(error:String):String{
             val relevant=visibleRows.keys
             val wanted=workRows.filter{it.work.id in relevant}.ifEmpty{workRows.take(20)}
             if(wanted.isNotEmpty()){
-                val updated=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
-                    wanted.associate{row->row.work.id to statusCard(store,row.work)}
-                }}
-                workRows=workRows.map{updated[it.work.id]?:it}
+                try{
+                    val updated=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
+                        wanted.associate{row->row.work.id to statusCard(store,row.work)}
+                    }}
+                    workRows=workRows.map{updated[it.work.id]?:it}
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){/* A failed status read never clears a verified prior receipt. */}
             }
         }
     }
@@ -429,7 +468,7 @@ private fun downloadIssue(error:String):String{
         accessSourceId=source.id;accessSourceModule=source.module
         val intent=if(NexusDownloadRoutes.sourceView(source)=="Pixiv")android.content.Intent(app,com.azrael.pixivdumpsync.LoginActivity::class.java)
             else android.content.Intent(app,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,source.url)
-        siteAccess.launch(intent)
+        siteAccess.launch(intent.putExtra(NexusDownloadWebviewGuard.EXTRA_REQUIRED,true))
     }
     fun followPerson(person:NexusDownloadPerson,desired:Boolean){
         scope.launch{
@@ -557,17 +596,14 @@ private fun downloadIssue(error:String):String{
     Box(Modifier.fillMaxSize().background(NexusVisual.canvas).then(gestures)){
         Box(Modifier.fillMaxSize()){
             when{
-                settings!=null->NexusDownloadSettingsScreen(settings!!,fixedModule,moduleRows,sites,
-                    onPage={settings=it},onClose={settings=null},onWebsite={source->
-                        if(source.module!=fixedModule){settings=null;onRoute(NexusDownloadRoutes.sourceRoute(source))}
-                        else{entry=source.id;NexusDownloadRoutes.sourceView(source)?.let{view=it};settings=null;selectedPerson=null;selectedSeriesKey=null;feed=if(NexusDownloadRoutes.sourceView(source) in setOf("Pixiv","X"))"Recommended" else "Catalogue"}
-                    },onAll={entry=null;settings=null;if(fixedModule=="Artworks")feed="Recommended"},onAdd={addWebsite=true},onConnect=::connect,
-                    onRemove={source->pendingRemove=NexusDownloadV11SourceReview.Recommendation("site:"+source.module+":"+source.id,source.title,source.module,"Website",0,0,emptyList())},
-                    onDestination={folderModule=it},onNewModule={custom=true},onRequest={directLink=true})
                 selectedWorkId!=null->NexusDownloadWorkInspection(checkNotNull(selectedWorkId),onOpen=onOpen,onClose=::closeInspection,
                     onViewArtist={work->scope.launch{
-                        val person=withContext(Dispatchers.IO){NexusDownloadPeopleIndex.personForWork(app,work.id)}
-                        if(person!=null){selectedWorkId=null;personFromSearch=searchVisible;selectedPerson=person}else error="No verified artist identity is available."
+                        try{
+                            val person=withContext(Dispatchers.IO){NexusDownloadPeopleIndex.personForWork(app,work.id)}
+                            if(person!=null){selectedWorkId=null;personFromSearch=searchVisible;drillQuery=searchQuery;selectedPerson=person}
+                            else error="No verified artist identity is available."
+                        }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                        catch(_:Exception){error="The exact artist catalogue could not be opened."}
                     }},onFindSimilar={work->selectedWorkId=null;onSearchFor(work.title)})
                 personDrilldown->states.SaveableStateProvider("person:"+selectedPerson!!.key){NexusDownloadPersonWorksPane(selectedPerson!!,entry,refresh,Modifier.fillMaxSize(),::openWork,::followPerson,{selectedPerson=null;personFromSearch=false},onVerified=::openVerified)}
                 root&&!searchVisible->states.SaveableStateProvider("root-modules"){NexusDownloadModulesPane(Modifier.fillMaxSize()){onRoute("Download:"+it)}}
@@ -578,14 +614,17 @@ private fun downloadIssue(error:String):String{
                 }
                 actualCatalogue->states.SaveableStateProvider("catalogue:"+catalogueIdentity){
                     val list=rememberLazyListState()
+                    var selectedSoundId by rememberSaveable{mutableStateOf<String?>(null)}
+                    val contentInteraction=LocalNexusContentInteraction.current
                     val loaded=loadedKey==catalogueIdentity
                     val keys=if(loaded)NexusDownloadCataloguePresentation.verticalKeys(workRows,searchScope,catalogueIdentity,activeSeries,more,pageBusy)else emptyList()
-                    val exactPerson=remember(workRows,requestedQuery,searchVisible){
-                        if(!searchVisible||requestedQuery.isBlank())null else {
-                            val q=NexusDownloadPeopleIdentity.fold(searchQuery.trim().removePrefix("@"))
+                    val exactPerson=remember(workRows,requestedQuery,searchVisible,loaded){
+                        if(!loaded||!searchVisible||requestedQuery.isBlank())null else {
+                            fun compact(name:String)=NexusDownloadPeopleIdentity.fold(name.removePrefix("@")).filter{it.isLetterOrDigit()}
+                            val q=compact(searchQuery.trim())
                             workRows.flatMap{r->NexusDownloadPeopleIdentity.identities(r.work.module,r.work.sourceId,r.work.metadata)}
                                 .distinctBy{it.key}.filter{person->
-                                    listOf(person.name,person.handle,person.artistId.orEmpty()).any{NexusDownloadPeopleIdentity.fold(it.removePrefix("@"))==q}
+                                    q.isNotBlank()&&listOf(person.name,person.handle,person.artistId.orEmpty()).any{compact(it)==q}
                                 }.singleOrNull()
                         }
                     }
@@ -598,10 +637,11 @@ private fun downloadIssue(error:String):String{
                         else if(loadedKey==catalogueIdentity){
                             exactPerson?.let{candidate->item(key="exact-person:"+candidate.key){
                                 val person by produceState(candidate,candidate.key,refresh){
-                                    value=withContext(Dispatchers.IO){NexusDownloadPeopleIndex.find(app,candidate.module,candidate.key,candidate.name)}?:candidate
+                                    value=try{withContext(Dispatchers.IO){NexusDownloadPeopleIndex.find(app,candidate.module,candidate.key,candidate.name)}?:candidate}
+                                    catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}catch(_:Exception){candidate}
                                 }
                                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-                                    Column(Modifier.weight(1f).clickable{personFromSearch=true;selectedPerson=person}){
+                                    Column(Modifier.weight(1f).clickable{personFromSearch=true;drillQuery=searchQuery;selectedPerson=person}){
                                         Text(person.name,color=NexusVisual.text,fontWeight=FontWeight.SemiBold)
                                         Text(person.handle,color=NexusVisual.muted,fontSize=12.sp)
                                     }
@@ -611,23 +651,45 @@ private fun downloadIssue(error:String):String{
                             if(workRows.isEmpty()&&!pageBusy&&!searching)item{Text("No works in this view yet.",Modifier.padding(18.dp),color=NexusVisual.muted)}
                             nexusDownloadCatalogue(workRows,searchScope,view,catalogueIdentity,more,pageBusy,
                                 onMore={if(!pageBusy&&more)pageRequest++},onOpen=::openWork,onVerified=::openVerified,
-                                onSeries={key,label->selectedSeriesKey=key;selectedSeriesName=label;seriesFromSearch=searchVisible},
+                                onSeries={key,label->selectedSeriesKey=key;selectedSeriesName=label;seriesFromSearch=searchVisible;drillQuery=searchQuery},
                                 onPerson={key,name->scope.launch{
-                                    personFromSearch=searchVisible
-                                    selectedPerson=withContext(Dispatchers.IO){
-                                        NexusDownloadPeopleIndex.find(app,searchScope?:key.substringAfter("person:", "").substringBefore(':').ifBlank{"Artworks"},key,name)
-                                    }
+                                    try{
+                                        personFromSearch=searchVisible;drillQuery=searchQuery
+                                        selectedPerson=withContext(Dispatchers.IO){
+                                            NexusDownloadPeopleIndex.find(app,searchScope?:key.substringAfter("person:", "").substringBefore(':').ifBlank{"Artworks"},key,name)
+                                        };if(selectedPerson==null)error="The exact identity is not available."
+                                    }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                                    catch(_:Exception){error="The exact identity could not be opened."}
                                 }},onPreviewShown={work->
                                     scope.launch{withContext(Dispatchers.IO){runCatching{NexusDownloadV11Preference.recordDisplayed(app,work)}}}
                                 },selectedSeriesKey=activeSeries,onVisible={id,shown->
                                     if(shown)visibleRows[id]=System.currentTimeMillis() else visibleRows.remove(id)
-                                },onPlayOwned=onOpen)
+                                },onPlayOwned=onOpen,selectedSoundId=selectedSoundId,onSoundSelect={id->
+                                    selectedSoundId=if(selectedSoundId==id)null else id
+                                    if(selectedSoundId!=null){
+                                        contentInteraction()
+                                        val position=anchoredKeys.indexOf("work:"+id)
+                                        if(position>=0)scope.launch{list.animateScrollToItem(position)}
+                                    }
+                                })
                         }
                     }
                 }
             }
         }
 
+        if(settings!=null){
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.42f)).clickable{settings=null})
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(if(settings in setOf("Download","Websites")) .64f else .80f)){
+                NexusDownloadSettingsScreen(settings!!,fixedModule,moduleRows,sites,
+                    onPage={settings=it},onClose={settings=null},onWebsite={source->
+                        if(source.module!=fixedModule){settings=null;onRoute(NexusDownloadRoutes.sourceRoute(source))}
+                        else{entry=source.id;if(fixedModule=="Artworks")view=NexusDownloadRoutes.sourceView(source)?:"Other" else NexusDownloadRoutes.sourceView(source)?.let{view=it};settings=null;selectedPerson=null;selectedSeriesKey=null;feed=if(NexusDownloadRoutes.sourceView(source) in setOf("Pixiv","X"))"Recommended" else "Catalogue"}
+                    },onAll={entry=null;settings=null;if(fixedModule=="Artworks")feed="Recommended"},onAdd={addWebsite=true},onConnect=::connect,
+                    onRemove={source->pendingRemove=NexusDownloadV11SourceReview.Recommendation("site:"+source.module+":"+source.id,source.title,source.module,"Website",0,0,emptyList())},
+                    onDestination={folderModule=it},onNewModule={custom=true},onRequest={directLink=true})
+            }
+        }
         if((showChrome&&selectedWorkId==null&&settings==null)||error!=null){
             Column(Modifier.align(Alignment.TopStart).fillMaxWidth().background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(listOf(NexusVisual.canvas.copy(alpha=.97f),NexusVisual.canvas.copy(alpha=.72f),Color.Transparent)))){
@@ -646,7 +708,7 @@ private fun downloadIssue(error:String):String{
                     if(tabs.isNotEmpty())NexusDownloadTextTabs(tabs,view,::chooseView)
                     if(fixedModule=="Artworks"&&!searchVisible){
                         val recommended=if(view=="X")"For You" else "Recommended"
-                        val options=if(feed=="Catalogue")listOf("Catalogue","Following","Artists")else listOf(recommended,"Following","Artists")
+                        val options=if(view=="Other")listOf("Catalogue","Artists")else if(feed=="Catalogue")listOf("Catalogue","Following","Artists")else listOf(recommended,"Following","Artists")
                         NexusDownloadTextTabs(options,if(feed=="Recommended")recommended else feed){chosen->feed=if(chosen==recommended)"Recommended" else chosen}
                     }
                     if(fixedModule=="3D Assets"){

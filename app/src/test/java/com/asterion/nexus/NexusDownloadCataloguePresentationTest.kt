@@ -49,6 +49,23 @@ class NexusDownloadCataloguePresentationTest {
         assertEquals(listOf("book-shelf:written"),NexusDownloadCataloguePresentation.verticalKeys(rows,"Books","written",null,true,false))
     }
 
+    @Test fun landscapeSpanAndTorrentTypeUseActualRetainedMetadata(){
+        val portrait=work(module="Artworks",meta=JSONObject().put("previewWidth",700).put("previewHeight",1000)).copy(id="portrait")
+        val landscape=work(module="Artworks",meta=JSONObject().put("previewWidth",1600).put("previewHeight",900)).copy(id="landscape")
+        val other=portrait.copy(id="other")
+        val rows=listOf(portrait,landscape,other).map{card("missing",0,work=it)}
+        val p=NexusDownloadCataloguePresentation
+        assertFalse(p.wide(portrait))
+        assertTrue(p.wide(landscape))
+        assertEquals(listOf("catalogue-row:work:portrait","catalogue-row:work:landscape","catalogue-row:work:other"),
+            p.verticalKeys(rows,"Artworks","scope",null,false,false))
+        val mixed=work(module="Torrents",meta=JSONObject().put("receiverModules",org.json.JSONArray(listOf("Games","Books","Audio"))))
+        assertTrue(p.wide(mixed))
+        assertEquals("Games · Books · Audio",p.subtitle(mixed))
+        assertFalse(p.wide(work(module="Torrents")))
+        assertEquals("Destination not yet established",p.subtitle(work(module="Torrents")))
+    }
+
     @Test fun durationAndCreditsComeFromActualFacts(){
         val media=work(module="Audio",meta=JSONObject().put("durationSeconds",3671).put("artist","Example artist"))
         val p=NexusDownloadCataloguePresentation

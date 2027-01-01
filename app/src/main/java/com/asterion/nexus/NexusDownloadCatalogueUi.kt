@@ -67,6 +67,28 @@ internal object NexusDownloadCataloguePresentation {
         return if(s>=3600)String.format(Locale.ROOT,"%d:%02d:%02d",s/3600,s/60%60,s%60)
             else String.format(Locale.ROOT,"%d:%02d",s/60,s%60)
     }
+    /** Use the real declared representative aspect where available. A
+     * media roster's dimensions describe only its first representative, not
+     * a synthetic collage or every attachment. */
+    fun aspect(work:NexusDownloadV11Contract.Work,m:JSONObject=meta(work)):Float?{
+        val pairs=listOf("previewWidth" to "previewHeight","coverWidth" to "coverHeight","width" to "height")
+        fun ratio(meta:JSONObject):Float?=pairs.firstNotNullOfOrNull{(w,h)->
+            val width=meta.optDouble(w,Double.NaN);val height=meta.optDouble(h,Double.NaN)
+            (width/height).takeIf{width.isFinite()&&height.isFinite()&&width>0&&height>0&&it.isFinite()&&it>0}?.toFloat()
+        }
+        return ratio(m)?:work.members.firstOrNull()?.let{ratio(runCatching{JSONObject(it.metadata)}.getOrDefault(JSONObject()))}
+    }
+    fun receivers(work:NexusDownloadV11Contract.Work,m:JSONObject=meta(work)):List<String>{
+        val retained=m.optJSONArray("receiverModules")
+        val actual=if(retained==null)work.members.mapNotNull{it.destinationModule}
+            else List(retained.length()){retained.optString(it)}
+        return actual.filter{it.isNotBlank()&&it !in setOf("null","Torrents","Unassigned")}.distinct()
+    }
+    fun wide(work:NexusDownloadV11Contract.Work):Boolean=when(work.module){
+        "Artworks","Cosplays"->aspect(work)?.let{it>=1.30f}==true
+        "Torrents"->"Games" in receivers(work)||aspect(work)?.let{it>=1.30f}==true
+        else->false
+    }
     fun subtitle(work:NexusDownloadV11Contract.Work,m:JSONObject=meta(work),total:Int=work.members.size):String{
         val fields=when(work.module){
             "Artworks"->listOfNotNull(fact(m,"artist")?:fact(m,"creator"),
@@ -79,7 +101,10 @@ internal object NexusDownloadCataloguePresentation {
             "Hentai"->listOfNotNull(series(work)?.label,duration(work,m))
             "Books"->listOfNotNull(fact(m,"bookKind"),fact(m,"language"))
             "Games"->listOfNotNull(fact(m,"platform"),fact(m,"gameType"))
-            "Audio"->listOfNotNull(fact(m,"artist")?:fact(m,"creator"),duration(work,m))
+            "Audio"->listOfNotNull(fact(m,"artist")?:fact(m,"creator"),fact(m,"audioKind")?.takeUnless{it=="sound"},duration(work,m))
+            "Torrents"->listOfNotNull(receivers(work,m).joinToString(" · ").takeIf{it.isNotBlank()},
+                m.optInt("unresolvedReceivers",0).takeIf{it>0}?.let{"$it destinations unresolved"},
+                if(receivers(work,m).isEmpty())"Destination not yet established"else null)
             "3D Assets"->listOfNotNull(fact(m,"assetKind"),fact(m,"format"))
             else->listOfNotNull(fact(m,"creator"),fact(m,"language"))
         }
@@ -96,8 +121,8 @@ internal object NexusDownloadCataloguePresentation {
             if(selectedSeriesKey!=null){
                 episodeRows.firstOrNull()?.let{series(it.work)}?.let{add("series-heading:"+it.key)}
                 addAll(tiles.map{it.key})
-            }else if(module in setOf("Games","Audio","Torrents"))addAll(tiles.map{it.key})
-            else for(i in tiles.indices step 2)add("catalogue-row:"+tiles[i].key)
+            }else if(module in setOf("Games","Audio"))addAll(tiles.map{it.key})
+            else addAll(catalogueBands(tiles).map{it.key})
             if(more)add("catalogue-frontier:$scopeKey")
             else if(loading&&rows.isEmpty())add("catalogue-loading:$scopeKey")
         }
@@ -159,6 +184,24 @@ private fun catalogueTiles(rows:List<DownloadWorkCard>,module:String?,selectedSe
     return groups.values.toList()
 }
 
+private data class DownloadCatalogueBand(val tiles:List<DownloadCatalogueTile>,val wide:Boolean){
+    val key:String get()="catalogue-row:"+tiles.first().key
+}
+/** One landscape original can span the row, while neighbouring portraits
+ * remain a compact two-column plane. Never turn a multi-file post into
+ * independent purchase/download actions. */
+private fun catalogueBands(tiles:List<DownloadCatalogueTile>):List<DownloadCatalogueBand>{
+    val rows=mutableListOf<DownloadCatalogueBand>()
+    var i=0
+    while(i<tiles.size){
+        val tile=tiles[i++]
+        val wide=NexusDownloadCataloguePresentation.wide(tile.row.work)
+        val pair=if(!wide&&i<tiles.size&&!NexusDownloadCataloguePresentation.wide(tiles[i].row.work))listOf(tile,tiles[i++])else listOf(tile)
+        rows+=DownloadCatalogueBand(pair,wide)
+    }
+    return rows
+}
+
 /** One continuous lazy catalogue inside the module's existing scroll owner.
  * The horizontal book shelf owns its own exact stable work anchor. */
 internal fun LazyListScope.nexusDownloadCatalogue(
@@ -169,7 +212,8 @@ internal fun LazyListScope.nexusDownloadCatalogue(
     onPreviewShown:(NexusDownloadV11Contract.Work)->Unit={},
     selectedSeriesKey:String?=null,
     onVisible:(String,Boolean)->Unit={_,_->},
-    onPlayOwned:(Uri,String,String,Int)->Unit={_,_,_,_->}
+    onPlayOwned:(Uri,String,String,Int)->Unit={_,_,_,_->},
+    selectedSoundId:String?=null,onSoundSelect:(String)->Unit={}
 ) {
     val episodeRows=selectedEpisodeRows(rows,selectedSeriesKey)
     if(module=="Books"&&selectedSeriesKey==null) {
@@ -197,27 +241,25 @@ internal fun LazyListScope.nexusDownloadCatalogue(
             NexusDownloadCatalogueCell(tile,Modifier.fillMaxWidth(),1.82f,onOpen,onVerified,onSeries,onPerson,onPreviewShown,onVisible)
         }
         "Audio"->items(tiles,key={it.key}){tile->
-            NexusDownloadAudioRow(tile.row,onOpen,onVerified,onPreviewShown,onVisible,onPlayOwned)
+            if(view=="Sound"&&tile.row.work.id==selectedSoundId){
+                NexusDownloadSoundHero(tile.row,onOpen,onVerified,onPreviewShown,onVisible,onPlayOwned)
+            }else NexusDownloadAudioRow(tile.row,onOpen,onVerified,onPreviewShown,onVisible,onPlayOwned,
+                select=if(view=="Sound")onSoundSelect else null)
         }
-        "Torrents"->items(tiles,key={it.key}){tile->
-            NexusDownloadEpisode(tile.row,onOpen,onVerified,onPreviewShown,onVisible,preview=false)
-        }
-        else->items((tiles.size+1)/2,key={i->"catalogue-row:"+tiles[i*2].key}){i->
+        else->items(catalogueBands(tiles),key={it.key}){band->
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                for(index in i*2..i*2+1){
-                    val tile=tiles.getOrNull(index)
-                    if(tile==null)Spacer(Modifier.weight(1f))
-                    else key(tile.key){
-                        val ratio=when(tile.row.work.module){
-                            "Artworks"->0.95f
-                            "Cosplays"->0.90f
-                            "3D Assets"->0.8f
-                            "Porn","Hentai"->1.45f
-                            else->1.12f
-                        }
-                        NexusDownloadCatalogueCell(tile,Modifier.weight(1f),ratio,onOpen,onVerified,onSeries,onPerson,onPreviewShown,onVisible)
+                for(tile in band.tiles)key(tile.key){
+                    val ratio=when(tile.row.work.module){
+                        "Artworks","Cosplays"->NexusDownloadCataloguePresentation.aspect(tile.row.work)
+                            ?.coerceIn(.62f,2.4f)?:if(tile.row.work.module=="Artworks")0.95f else 0.9f
+                        "3D Assets"->0.8f
+                        "Porn","Hentai"->1.45f
+                        "Torrents"->if(band.wide)1.82f else 0.82f
+                        else->1.12f
                     }
+                    NexusDownloadCatalogueCell(tile,Modifier.weight(1f),ratio,onOpen,onVerified,onSeries,onPerson,onPreviewShown,onVisible)
                 }
+                if(!band.wide&&band.tiles.size==1)Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -368,12 +410,13 @@ private fun NexusDownloadEpisode(row:DownloadWorkCard,onOpen:(String)->Unit,onVe
 @Composable
 private fun NexusDownloadAudioRow(row:DownloadWorkCard,onOpen:(String)->Unit,onVerified:(String)->Unit,
     onPreviewShown:(NexusDownloadV11Contract.Work)->Unit,onVisible:(String,Boolean)->Unit,
-    onPlayOwned:(Uri,String,String,Int)->Unit){
+    onPlayOwned:(Uri,String,String,Int)->Unit,select:((String)->Unit)?=null){
     val work=row.work
+    val inspect={if(select!=null)select(work.id)else onOpen(work.id)}
     NexusDownloadShown(work,onPreviewShown,onVisible)
     Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
-        NexusDownloadPreview(work,Modifier.size(64.dp).clickable{onOpen(work.id)})
-        Column(Modifier.weight(1f).clickable{onOpen(work.id)}.padding(horizontal=10.dp)){
+        NexusDownloadPreview(work,Modifier.size(64.dp).clickable(onClick=inspect))
+        Column(Modifier.weight(1f).clickable(onClick=inspect).padding(horizontal=10.dp)){
             Text(work.title,color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
             Text(NexusDownloadCataloguePresentation.subtitle(work),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
             NexusDownloadStatusLine(row)
@@ -381,5 +424,34 @@ private fun NexusDownloadAudioRow(row:DownloadWorkCard,onOpen:(String)->Unit,onV
         }
         NexusDownloadTrackPlay(work,Modifier.size(48.dp),onOpen=onPlayOwned)
         if(NexusDownloadCataloguePresentation.status(row).owned)NexusFloatingAction("Review","Open verified recording"){onVerified(work.id)}
+    }
+}
+
+
+@Composable
+private fun NexusDownloadSoundHero(row:DownloadWorkCard,onOpen:(String)->Unit,onVerified:(String)->Unit,
+    onPreviewShown:(NexusDownloadV11Contract.Work)->Unit,onVisible:(String,Boolean)->Unit,
+    onPlayOwned:(Uri,String,String,Int)->Unit){
+    val work=row.work
+    NexusDownloadShown(work,onPreviewShown,onVisible)
+    Column(Modifier.fillMaxWidth().padding(bottom=6.dp)){
+        Box(Modifier.fillMaxWidth().aspectRatio(1.05f).clickable{onOpen(work.id)}){
+            NexusDownloadPreview(work,Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent,.42f to Color.Transparent,1f to NexusVisual.canvas)))
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal=15.dp,vertical=10.dp)){
+                Text(work.title,color=NexusVisual.text,style=MaterialTheme.typography.titleLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
+                val facts=NexusDownloadCataloguePresentation.subtitle(work)
+                if(facts.isNotBlank())Text(facts,color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            NexusDownloadTrackPlay(work,Modifier.size(48.dp),onOpen=onPlayOwned)
+            Text("Preview",Modifier.weight(1f).clickable{onOpen(work.id)},color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+            if(NexusDownloadCataloguePresentation.status(row).owned)
+                Text("In Gallery",Modifier.clickable{onVerified(work.id)}.padding(12.dp),color=NexusVisual.accent,style=MaterialTheme.typography.titleSmall)
+            else Text("Inspect",Modifier.clickable{onOpen(work.id)}.padding(12.dp),color=NexusVisual.accent,style=MaterialTheme.typography.bodySmall)
+        }
+        NexusDownloadTrackProgress(work,Modifier.fillMaxWidth().padding(horizontal=12.dp))
+        NexusDownloadStatusLine(row)
     }
 }

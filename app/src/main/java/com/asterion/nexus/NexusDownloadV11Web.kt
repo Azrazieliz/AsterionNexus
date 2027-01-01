@@ -711,7 +711,17 @@ internal object NexusDownloadV11Web : Adapter {
             if(types(first).any{it in setOf("Audiobook","AudioBook")})put("audioKind","audiobook")
             val audio=audioCreditFacts(first)
             audio.keys().forEach{field->put(field,audio.get(field))}
-            cover?.let{put("cover",it)}
+            cover?.let{address->
+                put("cover",address)
+                // OG dimensions may describe only the exact corresponding
+                // single publisher image, not a different release member.
+                val image=doc.select("meta[property=og:image]").singleOrNull()?.attr("content")
+                if(stable(doc.location(),image)==address){
+                    val width=doc.select("meta[property=og:image:width]").singleOrNull()?.attr("content")?.toIntOrNull()
+                    val height=doc.select("meta[property=og:image:height]").singleOrNull()?.attr("content")?.toIntOrNull()
+                    if(width!=null&&height!=null&&width>0&&height>0)put("coverWidth",width).put("coverHeight",height)
+                }
+            }
             // Only a selected publication's explicitly designated sample is
             // playable as a source preview. Never infer one from an original.
             val mediaSamples=selected.flatMap{row->

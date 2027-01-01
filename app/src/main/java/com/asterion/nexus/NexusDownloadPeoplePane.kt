@@ -22,10 +22,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
 private data class PeopleRevision(val change:Long=0,val ready:Boolean=false,val error:String?=null)
-@Composable private fun rememberPeopleRevision(refresh:Int):PeopleRevision{
+@Composable private fun rememberPeopleRevision():PeopleRevision{
     val app=LocalContext.current.applicationContext
-    val current by produceState(PeopleRevision(),app,refresh){
+    val current by produceState(PeopleRevision(),app){
         var change=0L
+        var indexedOnce=false
+        var lastDelivery=0L
         while(true){
             try{
                 var batch:NexusDownloadPeopleIndex.Advance
@@ -33,10 +35,16 @@ private data class PeopleRevision(val change:Long=0,val ready:Boolean=false,val 
                 do{
                     batch=runInterruptible(Dispatchers.IO){NexusDownloadPeopleIndex.advance(app)}
                     changed=changed||batch.processed>0
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(changed&&batch.more&&now-lastDelivery>=700L){
+                        // Publish usable partial indexing without declaring a
+                        // missing retained anchor absent from an unfinished inventory.
+                        change++;value=PeopleRevision(change,indexedOnce);lastDelivery=now;changed=false
+                    }
                     yield()
                 }while(batch.more)
                 if(changed)change++
-                value=PeopleRevision(change,true)
+                indexedOnce=true;value=PeopleRevision(change,true);lastDelivery=android.os.SystemClock.elapsedRealtime()
             }catch(e:CancellationException){throw e}
              catch(e:Exception){value=PeopleRevision(change,false,e.message?:"Directory unavailable")}
             delay(3000)
@@ -63,10 +71,10 @@ private class PersonWorks{
     var error by mutableStateOf<String?>(null)
     var cursor:Long?=null
 }
-@Composable private fun rememberPersonWorks(person:NexusDownloadPerson,website:String?,revision:PeopleRevision,refresh:Int):Pair<PersonWorks,()->Unit>{
+@Composable private fun rememberPersonWorks(person:NexusDownloadPerson,website:String?,revision:PeopleRevision):Pair<PersonWorks,()->Unit>{
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    val pages=remember(person.key,website,refresh,revision.change){PersonWorks()}
+    val pages=remember(person.key,website){PersonWorks()}
     val load:()->Unit={
         if(pages.more&&!pages.busy){
             pages.busy=true
@@ -82,7 +90,27 @@ private class PersonWorks{
             }
         }
     }
-    LaunchedEffect(pages){load()}
+    LaunchedEffect(pages,revision.change,revision.ready){
+        if(!revision.ready&&revision.change==0L){if(pages.rows.isEmpty())load();return@LaunchedEffect}
+        while(pages.busy)delay(20)
+        pages.busy=true
+        try{
+            // The currently loaded prefix is replaced atomically only
+            // after real identity/catalogue mutation, not progress ticks.
+            // Lazy stable keys retain the visible work through insertions.
+            val keep=pages.rows.size.coerceAtLeast(1)
+            val fresh=mutableListOf<PersonWork>()
+            var cursor:Long?=null
+            do{
+                val next=runInterruptible(Dispatchers.IO){NexusDownloadPeopleIndex.works(app,person,website,cursor)}
+                fresh+=next.rows
+                cursor=next.next
+            }while(cursor!=null&&fresh.size<keep)
+            pages.rows=fresh.distinctBy{it.id}
+            pages.cursor=cursor;pages.more=cursor!=null;pages.error=null
+        }catch(e:CancellationException){throw e}catch(e:Exception){pages.error=e.message?:"Catalogue unavailable"}
+        finally{pages.busy=false}
+    }
     return pages to load
 }
 @Composable private fun PageFailure(error:String?,retry:()->Unit){
@@ -94,8 +122,8 @@ internal fun NexusDownloadPeoplePane(module:String,website:String?,platform:Stri
     modifier:Modifier=Modifier,onPerson:(NexusDownloadPerson)->Unit,onWork:(String)->Unit,
     onFollow:(NexusDownloadPerson,Boolean)->Unit,onVerified:(String)->Unit=onWork,topInset:Dp=0.dp){
     val app=LocalContext.current.applicationContext
-    val revision=rememberPeopleRevision(refresh)
-    val roster by produceState<PeopleRoster?>(null,module,website,platform,refresh){
+    val revision=rememberPeopleRevision()
+    val roster by produceState<PeopleRoster?>(null,module,website,platform){
         if(module!="Artworks")return@produceState
         while(true){
             try{
@@ -108,36 +136,53 @@ internal fun NexusDownloadPeoplePane(module:String,website:String?,platform:Stri
             delay(3000)
         }
     }
-    val pages=remember(module,website,platform,query,refresh,roster?.snapshot,revision.change){PeopleRows()}
+    val pages=remember(module,website,platform,query){PeopleRows()}
     val scope=rememberCoroutineScope()
+    suspend fun readNext(target:PeopleRows,retained:PeopleRoster?){
+        if(!target.rosterDone&&retained!=null){
+            val source=retained.source
+            val offset=target.offset
+            val batch=runInterruptible(Dispatchers.IO){
+                NexusDownloadV11Artworks.artists(app,source,offset,41,query.ifBlank{null},retained.snapshot)
+            }
+            val artists=batch.take(40).mapNotNull{NexusDownloadPeopleIndex.rosterPerson(source,platform,it)}
+            target.rows=(target.rows+artists).distinctBy{it.key}
+            target.offset+=minOf(batch.size,40)
+            target.rosterDone=batch.size<=40
+        }else{
+            target.rosterDone=true
+            val cursor=target.cursor
+            val batch=runInterruptible(Dispatchers.IO){
+                NexusDownloadPeopleIndex.page(app,module,website,platform,query,cursor)
+            }
+            target.rows=(target.rows+batch.rows).distinctBy{it.key}
+            target.cursor=batch.next;target.more=batch.next!=null
+        }
+        target.error=null
+    }
     val load:()->Unit={
         if(!pages.busy&&pages.more){
             pages.busy=true
+            val retained=roster
             scope.launch{
-                try{
-                    val retained=roster
-                    if(!pages.rosterDone&&retained!=null){
-                        val source=retained.source
-                        val batch=runInterruptible(Dispatchers.IO){
-                            NexusDownloadV11Artworks.artists(app,source,pages.offset,41,query.ifBlank{null},retained.snapshot)
-                        }
-                        val artists=batch.take(40).mapNotNull{NexusDownloadPeopleIndex.rosterPerson(source,platform,it)}
-                        pages.rows=(pages.rows+artists).distinctBy{it.key}
-                        pages.offset+=minOf(batch.size,40)
-                        pages.rosterDone=batch.size<=40
-                    }else{
-                        pages.rosterDone=true
-                        val batch=runInterruptible(Dispatchers.IO){
-                            NexusDownloadPeopleIndex.page(app,module,website,platform,query,pages.cursor)
-                        }
-                        pages.rows=(pages.rows+batch.rows).distinctBy{it.key}
-                        pages.cursor=batch.next;pages.more=batch.next!=null
-                    }
-                    pages.error=null
-                }catch(e:CancellationException){throw e}catch(e:Exception){pages.error=e.message?:"Directory unavailable"}
+                try{readNext(pages,retained)}
+                catch(e:CancellationException){throw e}catch(e:Exception){pages.error=e.message?:"Directory unavailable"}
                 finally{pages.busy=false}
             }
         }
+    }
+    LaunchedEffect(pages,roster?.snapshot,revision.change,revision.ready){
+        if(!revision.ready&&revision.change==0L&&roster==null){if(pages.rows.isEmpty())load();return@LaunchedEffect}
+        while(pages.busy)delay(20)
+        pages.busy=true
+        try{
+            val keep=pages.rows.size.coerceAtLeast(1)
+            val fresh=PeopleRows()
+            do{readNext(fresh,roster)}while(fresh.more&&fresh.rows.size<keep)
+            pages.rows=fresh.rows;pages.offset=fresh.offset;pages.cursor=fresh.cursor
+            pages.rosterDone=fresh.rosterDone;pages.more=fresh.more;pages.error=null
+        }catch(e:CancellationException){throw e}catch(e:Exception){pages.error=e.message?:"Directory unavailable"}
+        finally{pages.busy=false}
     }
     val list=rememberLazyListState()
     val ids=pages.rows.map{it.key}
@@ -198,22 +243,31 @@ internal fun NexusDownloadPeoplePane(module:String,website:String?,platform:Stri
     onPerson:(NexusDownloadPerson)->Unit,onWork:(String)->Unit,onFollow:(NexusDownloadPerson,Boolean)->Unit,onVerified:(String)->Unit){
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         PersonHeader(person,website,revision,refresh,onPerson,onFollow)
-        val (pages,load)=rememberPersonWorks(person,website,revision,refresh)
-        val list=rememberLazyListState()
-        val ids=pages.rows.map{it.id}
-        NexusRestoreListAnchor(list,ids,"gallery-persistent:download-strip:"+website.orEmpty()+":"+person.key,
-            revision.ready&&!pages.more,pages.more&&!pages.busy,load)
-        val last=list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1
-        LaunchedEffect(pages,ids.size,last,pages.more,pages.busy){
-            if(pages.more&&!pages.busy&&pages.error==null&&last>=ids.size-4)load()
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()){
-            val tile=(maxWidth-16.dp)/3.3f
-            LazyRow(state=list,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                items(pages.rows,key={it.id}){work->
-                    PersonMediaTile(work,Modifier.width(tile),refresh,onWork,onVerified,person.module=="Audio")
+        val (pages,load)=rememberPersonWorks(person,website,revision)
+        if(person.module=="Audio"){
+            // This is a compact preview of the artist's recordings, not an
+            // acquisition limit. The artist opens the complete paged list.
+            pages.rows.take(3).forEach{work->
+                key(work.id){MusicPersonTrack(work,refresh,onWork,onVerified)}
+            }
+            if(pages.error!=null)PageFailure(pages.error,load)
+        }else{
+            val list=rememberLazyListState()
+            val ids=pages.rows.map{it.id}
+            NexusRestoreListAnchor(list,ids,"gallery-persistent:download-strip:"+website.orEmpty()+":"+person.key,
+                revision.ready&&!pages.more,pages.more&&!pages.busy,load)
+            val last=list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1
+            LaunchedEffect(pages,ids.size,last,pages.more,pages.busy){
+                if(pages.more&&!pages.busy&&pages.error==null&&last>=ids.size-4)load()
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+                val tile=(maxWidth-16.dp)/3.3f
+                LazyRow(state=list,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    items(pages.rows,key={it.id}){work->
+                        PersonMediaTile(work,Modifier.width(tile),refresh,onWork,onVerified,person.module=="Audio")
+                    }
+                    if(pages.error!=null)item("error"){PageFailure(pages.error,load)}
                 }
-                if(pages.error!=null)item("error"){PageFailure(pages.error,load)}
             }
         }
     }
@@ -238,12 +292,15 @@ internal fun NexusDownloadPeoplePane(module:String,website:String?,platform:Stri
 }
 @Composable internal fun NexusDownloadPersonWorksPane(person:NexusDownloadPerson,website:String?,refresh:Int,
     modifier:Modifier=Modifier,onWork:(String)->Unit,onFollow:(NexusDownloadPerson,Boolean)->Unit,onBack:()->Unit,onVerified:(String)->Unit=onWork){
-    val revision=rememberPeopleRevision(refresh)
-    val(pages,load)=rememberPersonWorks(person,website,revision,refresh)
+    val revision=rememberPeopleRevision()
+    val(pages,load)=rememberPersonWorks(person,website,revision)
     val ids=pages.rows.map{it.id}
     val scope="gallery-persistent:download-person:"+website.orEmpty()+":"+person.key
     Column(modifier.padding(horizontal=12.dp)){
-        PersonHeader(person,website,revision,refresh,{},onFollow)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            NexusFloatingAction("Back","Back to artist directory",onBack)
+            Box(Modifier.weight(1f)){PersonHeader(person,website,revision,refresh,{},onFollow)}
+        }
         if(person.module=="Audio"){
             val list=rememberLazyListState()
             NexusRestoreListAnchor(list,ids,scope,revision.ready&&!pages.more,pages.more&&!pages.busy,load)
@@ -270,23 +327,32 @@ internal fun NexusDownloadPeoplePane(module:String,website:String?,platform:Stri
 
 @Composable private fun MusicPersonTrack(work:PersonWork,refresh:Int,onWork:(String)->Unit,onVerified:(String)->Unit){
     val app=LocalContext.current.applicationContext
-    val owned by produceState(false,work.id,refresh){
-        value=try{runInterruptible(Dispatchers.IO){NexusDownloadV11Store(app).use{
-            val s=it.status(work.id);s.state=="complete"&&s.verified>0&&s.total==s.verified
-        }}}catch(e:CancellationException){throw e}catch(_:Exception){false}
+    val status by produceState<NexusDownloadV11Store.Status?>(null,work.id,refresh){
+        value=try{runInterruptible(Dispatchers.IO){NexusDownloadV11Store(app).use{it.status(work.id)}}}
+        catch(e:CancellationException){throw e}catch(_:Exception){null}
     }
-    Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-        NexusDownloadPreview(work,Modifier.size(48.dp).clickable{onWork(work.id)})
-        Text(work.title,Modifier.weight(1f).clickable{onWork(work.id)}.padding(horizontal=10.dp),
-            fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.text)
-        if(owned)Text("✓",Modifier.clickable{onVerified(work.id)}.padding(6.dp),color=NexusVisual.accent)
-        NexusDownloadTrackPlay(work,Modifier.size(42.dp))
+    val owned=status?.let{it.state=="complete"&&it.verified>0&&it.verified==it.total}==true
+    val duration=remember(work.id,work.metadata){NexusDownloadCataloguePresentation.duration(work)}
+    Column(Modifier.fillMaxWidth().padding(vertical=2.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            NexusDownloadTrackPlay(work,Modifier.size(38.dp))
+            Text(work.title,Modifier.weight(1f).clickable{onWork(work.id)}.padding(horizontal=5.dp),
+                fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.text)
+            duration?.let{Text(it,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=5.dp))}
+            if(owned)Text("✓",Modifier.clickable{onVerified(work.id)}.padding(6.dp),color=NexusVisual.accent)
+            else when(status?.state){
+                "in-progress"->Text("↓",Modifier.padding(6.dp),color=NexusVisual.accent,fontSize=16.sp)
+                "partial"->Text("${status?.verified}/${status?.total}",Modifier.padding(6.dp),color=NexusVisual.muted,fontSize=12.sp)
+                else->Unit
+            }
+        }
+        NexusDownloadTrackProgress(work,Modifier.fillMaxWidth().padding(start=38.dp))
     }
 }
 @Composable private fun UnboundMusicRows(website:String?,revision:PeopleRevision,refresh:Int,onWork:(String)->Unit,onVerified:(String)->Unit){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    val pages=remember(website,revision.change,refresh){PersonWorks()}
+    val pages=remember(website){PersonWorks()}
     val load:()->Unit={
         if(!pages.busy&&pages.more){
             pages.busy=true
@@ -300,7 +366,22 @@ internal fun NexusDownloadPeoplePane(module:String,website:String?,platform:Stri
             }
         }
     }
-    LaunchedEffect(pages){load()}
+    LaunchedEffect(pages,revision.change,revision.ready){
+        if(!revision.ready)return@LaunchedEffect
+        while(pages.busy)delay(20)
+        pages.busy=true
+        try{
+            val keep=pages.rows.size.coerceAtLeast(1)
+            val fresh=mutableListOf<PersonWork>()
+            var cursor:Long?=null
+            do{
+                val next=runInterruptible(Dispatchers.IO){NexusDownloadPeopleIndex.unboundMusic(app,website,cursor)}
+                fresh+=next.rows;cursor=next.next
+            }while(cursor!=null&&fresh.size<keep)
+            pages.rows=fresh.distinctBy{it.id};pages.cursor=cursor;pages.more=cursor!=null;pages.error=null
+        }catch(e:CancellationException){throw e}catch(e:Exception){pages.error=e.message?:"Tracks unavailable"}
+        finally{pages.busy=false}
+    }
     if(pages.rows.isNotEmpty()){
         Text("Individual tracks",color=NexusVisual.muted,fontSize=14.sp)
         val list=rememberLazyListState()

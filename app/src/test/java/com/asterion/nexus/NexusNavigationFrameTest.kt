@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusNavigationFrameTest {
+    @Test fun sharedWorkOpensExactInspectionWithoutRegisteringAWebsiteRoute(){
+        val id="a".repeat(64)
+        val route="Download:Books|work:"+id
+        assertEquals(id,NexusDownloadRoutes.workId(route))
+        assertEquals("Download:Books",NexusDownloadRoutes.active(route))
+        assertNull(NexusDownloadRoutes.sourceId(route))
+        assertNull(NexusDownloadRoutes.workId("Download:Books|"+id))
+        assertEquals("Downloading",NexusNavigationFrame.destination(route))
+        val root=NexusNavigationFrame("Modules","All","",true,"",false)
+        val inspected=NexusNavigationFrame.explicitRoute(root,route,null)
+        assertEquals(route,inspected.section)
+        assertEquals(root,inspected.returnTarget(root){fail("Inspection remains within Download")})
+    }
     @Test fun retiredCollectionsAlwaysReturnToOriginalLibraryWithoutGroupQuery(){
         val library=NexusNavigationFrame("Library","Books","",true,"owner",false)
         for(route in listOf("Collections","Core:Collections","Home","Home:Shelves","Library:Series","Library:RetainedSearch","Library:Search")){

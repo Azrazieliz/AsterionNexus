@@ -8,6 +8,17 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,11 +75,13 @@ internal object NexusDownloadSamples{
     private var videoSurface:Surface?=null
     private var seeking=false
     private var nextSeek:Int?=null
-    fun output(id:String,surface:Surface?){
-        if(surface==null&&videoOwner!=id)return
+    fun output(id:String,surface:Surface?,detaching:Surface?=null){
+        if(surface==null&&(videoOwner!=id||detaching!=null&&detaching!==videoSurface))return
         videoOwner=if(surface==null)null else id
         videoSurface=surface
-        if(state.value.id==id&&state.value.video)player?.setSurface(surface)
+        if(state.value.id==id&&state.value.video)player?.let{p->
+            try{p.setSurface(surface?.takeIf{it.isValid})}catch(_:IllegalStateException){/* decoder concurrently released */}
+        }
     }
     fun seek(id:String,millis:Int){
         if(state.value.id!=id||state.value.loading||state.value.duration<=0)return
@@ -95,15 +108,17 @@ internal object NexusDownloadSamples{
         val declared=sample(w,family)?:return
         val ticket=generation
         state.value=State(w.id,loading=true,video=family=="video")
+        // The owner knows the temporary pathname before entering the
+        // interruptible dispatcher, including cancellation during dispatch.
+        val file=File(c.cacheDir,"download-sample-"+java.util.UUID.randomUUID()+".part")
         job=scope.launch{
-            var file:File?=null
             try{
-                file=runInterruptible(Dispatchers.IO){fetch(c.applicationContext,declared)}
+                runInterruptible(Dispatchers.IO){fetch(c.applicationContext,declared,file)}
                 if(ticket!=generation)return@launch
                 cached=file
                 val p=MediaPlayer();player=p
-                p.setDataSource(checkNotNull(file).absolutePath)
-                if(family=="video"&&videoOwner==w.id)p.setSurface(videoSurface)
+                p.setDataSource(file.absolutePath)
+                if(family=="video"&&videoOwner==w.id)p.setSurface(videoSurface?.takeIf{it.isValid})
                 p.setOnVideoSizeChangedListener{_,width,height->if(ticket==generation&&width>0&&height>0)state.value=state.value.copy(width=width,height=height)}
                 p.setOnPreparedListener{if(ticket==generation){it.start();state.value=state.value.copy(playing=true,loading=false,
                     duration=it.duration,width=it.videoWidth.takeIf{w->w>0}?:state.value.width,height=it.videoHeight.takeIf{h->h>0}?:state.value.height)}}
@@ -121,11 +136,10 @@ internal object NexusDownloadSamples{
                 }
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){if(ticket==generation){stop();state.value=State(w.id,error="Preview unavailable",video=family=="video")}}
-            finally{if(file!=cached)file?.delete()}
+            finally{if(file!=cached)file.delete()}
         }
     }
-    private fun fetch(c:Context,s:DownloadSample):File{
-        val out=File.createTempFile("download-sample-",".part",c.cacheDir)
+    private fun fetch(c:Context,s:DownloadSample,out:File):File{
         try{
             FgDownloadNetwork.begin(c).use{
                 var url=s.url
@@ -229,7 +243,7 @@ private suspend fun openReceipt(c:Context,r:DownloadReceipt,onOpen:(Uri,String,S
                     holder.addCallback(object:SurfaceHolder.Callback{
                         override fun surfaceCreated(holder:SurfaceHolder){NexusDownloadSamples.output(work.id,holder.surface)}
                         override fun surfaceChanged(holder:SurfaceHolder,format:Int,width:Int,height:Int){NexusDownloadSamples.output(work.id,holder.surface)}
-                        override fun surfaceDestroyed(holder:SurfaceHolder){NexusDownloadSamples.output(work.id,null)}
+                        override fun surfaceDestroyed(holder:SurfaceHolder){NexusDownloadSamples.output(work.id,null,holder.surface)}
                     })
                 }},modifier=Modifier.fillMaxSize())
             }else NexusDownloadPreview(work,Modifier.fillMaxSize(),false)
@@ -262,6 +276,55 @@ private suspend fun openReceipt(c:Context,r:DownloadReceipt,onOpen:(Uri,String,S
     }
 }
 
+/** Local preview transform only: prepared pixels retain their true
+ * aspect ratio, and a one-finger drag at fit belongs to the member pager.
+ * Pinch and zoomed panning instead take ownership locally. */
+@Composable private fun DownloadZoomPreview(
+    identity:String,modifier:Modifier=Modifier,onOpen:(()->Unit)?=null,
+    onZoom:(Boolean)->Unit={},content:@Composable (Modifier)->Unit
+){
+    var viewport by remember(identity){mutableStateOf(IntSize.Zero)}
+    var scale by remember(identity){mutableFloatStateOf(1f)}
+    var pan by remember(identity){mutableStateOf(Offset.Zero)}
+    val latestOpen by rememberUpdatedState(onOpen)
+    val latestZoom by rememberUpdatedState(onZoom)
+    fun transform(newScale:Float,newPan:Offset){
+        scale=newScale.coerceIn(1f,8f)
+        if(scale<=1.001f){
+            scale=1f;pan=Offset.Zero
+        }else{
+            val maxX=viewport.width*(scale-1)/2f
+            val maxY=viewport.height*(scale-1)/2f
+            pan=Offset(newPan.x.coerceIn(-maxX,maxX),newPan.y.coerceIn(-maxY,maxY))
+        }
+        latestZoom(scale>1f)
+    }
+    val gestures=rememberTransformableState{factor,delta,_->
+        if(factor.isFinite()&&delta.x.isFinite()&&delta.y.isFinite()){
+            val next=(scale*factor).coerceIn(1f,8f)
+            transform(next,pan*(next/scale)+delta)
+        }
+    }
+    val accessibility=if(onOpen!=null)Modifier.semantics{
+        role=Role.Button
+        onClick(label="Open verified original"){latestOpen?.invoke();true}
+    }else Modifier
+    Box(modifier.clipToBounds().onSizeChanged{ viewport=it;transform(scale,pan)}
+        .then(accessibility)
+        .transformable(state=gestures,canPan={scale>1f},lockRotationOnZoomPan=true)
+        .pointerInput(identity){detectTapGestures(
+            onTap={if(scale<=1f)latestOpen?.invoke()},
+            onDoubleTap={point->
+                if(scale>1f)transform(1f,Offset.Zero)
+                else{
+                    val centre=Offset(size.width/2f,size.height/2f)
+                    transform(2.5f,(centre-point)*1.5f)
+                }
+            }
+        )},contentAlignment=Alignment.Center){
+        content(Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y))
+    }
+}
 @Composable
 internal fun NexusDownloadWorkInspection(workId:String,onOpen:(Uri,String,String,Int)->Unit,onClose:()->Unit,
     onViewArtist:(DownloadWork)->Unit={},onFindSimilar:(DownloadWork)->Unit={}){
@@ -313,14 +376,23 @@ internal fun NexusDownloadWorkInspection(workId:String,onOpen:(Uri,String,String
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=20.dp,vertical=8.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
             item{
-                if(work.module=="Artworks"&&rows.isNotEmpty()){
+                if(work.module in setOf("Artworks","Cosplays")&&rows.isNotEmpty()){
                     val pager=rememberPagerState{rows.size}
-                    HorizontalPager(pager,Modifier.fillMaxWidth().height(360.dp)){index->
+                    var zoomedMember by remember(workId){mutableStateOf<String?>(null)}
+                    val activeMember=rows.getOrNull(pager.currentPage)?.member?.id
+                    val pagerHeight=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp-150.dp).coerceAtLeast(220.dp)
+                    HorizontalPager(state=pager,modifier=Modifier.fillMaxWidth().height(pagerHeight),
+                        userScrollEnabled=zoomedMember!=activeMember||zoomedMember==null,key={rows[it].member.id}){index->
                         val row=rows[index]
-                        Box(Modifier.fillMaxSize().clickable{row.receipts.singleOrNull()?.let{open(it)}}){
-                            if(index==0)NexusDownloadPreview(work,Modifier.fillMaxSize(),false)
-                            else NexusDownloadPreview(facts(row.member.metadata).let{m->listOf("preview","thumbnail","cover").firstNotNullOfOrNull{k->m.optString(k).takeIf{it.startsWith("https://")}}},
-                                meta.optString("workUrl"),Modifier.fillMaxSize(),false)
+                        val output=row.receipts.singleOrNull()
+                        DownloadZoomPreview(row.member.id,Modifier.fillMaxSize(),
+                            onOpen=output?.let{r->{open(r)}},
+                            onZoom={zoom->if(zoom)zoomedMember=row.member.id else if(zoomedMember==row.member.id)zoomedMember=null}){image->
+                            var available by remember(row.member.id){mutableStateOf(false)}
+                            Box(image,contentAlignment=Alignment.Center){
+                                NexusDownloadMemberPreview(work,row.member,Modifier.fillMaxSize()){available=it}
+                                if(!available)Text(if(output!=null)"Open verified original" else "Preview unavailable",color=NexusVisual.muted)
+                            }
                         }
                     }
                     Text("${pager.currentPage+1} / ${rows.size}",color=NexusVisual.muted)
@@ -385,7 +457,7 @@ internal fun NexusDownloadWorkInspection(workId:String,onOpen:(Uri,String,String
                     }}){Text("Apply selection")}
                 }
             }
-            if(work.module=="Torrents"||receipts.size>1||work.module=="Artworks")items(rows,key={it.member.id}){row->
+            if(work.module=="Torrents"||receipts.size>1||work.module in setOf("Artworks","Cosplays"))items(rows,key={it.member.id}){row->
                 val m=row.member
                 val destination=if(changes.containsKey(m.id))changes[m.id] else m.destinationModule.takeIf{row.wanted}
                 var choosing by remember(m.id){mutableStateOf(false)}

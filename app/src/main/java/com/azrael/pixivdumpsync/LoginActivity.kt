@@ -10,6 +10,9 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import com.asterion.nexus.NexusDownloadWebviewGuard
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -22,11 +25,19 @@ class LoginActivity : Activity() {
     private lateinit var confirmButton: Button
     private var checking = false
     private var verifyWhenPixivLoads = false
+    private var downloadGuard:NexusDownloadWebviewGuard?=null
+    private fun allowedRoute()=downloadGuard?.permits()!=false
 
     private fun dp(value: Int) = UiKit.dp(this, value)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        downloadGuard=try{NexusDownloadWebviewGuard.begin(this)}
+        catch(_:Exception){
+            Toast.makeText(this,NexusDownloadWebviewGuard.UNAVAILABLE,Toast.LENGTH_LONG).show()
+            finish();return
+        }
+        if(!allowedRoute()){finish();return}
         window.statusBarColor = UiKit.bg
         window.navigationBarColor = UiKit.bg
 
@@ -135,6 +146,7 @@ class LoginActivity : Activity() {
             text = "Clear"
             UiKit.styleDangerButton(this@LoginActivity, this)
             setOnClickListener {
+                if(!allowedRoute())return@setOnClickListener
                 SessionStore.clearCookie(this@LoginActivity)
                 // This action belongs exclusively to Pixiv. Android's
                 // CookieManager is app-wide; removeAllCookies also signs
@@ -149,10 +161,11 @@ class LoginActivity : Activity() {
                         }
                 }
                 fun finishClear(){
+                    if(!allowedRoute())return
                     cookies.flush()
                     status.text = "Session cleared. Log in to Pixiv below."
                     status.setTextColor(UiKit.text)
-                    webView.loadUrl(LOGIN_URL)
+                    if(allowedRoute())webView.loadUrl(LOGIN_URL)
                 }
                 if(operations.isEmpty())finishClear()
                 else {
@@ -200,9 +213,11 @@ class LoginActivity : Activity() {
             )
         }
 
+        if(!allowedRoute()){finish();return}
         webView = WebView(this).apply {
             setBackgroundColor(Color.WHITE)
         }
+        if(downloadGuard?.attach(webView)==false){finish();return}
         webContainer.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -231,8 +246,12 @@ class LoginActivity : Activity() {
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(LoginBridge(), "PixivDumpLogin")
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=!allowedRoute()
+            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse?=
+                downloadGuard?.blockedResponse()
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if(!allowedRoute())return
                 if (
                     verifyWhenPixivLoads &&
                     url?.startsWith("https://www.pixiv.net/") == true
@@ -243,11 +262,11 @@ class LoginActivity : Activity() {
             }
         }
 
-        webView.loadUrl(LOGIN_URL)
+        if(allowedRoute())webView.loadUrl(LOGIN_URL) else finish()
     }
 
     private fun verifyInsideWebView() {
-        if (checking) return
+        if (checking||!allowedRoute()) return
 
         checking = true
         confirmButton.isEnabled = false
@@ -257,7 +276,7 @@ class LoginActivity : Activity() {
         val url = webView.url.orEmpty()
         if (!url.startsWith("https://www.pixiv.net/")) {
             verifyWhenPixivLoads = true
-            webView.loadUrl(HOME_URL)
+            if(allowedRoute())webView.loadUrl(HOME_URL)
             return
         }
 
@@ -265,6 +284,7 @@ class LoginActivity : Activity() {
     }
 
     private fun runAuthenticatedCheck() {
+        if(!allowedRoute())return
         val script = """
             (function() {
               fetch('/ajax/settings/self?lang=en', {
@@ -287,6 +307,7 @@ class LoginActivity : Activity() {
 
     private fun handleVerificationResult(raw: String?) {
         runOnUiThread {
+            if(!allowedRoute()||isFinishing||isDestroyed)return@runOnUiThread
             if (!PixivWebLoginResult.isAuthenticated(raw)) {
                 checking = false
                 confirmButton.isEnabled = true
@@ -320,7 +341,9 @@ class LoginActivity : Activity() {
                 return@runOnUiThread
             }
 
+            if(!allowedRoute())return@runOnUiThread
             manager.flush()
+            if(!allowedRoute())return@runOnUiThread
             SessionStore.saveCookie(this, session, verified = true)
             NetworkCookies.install(this)
             setResult(RESULT_OK)
@@ -341,6 +364,7 @@ class LoginActivity : Activity() {
     }
 
     override fun onDestroy() {
+        downloadGuard?.close()
         if (::webView.isInitialized) {
             webView.removeJavascriptInterface("PixivDumpLogin")
             webView.stopLoading()

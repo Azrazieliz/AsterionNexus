@@ -52,7 +52,7 @@ internal object NexusDownloadPreviewCache {
         val address=listOf("cover","preview","thumbnail","thumbnailUrl","coverUrl","poster","image")
             .asSequence().map{meta.optString(it)}.firstOrNull(::valid)?:return null
         val publisher=store.source(work.sourceId,work.module)?.url?.takeIf(::valid)
-        val page=listOf("workUrl","url","page").asSequence().map{meta.optString(it)}.firstOrNull(::valid)
+        val page=listOf("previewReferer","workUrl","url","page").asSequence().map{meta.optString(it)}.firstOrNull(::valid)
             ?:publisher?:return null
         val root=publisher?.takeIf{AdaptiveProviderUrl.sameProvider(it,page)}?:page
         return Ref(address,page,root)
@@ -118,13 +118,14 @@ internal object NexusDownloadPreviewCache {
     /** The actual verified source/member binding and current indexed object
      * are needed to open an already prepared Gallery derivative. Never
      * request original bytes or remote thumbnails from this path. */
-    private fun saved(c:Context,store:NexusDownloadV11Store,workId:String):Bitmap?{
+    private fun saved(c:Context,store:NexusDownloadV11Store,workId:String,memberId:String?=null):Bitmap?{
         val db=store.readableDatabase
         db.rawQuery("""SELECT DISTINCT o.account,o.remote_id,o.bytes,o.checksum
              FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
              JOIN objects o ON o.id=b.object_id
              WHERE b.work_id=? AND m.active=1 AND m.removed=0 AND o.valid=1 AND b.verified_at>0 AND o.verified_at>0
-             ORDER BY m.ordinal,o.id""",arrayOf(workId)).use{r->
+             ${if(memberId==null)"" else "AND m.id=?"}
+             ORDER BY m.ordinal,o.id""",if(memberId==null)arrayOf(workId) else arrayOf(workId,memberId)).use{r->
             while(r.moveToNext()){
                 if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preview cancelled")
                 val account=r.getString(0);val pin=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,r.getLong(1),r.getLong(2),r.getString(3))?:continue
@@ -133,6 +134,29 @@ internal object NexusDownloadPreviewCache {
             }
         }
         return null
+    }
+    /** Member inspection cannot reuse a sibling's prepared derivative.
+     * Publisher metadata and account validation remain bound to the exact
+     * parent work; no raw-URL bypass and no original retrieval. */
+    fun loadMember(c:Context,work:NexusDownloadV11Contract.Work,member:NexusDownloadV11Contract.Member,network:Boolean=true):Bitmap?{
+        return NexusDownloadV11Store(c).use{store->
+            saved(c,store,work.id,member.id)?.let{return@use it}
+            val meta=metadata(member.metadata)
+            val actual=listOf("preview","thumbnail","cover","thumbnailUrl","poster").asSequence()
+                .map{meta.optString(it)}.firstOrNull{valid(it)&&it!=member.url}
+            val source=if(actual!=null) {
+                val parent=metadata(work.metadata)
+                listOf("cover","preview","thumbnail","thumbnailUrl","coverUrl","poster","image").forEach{parent.remove(it)}
+                parent.put("thumbnail",actual)
+                ref(c,store,work.copy(metadata=parent.toString()))
+            }else if(work.members.size==1)ref(c,store,work) else null
+            val cached=source?.let{loadRaw(c,it,false)}
+            if(cached!=null||!network||source==null)return@use cached
+            val thumb=source.copy(url=NexusDownloadVisualPolicy.thumbnailAddress(source.url))
+            val original=store.readableDatabase.rawQuery("SELECT 1 FROM members WHERE work_id=? AND active=1 AND url=? LIMIT 1",
+                arrayOf(work.id,thumb.url)).use{it.moveToFirst()}
+            if(original)null else fetch(c,thumb)
+        }
     }
     fun loadWork(c:Context,work:NexusDownloadV11Contract.Work,network:Boolean=true):Bitmap? {
         return NexusDownloadV11Store(c).use{store->

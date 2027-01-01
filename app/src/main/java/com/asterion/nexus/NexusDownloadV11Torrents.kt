@@ -165,11 +165,37 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         return work(c,source,exact.first,exact.second,intended,title.ifBlank{exact.second.name},link,referer)
     }
 
-    private data class Card(val title:String,val detail:String,val descriptor:String?){
+    private data class Card(val title:String,val detail:String,val descriptor:String?,val cover:String?=null,val coverReferer:String?=null){
         val id get()=if(descriptor==null)key("detail\n"+detail)else key("descriptor\n"+(TorrentV11Transport.magnetIdentity(descriptor)?:descriptor))
         fun wire()=JSONObject().put("id",id).put("title",title).put("detail",detail).put("descriptor",descriptor?:JSONObject.NULL)
+            .put("cover",cover?:JSONObject.NULL).put("coverReferer",coverReferer?:JSONObject.NULL)
     }
-    private fun card(row:JSONObject)=Card(row.getString("title"),row.getString("detail"),row.optString("descriptor").takeIf{it.isNotBlank()&&it!="null"})
+    private fun card(row:JSONObject)=Card(row.getString("title"),row.getString("detail"),row.optString("descriptor").takeIf{it.isNotBlank()&&it!="null"},
+        row.optString("cover").takeIf{it.isNotBlank()&&it!="null"&&GalleryListing.retainable(it)},
+        row.optString("coverReferer").takeIf{it.isNotBlank()&&it!="null"&&GalleryListing.retainable(it)})
+    private fun coverAddress(doc:Document,raw:String?):String?=raw?.takeIf{it.isNotBlank()&&it!="null"}
+        ?.let{AdaptiveProviderUrl.resolve(doc.location(),it)}?.takeIf(GalleryListing::retainable)
+    /** A cover belongs to an exact structured release or an exact
+     * semantic torrent card, never an arbitrary image elsewhere on site. */
+    private fun declaredCardCover(doc:Document,row:JSONObject):String? {
+        fun urls(value:Any?):List<String> = when(value){
+            is String->listOfNotNull(coverAddress(doc,value))
+            is JSONObject->listOfNotNull(coverAddress(doc,value.optString("contentUrl").ifBlank{value.optString("url")}))
+            is JSONArray->List(value.length()){value.opt(it)}.flatMap(::urls)
+            else->emptyList()
+        }
+        // One explicit thumbnail takes precedence over multiple full
+        // illustrations; contradictory candidates remain unassigned.
+        val thumbnails=urls(row.opt("thumbnailUrl")).distinct()
+        return if(thumbnails.isNotEmpty())thumbnails.singleOrNull() else urls(row.opt("image")).distinct().singleOrNull()
+    }
+    private fun regionCover(doc:Document,region:Element?):String? {
+        val scope=region?:return null
+        val candidates=scope.select("img[src],img[data-src]").filter{it.closest(excluded)==null}
+            .mapNotNull{image->coverAddress(doc,image.attr("data-src").ifBlank{image.attr("src")})}
+            .distinct()
+        return candidates.singleOrNull()
+    }
     private const val excluded="aside,.related,.recommendations,.recommended,.advertisement,.ads,[data-ad],nav,footer"
     private const val torrentCards="[data-torrent-id],.torrent-item,.torrent-row,[itemtype*=Torrent]"
     private fun actualTransfer(doc:Document,anchor:Element):String?{
@@ -188,15 +214,25 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     private fun genericCards(doc:Document,source:NexusDownloadV11Contract.Source,details:Boolean=true):List<Card>{
         require(AdaptiveProviderUrl.samePublisher(source.url,doc.location())&&GalleryListing.retainable(doc.location()))
         val found=linkedMapOf<String,Card>()
-        fun remember(value:Card){found.putIfAbsent(value.id,value)}
+        fun remember(value:Card){
+            val old=found[value.id]
+            if(old==null)found[value.id]=value
+            else if(old.cover==null&&value.cover!=null)found[value.id]=old.copy(cover=value.cover,coverReferer=value.coverReferer)
+        }
         // Existing site-specific discovery remains a method within the
         // same adaptive page/ledger, not a separately capped queue.
         val known=TorrentFeedParser.source(source.url)
         if(known!=null){
             if(details){
+                val anchors=doc.select("a[href]").mapNotNull{anchor->
+                    AdaptiveProviderUrl.resolve(doc.location(),anchor.attr("href"))?.let{it to anchor}
+                }.toMap()
                 for(row in TorrentFeedParser.entries(doc,known)){
                     val transfer=row.download?.takeIf{it.startsWith("magnet:",true)&&TorrentV11Transport.magnetIdentity(it)!=null||GalleryListing.retainable(it)}
-                    if(GalleryListing.retainable(row.page)&&AdaptiveProviderUrl.samePublisher(source.url,row.page))remember(Card(row.title,row.page,transfer))
+                    if(GalleryListing.retainable(row.page)&&AdaptiveProviderUrl.samePublisher(source.url,row.page)){
+                        val anchor=anchors[row.page]
+                        remember(Card(row.title,row.page,transfer,regionCover(doc,anchor?.closest("article,tr,.torrent-item,.torrent-row")),doc.location()))
+                    }
                 }
             }else{
                 TorrentFeedParser.detail(doc,known)?.takeIf{it.startsWith("magnet:",true)&&TorrentV11Transport.magnetIdentity(it)!=null||GalleryListing.retainable(it)}
@@ -218,11 +254,11 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 val raw=row.optString("contentUrl",row.optString("downloadUrl"))
                 val descriptor=if(raw.startsWith("magnet:",true))raw.takeIf{TorrentV11Transport.magnetIdentity(it)!=null}
                     else AdaptiveProviderUrl.resolve(doc.location(),raw)?.takeIf(GalleryListing::retainable)
-                if(descriptor!=null)remember(Card(row.optString("name").ifBlank{"Torrent descriptor"},doc.location(),descriptor))
+                if(descriptor!=null)remember(Card(row.optString("name").ifBlank{"Torrent descriptor"},doc.location(),descriptor,declaredCardCover(doc,row),doc.location()))
                 else if(details){
                     val detail=AdaptiveProviderUrl.resolve(doc.location(),row.optString("url",row.optString("@id")))
                         ?.takeIf{GalleryListing.retainable(it)&&AdaptiveProviderUrl.samePublisher(source.url,it)&&!AdaptiveProviderUrl.sameSelection(doc.location(),it)}
-                    if(detail!=null)remember(Card(row.optString("name").ifBlank{"Torrent release"},detail,null))
+                    if(detail!=null)remember(Card(row.optString("name").ifBlank{"Torrent release"},detail,null,declaredCardCover(doc,row),doc.location()))
                 }
             }
         }
@@ -232,7 +268,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             val link=actualTransfer(doc,anchor)?:continue
             val label=anchor.closest(torrentCards)?.selectFirst(".title,h2,h3")?.text()?.takeIf(String::isNotBlank)
                 ?:anchor.attr("title").ifBlank{anchor.text()}.ifBlank{"Torrent descriptor"}
-            remember(Card(label,doc.location(),link))
+            remember(Card(label,doc.location(),link,regionCover(doc,anchor.closest(torrentCards)),doc.location()))
         }
         if(details)for(region in doc.select(torrentCards)){
             if(region.closest(excluded)!=null||region.select("a[href],[data-torrent-url]").any{actualTransfer(doc,it)!=null})continue
@@ -243,7 +279,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 }?.let{it to anchor.text().ifBlank{anchor.attr("title")}}}
                 .distinctBy{it.first}
             val target=links.singleOrNull()?:continue
-            remember(Card(target.second.ifBlank{"Torrent release"},target.first,null))
+            remember(Card(target.second.ifBlank{"Torrent release"},target.first,null,regionCover(doc,region),doc.location()))
         }
         return found.values.toList()
     }
@@ -267,7 +303,9 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 // bytes or receiving module claims are created here.
                 if(query.isNullOrBlank()||AdaptiveProviderUrl.parse(query)!=null||candidate.title.contains(query,true))
                     result+=raw.copy(metadata=json(raw.metadata).put("descriptorReferer",candidate.detail)
-                        .put("typedDescriptor",!link.startsWith("magnet:",true)).toString())
+                        .put("typedDescriptor",!link.startsWith("magnet:",true)).apply{
+                            candidate.cover?.let{put("cover",it);put("previewReferer",candidate.coverReferer?:candidate.detail)}
+                        }.toString())
             }
             fun inspectCard(candidate:Card){
                 active(stop)
@@ -280,7 +318,9 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                     catch(e:Exception){active(stop);ledger.enqueue(candidate.id,candidate.wire(),true,System.currentTimeMillis()+60_000L);return}
                 val transfers=genericCards(detail,source,false)
                 if(transfers.isEmpty()){ledger.enqueue(candidate.id,candidate.wire(),true,System.currentTimeMillis()+60_000L);return}
-                for(item in transfers)pendingTransfer(item.copy(title=candidate.title))
+                for(item in transfers)pendingTransfer(item.copy(title=candidate.title,
+                    cover=item.cover?:candidate.cover?.takeIf{transfers.size==1},
+                    coverReferer=if(item.cover!=null)item.coverReferer else candidate.coverReferer?.takeIf{transfers.size==1}))
                 ledger.removePending(candidate.id);ledger.remember("resolvedCards",candidate.id)
             }
             val next=state.optString("next").takeIf{it.isNotBlank()&&it!="null"}

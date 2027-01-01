@@ -10,6 +10,9 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import com.asterion.nexus.NexusDownloadWebviewGuard
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -126,6 +129,8 @@ class SiteLoginActivity:Activity() {
         const val EXTRA_RETRY_VIDEO_ID="site_login_retry_video_id"
     }
     private var browser:WebView?=null
+    private var downloadGuard:NexusDownloadWebviewGuard?=null
+    private fun allowedRoute()=downloadGuard?.permits()!=false
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
         val address=intent.getStringExtra(EXTRA_URL).orEmpty()
@@ -133,6 +138,12 @@ class SiteLoginActivity:Activity() {
             Toast.makeText(this,"Choose a valid HTTPS site to sign in",Toast.LENGTH_LONG).show()
             finish();return
         }
+        downloadGuard=try{NexusDownloadWebviewGuard.begin(this)}
+        catch(_:Exception){
+            Toast.makeText(this,NexusDownloadWebviewGuard.UNAVAILABLE,Toast.LENGTH_LONG).show()
+            finish();return
+        }
+        if(!allowedRoute()){finish();return}
         val ui=NocturneDesign
         val shell=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL
@@ -157,22 +168,29 @@ class SiteLoginActivity:Activity() {
             setPadding(ui.px(this@SiteLoginActivity,15),0,
                 ui.px(this@SiteLoginActivity,15),ui.px(this@SiteLoginActivity,10))
         })
+        if(!allowedRoute()){finish();return}
         val web=WebView(this)
         browser=web
+        if(downloadGuard?.attach(web)==false){finish();return}
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false)
         web.settings.javaScriptEnabled=true
         web.settings.domStorageEnabled=true
         web.settings.allowFileAccess=false
         web.settings.allowContentAccess=false
-        web.webViewClient=WebViewClient()
+        web.webViewClient=object:WebViewClient(){
+            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=!allowedRoute()
+            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse?=
+                downloadGuard?.blockedResponse()
+        }
         web.webChromeClient=WebChromeClient()
         shell.addView(web,LinearLayout.LayoutParams(-1,0,1f))
         val actions=ui.row(this)
         actions.addView(ui.action(this,"BACK"){
-            if(web.canGoBack())web.goBack() else finish()
+            if(allowedRoute()&&web.canGoBack())web.goBack() else finish()
         },LinearLayout.LayoutParams(0,-2,1f))
-        actions.addView(ui.action(this,"SAVE CONNECTION",true){
+        actions.addView(ui.action(this,"SAVE CONNECTION",true) save@{
+            if(!allowedRoute())return@save
             val xSite=Uri.parse(address).host.orEmpty().removePrefix("www.") in
                 setOf("x.com","twitter.com")
             web.evaluateJavascript("""(function(){
@@ -209,7 +227,8 @@ class SiteLoginActivity:Activity() {
                     url:location.href,
                     watchLinks:watchLinks,javPosts:javPosts,
                     torrentCards:torrentCards,isSelectedJavPost:isSelectedJavPost});
-            })()"""){value->
+            })()""") result@{value->
+                if(isFinishing||isDestroyed||!allowedRoute())return@result
                 val info=runCatching {
                     org.json.JSONObject(org.json.JSONTokener(value).nextValue() as String)
                 }.getOrNull()
@@ -240,7 +259,9 @@ class SiteLoginActivity:Activity() {
                     (!xSite || SiteSession.cookie(address)?.split(';')?.any{
                         it.trim().startsWith("auth_token=")}==true)
                 if(authenticated){
+                    if(!allowedRoute())return@result
                     CookieManager.getInstance().flush()
+                    if(!allowedRoute())return@result
                     // In the selected MP4Hentai case the owner has navigated
                     // from the original article to one of its actual file
                     // hosters. Save only that host's same-origin browser
@@ -275,9 +296,10 @@ class SiteLoginActivity:Activity() {
         actions.setPadding(ui.px(this,12),ui.px(this,8),ui.px(this,12),ui.px(this,8))
         shell.addView(actions)
         com.asterion.nexus.NexusViewRoles.install(this,shell)
-        web.loadUrl(address)
+        if(allowedRoute())web.loadUrl(address) else finish()
     }
     override fun onDestroy(){
+        downloadGuard?.close()
         browser?.apply{stopLoading();destroy()}
         browser=null
         super.onDestroy()
@@ -285,6 +307,6 @@ class SiteLoginActivity:Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed(){
         val w=browser
-        if(w!=null&&w.canGoBack())w.goBack() else super.onBackPressed()
+        if(allowedRoute()&&w!=null&&w.canGoBack())w.goBack() else super.onBackPressed()
     }
 }

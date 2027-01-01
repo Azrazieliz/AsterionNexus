@@ -76,6 +76,19 @@ import java.net.URI
     val app=LocalContext.current.applicationContext
     val candidates=sites.filter{module==null||it.module==module}
     var editing by remember(page){mutableStateOf(false)}
+    var expandedWebsite by rememberSaveable(page){mutableStateOf<String?>(null)}
+    fun hostKey(source:NexusDownloadV11Contract.Source)=runCatching{URI(source.url).host.lowercase().removePrefix("www.")}.getOrDefault(source.url)
+    val groups=candidates.groupBy(::hostKey)
+    val connections by produceState<Map<String,Boolean>>(emptyMap(),page,candidates){
+        if(page=="Connected accounts")value=withContext(Dispatchers.IO){
+            groups.values.map{it.first()}.associate{source->
+                hostKey(source) to runCatching{
+                    if(NexusDownloadRoutes.sourceView(source)=="Pixiv")com.azrael.pixivdumpsync.SessionStore.verifiedAccount(app)!=null
+                    else com.azrael.galleryflow.SiteSession.bound(app,source.url)
+                }.getOrDefault(false)
+            }
+        }
+    }
     val destinations by produceState<Map<String,String>>(emptyMap(),page,module,modules){
         if(page=="Destinations")value=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
             modules.associateWith{store.destination(it,"default")?.path.orEmpty()}
@@ -91,22 +104,43 @@ import java.net.URI
             when(page){
                 "Websites"->{
                     if(module!=null)item{NexusDownloadSettingRow("All websites",action=onAll)}
-                    items(candidates,key={it.module+":"+it.id}){source->
+                    items(groups.entries.toList(),key={it.key}){group->
+                        val source=group.value.first()
                         Row(Modifier.fillMaxWidth().heightIn(min=58.dp),verticalAlignment=Alignment.CenterVertically){
-                            Column(Modifier.weight(1f).clickable{onWebsite(source)}.padding(vertical=12.dp)){
+                            Column(Modifier.weight(1f).clickable{
+                                if(group.value.size==1&&!editing)onWebsite(source)
+                                else expandedWebsite=if(expandedWebsite==group.key)null else group.key
+                            }.padding(vertical=12.dp)){
                                 Text(source.title,color=NexusVisual.text,fontSize=15.sp)
-                                if(module==null)Text(source.module,color=NexusVisual.muted,fontSize=12.sp)
+                                if(module==null)Text(group.value.map{it.module}.distinct().joinToString(" · "),color=NexusVisual.muted,fontSize=12.sp)
                             }
-                            if(editing)NexusFloatingAction("Close","Remove "+source.title){onRemove(source)}
-                            else NexusFloatingAction("Chevron","Open "+source.title){onWebsite(source)}
+                            if(editing&&group.value.size==1)NexusFloatingAction("Close","Remove "+source.title){onRemove(source)}
+                            else NexusFloatingAction("Chevron","Open "+source.title){
+                                if(group.value.size==1&&!editing)onWebsite(source)
+                                else expandedWebsite=if(expandedWebsite==group.key)null else group.key
+                            }
+                        }
+                        if(expandedWebsite==group.key)group.value.forEach{mapping->
+                            Row(Modifier.fillMaxWidth().padding(start=16.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text(mapping.module,Modifier.weight(1f).clickable{onWebsite(mapping)}.padding(vertical=12.dp),color=NexusVisual.muted)
+                                if(editing)NexusFloatingAction("Close","Remove "+mapping.module+" mapping"){onRemove(mapping)}
+                            }
                         }
                     }
                     item{NexusDownloadSettingRow("Add website",action=onAdd)}
                     if(candidates.isNotEmpty())item{NexusDownloadSettingRow(if(editing)"Done" else "Manage registered websites",action={editing=!editing})}
                 }
                 "Connected accounts"->{
-                    items(candidates,key={it.module+":"+it.id}){source->
-                        NexusDownloadSettingRow(source.title,"Connect"){onConnect(source)}
+                    items(groups.values.map{it.first()},key={hostKey(it)}){source->
+                        val connected=connections[hostKey(source)]
+                        val available=com.azrael.galleryflow.SiteSession.validLoginUrl(source.url)
+                        if(connected==true||!available){
+                            Row(Modifier.fillMaxWidth().padding(vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text(source.title,Modifier.weight(1f),color=NexusVisual.text)
+                                Text(if(connected==true)"Connected" else "Public access",color=NexusVisual.muted,fontSize=13.sp)
+                            }
+                        }else if(connected==false)NexusDownloadSettingRow(source.title,"Connect"){onConnect(source)}
+                        else Text(source.title,Modifier.padding(vertical=14.dp),color=NexusVisual.muted)
                     }
                     if(candidates.isEmpty())item{Text("No registered websites in this scope.",color=NexusVisual.muted)}
                 }
@@ -135,7 +169,7 @@ private fun websiteAddress(raw:String):String{
     if("://" !in addr)addr="https://"+addr
     val parsed=URI(addr)
     require(parsed.scheme=="https"||parsed.scheme=="http")
-    require(parsed.host?.contains('.')==true&&parsed.userInfo==null)
+    require(parsed.host?.contains('.')==true&&parsed.userInfo==null&&com.azrael.pixivdumpsync.SearchRanking.validUrl(addr))
     require(!parsed.path.orEmpty().substringAfterLast('/').matches(Regex("(?i).+\\.(torrent|zip|jpg|png|mp4|mp3|epub|glb|apk)")))
     return parsed.toASCIIString()
 }
@@ -177,10 +211,10 @@ private fun observeWebsite(c:android.content.Context,raw:String):List<DownloadWe
                         choices.clear();observations.forEach{row->(row.module?:module)?.let{choices[row.label]=it}}
                         observedAddress=address
                     }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                    catch(_:Exception){error="Website could not be inspected now. You can choose its receiving module.";if(module!=null){
+                    catch(_:Exception){error="Website could not be inspected now. You can choose its receiving module.";
                         observations=runCatching{listOf(DownloadWebsiteObservation("Website catalogue",websiteAddress(address),module))}.getOrDefault(emptyList())
-                        if(observations.isNotEmpty()){choices[observations.first().label]=module;observedAddress=address}
-                    }}
+                        if(observations.isNotEmpty()){if(module!=null)choices[observations.first().label]=module;observedAddress=address}
+                    }
                     finally{busy=false}
                 }
             }
