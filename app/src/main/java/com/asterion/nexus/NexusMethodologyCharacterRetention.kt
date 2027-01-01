@@ -47,7 +47,7 @@ internal object NexusMethodologyCharacterRetention {
             output.optInt("boardsPerIndividual",0)==1&&retention.optString("profile")=="K01"&&
             retention.optString("classification")=="Original"
     }
-    private fun supported(c:Context,method:NexusPrivateReviewSource.Binding,native:NativePackage):Boolean{
+    internal fun supported(c:Context,method:NexusPrivateReviewSource.Binding,native:NativePackage):Boolean{
         if(!eligible(method))return false
         val row=NexusKnowledgeFiles.metadata(c,method)
         val manifest=row.getString("manifestChunk")
@@ -77,14 +77,15 @@ internal object NexusMethodologyCharacterRetention {
         error("The exact authorized artwork producer revision is unavailable.")
     }
 
-    @Synchronized fun accept(c:Context,method:NexusPrivateReviewSource.Binding,project:String?,native:NativePackage,raw:String,signal:CancellationSignal){
-        if(!supported(c,method,native))return
+    @Synchronized fun accept(c:Context,method:NexusPrivateReviewSource.Binding,project:String?,native:NativePackage,raw:String,signal:CancellationSignal):Boolean{
+        if(!supported(c,method,native))return false
         // This is invoked only on the native-owned result of a completed
         // derivativeTask result call. Its nested production handles carry
         // native receipt and retention proof, not owner-supplied JSON.
         val result=JSONObject(raw)
-        val candidates=result.optJSONArray("methodologyCandidates")?:return
-        val outputs=result.optJSONArray("outputs")?:return
+        val candidates=result.getJSONArray("methodologyCandidates")
+        val outputs=result.getJSONArray("outputs")
+        require(candidates.length()>0){"The completed Character task contains no actual individuals."}
         val checkpoint=result.getJSONObject("taskCheckpoint")
         require(result.getString("namespace")==method.namespace&&result.getString("revision")==method.revision&&
             result.getString("state")=="constructed-native-population"&&candidates.length()==outputs.length())
@@ -128,6 +129,7 @@ internal object NexusMethodologyCharacterRetention {
                 val delivery=NexusIntegratedResults.Delivery(pin,actualProject,outputId=work,ordinaryGeneration=generation)
                 val output=JSONObject().put("artifacts",JSONArray().put(artifact)).put("namespace",pin.namespace)
                     .put("revision",pin.revision).put("methodologyCharacterIntent",intent)
+                NexusMethodologyCharacterReplay.planned(c,method,project,task,index,work,intent)
                 val mark=marker(c,work)
                 require(mark.exists()||mark.createNewFile())
                 NexusIntegratedResults.retain(c,pin,native,output.toString(),signal,delivery)
@@ -137,6 +139,8 @@ internal object NexusMethodologyCharacterRetention {
             }catch(e:Exception){signal.throwIfCanceled();failure=e}
         }
         failure?.let{throw it}
+        NexusMethodologyCharacterReplay.settled(c,method,project,task,candidates.length())
+        return true
     }
 
     /** Reopen exact committed raster and receipt on the existing durable

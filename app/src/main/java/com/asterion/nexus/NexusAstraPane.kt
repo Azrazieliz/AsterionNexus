@@ -69,6 +69,7 @@ internal object NexusAstraProfiles {
         val signal=android.os.CancellationSignal()
         try{
             withContext(Dispatchers.IO){
+                NexusMethodologyCharacterReplay.recover(activity.applicationContext,signal)
                 NexusMethodologyCharacterRetention.recover(activity.applicationContext,signal)
                 NexusBundledMethodologies.ensure(activity.applicationContext,signal)
             }

@@ -73,6 +73,11 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             if(heavy&&Build.VERSION.SDK_INT>=35)watch?.promoteIfLong{
                 if(!stop()&&AppPower.current(c,powerTicket))setForegroundAsync(foreground(c,lane))
             }
+            if(lane=="knowledge")independent(signal){
+                NexusMethodologyCharacterReplay.recover(c,signal)
+                NexusMethodologyCharacterRetention.recover(c,signal)
+                false
+            }
             val journal=journal(c)
             val started=SystemClock.elapsedRealtime()
             if(lane=="improvement"&&autonomous){

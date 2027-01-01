@@ -50,6 +50,7 @@ internal class NexusNativeSurface(
     private var active:NexusNativeDocumentSession?=null // worker-owned
     private var signal:CancellationSignal?=null
     private var retentionSignal:CancellationSignal?=null
+    private var methodologyReplayHold:java.io.Closeable?=null
     private var selectionSignal:CancellationSignal?=null
     private var view:PackageView?=null
     private data class InputChoice(val surface:PackageView,val multiple:Boolean,val selection:PackageView.InputSelection)
@@ -392,7 +393,8 @@ internal class NexusNativeSurface(
         val drained=CountDownLatch(1)
         retainedState?.let{if(view!=null)saveState(it)}
         val old=view;view=null
-        if(old==null)drained.countDown() else old.closeWithRelease{drained.countDown()}
+        val hold=methodologyReplayHold;methodologyReplayHold=null
+        if(old==null){hold?.close();drained.countDown()} else old.closeWithRelease{hold?.close();drained.countDown()}
         panel.removeAllViews()
         return drained
     }
@@ -634,6 +636,10 @@ internal class NexusNativeSurface(
         val surface=PackageView(this,session.runtime)
         privateReview?.takeIf{session.durableTasks&&NexusMethodologyCharacterRetention.eligible(it)}?.let{method->
             val outputSignal=CancellationSignal().also{retentionSignal=it}
+            methodologyReplayHold=NexusMethodologyCharacterReplay.hold(method,productionProject)
+            surface.setTaskStateObserver{native,result->
+                NexusMethodologyCharacterReplay.remember(applicationContext,method,productionProject,native,JSONObject(result))
+            }
             surface.setTaskResultObserver{native,result->
                 NexusMethodologyCharacterRetention.accept(applicationContext,method,productionProject,native,result,outputSignal)
             }

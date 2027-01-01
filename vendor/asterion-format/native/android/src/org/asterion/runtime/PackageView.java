@@ -63,7 +63,8 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private volatile VisualKnowledge visualKnowledge;
     public void setVisualKnowledge(VisualKnowledge source){visualKnowledge=source;}
-    private volatile ProductionObserver productionObserver, taskResultObserver;
+    private volatile ProductionObserver productionObserver, taskResultObserver, taskStateObserver;
+    public void setTaskStateObserver(ProductionObserver observer){taskStateObserver=observer;}
     public void setTaskResultObserver(ProductionObserver observer){taskResultObserver=observer;}
     public void setProductionObserver(ProductionObserver observer){productionObserver=observer;}
 
@@ -327,7 +328,11 @@ public final class PackageView extends View implements AutoCloseable {
                         if(reply.has("resolution")||(("committed".equals(reply.optString("status"))||"awaiting-joint-publication".equals(reply.optString("status")))&&reply.has("contextId")))conversation=reply;
                         nativeMenu=reply.optJSONObject("nativeMenu");nativeSearch=reply.optJSONObject("nativeSearchPrompt");
                         taskPrompt=reply.optJSONObject("taskPrompt");if(taskPrompt==null)taskPrompt=reply.optJSONObject("actionPrompt");
-                        if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
+                        if("asterion.action-task/1".equals(reply.optString("protocol"))){
+                            taskReply=reply;
+                            ProductionObserver observer=taskStateObserver;
+                            if(observer!=null)observer.completed(file,reply.toString());
+                        }
                         if("asterion.native-creator/1".equals(reply.optString("protocol")))creatorReply=reply;
                         if("asterion.native-collection/1".equals(reply.optString("protocol")))collectionReply=reply;
                         if("asterion.research-view/1".equals(reply.optString("protocol")))researchSurface=reply;
@@ -1687,6 +1692,10 @@ public final class PackageView extends View implements AutoCloseable {
     private JSONObject taskRequest(String id,String operation)throws Exception{
         return new JSONObject(file.request(new JSONObject().put("method","derivativeTask").put("task",id).put("operation",operation).toString()));
     }
+    private void observeTaskState(JSONObject report)throws Exception{
+        ProductionObserver observer=taskStateObserver;
+        if(observer!=null&&"asterion.action-task/1".equals(report.optString("protocol")))observer.completed(file,report.toString());
+    }
     private void showTask(JSONObject reply,boolean run){
         showTask(reply,run,null);
     }
@@ -1715,6 +1724,7 @@ public final class PackageView extends View implements AutoCloseable {
             proceed.setEnabled(!running&&!terminal);pause.setEnabled(!terminal);cancel.setEnabled(!terminal);
             final String exactCheckpoint=task.optString("checkpoint");
             if(state.equals("completed")&&!rendered.equals(exactCheckpoint)){rendered=exactCheckpoint;worker.execute(()->{try{
+                observeTaskState(taskRequest(id,"state"));
                 JSONObject output=taskRequest(id,"result");
                 ProductionObserver observer=taskResultObserver;
                 if(observer!=null)try{observer.completed(file,output.toString());}
@@ -1728,14 +1738,15 @@ public final class PackageView extends View implements AutoCloseable {
             worker.execute(()->{try{
                 JSONObject value=resume?taskRequest(id,"recover"):taskRequest(id,"state");
                 if(resume&&value.getJSONObject("task").optString("status").equals("paused"))value=taskRequest(id,"resume");
+                observeTaskState(value);
                 while(active&&!closed&&continuing&&value.getJSONObject("task").optString("status").equals("queued")){
-                    JSONObject stage=taskRequest(id,"run");value=taskRequest(id,"state");final JSONObject current=value;post(()->update(current));
+                    JSONObject stage=taskRequest(id,"run");value=taskRequest(id,"state");observeTaskState(value);final JSONObject current=value;post(()->update(current));
                     if(!stage.optBoolean("stageExecuted"))break;
                 }
                 final JSONObject current=value;post(()->{running=false;update(current);});
             }catch(Exception e){post(()->{running=false;taskError(e);proceed.setEnabled(true);});}});
         }
-        void interrupt(String operation){continuing=false;if(running)file.cancel();worker.execute(()->{try{JSONObject value=taskRequest(id,operation);post(()->update(value));}catch(Exception e){post(()->taskError(e));}});}
+        void interrupt(String operation){continuing=false;if(running)file.cancel();worker.execute(()->{try{JSONObject value=taskRequest(id,operation);observeTaskState(value);post(()->update(value));}catch(Exception e){post(()->taskError(e));}});}
     }
     private void showTaskOutputs(JSONObject output){
         if(closed)return;
@@ -1984,7 +1995,7 @@ public final class PackageView extends View implements AutoCloseable {
                     final int selected=index;String id=ids[index];JSONObject value=taskRequest(id,"recover");
                     if("paused".equals(value.getJSONObject("task").optString("status"))&&continuing)value=taskRequest(id,"resume");
                     while(active&&!closed&&continuing&&"queued".equals(value.getJSONObject("task").optString("status"))){
-                        JSONObject stage=taskRequest(id,"run");value=taskRequest(id,"state");final JSONObject current=value;
+                        JSONObject stage=taskRequest(id,"run");value=taskRequest(id,"state");observeTaskState(value);final JSONObject current=value;
                         post(()->update(selected,current));
                         if(!stage.optBoolean("stageExecuted"))break;
                     }

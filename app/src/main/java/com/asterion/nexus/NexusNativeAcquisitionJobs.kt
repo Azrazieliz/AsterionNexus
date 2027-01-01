@@ -608,9 +608,10 @@ internal object NexusNativeAcquisitionJobs {
     }
     @Synchronized fun enqueueProduction(c:Context,source:Uri,trust:NexusNativeOpeningSettings.Saved?,
         namespace:String,revision:String,profile:String,project:String?,dependencies:List<Uri>,report:JSONObject,
-        lazyCatalog:Boolean=false):String{
+        lazyCatalog:Boolean=false,exactCatalogSelection:Set<Pair<String,String>>?=null):String{
         require(trust==null||trust.durable)
         require(!lazyCatalog||trust==null)
+        require(exactCatalogSelection==null||lazyCatalog)
         val state=NexusNativeProductionContinuation.state(report)
         require(state.status in setOf("queued","paused","running")){"Select an unfinished native production task"}
         val family=productionFamily(namespace,revision,project)
@@ -630,7 +631,7 @@ internal object NexusNativeAcquisitionJobs {
         }else{
             j.put("retainedOpening",ownedProductionOpening(c,source,namespace,revision,profile))
                 .put("lazyCatalog",lazyCatalog)
-            if(lazyCatalog)j.put("catalogSelection",catalogWire(NexusNativeOpeningSettings.catalogActive(c,source,revision,project)))
+            if(lazyCatalog)j.put("catalogSelection",catalogWire(exactCatalogSelection?:NexusNativeOpeningSettings.catalogActive(c,source,revision,project)))
         }
         // A requeue must use the previous task's exact authority and source
         // roster. In a saved automatic catalogue, new specialist editions
@@ -1132,8 +1133,10 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     outcome.receipt.optJSONObject("task")?.optString("status")=="completed"&&
                     opening.profile=="K02"&&opening.source.authority==c.packageName+".native-review"){
                     val pin=NexusPrivateReviewSource.parse(c,opening.source)
-                    if(NexusMethodologyCharacterRetention.eligible(pin))
+                    if(NexusMethodologyCharacterRetention.eligible(pin)){
+                        NexusMethodologyCharacterReplay.observedExisting(c,pin,opening.project,outcome.receipt)
                         NexusMethodologyCharacterRetention.accept(c,pin,opening.project,session.runtime,request("result").toString(),signal)
+                    }
                 }
                 outcome
             }finally{signal.setOnCancelListener(null)}
