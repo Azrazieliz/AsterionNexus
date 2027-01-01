@@ -20,6 +20,17 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(NexusE08OrdinarySemantic.productionIndependent(a,bridge))
         assertTrue(NexusE08OrdinarySemantic.productionIndependent(a,z))
     }
+    @Test fun aLateAliasBridgeRevokesOnlyModesThatUsedBothSides(){
+        val a=pin(1,sha(999),"study").put("perceptualHash","0".repeat(32))
+        val z=pin(2,sha(998),"held").put("perceptualHash","f"+"0".repeat(30)+"f")
+        val bridge=pin(3,sha(997),"study").put("perceptualHash","f"+"0".repeat(31))
+        val unrelated=pin(4,sha(996),"held")
+        val family=org.json.JSONArray(listOf(org.json.JSONArray(listOf(a,z,bridge))))
+        val model=JSONObject().put("studySources",org.json.JSONArray(listOf(a))).put("heldSources",org.json.JSONArray(listOf(z)))
+        assertTrue(NexusE08OrdinarySemantic.compromisedMode(model,family))
+        model.put("heldSources",org.json.JSONArray(listOf(unrelated)))
+        assertFalse(NexusE08OrdinarySemantic.compromisedMode(model,family))
+    }
     @Test fun artistPartitionStableAndDuplicateOrCrossArtistLeakageIsRejected(){
         val a=pin(1,sha(999),"study")
         val b=pin(2,sha(999),"study")

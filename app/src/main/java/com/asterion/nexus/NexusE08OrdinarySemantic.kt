@@ -379,11 +379,14 @@ internal object NexusE08OrdinarySemantic {
             .use{r->if(r.moveToFirst())r.getString(0)else null}
         if(old==current)return
         db.beginTransactionNonExclusive();try{
-            // Every bank of this account used the same taxonomy authority.
-            // Old inferences stop matching immediately, while only the currently
-            // trained bank resumes compact contributor validation.
-            db.execSQL("UPDATE nx_e08_semantic_taxonomy SET head='' WHERE scope=? AND basis<>?",arrayOf(scope,basis))
-            db.execSQL("UPDATE nx_e08_semantic_retained_bank SET valid=0 WHERE scope=?",arrayOf(scope))
+            // Registering another raw encoder for the SAME signed taxonomy
+            // is not a taxonomy revision. Keep its earlier qualified banks
+            // alive. Only mismatched taxonomy heads lose authority; a later
+            // basis registration must not manufacture catastrophic forgetting.
+            db.execSQL("""UPDATE nx_e08_semantic_retained_bank SET valid=0 WHERE scope=? AND EXISTS(
+                SELECT 1 FROM nx_e08_semantic_taxonomy t WHERE t.scope=nx_e08_semantic_retained_bank.scope
+                AND t.basis=nx_e08_semantic_retained_bank.basis AND t.head<>?)""",arrayOf(scope,current))
+            db.execSQL("UPDATE nx_e08_semantic_taxonomy SET head='' WHERE scope=? AND head<>?",arrayOf(scope,current))
             db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_taxonomy VALUES(?,?,?)",arrayOf(scope,basis,current))
             // Source evidence digests include signed K07. Re-admit the
             // earlier compact source roster through its durable frontier.
@@ -463,6 +466,21 @@ internal object NexusE08OrdinarySemantic {
             if(listOf("positiveGroups","unlabeledGroups","conservativeLift90").any{!noWorse(old,proposed,it)})return false
         }
         return true
+    }
+    /** The native fit found a connected alias family crossing the intended
+     * held split. Independently inspect exact retained mode custody before
+     * invalidation; a family touching only one side does not revoke a bank. */
+    internal fun compromisedMode(model:JSONObject,families:JSONArray):Boolean{
+        val study=model.optJSONArray("studySources")?:return false
+        val held=model.optJSONArray("heldSources")?:return false
+        for(i in 0 until families.length()){
+            val family=families.getJSONArray(i)
+            if(family.length()<2)continue
+            val pins=rows(family)
+            if(rows(study).any{source->pins.any{carriesAliasCustody(source,it)}}&&
+                rows(held).any{source->pins.any{carriesAliasCustody(source,it)}})return true
+        }
+        return false
     }
     internal fun replacesBank(prior:List<JSONObject>,next:List<JSONObject>):Boolean=
         next.isNotEmpty()&&(prior.isEmpty()||prior.all{old->next.any{comparableMode(old,it)}})
@@ -676,6 +694,13 @@ internal object NexusE08OrdinarySemantic {
                 val jointCount=result.optInt("jointPriorModeCount",0)
                 val jointIds=result.optJSONArray("jointPriorIds")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty()
                 val joint=jointCount>0
+                val families=result.optJSONArray("quarantinedFamilies")?:JSONArray()
+                val compromised=result.optJSONArray("contaminatedPriorIds")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty()
+                if(compromised.isNotEmpty()){
+                    require(!joint&&compromised.distinct().size==compromised.size&&compromised.all{p.sha.matches(it)})
+                    val submitted=priorWire.associateBy{it.getString("id")}
+                    require(compromised.all{id->submitted[id]?.getJSONObject("model")?.let{compromisedMode(it,families)}==true})
+                }
                 if(joint){
                     val previous=checkNotNull(predecessor)
                     require(priorWire.isNotEmpty()&&jointIds.size==jointCount&&jointIds.distinct().size==jointCount&&
@@ -708,13 +733,32 @@ internal object NexusE08OrdinarySemantic {
                         require(modelSet(prior)==modelSet(previous.models)&&activeSources(db,scope,basis,concept)==previous.sources)
                     }
                     retainPrior(db,scope,basis,concept,prior,group.epoch)
+                    // A late duplicate bridge invalidates all archived banks
+                    // whose actual qualification used both sides, not just
+                    // the current active mode. They remain recorded but
+                    // cannot silently recover through rollback selection.
+                    val lost=prior.any{compromisedMode(it,families)}
+                    if(families.length()>0){
+                        val invalid=db.rawQuery("SELECT m.bank,m.model FROM nx_e08_semantic_retained_mode m JOIN nx_e08_semantic_retained_bank b ON b.scope=m.scope AND b.basis=m.basis AND b.concept=m.concept AND b.bank=m.bank WHERE m.scope=? AND m.basis=? AND m.concept=? AND b.valid=1",
+                            arrayOf(scope,basis,concept)).use{r->buildSet{while(r.moveToNext()){
+                                signal.throwIfCanceled();if(compromisedMode(JSONObject(r.getString(1)),families))add(r.getString(0))}}}
+                        for(bank in invalid)db.execSQL("UPDATE nx_e08_semantic_retained_bank SET valid=0 WHERE scope=? AND basis=? AND concept=? AND bank=?",
+                            arrayOf(scope,basis,concept,bank))
+                    }
+                    if(lost){
+                        require(!joint)
+                        db.execSQL("DELETE FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+                        db.execSQL("DELETE FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+                        activated=true
+                    }
+                    val servingPrior=if(lost)emptyList()else prior
                     val sources=members.map{it.image to it.digest}+(if(joint)checkNotNull(predecessor).sources else emptyList())
                     val candidate=retainFit(db,scope,basis,concept,qualified,sources,group.epoch)
                     // Each native bank already accounts for its own study-
                     // selected multiplicity. Distinct independently fitted
                     // banks cannot be unioned without fresh joint validation.
-                    val replace=if(candidate!=null&&(if(joint)jointlyReplacesBank(prior,qualified,jointIds.toSet())else replacesBank(prior,qualified))&&
-                        (prior.isEmpty()||modelSet(prior)!=modelSet(qualified))&&
+                    val replace=if(candidate!=null&&(if(joint)jointlyReplacesBank(servingPrior,qualified,jointIds.toSet())else replacesBank(servingPrior,qualified))&&
+                        (servingPrior.isEmpty()||modelSet(servingPrior)!=modelSet(qualified))&&
                         db.rawQuery("SELECT 1 FROM nx_e08_semantic_retained_bank WHERE scope=? AND basis=? AND concept=? AND bank=? AND valid=1",
                             arrayOf(scope,basis,concept,candidate)).use{it.moveToFirst()})candidate else null
                     if(replace!=null){
@@ -779,7 +823,18 @@ internal object NexusE08OrdinarySemantic {
         }
         return p.hex(digest.digest())
     }
-    fun hasModels(db:SQLiteDatabase,scope:String,basis:String)=installed(db)&&db.rawQuery("SELECT 1 FROM nx_e08_semantic_model WHERE scope=? AND basis=? LIMIT 1",arrayOf(scope,basis)).use{it.moveToFirst()}
+    /** A later raw representation must at least retain all previously
+     * serving independently qualified canonical concepts. This indexed
+     * coverage check prevents one new qualification from erasing rare
+     * existing competencies. It is not a claim that different encoders
+     * have equal recognition accuracy or calibrated regional ground truth. */
+    fun preservesQualifiedConceptCoverage(db:SQLiteDatabase,scope:String,previous:String,next:String):Boolean=
+        installed(db)&&!db.rawQuery("""SELECT 1 FROM nx_e08_semantic_model old
+            WHERE old.scope=? AND old.basis=? AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model fresh
+              WHERE fresh.scope=old.scope AND fresh.basis=? AND fresh.concept=old.concept) LIMIT 1""",
+            arrayOf(scope,previous,next)).use{it.moveToFirst()}
+    fun hasModels(db:SQLiteDatabase,scope:String,basis:String)=installed(db)&&db.rawQuery("""SELECT 1 FROM nx_e08_semantic_model m JOIN nx_e08_semantic_taxonomy t
+        ON t.scope=m.scope AND t.basis=m.basis WHERE m.scope=? AND m.basis=? AND t.head<>'' LIMIT 1""",arrayOf(scope,basis)).use{it.moveToFirst()}
     /** A serving generation is independent of observed Gallery output.
      * Saving a partial page must not invalidate its own continuation. */
     private fun inferenceGeneration(db:SQLiteDatabase,scope:String,basis:String):Long{

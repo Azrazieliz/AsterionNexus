@@ -966,8 +966,28 @@ pub(crate) fn semantic_fit_paged(q:&Value,b:&mut Budget,c:&AtomicBool,
 }
 fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let study=bags.iter().filter(|v|!v.held()&&!v.quarantined).collect::<Vec<_>>();
-    let excluded=bags.iter().filter(|v|v.quarantined).flat_map(|v|v.custody()).collect::<Vec<_>>();
-    for pin in &excluded{b.reserve(crate::operative::canonical(pin)?.len()as u64+64)?;}
+    let quarantined_families=bags.iter().filter(|v|v.quarantined).map(|v|v.custody().collect::<Vec<_>>()).collect::<Vec<_>>();
+    let excluded=quarantined_families.iter().flatten().copied().collect::<Vec<_>>();
+    for pin in &excluded{b.reserve(crate::operative::canonical(pin)?.len()as u64*2+128)?;}
+    // A bridge discovered later can reveal that an already active bank
+    // tested a near-original family it had used in study. Fixed prior
+    // directions cannot save that invalid qualification. Identify only
+    // priors actually touching BOTH sides of the same excluded family.
+    let alias=|a:&Value,z:&Value|["source","raster","location","projectionDigest","duplicateGroup"].iter().any(|k|
+        a[*k].as_str().zip(z[*k].as_str()).is_some_and(|(x,y)|x==y))||!fingerprint_disjoint(a,z);
+    let mut contaminated=BTreeSet::<String>::new();
+    if let Some(prior)=prior.as_array().filter(|_|!quarantined_families.is_empty()){for item in prior{
+        let id=digest(&item["id"])?;let model=&item["model"];
+        if model["schema"]!=SEMANTIC_MODEL||model["concept"]!=concept||model["qualification"]["admitted"]!=true||
+            model["canonicalWrite"]!=false||model["semanticLabelEstablished"]!=false{return Err("E_SCOPE: prior bank quarantine custody".into())}
+        let study=model["studySources"].as_array().ok_or("E_SCOPE: prior study custody")?;
+        let held=model["heldSources"].as_array().ok_or("E_SCOPE: prior held custody")?;
+        for (partition,pins) in [("study",study),("held",held)]{for pin in pins{b.charge(1,c)?;semantic_pin(pin,partition)?;}}
+        for family in &quarantined_families{
+            let touching=|side:&[Value],b:&mut Budget|->Result<bool>{for pin in side{for source in family{b.charge(1,c)?;if alias(pin,source){return Ok(true)}}}Ok(false)};
+            if touching(study,b)?&&touching(held,b)?{contaminated.insert(id.to_owned());break;}
+        }
+    }}
     // Independently witnessed artists cannot cross the held boundary.
     // Unknown artist provenance is not invented. It is reported separately.
     let mut study_artists=BTreeSet::<&str>::new();
@@ -1067,7 +1087,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
     if selected.is_empty(){
         return Ok(json!({"schema":"asterion.e08-weak-semantic-fit/1","models":[],"status":"insufficient-distinct-positive-unlabeled-local-evidence",
             "canonicalWrite":false,"semanticLabelEstablished":false,"heldUsedByFit":false,
-            "quarantinedCrossPartitionSources":excluded}))
+            "quarantinedCrossPartitionSources":excluded,"quarantinedFamilies":quarantined_families,"contaminatedPriorIds":contaminated}))
     }
     let multiplicity=selected.len()as u64;
     let known_artists=study.iter().chain(held.iter()).all(|v|v.artist.is_some())&&!held.is_empty();
@@ -1138,8 +1158,9 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
         }
     }
     let mut result=json!({"schema":"asterion.e08-weak-semantic-fit/1","models":models,"canonicalWrite":false,
-        "semanticLabelEstablished":false,"heldUsedByFit":false,"quarantinedCrossPartitionSources":excluded});
-    if let Some(prior)=prior.as_array().filter(|v|!v.is_empty()){
+        "semanticLabelEstablished":false,"heldUsedByFit":false,"quarantinedCrossPartitionSources":excluded,
+        "quarantinedFamilies":quarantined_families,"contaminatedPriorIds":contaminated});
+    if let Some(prior)=prior.as_array().filter(|v|!v.is_empty()&&contaminated.is_empty()){
         // Every ordinary selected candidate participates regardless of its
         // earlier held outcome; selection must not fish over held samples.
         let joint=b.with_live_scope(|b|joint_qualification(concept,&study,&held,prior,
@@ -1522,12 +1543,16 @@ mod tests{
         let mut held=semantic_original(703,"held",rows(vec![1.,0.4,0.,0.,1.,0.],&mut b,&c)?,&["two"],"held");
         held["perceptualHash"]=json!(format!("f{}f","0".repeat(30)));
         let other=semantic_original(704,"study",rows(vec![0.,0.,1.,0.,1.,0.],&mut b,&c)?,&["one"],"other");
+        let prior=json!([{"id":"f".repeat(64),"model":{"schema":SEMANTIC_MODEL,"concept":"one","qualification":{"admitted":true},
+            "canonicalWrite":false,"semanticLabelEstablished":false,"studySources":[semantic_pin(&a,"study")?],"heldSources":[semantic_pin(&held,"held")?]}}]);
         let conflicted=semantic_bags(&json!({"sources":[a,held,bridge,other]}),&mut b,&c)?;
         assert_eq!(conflicted.len(),2);
         assert!(conflicted[0].quarantined&&conflicted[0].custody().count()==3);
         assert!(!conflicted[1].quarantined);
-        let fit=semantic_fit_bags("one",conflicted,&Value::Null,false,&mut b,&c)?;
+        let fit=semantic_fit_bags("one",conflicted,&prior,false,&mut b,&c)?;
         assert_eq!(fit["quarantinedCrossPartitionSources"].as_array().unwrap().len(),3);
+        assert_eq!(fit["contaminatedPriorIds"],json!(["f".repeat(64)]));
+        assert!(fit["jointPriorIds"].is_null());
         assert!(fit["models"].as_array().unwrap().is_empty());
         Ok(())
     }

@@ -31,6 +31,7 @@ internal object NexusRawOrdinaryE08Motifs {
             projection_digest TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
         db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_legacy_fingerprint_cursor(scope TEXT NOT NULL,basis TEXT NOT NULL,after_image INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_reserved_by_sha ON nx_e08_raw_reserved_overview(scope,sha)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_basis_maintenance(scope TEXT PRIMARY KEY,after_basis TEXT NOT NULL)")
     }
     private fun ensureExtensions(db:SQLiteDatabase){
         if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_raw_legacy_fingerprint'",null).use{it.moveToFirst()})extensionTables(db)
@@ -643,8 +644,28 @@ internal object NexusRawOrdinaryE08Motifs {
             .use{r->check(r.moveToFirst());r.getInt(0)}
         // Do not starve earlier-source backfill behind millions of fresh
         // samples, or starve those samples behind mature motifs.
-        db.execSQL("UPDATE nx_e08_raw_mode_seed SET turn=? WHERE scope=? AND basis=?",arrayOf((turn+1)%4,scope,b.key))
+        db.execSQL("UPDATE nx_e08_raw_mode_seed SET turn=? WHERE scope=? AND basis=?",arrayOf((turn+1)%5,scope,b.key))
         if(turn==3&&recoverLegacyFingerprints(c,db,scope,b,signal))return@use true
+        if(turn==4){
+            // Older productive bases remain eligible for targeted taxonomy
+            // corrections, contributor recovery and rare-mode maintenance.
+            // A durable keyset cursor shares one ordinary worker turn; no
+            // fixed count or whole-original restreaming is needed.
+            val after=db.rawQuery("SELECT after_basis FROM nx_e08_raw_basis_maintenance WHERE scope=?",arrayOf(scope))
+                .use{if(it.moveToFirst())it.getString(0)else ""}
+            val older=banks(db,scope).filter{it.key!=b.key&&NexusCreatorTraining.ordinaryRawHeadPresent(c,it.head)}.sortedBy{it.key}
+            val prior=older.firstOrNull{it.key>after}?:older.firstOrNull()
+            if(prior!=null){
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_basis_maintenance VALUES(?,?)",arrayOf(scope,prior.key))
+                val changed=NexusPhoneBudget.exclusive(c,signal){
+                    NexusE08OrdinarySemantic.runSlice(c,db,scope,prior.key,signal,{id->semanticSource(db,scope,prior.key,id)},
+                        {NexusCreatorTraining.rawSemanticPageRoom(c,prior.head,signal)}){concept,pages,previous,prepare->
+                        fitSemantic(c,prior,concept,pages,previous,prepare,signal)
+                    }
+                }
+                if(changed)return@use true
+            }
+        }
         if(turn==2){
             val semantic=NexusPhoneBudget.exclusive(c,signal){
                 NexusE08OrdinarySemantic.runSlice(c,db,scope,b.key,signal,{id->semanticSource(db,scope,b.key,id)},{NexusCreatorTraining.rawSemanticPageRoom(c,b.head,signal)}){concept,pages,prior,prepare->
@@ -788,8 +809,13 @@ internal object NexusRawOrdinaryE08Motifs {
         if(!exists(db))return null
         val scope=NexusE08VisualTraining.ordinaryRawScope(c)
         val candidates=banks(db,scope).filter{b->NexusCreatorTraining.ordinaryRawHeadPresent(c,b.head)}
-        return (candidates.firstOrNull{b->NexusE08OrdinarySemantic.hasModels(db,scope,b.key)}
-            ?:candidates.firstOrNull())?.let{scope to it}
+        val qualified=candidates.filter{b->NexusE08OrdinarySemantic.hasModels(db,scope,b.key)}.asReversed()
+        // Keep the earlier productive encoder until a later independently
+        // qualified bank retains all its serving concepts. Both banks remain
+        // in storage; training later checkpoints proceeds independently.
+        var selected=qualified.firstOrNull()
+        for(next in qualified.drop(1))if(NexusE08OrdinarySemantic.preservesQualifiedConceptCoverage(db,scope,checkNotNull(selected).key,next.key))selected=next
+        return (selected?:candidates.firstOrNull())?.let{scope to it}
     }
     private fun semanticRef(scope:String,b:Basis)=com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref(
         p.digest("ordinary-semantic/1:"+scope+":"+b.key),1L)
@@ -896,7 +922,8 @@ internal object NexusRawOrdinaryE08Motifs {
                     arrayOf(scope,b.key)).use{it.moveToFirst()}}else emptyList()
                 // Best available verified historical raw bank remains usable
                 // while a new frozen raw vocabulary is being acquired.
-                val chosen=(eligible+Basis(basis(head),head,-1)).distinctBy(Basis::key)
+                val active=semanticBank(c,db)?.second
+                val chosen=(listOfNotNull(active)+eligible+Basis(basis(head),head,-1)).distinctBy(Basis::key)
                 var failure:Exception?=null
                 for(b in chosen){
                     signal.throwIfCanceled()

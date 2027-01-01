@@ -110,6 +110,25 @@ class SemanticRecovery(unittest.TestCase):
                 a.close()
                 b.close()
 
+    def test_new_encoder_does_not_replace_earlier_rare_concept_or_revoke_same_taxonomy(self):
+        db = sqlite3.connect(':memory:')
+        db.execute(block(APP, 'CREATE TABLE IF NOT EXISTS nx_e08_semantic_model('))
+        db.execute(block(APP, 'CREATE TABLE IF NOT EXISTS nx_e08_semantic_taxonomy('))
+        db.execute(block(APP, 'CREATE TABLE IF NOT EXISTS nx_e08_semantic_retained_bank('))
+        old, fresh, taxonomy = ident(1), ident(2), ident(3)
+        db.execute('INSERT INTO nx_e08_semantic_taxonomy VALUES(?,?,?)', ('scope', old, taxonomy))
+        db.execute('INSERT INTO nx_e08_semantic_retained_bank(scope,basis,concept,bank,epoch) VALUES(?,?,?,?,?)', ('scope', old, 'rare', ident(4), 1))
+        for basis, concept, mode in [(old, 'common', 5), (old, 'rare', 6), (fresh, 'common', 7)]:
+            db.execute('INSERT INTO nx_e08_semantic_model VALUES(?,?,?,?,?,?)', ('scope', basis, concept, ident(mode), '{}', 0))
+        missing = block(APP, 'SELECT 1 FROM nx_e08_semantic_model old')
+        self.assertIsNotNone(db.execute(missing, ('scope',old,fresh)).fetchone())
+        db.execute(block(APP, 'UPDATE nx_e08_semantic_retained_bank SET valid=0 WHERE scope=? AND EXISTS(\n                SELECT 1 FROM nx_e08_semantic_taxonomy'), ('scope',taxonomy))
+        self.assertEqual(db.execute('SELECT valid FROM nx_e08_semantic_retained_bank').fetchone()[0],1)
+        db.execute('INSERT INTO nx_e08_semantic_taxonomy VALUES(?,?,?)', ('scope',fresh,taxonomy))
+        db.execute('INSERT INTO nx_e08_semantic_model VALUES(?,?,?,?,?,?)', ('scope',fresh,'rare',ident(8),'{}',0))
+        self.assertIsNone(db.execute(missing, ('scope',old,fresh)).fetchone())
+        db.close()
+
     def test_broader_publication_journal_keeps_existing_rows_and_records_new_non_artwork_binding(self):
         db = sqlite3.connect(':memory:')
         db.execute('CREATE TABLE works(id TEXT, metadata TEXT, module TEXT)')
