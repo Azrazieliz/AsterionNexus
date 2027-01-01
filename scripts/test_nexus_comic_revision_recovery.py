@@ -13,6 +13,8 @@ db = sqlite3.connect(":memory:")
 db.executescript("""
 CREATE TABLE jobs (sha TEXT PRIMARY KEY,model TEXT,output TEXT,source_location INTEGER,state TEXT,next INTEGER,error TEXT,updated INTEGER,run_token TEXT);
 CREATE TABLE reading_readiness(source TEXT,revision TEXT,draft TEXT,state TEXT,release_sha TEXT);
+CREATE TABLE comic_wording(source_sha TEXT);
+CREATE TABLE comic_dialogue_events(id INTEGER PRIMARY KEY,source_sha TEXT,language TEXT,page INTEGER,ordered_keys TEXT);
 """)
 def add(key, version, state="draft_verified", ready=None, release=None):
     revision = "model:lore-v1:glossary:comic-page-dialogue-" + version + ":review:receipt"
@@ -28,8 +30,17 @@ add("e", "v8", state="cancelled")
 add("f", "v8", ready="ready", release="verified")
 add("g", "v7", ready="blocked", release="retained-release")
 add("h", "v7")  # old accepted release is preserved by the exact Registry survivor check
+add("i", "v9-enclosed-only")
+db.execute("INSERT INTO comic_wording VALUES ('i')")
+add("j", "v9-enclosed-only")
+db.execute("INSERT INTO comic_dialogue_events VALUES (1,'j','ja',0,'a,b')")
+db.execute("INSERT INTO comic_dialogue_events VALUES (2,'j','ja',0,NULL)")  # reset removes old order
+add("k", "v9-enclosed-only", ready="ready", release="current-release")
+db.execute("INSERT INTO comic_wording VALUES ('k')")
+add("l", "v9-enclosed-only")
+db.execute("INSERT INTO comic_dialogue_events VALUES (3,'l','ja',0,'a,b')")
 rows = db.execute(selection, ("",)).fetchall()
-assert [r[0] for r in rows] == ["a","b","h"]
+assert [r[0] for r in rows] == ["a","b","h","i","l"]
 # A retained legacy release is not requeued; newer ready state wins a race.
 assert "if(retained)continue" in migration
 assert "recordedEvictionReadSurvivor" in migration
@@ -43,4 +54,4 @@ panel = (src / "NexusTranslationPanel.kt").read_text()
 assert "NexusComicReviewDialog." not in panel
 assert "Read lettered draft" not in panel
 assert "existingReading(app,sha,book.id)" in panel
-print("PASS: v7/v8 rearm, v9/holds/releases protected, readiness race fenced, only verified ordinary reading route")
+print("PASS: v7/v8 and historical v9 rearm, uncorrected v9/holds/releases protected, readiness race fenced, only verified ordinary reading route")

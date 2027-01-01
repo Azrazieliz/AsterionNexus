@@ -90,7 +90,7 @@ internal object NexusTranslationReadingReadiness {
             (epoch==0L||revision.contains(":occurrences-v1:$epoch:")))
         if(NexusTranslationQueue.mixedComicMime(mime)){
             val authority=NexusMixedComicAuthority.snapshot(db,source)
-            require(authority.clear&&certificate.optString("readingMime")=="application/zip"&&
+            require(authority.certified(certificate)&&certificate.optString("readingMime")=="application/zip"&&
                 certificate.optString("comicSourceAuthority")==authority.digest&&revision.contains(":comic-authority-v1:${authority.digest}:"))
         }else require(certificate.optString("readingMime","application/epub+zip")=="application/epub+zip")
         val w=Work(source,revision,output,locations.source,locations.draft,parts,"mul",mime,parts)
@@ -118,10 +118,20 @@ internal object NexusTranslationReadingReadiness {
     private fun flagged(db:SQLiteDatabase,w:Work):Boolean{
         if(directComic(w)){
             val authority=NexusMixedComicAuthority.snapshot(db,w.source)
-            return !authority.clear||!w.revision.contains(":comic-authority-v1:${authority.digest}:")||
+            return !authority.rebindable||!w.revision.contains(":comic-authority-v1:${authority.digest}:")||
                 NexusEpubOccurrenceCorrections.epoch(db,w.source)>0L
         }
         if(NexusComicEdition.supports(w.mime)){
+            val history=NexusMixedComicAuthority.snapshot(db,w.source)
+            if(w.revision.contains(":history-rebind-v1:")){
+                if(!history.rebindable||!w.revision.contains(":history-rebind-v1:${history.digest}"))return true
+            }else if(history.wordings>0L||history.orders>0L){
+                // A sealed predecessor remains accessible. New release of
+                // an old unbound draft must first reprocess exact history.
+                val retainedReady=db.rawQuery("""SELECT 1 FROM reading_readiness WHERE source=? AND revision=? AND draft=?
+                    AND source_location=? AND draft_location=? AND (state='ready' OR release_sha IS NOT NULL)""",w.args()).use{it.moveToFirst()}
+                if(!retainedReady)return true
+            }
             val rejected=db.rawQuery("""SELECT 1 FROM comic_review_events e WHERE e.draft_sha=? AND e.revision=? AND e.source_sha=?
                 AND e.id=(SELECT MAX(x.id) FROM comic_review_events x WHERE x.draft_sha=e.draft_sha AND x.page=e.page AND x.region_key=e.region_key)
                 AND e.decision IN ('needs_revision','correct','abstain') LIMIT 1""",arrayOf(w.draft,w.revision,w.source)).use{it.moveToFirst()}
@@ -307,7 +317,11 @@ internal object NexusTranslationReadingReadiness {
         val digest=retainCanonicalProof(c,revision,certificate,stop)
         return JSONObject().put("occurrenceEpoch",epoch).put("readingMime",mime).apply{
             edits?.let{put("occurrenceCorrectionDigest",it.getString("digest"));put("occurrenceCorrectionCount",it.getInt("count"))}
-            comicAuthority?.let{put("comicSourceAuthority",it)}
+            comicAuthority?.let{
+                put("comicSourceAuthority",it)
+                if(certificate.has("historicalWordings"))put("historicalWordings",certificate.getLong("historicalWordings"))
+                if(certificate.has("historicalOrders"))put("historicalOrders",certificate.getLong("historicalOrders"))
+            }
         }.put("mixedCertificateSha256",digest).put("sourceSha256",certificate.getString("sourceSha256"))
             .put("sourceBytes",certificate.getLong("sourceBytes")).put("outputSha256",certificate.getString("outputSha256"))
             .put("outputBytes",certificate.getLong("outputBytes")).put("readerUnits",certificate.getInt("readerUnits"))
@@ -575,6 +589,7 @@ internal object NexusTranslationReadingReadiness {
                     e.optString("outputSha256")==item.sha256&&e.optLong("outputBytes")==item.length&&
                     e.optInt("readerUnits")==w.total&&e.optBoolean("completeRetainedSourceCoverage")&&
                     w.revision.contains(":comic-authority-v1:"+e.getString("comicSourceAuthority")+":")&&
+                    NexusTranslationQueue.DB(c).use{h->NexusMixedComicAuthority.snapshot(h.readableDatabase,w.source).certified(e)}&&
                     canonicalProofFile(c,w.revision).inputStream().use{NexusTranslationCheckpoint.sha(it){false}}==e.getString("mixedCertificateSha256"))
                 draft
             }.getOrNull()

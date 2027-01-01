@@ -39,6 +39,27 @@ internal object NexusComicReviewPolicy{
         val b=Bounds(value.getInt(0),value.getInt(1),value.getInt(2),value.getInt(3))
         return b.takeIf{it.left>=0&&it.top>=0&&it.right<=width&&it.bottom<=height&&it.left<it.right&&it.top<it.bottom}
     }
+    /** Recover original ink geometry, not the larger rectangle subsequently
+     * occupied by rendered English glyphs. This evidence existed in older
+     * receipts even when the new detector uses different line ordinals. */
+    fun sourceRegions(receipt:JSONObject):List<NexusComicHistoricalCorrespondence.Region>{
+        val w=receipt.getInt("width");val h=receipt.getInt("height")
+        require(w>0&&h>0)
+        return buildList{
+            for(kind in listOf("replaced","unresolved")){
+                val rows=receipt.getJSONArray(kind)
+                for(i in 0 until rows.length()){
+                    val row=rows.getJSONObject(i)
+                    val source=row.optString("source");val key=row.optString("key");val dialogue=row.optString("dialogue_key").ifBlank{key}
+                    val geometry=row.optJSONArray("geometry")?:continue
+                    if(source.isBlank()||dialogue.isBlank()||!row.optBoolean("editable_wording")||key!=regionKey(source,geometry.toString())||geometry.length()==0)continue
+                    val members=(0 until geometry.length()).map{bounds(geometry.optJSONArray(it),w,h)?:error("Invalid original ink geometry")}
+                    val envelope=Bounds(members.minOf{it.left},members.minOf{it.top},members.maxOf{it.right},members.maxOf{it.bottom})
+                    add(NexusComicHistoricalCorrespondence.Region(key,dialogue,source,envelope))
+                }
+            }
+        }
+    }
     fun entries(receipt:JSONObject):List<Entry>{
         val w=receipt.getInt("width");val h=receipt.getInt("height")
         require(w>0&&h>0)

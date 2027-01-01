@@ -128,6 +128,8 @@ internal object NexusComicEdition {
                         order:NexusComicDialogue.Choice?=null,
                         contextual:((String,NexusProseContext.Prior?,String?,Boolean)->String)?=null,
                         allowMixedLanguages:Boolean=false,
+                        historical:((List<NexusComicHistoricalCorrespondence.Region>)->NexusComicHistoricalCorrespondence.Binding)?=null,
+                        historicalWording:((String,String)->String)?=null,
                         corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
         NexusComicResources.estimate(w,h) // guard bitmap extent even for direct render callers
@@ -224,7 +226,6 @@ internal object NexusComicEdition {
                 val b=line.box;NexusComicDialogue.Block(key,b.left,b.top,b.right,b.bottom)
             })
             val sourcePlan=layout(candidates.map{it.block})
-            val schedule=sourcePlan.withOwner(order)
             val sourceLayout=completeLayout.receipt()
                 .put("untouched",JSONArray(untouched.map{(key,line)->JSONObject().put("key",key)
                     .put("rect",rect(line.box)).put("source",line.text)
@@ -277,7 +278,20 @@ internal object NexusComicEdition {
                     a.box.bottom>b.box.top||minOf(a.box.right,b.box.right)<=maxOf(a.box.left,b.box.left)
                 }
             }
+            val historicalBinding=historical?.invoke(candidates.map{d->
+                val lines=readingLines(d);val source=literal(d)
+                val geometry=JSONArray(lines.map{rect(it.box)})
+                val envelope=NexusComicReviewPolicy.Bounds(lines.minOf{it.box.left},lines.minOf{it.box.top},
+                    lines.maxOf{it.box.right},lines.maxOf{it.box.bottom})
+                NexusComicHistoricalCorrespondence.Region(NexusComicReviewPolicy.regionKey(source,geometry.toString()),
+                    d.block.key,source,envelope)
+            })
+            // Historical order is admissible only after complete region
+            // rebinding. It may never silently disagree with exact current order.
+            if(order!=null&&historicalBinding?.order!=null)check(order.keys==historicalBinding.order.keys)
+            val schedule=sourcePlan.withOwner(historicalBinding?.order?:order)
             val ambiguousLines=byKey.filterValues(::chineseLinesUnresolved).keys
+            val appliedHistorical=hashSetOf<String>()
             val sources=schedule.keys.associateWith{literal(byKey.getValue(it))}
             val layoutRanks=completeLayout.keys.withIndex().associate{it.value to it.index}
             fun adjacent(a:String,b:String)=schedule.confirmed&&a !in ambiguousLines&&b !in ambiguousLines&&
@@ -331,7 +345,7 @@ internal object NexusComicEdition {
                     fun rejectWording(reason:String,english:String?=null){
                         unresolved.put(wordingEvidence().put("reason",reason).put("english",english?:JSONObject.NULL))
                     }
-                    val text=try{corrected(key,source)?:infer(source)}catch(e:InterruptedException){throw e}catch(e:InterruptedIOException){throw e}catch(e:Exception){rejectWording("Translation or approved lore needs review");continue}
+                    val text=try{historicalBinding?.wording?.get(key)?.let{appliedHistorical+=key;historicalWording?.invoke(source,it)?:it}?:corrected(key,source)?:infer(source)}catch(e:InterruptedException){throw e}catch(e:InterruptedIOException){throw e}catch(e:Exception){rejectWording("Translation or approved lore needs review");continue}
                     if(text.isBlank()||NexusTranslationQueue.hasCjk(text)){rejectWording("Incomplete English text");continue}
                     val center = Rect(safe.box).apply { inset(width() / 5, height() / 6) }
                     val lettering = if (center.width() * center.height() > box.width() * box.height() &&
@@ -384,9 +398,16 @@ internal object NexusComicEdition {
                         .put("lettering",layer.evidence).put("restoration",JSONObject().put("method","enclosed-fill-ink-mask/1")))
                     accepted(source,text)
             }
-            return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
+            val receipt=JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
                 .put("ocr_model",result.modelId).put("ocr_version",result.modelVersion).put("detected",result.boxesDetected)
                 .put("source_language",language).put("lettering_policy",LETTERING_POLICY).put("dialogue_order",schedule.receipt()).put("source_layout",sourceLayout)
+            if(historicalBinding!=null){
+                val completed=(0 until replaced.length()).map{replaced.getJSONObject(it).getString("key")}.toSet()
+                if(appliedHistorical!=historicalBinding.wording.keys||!completed.containsAll(appliedHistorical))
+                    throw NexusBookEnglishStaging.Incomplete("Historical illustrated corrections do not completely match safe rendered dialogue regions")
+                receipt.put("historicalWordings",historicalBinding.historicalWordings).put("historicalOrders",historicalBinding.historicalOrders)
+            }
+            return out to receipt
         }catch(e:Throwable){out.recycle();throw e}
     }
     private fun atomic(file:File,bytes:ByteArray){
@@ -423,15 +444,18 @@ internal object NexusComicEdition {
              stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit,
              order:NexusComicDialogue.Choice?=null,
              contextual:((String,NexusProseContext.Prior?,String?,Boolean)->String)?=null,
+             historical:NexusMixedComicAuthority.Snapshot?=null,
              corrected:(Int,String,String)->String?):File?{
         require(supports(item.mime))
         NexusRasterEdition.open(context,item,true).use{pages->
             val count=pages.count
             require(next in 0..count)
+            if(historical!=null&&historical.lastPage>=count)throw NexusBookEnglishStaging.Incomplete("Historical illustrated corrections do not cover the current exact page inventory")
             NexusComicResources.directory(context,count)
             fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"comic-"+i+".json"),8*1024*1024,stop,{proof->
                 proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
                     proof.optString("lettering_policy")==LETTERING_POLICY&&
+                    (historical==null||proof.optString("historicalDigest")==historical.digest&&proof.has("historicalWordings")&&proof.has("historicalOrders"))&&
                     proof.getInt("width")>0&&proof.getInt("height")>0&&proof.getJSONArray("replaced").length()<=10000&&
                     proof.getJSONArray("unresolved").length()<=10000&&
                     proof.getJSONObject("pixel_readback").getString("type")=="native-png-argb-stripes/1"&&
@@ -450,7 +474,12 @@ internal object NexusComicEdition {
                         NexusBookOcr.stagedPage(context,input,language)
                     }finally{AtomicFile(input).delete()}
                     require(ocr.sourceWidth>0&&ocr.sourceHeight>0){"OCR geometry unavailable"}
-                    val (rendered,receipt)=render(original,ocr,language,translate,stop,order,contextual){key,source->corrected(next,key,source)}
+                    val oldPage=historical?.let{NexusMixedComicAuthority.page(context,item.sha256,next,it,original,stop)}
+                    val (rendered,receipt)=render(original,ocr,language,translate,stop,if(oldPage==null)order else null,contextual,
+                        historical=oldPage?.let{page->{current:List<NexusComicHistoricalCorrespondence.Region>->page.bind(current)}},historicalWording={source,english->
+                            NexusBookEnglishStaging.visibleTarget(source,english,NexusLoreStore(context).snapshot(item.sha256).terms)
+                        }){key,source->corrected(next,key,source)}
+                    historical?.let{receipt.put("historicalDigest",it.digest)}
                     val page=File(work,"comic-"+next+".png")
                     val expected=try{
                         png(rendered,page,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(work)),stop)
@@ -477,8 +506,14 @@ internal object NexusComicEdition {
             // translated page. Preserve its evidence without accumulating
             // the complete volume of receipts in memory.
             val summary=File(work,"comic-summary.json")
-            val total=try{NexusComicArchiveReport.write(summary,item.sha256,revision,count,stop,::retained)}
+            var historicalWordings=0L;var historicalOrders=0L
+            val total=try{NexusComicArchiveReport.write(summary,item.sha256,revision,count,stop){i->retained(i)?.also{proof->
+                if(historical!=null){historicalWordings=Math.addExact(historicalWordings,proof.getLong("historicalWordings"))
+                    historicalOrders=Math.addExact(historicalOrders,proof.getLong("historicalOrders"))}
+            }}}
             catch(e:NexusTranslationCheckpoint.Invalid){checkpoint(e.index,count);return null}
+            if(historical!=null&&(historicalWordings!=historical.wordings||historicalOrders!=historical.orders))
+                throw NexusBookEnglishStaging.Incomplete("Not every historic lettering decision was rebound to the current source edition")
             // The private archive becomes the independently registered
             // original by atomic transfer, not by allocating a second copy.
             val estimate=Math.addExact(total,summary.length()+(count*2L+1)*512L+4096L)

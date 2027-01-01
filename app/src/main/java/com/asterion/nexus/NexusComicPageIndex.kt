@@ -128,6 +128,20 @@ internal object NexusComicPageIndex {
      * providers without seek support keep the full-file verification path.
      * A changed selected revision or failed receipt must never be bypassed. */
     fun read(app:Context,item:NexusRegistry.Item,index:Int,stop:()->Boolean):Selection? {
+        var owned:Bitmap?=null
+        try{return verified(app,item,index,stop){stored,proof,_,open->
+            val page=NexusRasterEdition.raster(app,false){open()}
+            owned=page
+            active(stop)
+            Selection(stored.report,stored.row,stored.chain,proof,page)
+        }}catch(e:Throwable){owned?.recycle();throw e}
+    }
+
+    /** Exact retained receipt and PNG member. The visitor borrows the same
+     * verified archive descriptor and must finish before it closes; no
+     * preview bitmap or whole historical archive is needed for rebinding. */
+    internal fun <T> verified(app:Context,item:NexusRegistry.Item,index:Int,stop:()->Boolean,
+                            visit:(Header,JSONObject,Long,()->java.io.InputStream)->T):T? {
         val registry=NexusRegistry(app)
         val draft=item.sha256
         val local=item.sourceKind!="cloud-verified" && registry.localPresent(item)
@@ -138,8 +152,7 @@ internal object NexusComicPageIndex {
         val row=stored.row
         require(registry.translationSourceMatches(draft,report.source,report.revision)){"Draft lineage changed"}
         val stem=String.format(Locale.ROOT,"%05d",index+1)
-        var owned:Bitmap?=null
-        fun inspect(handle:ParcelFileDescriptor):Selection?{
+        fun inspect(handle:ParcelFileDescriptor):T?{
             val opened=try{SeekableZip(handle)}catch(e:IOException){
                 if(!local && (e.cause as? android.system.ErrnoException)?.errno==android.system.OsConstants.ESPIPE)
                     return null
@@ -172,27 +185,18 @@ internal object NexusComicPageIndex {
                 check(bytesForPage().use{NexusTranslationCheckpoint.sha(it,stop)}==row.image){
                     "The selected English page changed."
                 }
-                // Draw the same checked member through the same descriptor,
-                // not an independently reopened archive or an ordinal that
-                // could now point at an inserted image.
+                // Consume only the same checked member under this exact
+                // descriptor, not a second archive or mutable ordinal.
                 active(stop)
-                val page=NexusRasterEdition.raster(app,false){bytesForPage()}
-                owned=page
-                active(stop)
-                Selection(report,row,stored.chain,proof,page)
+                visit(stored,proof,image.size){bytesForPage()}.also{active(stop)}
             }
         }
-        try{
-            val result=if(local)localPage(registry,item,::inspect) else{
+        val result=if(local)localPage(registry,item,::inspect) else{
                 val remote=NexusCloudRetention.archiveLocation(registry,item)?:return null
                 NexusCloudRetention.readSelectedRange(app,item,remote,::inspect)
             }
-            active(stop)
-            check(registry.translationSourceMatches(draft,report.source,report.revision)){"Draft lineage changed"}
-            return result
-        }catch(e:Throwable){
-            owned?.recycle()
-            throw e
-        }
+        active(stop)
+        check(registry.translationSourceMatches(draft,report.source,report.revision)){"Draft lineage changed"}
+        return result
     }
 }

@@ -358,7 +358,12 @@ class NexusTranslationQueue(context:Context){
             while(true){
                 val rows=db.rawQuery("""SELECT sha,model,output,source_location FROM jobs
                     WHERE sha>? AND state='draft_verified' AND source_location IS NOT NULL AND output IS NOT NULL
-                    AND (model LIKE '%:comic-page-dialogue-v7:%' OR model LIKE '%:comic-page-dialogue-v8:%')
+                    AND (model LIKE '%:comic-page-dialogue-v7:%' OR model LIKE '%:comic-page-dialogue-v8:%' OR
+                        (model LIKE '%:comic-page-dialogue-v9-enclosed-only:%' AND model NOT LIKE '%:history-rebind-v1:%'
+                          AND (EXISTS(SELECT 1 FROM comic_wording w WHERE w.source_sha=jobs.sha)
+                            OR EXISTS(SELECT 1 FROM comic_dialogue_events e WHERE e.source_sha=jobs.sha
+                              AND e.ordered_keys IS NOT NULL AND e.id=(SELECT MAX(x.id) FROM comic_dialogue_events x
+                                WHERE x.source_sha=e.source_sha AND x.language=e.language AND x.page=e.page)))))
                     AND NOT EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model
                         AND r.draft=jobs.output AND (r.state='ready' OR r.release_sha IS NOT NULL))
                     ORDER BY sha LIMIT 128""",arrayOf(after)).use{r->
@@ -450,16 +455,16 @@ class NexusTranslationQueue(context:Context){
                 val rows=db.rawQuery("""SELECT sha,mime,source_location FROM jobs WHERE sha>? AND
                     mime IN ('application/vnd.comicbook+zip','application/x-cbz','application/zip','application/x-zip-compressed')
                     AND source_location IS NOT NULL AND output IS NULL AND language_authority<>'owner'
-                    AND state='language_review' AND language_authority='conflicting-source-evidence' ORDER BY sha LIMIT 128""",arrayOf(after)).use{r->
+                    AND state='language_review' AND (language_authority='conflicting-source-evidence' OR error LIKE 'Existing illustrated wording, order or withdrawal must retain%') ORDER BY sha LIMIT 128""",arrayOf(after)).use{r->
                     buildList{while(r.moveToNext())add(Triple(r.getString(0),r.getString(1),r.getLong(2)))}}
                 if(rows.isEmpty())break
                 for((sha,mime,location) in rows){
                     after=sha
                     val original=registry.findLocation(location,sha)?:continue
-                    if(original.mime!=mime||!NexusTranslationReadingReadiness.mixedIllustratedBook(app,original))continue
+                    if(original.mime!=mime||!NexusTranslationReadingReadiness.mixedIllustratedBook(app,original)||!NexusMixedComicAuthority.snapshot(db,sha).rebindable)continue
                     db.execSQL("""UPDATE jobs SET language='mul',language_authority='mixed-scoped',state='queued',next=0,total=0,error=NULL,
                         run_token=NULL,updated=? WHERE sha=? AND source_location=? AND output IS NULL AND state='language_review'
-                        AND language_authority='conflicting-source-evidence'""",arrayOf(System.currentTimeMillis(),sha,location))
+                        AND (language_authority='conflicting-source-evidence' OR error LIKE 'Existing illustrated wording, order or withdrawal must retain%')""",arrayOf(System.currentTimeMillis(),sha,location))
                 }
             }
         }
@@ -1453,7 +1458,7 @@ class NexusTranslationQueue(context:Context){
         fun verifyOccurrences(){if(!currentOccurrences())throw InterruptedIOException("Occurrence corrections changed; retry with the approved wording")}
         try{
             check(job.mime=="application/epub+zip"||NexusTranslationReadingReadiness.standaloneBook(app,item)||comic){"Certified mixed-language admission requires an exact retained book"}
-            if(comicAuthority!=null&&!comicAuthority.clear)throw NexusBookEnglishStaging.Incomplete(
+            if(comicAuthority!=null&&!comicAuthority.rebindable)throw NexusBookEnglishStaging.Incomplete(
                 "Existing illustrated wording, order or withdrawal must retain its exact prior contract; no replacement was produced")
             if(initialOccurrenceEpoch>0&&job.mime!="application/epub+zip"){
                 update(job,"language_review","Existing passage-specific corrections need their exact prior wording contract; no replacement was produced.")
@@ -1468,6 +1473,7 @@ class NexusTranslationQueue(context:Context){
             check(root.canonicalFile==root.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
             val certified=slice.input.file(app,registry,item,shouldStop){file->
                 if(occurrences!=null)NexusBookEnglishStaging.prepareCorrectedMixedEpub(app,file,root,occurrences,shouldStop)
+                else if(comicAuthority!=null&&!comicAuthority.clear)NexusBookEnglishStaging.prepareCorrectedMixedComic(app,file,job.mime,root,comicAuthority,shouldStop)
                 else if(job.mime==NexusDocxEdition.MIME)NexusBookEnglishStaging.prepareStandaloneProse(app,file,job.mime,"mul",root,shouldStop)
                 else NexusBookEnglishStaging.prepare(app,file,job.mime,"mul",root,shouldStop)
             }
@@ -1480,6 +1486,7 @@ class NexusTranslationQueue(context:Context){
                 certificate.getString("terms")==memory.policy&&certificate.getBoolean("completeReadingCoverage")&&
                 certificate.getBoolean("independentTechnicalReadiness")&&!certificate.getBoolean("ownerAccepted"))
             verifyOccurrences()
+            check(comicAuthority==null||comicAuthority.certified(certificate))
             check(occurrences==null||NexusCorpusProtocol.same(certificate.getJSONObject("occurrenceCorrections"),occurrences.proof()))
             val count=certificate.getInt("readerUnits");check(count>0)
             if(!certified.changed){
@@ -1612,7 +1619,9 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v9-enclosed-only:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
+            val comicHistory=if(comic!=null)NexusMixedComicAuthority.snapshot(db,job.sha).takeIf{it.wordings>0L||it.orders>0L}else null
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v9-enclosed-only:review:"+comic.fingerprint+
+                (comicHistory?.let{":history-rebind-v1:"+it.digest}.orEmpty()) else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
             fun dialogueEpoch()=DB(app).use{h->
                 NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
             }
@@ -1653,7 +1662,7 @@ class NexusTranslationQueue(context:Context){
                     {translated(it,engine,memory,shouldStop)},{next,total->
                         slice.input.recheck(registry,item)
                         if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
-                    },order,{source,prior,following,_->comicContext(source,engine,memory,prior,following,shouldStop)}){page,key,source->
+                    },order,{source,prior,following,_->comicContext(source,engine,memory,prior,following,shouldStop)},historical=comicHistory){page,key,source->
                     comic.wording(page,key,source)?.let{NexusLorePolicy.checked(source,it,memory.terms)}
                 }
             }else NexusProseReview.Recorder(app,job.sha,job.language,revision,job.token,memory).use{review->
@@ -1698,6 +1707,7 @@ class NexusTranslationQueue(context:Context){
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(comic==null || dialogueEpoch()==epoch){"Dialogue order changed. Retry using the reviewed page sequence."}
                 require(comic==null||comicCorrections(job.sha).fingerprint==comic.fingerprint){"Owner wording changed during translation; retry with the approved correction"}
+                require(comicHistory==null||NexusMixedComicAuthority.snapshot(db,job.sha)==comicHistory){"Historic lettering decisions changed; retry with their current source evidence"}
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(comic!=null)".cbz" else ".epub"}
                 val title=source.displayName.substringBeforeLast('.')+(if(comic!=null)" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
                 val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(comic!=null)"application/vnd.comicbook+zip" else "application/epub+zip"}

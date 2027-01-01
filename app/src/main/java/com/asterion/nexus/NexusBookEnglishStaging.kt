@@ -240,7 +240,7 @@ internal object NexusBookEnglishStaging {
                 return translate(text,lang,address,nextSource,sourceAttestation,inline,label,legacyStreamContext)
             }
             val spans=NexusMixedReadablePassages.plan(text,inline,edition,terms.terms)
-                ?:throw Incomplete("A readable source passage combines scripts without independently resolved sentence boundaries")
+                ?:throw Incomplete("A readable source passage combines scripts without independently resolved language-transition boundaries")
             val result=buildString {
                 for((i,span) in spans.withIndex()){
                     active(stop)
@@ -372,6 +372,19 @@ internal object NexusBookEnglishStaging {
             translations=Math.incrementExact(translations);approvedTranslations=Math.incrementExact(approvedTranslations)
             authority.observe(actual,null,"en",isolatedAtom=true)
             return actual
+        }
+        fun approvedHistory(text:String,english:String,address:String,lang:String?):String{
+            val exact=visibleTarget(text,english,terms.terms)
+            active(stop)
+            translations=Math.incrementExact(translations);approvedTranslations=Math.incrementExact(approvedTranslations)
+            authority.observe(exact,null,"en",isolatedAtom=true)
+            if(lang in supported){
+                val key=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
+                    .put("literal",p.digest(text)).put("terms",terms.policy).put("language",lang)
+                    .put("authority","exact-historical-comic-wording"))
+                prior=NexusProseContext.Prior(key,text,exact);priorLanguage=lang;earlier=emptyList()
+            }else reset()
+            return exact
         }
         fun translateAttribute(text:String,lang:String,address:String,sourceAttestation:String?,inlineLanguage:String?):String{
             val oldPrior=prior;val oldEarlier=earlier;val oldLanguage=priorLanguage
@@ -1962,11 +1975,12 @@ internal object NexusBookEnglishStaging {
         }
     }
     private fun comic(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,stop:()->Boolean,
-                      actualArchiveSha:String?=null):Edition{
+                      actualArchiveSha:String?=null,history:NexusMixedComicAuthority.Snapshot?=null):Edition{
         val files=NexusZipExtraction.open(source){stop()}.use{it.plan.files};val indexed=files.associateBy{it.originalPath}
         val pages=BookArchive(c,Uri.fromFile(source),false).use{reader->List(reader.imageCount()){reader.imageName(it)}}
         if(pages.isEmpty()||pages.distinct().size!=pages.size||pages.any{it !in indexed})throw Incomplete("Illustrated book has no verified complete page order")
         NexusComicResources.readingDirectory(c,pages.size)
+        if(history!=null&&(!history.rebindable||history.lastPage>=pages.size))throw Incomplete("Historical illustrated corrections do not cover the current exact page inventory")
         val proofs=ArrayList<JSONObject>();var changed=false;var hasEnglish=false
         val out=File(work,"english.zip")
         val ocrModels=linkedSetOf<String>()
@@ -1982,6 +1996,7 @@ internal object NexusBookEnglishStaging {
                         row.optString("policy")==POLICY&&row.optString("source")==sourceSha&&row.optString("sourceSha256")==sha&&
                             row.optString("terms")==terms.policy&&row.optString("sourcePath")==path&&row.optLong("sourceBytes")==entry.length&&
                             row.optInt("page",-1)==i&&row.optBoolean("complete")&&row.has("reading")&&
+                            (history==null||row.optString("historicalDigest")==history.digest&&row.has("historicalWordings")&&row.has("historicalOrders"))&&
                             (row.optBoolean("hasEnglish")||row.has("visualNeutralEvidence"))&&
                             row.optString("letteringPolicy")==NexusComicEdition.LETTERING_POLICY&&
                             row.optString("languageAuthorityPolicy")==NexusEnglishAuthority.POLICY&&
@@ -1997,6 +2012,7 @@ internal object NexusBookEnglishStaging {
                         val raw=zip.getEntry(path)?:throw Incomplete("Missing exact comic page")
                         val bitmap=NexusRasterEdition.raster(c,true){zip.getInputStream(raw)}
                         try {
+                            val historical=history?.let{NexusMixedComicAuthority.page(c,sourceSha,i,it,bitmap,stop)}
                             val ocr=zip.getInputStream(raw).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
                             ocrCoverage(ocr,bitmap.width,bitmap.height)
                             val foreign=ocr.regions.filter{NexusTranslationQueue.hasCjk(it.text)}
@@ -2015,6 +2031,7 @@ internal object NexusBookEnglishStaging {
                             var outputSha=sha;var outputBytes=entry.length
                             var lettering=0;var outputModel="";var reading:JSONObject?=null;var dialogueMethod=""
                             var neutralEvidence:JSONObject?=null
+                            var historicalWordings=0;var historicalOrders=0
                             if(foreign.isNotEmpty()){
                                 val observed=foreign.mapNotNull{NexusTranslationQueue.scriptEvidence(it.text).language}.toSet()
                                 val mixed=declared=="mul"||observed.size>1||foreign.any{NexusTranslationQueue.scriptEvidence(it.text).mixed}
@@ -2039,13 +2056,22 @@ internal object NexusBookEnglishStaging {
                                     priorLanguage=local
                                     val next=following?.takeIf{local!="mul"&&runCatching{localLanguage(it)==local}.getOrDefault(false)}
                                     passages.translateReading(literal,null,local,"comic:$i:"+(occurrence++),next,sourceAttestation=local).replace('\r',' ').replace('\n',' ').trim()
-                                },allowMixedLanguages=mixed){_,_->null}
+                                },allowMixedLanguages=mixed,historical=historical?.let{page->{current:List<NexusComicHistoricalCorrespondence.Region>->page.bind(current)}},
+                                    historicalWording={literal,english->
+                                        val local=runCatching{localLanguage(literal)}.getOrNull()
+                                        priorLanguage=local
+                                        passages.approvedHistory(literal,english,"comic:$i:"+(occurrence++),local)
+                                    }){_,_->null}
                                 try{
                                     if(receipt.getJSONArray("unresolved").length()!=0)
                                         throw Incomplete("Comic page ${i+1} still has unresolved source lettering or artwork overlap")
                                     if(!NexusComicDialogue.permitsAutomatic(receipt))
                                         throw Incomplete("Comic page ${i+1} has competing source dialogue orders; automatic release held")
                                     dialogueMethod=NexusComicDialogue.METHOD
+                                    if(historical!=null){
+                                        historicalWordings=receipt.getInt("historicalWordings");historicalOrders=receipt.getInt("historicalOrders")
+                                        check(historicalWordings==historical.edits.size&&historicalOrders==historical.orders.size)
+                                    }
                                     val layout=receipt.getJSONObject("source_layout")
                                     val actual=receipt.getJSONObject("dialogue_order").getJSONArray("keys")
                                     val full=layout.getJSONArray("keys")
@@ -2075,6 +2101,8 @@ internal object NexusBookEnglishStaging {
                                     }
                                 }finally{if(!image.isRecycled)image.recycle()}
                             }else{
+                                if(historical!=null&&(historical.edits.isNotEmpty()||historical.orders.isNotEmpty()))
+                                    throw Incomplete("Historical illustrated dialogue is absent from the current source OCR")
                                 if(ocr.regions.any{latin(it.text)})passages.reset()
                                 reading=NexusCertifiedComicText.capture(ocr,null,bitmap.width,bitmap.height,declared,outputSha,outputBytes,stop)
                                 neutralEvidence=visualNeutralPage(ocr,null,bitmap.width,bitmap.height)
@@ -2090,7 +2118,9 @@ internal object NexusBookEnglishStaging {
                                 .put("languageAuthorityPolicy",NexusEnglishAuthority.POLICY)
                                 .put("nativeLatinModelRevision",passages.authority.verifier?.revision.orEmpty())
                                 .put("stats",passages.stats(before,beforeComparison,beforeNative,beforeApproved,beforeAuthority))
-                                .put("context",passages.contextState()).also{save(saved,it)}
+                                .put("context",passages.contextState()).apply{history?.let{
+                                    put("historicalDigest",it.digest).put("historicalWordings",historicalWordings).put("historicalOrders",historicalOrders)
+                                }}.also{save(saved,it)}
                         }finally{bitmap.recycle()}
                     }
                     proofs+=row
@@ -2098,6 +2128,11 @@ internal object NexusBookEnglishStaging {
                     ocrModels+=row.getString("ocrModel");row.getString("outputOcrModel").takeIf(String::isNotBlank)?.let(ocrModels::add)
                 }
                 val languageProof=passages.languageReceipt()
+                if(history!=null){
+                    val wordings=proofs.sumOf{it.getLong("historicalWordings")};val orders=proofs.sumOf{it.getLong("historicalOrders")}
+                    if(wordings!=history.wordings||orders!=history.orders)throw Incomplete("Not every historic illustrated decision was recovered in the current complete edition")
+                    languageProof.put("historicalWordings",wordings).put("historicalOrders",orders)
+                }
                 if(proofs.all{it.optJSONObject("visualNeutralEvidence")!=null})
                     languageProof.put("visualReadingNeutral",true).put("visualNeutralPages",proofs.size)
                         .put("visualPolicy","visual-neutral-no-observed-dialogue/1")
@@ -2888,6 +2923,8 @@ internal object NexusBookEnglishStaging {
         prepareImpl(c,original,mime,declaredLanguage,stage,null,stop)
     fun prepareCorrectedMixedEpub(c:Context,original:File,stage:File,occurrences:NexusEpubOccurrenceCorrections.Projection,stop:()->Boolean):Certified=
         prepareImpl(c,original,epub,"mul",stage,null,stop,occurrences)
+    fun prepareCorrectedMixedComic(c:Context,original:File,mime:String,stage:File,history:NexusMixedComicAuthority.Snapshot,stop:()->Boolean):Certified=
+        prepareImpl(c,original,mime,"mul",stage,null,stop,history=history)
     fun prepareIllustratedPdf(c:Context,original:File,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
         prepareImpl(c,original,"application/pdf",declaredLanguage,stage,"illustrated",stop)
     fun prepareWrittenPdf(c:Context,original:File,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
@@ -2895,11 +2932,13 @@ internal object NexusBookEnglishStaging {
     fun prepareStandaloneProse(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
         prepareImpl(c,original,mime,declaredLanguage,stage,"standalone",stop)
     private fun prepareImpl(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,
-                            pdfAdmission:String?,stop:()->Boolean,occurrences:NexusEpubOccurrenceCorrections.Projection?=null):Certified{
+                            pdfAdmission:String?,stop:()->Boolean,occurrences:NexusEpubOccurrenceCorrections.Projection?=null,
+                            history:NexusMixedComicAuthority.Snapshot?=null):Certified{
         active(stop)
         val source=original.canonicalFile;val root=stage.canonicalFile
         require(source==original.absoluteFile&&source.isFile&&source.length()>0&&root==stage.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
         require(occurrences==null||(mime==epub&&declaredLanguage=="mul"))
+        require(history==null||(NexusTranslationQueue.mixedComicMime(mime)&&declaredLanguage=="mul"&&history.rebindable))
         require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission in setOf("illustrated","written")||
             pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI)))
         val sourceHashJournal=File(root,"source-sha.json")
@@ -2907,12 +2946,20 @@ internal object NexusBookEnglishStaging {
         val originalProof=NexusPrivateResumableHash.measure(source,sourceHashJournal,sourceHashScope,stop)
         val sourceLength=originalProof.bytes;val sourceSha=originalProof.sha
         require(occurrences==null||occurrences.source==sourceSha){"Occurrence correction projection belongs to a different source"}
+        fun comicAuthority()=if(NexusTranslationQueue.mixedComicMime(mime))NexusTranslationQueue.DB(c).use{h->
+            NexusMixedComicAuthority.snapshot(h.readableDatabase,sourceSha)}else null
+        val observedHistory=comicAuthority()
+        if(history!=null&&observedHistory!=history)throw Pending("Historical illustrated corrections changed; retry with their current source evidence")
+        if(observedHistory?.rebindable==false)throw Incomplete("The prior illustrated review or withdrawal remains unresolved; no replacement was produced")
+        val boundHistory=observedHistory?.takeUnless{it.clear}
+        fun verifyHistory(){if(comicAuthority()!=observedHistory)throw Pending("Historical illustrated decisions changed during preparation")}
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
         val key=p.digest(JSONObject().put("policy",POLICY).put("source",sourceSha).put("mime",mime)
             .put("language",declared?:JSONObject.NULL).put("terms",terms.policy).apply{
                 if(pdfAdmission=="written")put("pdfEdition","hybrid-written-v2")
                 occurrences?.let{put("occurrenceCorrections",it.digest)}
+                boundHistory?.let{put("comicSourceAuthority",it.digest)}
             })
         val work=File(root,"english-$key").canonicalFile
         require(work.parentFile==root&&source!=work&&(work.isDirectory||work.mkdirs()||work.isDirectory))
@@ -2934,6 +2981,7 @@ internal object NexusBookEnglishStaging {
                 !row.optBoolean("independentTechnicalReadiness")||!row.optBoolean("completeReadingCoverage")||row.optBoolean("ownerAccepted")||
                 row.optJSONObject("englishLanguageAuthority")?.optString("policy")!=NexusEnglishAuthority.POLICY)return null
             if(occurrences!=null&&row.optJSONObject("occurrenceCorrections")?.let{p.canonical(it)}!=p.canonical(occurrences.proof()))return null
+            if(boundHistory!=null&&!boundHistory.certified(row))return null
             val languageProof=row.getJSONObject("englishLanguageAuthority")
             if(!languageProof.optBoolean("qualifiedSourceOrTargetAuthority")&&
                 !(certifiedMime==zipMime&&row.optBoolean("languageNeutralReading")&&
@@ -2951,15 +2999,15 @@ internal object NexusBookEnglishStaging {
             }else if(row.optJSONArray("memberMap")==null)return null
             return Certified(result,certifiedMime,row.getString("outputSha256"),result.length(),sourceSha,row,changed)
         }
-        retained()?.let{return it}
+        retained()?.let{verifyHistory();return it}
         return NexusTranslationQueue.nativeSlice(stop){
-            retained()?.let{return@nativeSlice it}
+            retained()?.let{verifyHistory();return@nativeSlice it}
             val edition=when(mime){epub->written(c,source,work,sourceSha,declared,terms,stop,occurrences=occurrences)
                 "text/plain"->plainText(c,source,work,sourceSha,declared,terms,stop)
                 "application/pdf"->if(pdfAdmission=="written")writtenPdf(c,source,work,sourceSha,declared,terms,stop) else illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
                 "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
-                else->comic(c,source,work,sourceSha,declared,terms,stop,actualArchiveSha=sourceSha)}
-            active(stop)
+                else->comic(c,source,work,sourceSha,declared,terms,stop,actualArchiveSha=sourceSha,history=boundHistory)}
+            active(stop);verifyHistory()
             if(source.length()!=sourceLength||(!originalProof.current()&&
                 NexusPrivateResumableHash.measure(source,sourceHashJournal,sourceHashScope,stop).sha!=sourceSha)||
                 NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
@@ -2984,6 +3032,11 @@ internal object NexusBookEnglishStaging {
                 .put("arbitraryLatinLanguageIndependentlyIdentified",false)
                 .put("englishLanguageAuthority",edition.languageAuthority)
             occurrences?.let{row.put("occurrenceCorrections",it.proof())}
+            boundHistory?.let{
+                row.put("comicSourceAuthority",it.digest).put("historicalWordings",edition.languageAuthority.getLong("historicalWordings"))
+                    .put("historicalOrders",edition.languageAuthority.getLong("historicalOrders"))
+                check(it.certified(row))
+            }
             edition.standalone?.let{row.put("standaloneSourceProjection",it)}
             val memberIndex=edition.mapIndex
             if(memberIndex==null)row.put("memberMap",edition.maps)
@@ -3015,7 +3068,7 @@ internal object NexusBookEnglishStaging {
                     .put("pdfWrittenOriginalVisualPreserved",true).put("pdfWrittenHybridPages",hybrids)
                     .put("pdfWrittenOcrBackedPages",scans+hybrids).put("pdfAllLetterRecallIndependentlyProven",false)
             }
-            save(receipt,row)
+            verifyHistory();save(receipt,row)
             // Intermediate payload belongs to this job and is no longer
             // needed after the exact final local output is independently
             // reopened. The caller retains the verified original source
