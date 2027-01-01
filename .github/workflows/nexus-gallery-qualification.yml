@@ -110,7 +110,7 @@ jobs:
   native-source-verification:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-qualify]') || contains(github.event.head_commit.message, '[native-methodology-qualify]')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -177,7 +177,11 @@ jobs:
             weak_semantic_paged_fit_is_joint_and_exact_after_reopen \
             weak_semantic_joint_qualification_preserves_fixed_prior_and_excludes_reused_holdout \
             signed_semantic_page_reopens_exact_projection_and_group \
-            owned_geometry_expression_preserves_source_identity_without_a_domain_callback
+            owned_geometry_expression_preserves_source_identity_without_a_domain_callback \
+            nonexclusive_heavy_groups_preserve_large_and_shared_rosters_and_atomic_relations \
+            exact_variant_and_scoped_view_keep_fixed_identity_out_of_delegated_population \
+            declared_avatar_expression_emits_one_reopenable_body_and_mouth_clip \
+            exact_scoped_relation_index_retains_independent_proofs_and_dependency_tiers
           do
             log="$(mktemp)"
             if cargo +1.101.0 test --locked --lib -j1 "$test" -- --test-threads=1 | tee "$log" &&
@@ -243,6 +247,7 @@ jobs:
           export PYTHONPATH="$PWD:$PWD/tests"
           python3 -m unittest test_knowledge_portable.PortableKnowledgeTests.test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input -v
           python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once -v
+          python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_independent_signed_population_keeps_scoped_repeated_selections_and_exact_artifacts -v
           echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve failed host FFI binary in bounded diagnostic pieces
         id: ffi_parts
@@ -365,6 +370,22 @@ jobs:
         with:
           name: gallery-native-rendered-fixtures-${{ github.sha }}
           path: ${{ runner.temp }}/gallery-native-visuals/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Execute full native host regression suite once on the integrated revision
+        if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-full-qualify]')) }}
+        working-directory: vendor/asterion-format/native
+        shell: bash
+        run: |
+          set -o pipefail
+          # Resource-bound host invocation. A timeout is a failed/incomplete
+          # qualification, not a pass; all earlier targeted receipts survive.
+          timeout 75m cargo +1.101.0 test --locked --lib -j1 -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/nexus-full-native.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexus-full-native-receipt-${{ github.sha }}
+          path: ${{ runner.temp }}/nexus-full-native.log
           if-no-files-found: ignore
           retention-days: 7
       - name: Keep source and device qualification distinct
