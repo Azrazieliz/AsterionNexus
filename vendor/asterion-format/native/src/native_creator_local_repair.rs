@@ -268,9 +268,94 @@ fn domain(candidate:&Value,context:&Value,operational:bool,transfer:bool,elabora
         _=>Err("E_SCOPE: local source repair applies to independent Knowledge only".into())
     }
 }
-/// Test complete actual learned alternatives independently. A unique
-/// improved local result may survive even if unrelated learned fields
-/// differ. A composite is never attributed to the full learned decoder.
+/// Re-ground one actual intervention against the complete original evidence.
+/// A successful subset is a scoped repair, never a new independent full
+/// decode or a claim that the entire proposed Knowledge has been accepted.
+fn assess_intervention(base:&Value,row:&Value,slots:&[Patch],original:&Value,revised:&Value,
+    plan:&Value,context:&Value,operational:bool,transfer:bool,elaboration:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    b.with_live_scope(|b|->Result<Option<Value>>{
+        let bytes=crate::native_program::value_bytes(base,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&row["value"],b.max_bytes,0)?)
+            .ok_or("E_LIMIT: actual learned repair alternative")?;
+        b.reserve(bytes.checked_mul(5).ok_or("E_LIMIT: local Creator repair candidate")?)?;
+        let Ok(actual)=creator_tree::materialize_proposal(&row["value"])else{return Ok(None)};
+        if actual["derivative"]!=base["derivative"]{return Ok(None)}
+        let mut candidate=base.clone();
+        if !replace(&mut candidate,&actual,slots,b,c)?{return Ok(None)}
+        let tree=creator_tree::type_proposal(&candidate)?;
+        let mut selected=row.clone();selected["value"]=tree.clone();
+        selected["likelihoodAppliesToRawLearnedTreeOnly"]=json!(true);
+        let frontier=json!({"complete":true,"values":[selected],"bounded_search":revised["bounded_search"],"decode_policy":revised["decode_policy"]});
+        let grounded=domain(&frontier,context,operational,transfer,elaboration,b,c)?;
+        let a=&original["bounded_search"]["sourceGrounding"];let z=&grounded["bounded_search"]["sourceGrounding"];
+        let Some(repaired)=grounding::source_repair_count(a,z,b,c)?else{return Ok(None)};
+        // The selected diagnosis itself must now be supported. A smaller
+        // change cannot pass by repairing only an unrelated side effect.
+        let target=plan["id"].as_str().ok_or("E_TYPE: local source repair address")?;
+        let mut found=false;
+        for measured in z["claims"].as_array().into_iter().flatten(){
+            if measured["state"]=="supported"&&id(measured,b,c)?==target{found=true;break}
+        }
+        if !found{return Ok(None)}
+        let mut result=grounded;
+        let record=json!({"id":target,"patches":paths_wire(slots),"permittedPatches":plan["patches"],"repairedClaims":repaired,
+            "priorTreeDigest":plan["priorTreeDigest"],"localTreeDigest":digest("creator-local-repair-result/1",&tree,b,c)?,
+            "learnedTreeDigest":digest("creator-local-repair-learned/1",&row["value"],b,c)?,
+            "correctiveContextDigest":digest("creator-local-repair-context/1",&plan["context"],b,c)?,
+            "unrelatedOriginalStructurePreserved":true,"fullLearnedTreeEquivalent":actual==candidate,
+            "independentlyAccepted":false});
+        result["values"][0]["sourceLocalRepair"]=record;
+        result["values"][0]["sourceRepairTeaching"]=json!({"tree":row["value"],"context":plan["context"],"fullEquivalent":actual==candidate});
+        Ok(Some(result))
+    })
+}
+/// Test complements and subgroups of a failed joint intervention. This
+/// diagnostic design neither synthesizes slot values nor searches a domain
+/// specific list of answers. It streams each distinct subset, in progressively
+/// finer partitions, under the same native budget and cancellation as the
+/// complete intervention. It does not claim exhaustive combinatorial search.
+fn narrower_interventions(n:usize,mut visit:impl FnMut(&[usize])->Result<()>)->Result<()> {
+    if n<2{return Ok(())}
+    let mut division=n;
+    let mut prior_width=0;
+    loop{
+        let width=n.div_ceil(division);
+        if width!=prior_width{
+            let mut start=0;
+            while start<n{
+                let end=start.saturating_add(width).min(n);
+                let length=end-start;
+                // Singletons already occur in the first partition. A tail
+                // remainder may repeat, but does not introduce a new scope.
+                if length<n&&(width==1||length>1){
+                    let subset:Vec<_>=(start..end).collect();
+                    visit(&subset)?;
+                    let remainder=n-length;
+                    if remainder>1&&remainder!=width{
+                        let complement:Vec<_>=(0..start).chain(end..n).collect();
+                        visit(&complement)?;
+                    }
+                }
+                start=end;
+            }
+            prior_width=width;
+        }
+        if division==2{break}
+        division=(division/2).max(2);
+    }
+    Ok(())
+}
+fn remember_success(successes:&mut BTreeMap<String,Value>,result:Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let key=result["values"][0]["sourceLocalRepair"]["localTreeDigest"].as_str().ok_or("E_TYPE: local source repair tree digest")?.to_owned();
+    if successes.get(&key).is_none_or(|old|old["values"][0]["sourceRepairTeaching"]["fullEquivalent"]!=true&&result["values"][0]["sourceRepairTeaching"]["fullEquivalent"]==true){
+        retained(&result,b,c)?;successes.insert(key,result);
+    }
+    Ok(())
+}
+/// Test complete actual learned alternatives independently. If every
+/// complete intervention fails, isolate its implicated fields, then repeat
+/// the exact full-context operation and regression checks. Distinct equally
+/// admissible proposals remain unresolved; no arbitrary score is promoted.
 pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,operational:bool,transfer:bool,elaboration:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(prior)=one(original)else{return Ok(None)};
     if revised["complete"]!=true||plan["priorTreeDigest"]!=digest("creator-local-repair-prior-tree/1",raw(prior),b,c)?{return Ok(None)}
@@ -279,46 +364,37 @@ pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,op
     let claim=&plan["claim"];let slots=patches_policy(&base,claim,operational,b,c)?;
     if plan["patches"]!=paths_wire(&slots)||slots.is_empty(){return Ok(None)}
     let mut successes=BTreeMap::<String,Value>::new();
-    for row in revised["values"].as_array().into_iter().flatten(){
+    let alternatives=revised["values"].as_array().ok_or("E_TYPE: learned repair alternatives")?;
+    for row in alternatives{
         b.charge(1,c)?;
-        let assessed=b.with_live_scope(|b|->Result<Option<Value>>{
-            let bytes=crate::native_program::value_bytes(&base,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&row["value"],b.max_bytes,0)?)
-                .ok_or("E_LIMIT: actual learned repair alternative")?;
-            b.reserve(bytes.checked_mul(5).ok_or("E_LIMIT: local Creator repair candidate")?)?;
-            let Ok(actual)=creator_tree::materialize_proposal(&row["value"])else{return Ok(None)};
-            if actual["derivative"]!=base["derivative"]{return Ok(None)}
-            let mut candidate=base.clone();
-            if !replace(&mut candidate,&actual,&slots,b,c)?{return Ok(None)}
-            let tree=creator_tree::type_proposal(&candidate)?;
-            let mut selected=row.clone();selected["value"]=tree.clone();
-            selected["likelihoodAppliesToRawLearnedTreeOnly"]=json!(true);
-            let frontier=json!({"complete":true,"values":[selected],"bounded_search":revised["bounded_search"],"decode_policy":revised["decode_policy"]});
-            let grounded=domain(&frontier,context,operational,transfer,elaboration,b,c)?;
-            let a=&original["bounded_search"]["sourceGrounding"];let z=&grounded["bounded_search"]["sourceGrounding"];
-            let Some(repaired)=grounding::source_repair_count(a,z,b,c)?else{return Ok(None)};
-            // The selected diagnosis itself must now be supported, rather
-            // than repairing an unrelated side effect.
-            let target=plan["id"].as_str().ok_or("E_TYPE: local source repair address")?;
-            let mut found=false;
-            for measured in z["claims"].as_array().into_iter().flatten(){
-                if measured["state"]=="supported"&&id(measured,b,c)?==target{found=true;break}
-            }
-            if !found{return Ok(None)}
-            let mut result=grounded;
-            let record=json!({"id":target,"patches":plan["patches"],"repairedClaims":repaired,
-                "priorTreeDigest":plan["priorTreeDigest"],"localTreeDigest":digest("creator-local-repair-result/1",&tree,b,c)?,
-                "learnedTreeDigest":digest("creator-local-repair-learned/1",&row["value"],b,c)?,
-                "correctiveContextDigest":digest("creator-local-repair-context/1",&plan["context"],b,c)?,
-                "unrelatedOriginalStructurePreserved":true,"fullLearnedTreeEquivalent":actual==candidate,
-                "independentlyAccepted":false});
-            result["values"][0]["sourceLocalRepair"]=record;
-            result["values"][0]["sourceRepairTeaching"]=json!({"tree":row["value"],"context":plan["context"],"fullEquivalent":actual==candidate});
-            Ok(Some(result))
-        })?;
-        if let Some(result)=assessed{
-            let key=result["values"][0]["sourceLocalRepair"]["localTreeDigest"].as_str().ok_or("E_TYPE: local source repair tree digest")?.to_owned();
-            if successes.get(&key).is_none_or(|old|old["values"][0]["sourceRepairTeaching"]["fullEquivalent"]!=true&&result["values"][0]["sourceRepairTeaching"]["fullEquivalent"]==true){retained(&result,b,c)?;successes.insert(key,result);}
+        if let Some(result)=assess_intervention(&base,row,&slots,original,revised,plan,context,operational,transfer,elaboration,b,c)?{
+            remember_success(&mut successes,result,b,c)?;
         }
+    }
+    if successes.is_empty()&&slots.len()>1{
+        // A failed joint intervention warrants testing its narrower
+        // controls. Index scratch is bounded by the actual slot population;
+        // selected live candidates still debit the same production budget.
+        let scratch=(slots.len()as u64).checked_mul(16).ok_or("E_LIMIT: repair experiment scope")?;
+        b.reserve(scratch)?;
+        narrower_interventions(slots.len(),|indices|{
+            b.charge(indices.len()as u64+1,c)?;
+            let slot_bytes=indices.iter().try_fold(0u64,|sum,&i|{
+                let p=&slots[i];
+                let owner=p.owner.as_ref().map_or(0,|(a,z)|a.len()+z.len());
+                sum.checked_add((p.path.len()+owner)as u64+192).ok_or("E_LIMIT: repair slot storage")
+            })?;
+            for row in alternatives{
+                let assessed=b.with_live_scope(|b|{
+                    b.reserve(slot_bytes)?;
+                    b.charge(1,c)?;
+                    let subset=indices.iter().map(|&i|slots[i].clone()).collect::<Vec<_>>();
+                    assess_intervention(&base,row,&subset,original,revised,plan,context,operational,transfer,elaboration,b,c)
+                })?;
+                if let Some(result)=assessed{remember_success(&mut successes,result,b,c)?;}
+            }
+            Ok(())
+        })?;
     }
     if successes.len()==1{return Ok(successes.into_values().next())}
     if successes.len()>1&&base["derivative"]=="K03"&&claim["predicate"]=="realizes-selected-K02-interpretation"{
@@ -340,6 +416,49 @@ pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,op
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn joint_failure_diagnosis_probes_independent_subsets_and_complements()->Result<()>{
+        for n in 2..40{
+            let mut saw=BTreeSet::<Vec<usize>>::new();
+            narrower_interventions(n,|indices|{
+                assert!(!indices.is_empty()&&indices.len()<n);
+                assert!(indices.windows(2).all(|pair|pair[0]<pair[1]));
+                assert!(indices.iter().all(|i|*i<n));
+                saw.insert(indices.to_vec());Ok(())
+            })?;
+            for i in 0..n{
+                assert!(saw.contains(&vec![i]));
+                let complement:Vec<_>=(0..n).filter(|j|*j!=i).collect();
+                assert!(saw.contains(&complement));
+            }
+        }
+        Ok(())
+    }
+    #[test]fn subset_can_preserve_a_protected_dependent_field_without_inventing_values()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let base=json!({"data":{"relation":{"minimum":0,"maximum":2,"basis":"same"}}});
+        let learned=json!({"data":{"relation":{"minimum":3,"maximum":4,"basis":"different"}}});
+        let slots=vec![
+            Patch{path:"/data/relation/minimum".into(),owner:None,missing:false,remove:false},
+            Patch{path:"/data/relation/maximum".into(),owner:None,missing:false,remove:false},
+        ];
+        // Independent end condition: the actual upper support is four, and
+        // earlier established zero remains necessary for another consumer.
+        let qualifies=|v:&Value|v["data"]["relation"]["maximum"]==4&&v["data"]["relation"]["minimum"]==0&&v["data"]["relation"]["basis"]=="same";
+        let mut joint=base.clone();assert!(replace(&mut joint,&learned,&slots,&mut b,&cancel)?);
+        assert!(!qualifies(&joint));
+        let mut verified=BTreeSet::new();
+        narrower_interventions(slots.len(),|indices|{
+            let subset=indices.iter().map(|&i|slots[i].clone()).collect::<Vec<_>>();
+            let mut candidate=base.clone();
+            if replace(&mut candidate,&learned,&subset,&mut b,&cancel)?&&qualifies(&candidate){
+                verified.insert(candidate.to_string());
+            }
+            Ok(())
+        })?;
+        assert_eq!(verified.len(),1);
+        assert_eq!(serde_json::from_str::<Value>(verified.iter().next().unwrap())?,json!({"data":{"relation":{"minimum":0,"maximum":4,"basis":"same"}}}));
+        Ok(())
+    }
     #[test]fn native_theme_refinement_repair_preserves_valid_sibling_and_shared_law()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,30_000_000);
         let base=json!({"derivative":"K03","data":{"theme":{"shared":{"rules":{

@@ -33,9 +33,10 @@ internal object NexusCreatorDomainTrials {
                     out.put("theme.resolve",p.digest(JSONObject().put("defaultVersion",version).put("versions",theme.get("versions"))))
             }
             "K04"->data.optJSONObject("style")?.let{style->
-                val entry=entries(style.opt("studies")).firstOrNull{(_,study)->
+                val studies=entries(style.opt("studies")).filter{(_,study)->
                     study.optJSONObject("native")!=null&&study.opt("protectedFeatures") is JSONArray}
-                if(entry!=null)out.put("style.apply",p.digest(JSONObject().put("id",entry.first).put("study",entry.second)))
+                if(studies.isNotEmpty())out.put("style.apply",p.digest(JSONObject().put("studies",
+                    JSONArray(studies.map{(id,study)->JSONObject().put("id",id).put("study",study)}))))
             }
             "K05"->data.optJSONObject("artist")?.let{artist->
                 val sources=entries(artist.opt("eras")).filter{NexusCreatorArtistExtent.applicable(it.second)}
@@ -85,21 +86,24 @@ internal object NexusCreatorDomainTrials {
             }
             "K03"->data.optJSONObject("theme")?.let{theme->
                 val version=theme.optString("defaultVersion")
-                if(version.isNotBlank()&&entries(theme.opt("versions")).any{it.first==version})
-                    test("theme.resolve","actual retained Theme version resolution"){
-                        val out=invoke("theme.resolve",JSONObject().put("version",version))
-                        out.getString("version")==version&&out.optJSONObject("content")!=null&&out.optJSONObject("systems")!=null
+                val versions=entries(theme.opt("versions"))
+                if(version.isNotBlank()&&versions.any{it.first==version}){
+                    // The default version cannot certify its siblings. Reuse
+                    // the actual native resolver once per authored version.
+                    for((id,_) in versions)test("theme.resolve","actual retained Theme version resolution: $id"){
+                        val out=invoke("theme.resolve",JSONObject().put("version",id))
+                        out.getString("version")==id&&out.optJSONObject("content")!=null&&out.optJSONObject("systems")!=null
                     }
+                }
             }
             "K04"->data.optJSONObject("style")?.let{style->
                 // Only an actual retained prepared numeric native study may
                 // be evaluated here. No fabricated illustration or reference.
-                val entry=entries(style.opt("studies")).firstOrNull{(_,study)->
+                val studies=entries(style.opt("studies")).filter{(_,study)->
                     study.optJSONObject("native")!=null&&study.opt("protectedFeatures") is JSONArray}
-                if(entry!=null){
-                    val study=entry.second
+                for((id,study) in studies){
                     val protected=study.getJSONArray("protectedFeatures")
-                    test("style.apply","actual retained style study and protected-feature roundtrip"){
+                    test("style.apply","actual retained style study and protected-feature roundtrip: $id"){
                         val args=JSONObject().put("native",study.getJSONObject("native")).put("protectedFeatures",protected)
                             .put("seed",study.opt("seed")?:JSONObject.NULL)
                         val out=invoke("style.apply",args)

@@ -8,6 +8,8 @@ SOURCE=(SOURCES/'NexusCreatorAutoStudy.kt').read_text()
 INDEX=(SOURCES/'NexusResultIndex.kt').read_text()
 SCHEMA=SOURCE.split('private fun createIntake',1)[1].split('override fun onUpgrade',1)[0]
 STAGE=re.search(r'db.execSQL\("""(INSERT OR IGNORE INTO teaching_pending.*?)"""',SOURCE,re.S)[1]
+EVENT=re.search(r'writableDatabase.execSQL\("""(INSERT OR IGNORE INTO teaching_pending.*?)"""',SOURCE,re.S)[1]
+READY=re.search(r'writableDatabase.execSQL\("(UPDATE teaching_pending SET nextAt=0.*?)"',SOURCE)[1]
 FRONTIER=re.search(r'db.execSQL\("(UPDATE teaching_frontier.*?)"',SOURCE)[1]
 NEXT=re.search(r'rawQuery\("(SELECT ordinal,namespace,sha,profile FROM teaching_pending.*?)"',SOURCE)[1]
 PAGE=re.search(r'rawQuery\("""(SELECT ordinal,owner,sha,profile FROM result_locators.*?)"""',INDEX,re.S)[1]
@@ -36,4 +38,22 @@ class CreatorTeachingIntake(unittest.TestCase):
         self.discover();self.db.execute("UPDATE teaching_pending SET nextAt=100 WHERE sha='a'");self.assertEqual(self.db.execute(NEXT,(0,)).fetchone(),(4,'new','b','K05'));self.assertEqual(self.db.execute(NEXT,(100,)).fetchone(),(1,'old','a','K01'))
     def test_new_publication_after_completed_frontier(self):
         self.discover();self.db.execute("INSERT INTO result_locators VALUES(5,'later','c','K06','k:5')");self.assertEqual(self.discover(eligible=('c',)),[(5,'later','c','K06')]); self.assertEqual(self.db.execute('SELECT sha FROM teaching_pending ORDER BY ordinal').fetchall(),[('a',),('b',),('c',)])
+    def test_exact_construction_event_survives_frontier_race(self):
+        # The publication index advanced before the construction proof was
+        # committed, then the feedback worker died before enrollment.
+        self.discover(eligible=())
+        self.assertEqual(self.db.execute(NEXT,(0,)).fetchone(),None)
+        self.db.execute(EVENT,('a','old','K01','a'))
+        self.db.execute(EVENT,('a','old','K01','a'))
+        self.assertEqual(self.db.execute(NEXT,(0,)).fetchone(),(0,'old','a','K01'))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM teaching_pending').fetchone()[0],1)
+        self.db.execute("UPDATE teaching_pending SET nextAt=100 WHERE sha='a'")
+        self.assertEqual(self.db.execute(NEXT,(0,)).fetchone(),None)
+        self.db.execute(READY,('a',))
+        self.assertEqual(self.db.execute(NEXT,(0,)).fetchone(),(0,'old','a','K01'))
+        self.assertEqual(self.db.execute('SELECT ordinal FROM teaching_frontier').fetchone()[0],4)
+    def test_event_cannot_reoffer_consumed_source(self):
+        self.db.execute("INSERT INTO evidence VALUES('a')")
+        self.db.execute(EVENT,('a','old','K01','a'))
+        self.assertIsNone(self.db.execute(NEXT,(0,)).fetchone())
 if __name__=='__main__':unittest.main()

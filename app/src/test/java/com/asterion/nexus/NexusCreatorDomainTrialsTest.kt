@@ -43,6 +43,36 @@ class NexusCreatorDomainTrialsTest {
         assertEquals(1,style.getInt("passed"))
     }
 
+    @Test fun aPassingDefaultDoesNotQualifyOtherThemeVersions() {
+        val tested=mutableListOf<String>()
+        val report=evaluate("K03","""{"theme":{"defaultVersion":"early","versions":{"early":{},"later":{},"other":{}}}}""","theme.resolve"){
+            val id=it.getString("version");tested+=id
+            if(id=="later")obj("""{"version":"early","content":{},"systems":{}}""")
+            else JSONObject().put("version",id).put("content",JSONObject()).put("systems",JSONObject())
+        }
+        assertEquals(listOf("early","later","other"),tested)
+        assertEquals(2,report.getInt("passed"));assertEquals(3,report.getInt("total"))
+    }
+
+    @Test fun aSecondStyleStudyCanVetoAndItsExactSourceIsBound() {
+        val raw="""{"style":{"studies":{"first":{"native":{"width":2},"protectedFeatures":["form"]},"second":{"native":{"width":4},"protectedFeatures":["gesture"]}}}}"""
+        val measured=evaluate("K04",raw,"style.apply"){
+            val width=it.getJSONObject("native").getInt("width")
+            JSONObject().put("native",JSONObject().put("width",width))
+                .put("protectedFeatures",if(width==2)JSONArray().put("form") else JSONArray())
+                .put("receiverModified",false)
+        }
+        assertEquals(1,measured.getInt("passed"));assertEquals(2,measured.getInt("total"))
+        val source=obj(raw)
+        val changed=obj(raw)
+        changed.getJSONObject("style").getJSONObject("studies").getJSONObject("second")
+            .getJSONObject("native").put("width",8)
+        val exact=JSONObject().put("testedOperationSource",NexusCreatorDomainTrials.sourceProjection("K04",source))
+            .put("domainOperationTests",measured)
+        assertTrue(NexusCreatorDomainTrials.matchesTestedSource("K04",JSONObject().put("data",source),exact))
+        assertFalse(NexusCreatorDomainTrials.matchesTestedSource("K04",JSONObject().put("data",changed),exact))
+    }
+
     @Test fun artistExtentAndMotionClosureAreTestedWithoutGeneration(){
         val artist=evaluate("K05","""{"artist":{"eras":{"authored":{"arrangement":{"instruments":{"voice":{"sourceBoundary":{"operation":"artist.articulate","renderTailSeconds":{"numerator":1,"denominator":4},"evidence":["original"]}}}}}}}}""","artist.source-extent"){
             assertEquals("authored",it.getString("era"))

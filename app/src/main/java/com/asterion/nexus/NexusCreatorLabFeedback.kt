@@ -98,7 +98,18 @@ internal object NexusCreatorLabFeedback {
             val bytes=p.utf8(scoped.toString())
             body.put("sourceScopedPairSha256",retainPayload(c,fileSha,"source-scoped",bytes,s)).put("sourceScopedPairBytes",bytes.size.toLong())
         }
-        NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
+        // The signed result may already be visible in the incremental
+        // index. Stage a durable hint before the proof commit so interruption
+        // cannot advance the teaching frontier past the only exact source.
+        // Failure to enroll is not failure of the original Knowledge.
+        runCatching{NexusCreatorAutoStudy.stageConstruction(c,row.getString("namespace"),fileSha,row.getString("profile"))}
+        NexusPhoneReview.save(construction(c,fileSha),body)
+        // If a transient database failure preceded the proof commit, one
+        // idempotent retry may still stage it without redoing the proposal.
+        runCatching{
+            NexusCreatorAutoStudy.stageConstruction(c,row.getString("namespace"),fileSha,row.getString("profile"))
+            NexusCreatorAutoStudy.constructionReady(c,fileSha,s)
+        }
     }
     private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject?{
         val value=NexusPhoneReview.load(construction(c,pin.sha))?:return null

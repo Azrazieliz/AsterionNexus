@@ -53,8 +53,18 @@ internal object NexusCreatorAutoStudy {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
+        /** The construction writer stages this hint before committing its
+         * exact proof. It must not be lost if the index already advanced or
+         * the process exits before WorkManager enrollment. Ordinal zero is
+         * an event, not an accepted lesson or a publication cursor. */
+        fun stageConstruction(namespace:String,sha:String,profile:String){
+            require(p.uuid.matches(namespace)&&p.sha.matches(sha)&&profile in setOf("K01","K02","K03","K04","K05","K06"))
+            writableDatabase.execSQL("""INSERT OR IGNORE INTO teaching_pending(sha,namespace,profile,ordinal)
+                SELECT ?,?,?,0 WHERE NOT EXISTS(SELECT 1 FROM evidence WHERE sha=?)""",arrayOf(sha,namespace,profile,sha))
+        }
         fun pending():NexusResultIndex.TeachingChange?=readableDatabase.rawQuery("SELECT ordinal,namespace,sha,profile FROM teaching_pending WHERE nextAt<=? ORDER BY ordinal LIMIT 1",
             arrayOf(System.currentTimeMillis().toString())).use{q->if(q.moveToFirst())NexusResultIndex.TeachingChange(q.getLong(0),q.getString(1),q.getString(2),q.getString(3))else null}
+        fun constructionReady(sha:String){writableDatabase.execSQL("UPDATE teaching_pending SET nextAt=0 WHERE sha=?",arrayOf(sha))}
         fun discharge(sha:String){writableDatabase.delete("teaching_pending","sha=?",arrayOf(sha))}
         fun postpone(sha:String){writableDatabase.execSQL("UPDATE teaching_pending SET nextAt=? WHERE sha=?",arrayOf(System.currentTimeMillis()+86_400_000L,sha))}
         fun offer(pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,family:String?=null,term:String?=null){
@@ -135,6 +145,17 @@ internal object NexusCreatorAutoStudy {
         s.throwIfCanceled()
         Queue(c).use{it.offer(pin,source,family,term)}
         wake(c,s)
+    }
+    /** Journal an exact eligible-profile candidate independently of its
+     * numerical permission. Future learning remains governed entirely by
+     * the existing owner-enabled course, native verifier and separate test.
+     * This hint grants no authority, and never enters a training pair. */
+    fun stageConstruction(c:Context,namespace:String,sha:String,profile:String){
+        Queue(c).use{it.stageConstruction(namespace,sha,profile)}
+    }
+    fun constructionReady(c:Context,sha:String,s:CancellationSignal){
+        Queue(c).use{it.constructionReady(sha)}
+        if(NexusSelfTraining.creatorFutureAllowed(c))wake(c,s)
     }
     fun wake(c:Context,s:CancellationSignal){s.throwIfCanceled();NexusInitiativeWorker.nudge(c,"improvement")}
 
