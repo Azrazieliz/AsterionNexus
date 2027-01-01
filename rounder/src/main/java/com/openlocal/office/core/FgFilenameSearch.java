@@ -77,7 +77,7 @@ public final class FgFilenameSearch {
         return "("+test+" OR NOT EXISTS (WITH RECURSIVE nxs_terms(tail,word) AS ("+
             "SELECT ?,'' UNION ALL SELECT substr(tail,instr(tail,char(31))+1),"+
             "substr(tail,1,instr(tail,char(31))-1) FROM nxs_terms WHERE tail<>'') "+
-            "SELECT 1 FROM nxs_terms WHERE word<>'' AND instr("+column+",word)=0))";
+            "SELECT 1 FROM nxs_terms WHERE word<>'' AND coalesce(instr("+column+",word),0)=0))";
     }
 
     /** One bind order and ranking policy for all three filename indexes. The

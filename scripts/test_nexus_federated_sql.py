@@ -243,6 +243,22 @@ class FederatedSqlTest(unittest.TestCase):
                     sql,*args=self.query(kind,phrase="07_")
                     self.assertEqual([],db.execute(sql,args).fetchall())
 
+    def test_long_query_preserves_all_terms_without_sqlite_variable_or_expression_overflow(self):
+        terms=[chr(0x4e00+i) for i in range(1200)]
+        query=" ".join(terms); present="_".join(terms); absent=present.replace(terms[1150],"")
+        with self.population() as db:
+            for index,name in ((1,present),(2,absent)):
+                db.execute("UPDATE files SET name=? WHERE doc=?",(name,f"{index:019}"))
+                db.execute("UPDATE objects SET name=? WHERE path=?",(name,f"/{index}"))
+                db.execute("UPDATE locations SET display_name=? WHERE id=?",(name,index+1))
+            for kind in ("device","registry","cloud"):
+                sql,*args=self.query(kind,phrase=query)
+                self.assertIn("WITH RECURSIVE nxs_terms",sql)
+                self.assertLess(len(args),24)
+                rows=db.execute(sql,args).fetchall()
+                self.assertEqual(1,len(rows),kind)
+                self.assertEqual(present,rows[0][2 if kind=="registry" else 1])
+
     def test_targeted_cloud_refresh_can_settle_without_a_global_baseline(self):
         cloud=(CORE / "FgTeraboxSearchIndex.java").read_text()
         targeted=cloud.split("public boolean refreshRetainedDirectory(",1)[1]
