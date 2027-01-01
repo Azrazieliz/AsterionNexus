@@ -44,25 +44,22 @@ internal object NexusDownloadV11LargeCatalogue {
     /** SAX emits character data incrementally, but a single pathological
      * markup token can still allocate before callbacks. Check the actual
      * markup span against live memory, not a permanent source-size cap. */
-    private fun guardMarkup(source:File,charset:String?,stop:()->Boolean){
-        require(charset==null||charset.lowercase() in setOf("utf-8","utf8","us-ascii","iso-8859-1","windows-1252")){
-            "Oversized catalogue encoding is not yet supported by bounded markup inspection"
-        }
-        source.inputStream().buffered().use{input->
-            val buffer=ByteArray(64*1024);var token=0L;var quote=0
+    private fun guardMarkup(source:File,encoding:NexusCatalogueEncoding.Source,stop:()->Boolean){
+        encoding.reader(source).use{input->
+            val buffer=CharArray(32*1024);var token=0L;var quote='\u0000'
             while(true){
                 active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue
                 for(i in 0 until n){
-                    val value=buffer[i].toInt() and 255
-                    require(value!=0){"Oversized catalogue requires an ASCII-compatible XML encoding"}
-                    if(token==0L){if(value==60)token=1L;continue}
+                    val value=buffer[i]
+                    require(value!='\u0000'){"Malformed catalogue character"}
+                    if(token==0L){if(value=='<')token=1L;continue}
                     token=Math.addExact(token,1L)
-                    if(quote!=0){if(value==quote)quote=0}
-                    else if(value==34||value==39)quote=value
-                    else if(value==62)token=0L
-                    if(token%65536L==0L)AdaptiveCatalogueResources.check(token,0)
+                    if(quote!='\u0000'){if(value==quote)quote='\u0000'}
+                    else if(value=='\"'||value=='\'')quote=value
+                    else if(value=='>')token=0L
+                    if(token%32768L==0L)AdaptiveCatalogueResources.check(Math.multiplyExact(token,2L),0)
                 }
-                if(token>0L)AdaptiveCatalogueResources.check(token,0)
+                if(token>0L)AdaptiveCatalogueResources.check(Math.multiplyExact(token,2L),0)
             }
         }
     }
@@ -189,7 +186,8 @@ internal object NexusDownloadV11LargeCatalogue {
     }
     fun capture(c:Context,binding:String,address:String,source:File,charset:String?,actual:String,stop:()->Boolean):Nothing{
         require(binding.matches(Regex("[a-f0-9]{64}"))&&AdaptiveProviderUrl.sameSelection(address,actual))
-        guardMarkup(source,charset,stop)
+        val encoding=NexusCatalogueEncoding.resolve(source,charset){active(stop)}
+        guardMarkup(source,encoding,stop)
         val directory=root(c);val tmp=File.createTempFile("scoped-",".part",directory)
         try{
             var count=0L;var mainCount=0;var next:String?=null;var conflicting=false;var unknown=false
@@ -283,8 +281,8 @@ internal object NexusDownloadV11LargeCatalogue {
                     setFeature("http://xml.org/sax/features/external-general-entities",false)
                     setFeature("http://xml.org/sax/features/external-parameter-entities",false)
                 }
-                try{source.inputStream().buffered().use{input->
-                    val parsed=InputSource(input).apply{if(charset!=null)encoding=charset}
+                try{encoding.reader(source).use{input->
+                    val parsed=InputSource(input)
                     val reader=factory.newSAXParser().xmlReader
                     reader.setProperty("http://xml.org/sax/properties/lexical-handler",handler)
                     reader.contentHandler=handler;reader.entityResolver=handler;reader.errorHandler=handler
