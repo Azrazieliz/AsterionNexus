@@ -13,7 +13,12 @@ class NexusOriginalMusicDirectionTest {
         assertEquals(listOf("sustained register","shifting rhythmic detail"),plan.roles)
         assertNull(NexusOriginalMusicDirection.parse(source.replace("Tempo BPM: 87","Maybe 87 BPM")))
         assertNull(NexusOriginalMusicDirection.parse(source+"\nTempo BPM: 115"))
-        assertNull(NexusOriginalMusicDirection.parse(source.replace("Beats per bar: 7","Beats per bar: 17")))
+        // A genuine authored clock is not restricted to the former 1–16/30–300 conventions.
+        assertEquals(17,checkNotNull(NexusOriginalMusicDirection.parse(source.replace("Beats per bar: 7","Beats per bar: 17"))).beats)
+        assertEquals(320,checkNotNull(NexusOriginalMusicDirection.parse(source.replace("Tempo BPM: 87","Tempo BPM: 320"))).bpm)
+        assertEquals(24,checkNotNull(NexusOriginalMusicDirection.parse(source.replace("Tempo BPM: 87","Tempo BPM: 24"))).bpm)
+        assertNull(NexusOriginalMusicDirection.parse(source.replace("Beats per bar: 7","Beats per bar: 0")))
+        assertNull(NexusOriginalMusicDirection.parse(source.replace("Tempo BPM: 87","Tempo BPM: 0")))
         assertNull(NexusOriginalMusicDirection.parse(source.replace("Part: shifting rhythmic detail","Part: SUSTAINED register")))
     }
     private fun rows(a:Double,b:Double)=JSONArray(listOf(a,b).mapIndexed{i,x->JSONObject().put("section",i)
