@@ -57,8 +57,7 @@ object NexusBookOcr {
         return recognizeFile(app,input,language)
     }
 
-    private fun recognizeFile(app:Context,file:File,language:String?):Result {
-        if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified Korean OCR model unavailable")
+    private fun recognizeCjk(app:Context,file:File,language:String?):Result {
         StandaloneRuntime.initialize(app)
         val bundled=StandaloneRuntime.ensureBundledBookOcr()
         if(language in setOf("zh","mul")&&!bundled)throw EngineUnavailable("The verified Chinese recognizer is unavailable")
@@ -103,26 +102,85 @@ object NexusBookOcr {
             if(value.isBlank()||!listOf(x,y,w,h,score).all{it.isFinite()}||x<0||y<0||w<=0||h<=0||x+w>width||y+h>height||score !in 0.0..1.0)return@mapNotNull null
             Region(value,x/width,y/height,w/width,h/height,score)
         }else emptyList()
-        val cjk=Result(text,model,version,boxes,lines.size,regions,width,height)
+        return Result(text,model,version,boxes,lines.size,regions,width,height)
+    }
+    private fun recognizeFile(app:Context,file:File,language:String?):Result {
+        if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified Korean OCR model unavailable")
+        val cjk=recognizeCjk(app,file,language)
         if(language=="mul"){
             val k=korean(app,file)?:throw EngineUnavailable("Verified Korean OCR model unavailable for mixed page")
-            return reconcileMixed(cjk,k)
+            return reconcileMixed(cjk,k){recoverMixedRegion(app,file,it)}
         }
-        // Unknown page language: only prefer Korean on strong Hangul evidence.
-        // Japanese/Chinese explicitly selected pages retain their original recognizer.
-        if(language==null&&scriptCount(text,Character.UnicodeScript.HIRAGANA)+scriptCount(text,Character.UnicodeScript.KATAKANA)<2) {
+        // Unknown page language: explicit source scopes retain their own
+        // recognizer. An unscoped page with independent Kana and Hangul
+        // observations in distinct regions needs dual coverage, not a
+        // page-wide model choice that omits one language.
+        if(language==null) {
             val k=korean(app,file)
-            if(k!=null&&k.regions.isNotEmpty()&&scriptCount(k.text,Character.UnicodeScript.HANGUL)>=3&&
-                k.regions.filter{scriptCount(it.text,Character.UnicodeScript.HANGUL)>0}.map{it.confidence}.average()>=0.80)
-                return k
+            if(k!=null){
+                val hangul=k.regions.filter{scriptCount(it.text,Character.UnicodeScript.HANGUL)>0&&it.confidence>=0.90}
+                val kana=cjk.regions.filter{scriptCount(it.text,Character.UnicodeScript.HIRAGANA)+
+                    scriptCount(it.text,Character.UnicodeScript.KATAKANA)>0&&it.confidence>=0.85}
+                fun overlaps(a:Region,b:Region)=minOf(a.x+a.width,b.x+b.width)>maxOf(a.x,b.x)&&
+                    minOf(a.y+a.height,b.y+b.height)>maxOf(a.y,b.y)
+                val mixed=NexusTranslationQueue.scriptEvidence(cjk.text).mixed||kana.any{a->hangul.any{b->!overlaps(a,b)}}
+                if(mixed)return reconcileMixed(cjk,k){recoverMixedRegion(app,file,it)}
+                if(kana.isEmpty()&&scriptCount(k.text,Character.UnicodeScript.HANGUL)>=3&&hangul.isNotEmpty()&&
+                    k.regions.size==k.boxesDetected&&k.regions.size==k.linesRecognized)
+                    return k
+            }
         }
         return cjk
+    }
+    /** Reopen the exact pixels of a conflicting detector component at
+     * native crop resolution. Both OCR engines must independently yield the
+     * same complete lettering/geometry in that crop. Never compose a word
+     * from whichever engine happens to assign the larger probability. */
+    @Suppress("DEPRECATION")
+    private fun recoverMixedRegion(app:Context,file:File,region:Region):List<Region>? {
+        if(NexusPhoneBudget.spendable(app.cacheDir)<=0)throw StorageUnavailable()
+        val decoder=try{android.graphics.BitmapRegionDecoder.newInstance(file.absolutePath,false)}
+        catch(_:IOException){return null}?:return null
+        try{
+            val width=decoder.width;val height=decoder.height
+            if(width<=0||height<=0)return null
+            val left=kotlin.math.floor(region.x*width).toInt().coerceIn(0,width-1)
+            val top=kotlin.math.floor(region.y*height).toInt().coerceIn(0,height-1)
+            val right=kotlin.math.ceil((region.x+region.width)*width).toInt().coerceIn(left+1,width)
+            val bottom=kotlin.math.ceil((region.y+region.height)*height).toInt().coerceIn(top+1,height)
+            val rect=android.graphics.Rect(left,top,right,bottom)
+            NexusComicResources.page(app,rect.width(),rect.height())
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Mixed-script OCR cancelled")
+            val bitmap=decoder.decodeRegion(rect,android.graphics.BitmapFactory.Options().apply{
+                inPreferredConfig=android.graphics.Bitmap.Config.ARGB_8888
+            })?:return null
+            val crop=try{File.createTempFile("mixed-ocr-",".png",app.cacheDir)}
+                catch(e:IOException){bitmap.recycle();throw e}
+            try{
+                bitmap.usePixels(crop)
+                val a=recognizeCjk(app,crop,"mul")
+                val b=korean(app,crop)?:throw EngineUnavailable("Verified Korean OCR model unavailable for mixed region")
+                // No recursive crop or single-engine confidence fallback.
+                val matched=try{reconcileMixed(a,b,strictWording=true)}catch(e:java.io.InterruptedIOException){throw e}
+                    catch(_:IOException){return null}
+                return matched.regions.map{line->
+                    Region(line.text,(left+line.x*rect.width())/width,(top+line.y*rect.height())/height,
+                        line.width*rect.width()/width,line.height*rect.height()/height,line.confidence)
+                }
+            }finally{if(!bitmap.isRecycled)bitmap.recycle();crop.delete()}
+        }finally{decoder.recycle()}
+    }
+    private fun android.graphics.Bitmap.usePixels(file:File){
+        try{file.outputStream().use{output->
+            if(!compress(android.graphics.Bitmap.CompressFormat.PNG,100,output))throw IOException("Mixed-script OCR crop encoding failed")
+        }}finally{recycle()}
     }
     /** Both actual offline recognizers study the same source. Independent
      * spatial and wording correspondence may include equivalent split
      * lines; competing recognitions or unmatched regions remain an
      * evidence failure, not fabricated readable text. */
-    internal fun reconcileMixed(cjk:Result,korean:Result):Result {
+    internal fun reconcileMixed(cjk:Result,korean:Result,strictWording:Boolean=false,
+                                recover:((Region)->List<Region>?)?=null):Result {
         fun complete(r:Result)=r.sourceWidth>0&&r.sourceHeight>0&&r.regions.size==r.boxesDetected&&
             r.regions.size==r.linesRecognized&&java.text.Normalizer.normalize(r.text,java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)==
                 java.text.Normalizer.normalize(r.regions.joinToString(""){it.text},java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)&&
@@ -162,6 +220,7 @@ object NexusBookOcr {
         }
         if(leftEdges.any{it.isEmpty()}||rightEdges.any{it.isEmpty()})throw IOException("Mixed-script OCR regions lack independent correspondence")
         val visitedL=HashSet<Int>();val visitedR=HashSet<Int>();val lines=ArrayList<Region>()
+        var recoveredComponents=0
         // Independently measured horizontal/vertical fragments may be
         // concatenated only if their ordering and geometry are unambiguous.
         fun ordered(rows:List<Region>,vertical:Boolean):List<Region>?{
@@ -190,13 +249,31 @@ object NexusBookOcr {
             val a=ls.sorted().map{left[it]};val b=rs.sorted().map{right[it]}
             val boxA=envelope(a);val boxB=envelope(b)
             if(iou(boxA,boxB)<0.65)throw IOException("Mixed-script OCR grouped geometry is ambiguous")
+            fun recoverComponent():Boolean {
+                val box=envelope(a+b)
+                val revised=recover?.invoke(box)?.takeIf{it.isNotEmpty()}?:return false
+                if(revised.any{r->r.text.isBlank()||r.confidence !in 0.85..1.0||
+                        !listOf(r.x,r.y,r.width,r.height).all{it.isFinite()}||r.width<=0||r.height<=0||
+                        intersection(box,r)/area(r)<0.99})return false
+                val revisedBox=envelope(revised)
+                // The recrop must continue to account for every old
+                // detector fragment, not merely one readable substring.
+                if(iou(revisedBox,box)<0.65||(a+b).any{old->intersection(revisedBox,old)/area(old)<0.75}||
+                    revised.any{fresh->(left+right).any{other->other !in a&&other !in b&&intersection(fresh,other)/area(fresh)>0.1}})return false
+                val vertical=box.height>box.width*1.5
+                val sorted=ordered(revised,vertical)?:return false
+                lines+=sorted;recoveredComponents++
+                return true
+            }
             if(a.size!=1||b.size!=1){
                 val vertical=boxA.height>boxA.width*1.5&&boxB.height>boxB.width*1.5
                 val aa=ordered(a,vertical)?:throw IOException("Mixed-script OCR fragment order is ambiguous")
                 val bb=ordered(b,vertical)?:throw IOException("Mixed-script OCR fragment order is ambiguous")
                 if(norm(aa.joinToString(""){it.text})!=norm(bb.joinToString(""){it.text})||
-                    (aa+bb).any{it.confidence<0.85})
+                    (aa+bb).any{it.confidence<0.85}){
+                    if(recoverComponent())continue
                     throw IOException("Mixed-script OCR fragmented wording is not independently resolved")
+                }
                 // Preserve an actual recognizer's admitted original boxes;
                 // do not manufacture a merged line or invented text.
                 lines+=when{
@@ -211,21 +288,26 @@ object NexusBookOcr {
             val le=NexusTranslationQueue.scriptEvidence(aa.text)
             val re=NexusTranslationQueue.scriptEvidence(bb.text)
             val chosen=when{
-                norm(aa.text)==norm(bb.text)->if(aa.confidence>=bb.confidence)aa else bb
-                le.mixed||re.mixed->null
+                norm(aa.text)==norm(bb.text)&&(!strictWording||minOf(aa.confidence,bb.confidence)>=0.85)->if(aa.confidence>=bb.confidence)aa else bb
+                strictWording||le.mixed||re.mixed->null
                 le.language=="ja"&&re.language!="ko"&&aa.confidence>=0.85->aa
                 re.language=="ko"&&le.language!="ja"&&bb.confidence>=0.90&&
                     (le.language=="ko"||bb.confidence>aa.confidence+0.07)->bb
                 le.language=="ja"&&aa.confidence>=0.90&&aa.confidence>bb.confidence+0.10->aa
                 NexusTranslationQueue.hasCjk(aa.text)&&re.language==null&&aa.confidence>=0.90&&aa.confidence>bb.confidence+0.10->aa
                 else->null
-            }?:throw IOException("Mixed-script OCR wording is not independently resolved")
+            }
+            if(chosen==null){
+                if(recoverComponent())continue
+                throw IOException("Mixed-script OCR wording is not independently resolved")
+            }
             // Preserve the region geometry from the CJK full-page receipt;
             // both recognizers already established correspondence.
             lines+=chosen.copy(x=aa.x,y=aa.y,width=aa.width,height=aa.height)
         }
         return Result(lines.joinToString("\n"){it.text},cjk.modelId+"+"+korean.modelId,
-            cjk.modelVersion+"+"+korean.modelVersion,lines.size,lines.size,lines,cjk.sourceWidth,cjk.sourceHeight)
+            cjk.modelVersion+"+"+korean.modelVersion+(if(recoveredComponents>0)":dual-region-reopen-v1" else ""),
+            lines.size,lines.size,lines,cjk.sourceWidth,cjk.sourceHeight)
     }
 
 }

@@ -13,7 +13,11 @@ import java.nio.ByteOrder
  * No generated audio, whole-file copy or provider retrieval. Missing
  * timestamps/samples remain missing and cannot prove a repeated scene. */
 internal object NexusEpisodePcm {
-    fun read(file:File,track:Int,startMs:Long,endMs:Long,stop:()->Boolean):FloatArray{
+    fun read(file:File,track:Int,startMs:Long,endMs:Long,stop:()->Boolean):FloatArray=
+        readBound(track,startMs,endMs,stop){it.setDataSource(file.absolutePath)}
+    fun read(source:android.media.MediaDataSource,track:Int,startMs:Long,endMs:Long,stop:()->Boolean):FloatArray=
+        readBound(track,startMs,endMs,stop){it.setDataSource(source)}
+    private fun readBound(track:Int,startMs:Long,endMs:Long,stop:()->Boolean,bind:(MediaExtractor)->Unit):FloatArray{
         require(track>=0&&startMs>=0&&endMs>startMs&&endMs-startMs<=180000L)
         val rate=NexusDecodedSceneAgreement.RATE
         val bins=Math.toIntExact(Math.multiplyExact(endMs-startMs,rate.toLong())/1000L)
@@ -24,7 +28,7 @@ internal object NexusEpisodePcm {
         }
         val extractor=MediaExtractor();var decoder:MediaCodec?=null
         try{
-            extractor.setDataSource(file.absolutePath)
+            bind(extractor)
             require(track<extractor.trackCount)
             val input=extractor.getTrackFormat(track)
             val mime=input.getString(MediaFormat.KEY_MIME).orEmpty()

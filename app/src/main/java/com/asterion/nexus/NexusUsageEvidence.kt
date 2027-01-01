@@ -363,39 +363,43 @@ internal object NexusUsageEvidence {
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
-    fun pending(c:Context,limit:Int,stop:()->Boolean,excludedSha:Set<String> = emptySet()):List<Candidate>{
+    data class Page(val candidates:List<Candidate>,val next:NexusPreferencePeerContract.UsagePosition?)
+    /** Fetch a bounded indexed visit page, advancing an exact continuation
+     * even if all rows were already settled. No whole receipt set in RAM and
+     * no repeated scan of a million historical interactions in a Binder call. */
+    fun pendingPage(c:Context,limit:Int,stop:()->Boolean,after:NexusPreferencePeerContract.UsagePosition?,
+                    excluded:(String)->Boolean):Page{
         require(limit>0)
         val picked=ArrayList<Candidate>()
         Store(c).use{h->
             val db=h.readableDatabase
-            var after=Long.MAX_VALUE;var key=""
-            do{
-                if(stop()||Thread.currentThread().isInterrupted)break
-                val page=db.rawQuery("""SELECT sha,actions,sessions,last FROM candidate WHERE NOT EXISTS(SELECT 1 FROM disposition d WHERE d.sha=candidate.sha)
-                    AND (last<? OR (last=? AND sha>?)) ORDER BY last DESC,sha ASC LIMIT 96""",arrayOf(after.toString(),after.toString(),key)).use{q->
-                    buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))} }
-                if(page.isEmpty())break
-                after=page.last().last;key=page.last().sha
-                for(row in page){
-                    if(stop()||Thread.currentThread().isInterrupted)break
-                    if(row.sha in excludedSha||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha))continue
-                    val w=currentWork(c,row.sha)?:continue
-                    if(NexusPersonalUnderstanding.ownerRating(c,w)!=null||pendingOwnerDecision(c,db,row.sha))continue
-                    // Exact registered original has just passed currentWork's local or
-                    // active verified-cloud proof. Release only its existing display label,
-                    // not path, locator, credentials, preview or original bytes.
-                    val name=NexusRegistry(c).let{registry->registry.find(row.sha)?.takeIf{item->
-                        registry.localPresent(item)||registry.exactVerifiedCloudLocation(item)?.let{
-                            com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
-                        }==true
-                    }?.displayName?.takeIf{it.isNotBlank()&&it.length<=240&&it.none{ch->ch.code<32||ch=='/'||ch=='\\'}&&!it.contains("://")}}
-                    picked.add(Candidate(row.sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
-                        "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?",name))
-                    if(picked.size>=limit)return picked
-                }
-            }while(page.size==96)
+            if(stop()||Thread.currentThread().isInterrupted)return Page(picked,after)
+            val last=after?.last?:Long.MAX_VALUE;val key=after?.sha?:""
+            val page=db.rawQuery("""SELECT sha,actions,sessions,last FROM candidate WHERE NOT EXISTS(SELECT 1 FROM disposition d WHERE d.sha=candidate.sha)
+                AND (last<? OR (last=? AND sha>?)) ORDER BY last DESC,sha ASC LIMIT 97""",arrayOf(last.toString(),last.toString(),key)).use{q->
+                buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))} }
+            var edge=after
+            for((index,row) in page.take(96).withIndex()){
+                if(stop()||Thread.currentThread().isInterrupted)return Page(picked,edge)
+                edge=NexusPreferencePeerContract.UsagePosition(row.last,row.sha)
+                if(excluded(row.sha)||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha))continue
+                val w=currentWork(c,row.sha)?:continue
+                if(NexusPersonalUnderstanding.ownerRating(c,w)!=null||pendingOwnerDecision(c,db,row.sha))continue
+                // Exact registered original has just passed currentWork's local or
+                // active verified-cloud proof. Release only its existing display label.
+                val name=NexusRegistry(c).let{registry->registry.find(row.sha)?.takeIf{item->
+                    registry.localPresent(item)||registry.exactVerifiedCloudLocation(item)?.let{
+                        com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
+                    }==true
+                }?.displayName?.takeIf{it.isNotBlank()&&it.length<=240&&it.none{ch->ch.code<32||ch=='/'||ch=='\\'}&&!it.contains("://")}}
+                // An unusable label must not monopolize all offer slots.
+                if(name.isNullOrBlank())continue
+                picked.add(Candidate(row.sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
+                    "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?",name))
+                if(picked.size>=limit)return Page(picked,edge.takeIf{index+1<page.size})
+            }
+            return Page(picked,edge.takeIf{page.size>96})
         }
-        return picked
     }
     fun dismiss(c:Context,sourceSha:String){
         require(digest.matches(sourceSha))

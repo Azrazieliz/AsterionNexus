@@ -385,17 +385,16 @@ internal object NexusPersistentIntent {
     /** Probe the same actual acquired edition selected by ordinary enqueue.
      * This is only an admission check and never substitutes another producer.
      * The exact enrolled pair is rechecked separately after a selection race. */
-    private fun recurringPair(c:Context,row:JSONObject,signal:CancellationSignal):Pair<String,String>{
+    private fun recurringPairs(c:Context,row:JSONObject,signal:CancellationSignal):List<NexusInferredCreativeRoutes.Pairing>{
         val profile=row.getJSONObject("definition").getJSONObject("scope").getString("profile")
-        fun actual(profile:String):String{
-            signal.throwIfCanceled()
-            val pin=if(profile in setOf("E01","E02","E03","E04"))NexusOrdinaryVisualEdition.open(c,profile,signal)
-                else NexusControlAssetWork.general(c,profile)
-            require(pin.kind=="integrated"&&pin.profile==profile)
-            NexusIntegratedExecutables.retained(c,pin);return pin.sha
-        }
         val informed=row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference"))
-        return actual(profile) to if(informed)actual("E07")else ""
+        if(informed)return NexusOriginalInitiative.availableInferredPairs(c,profile,signal)
+        signal.throwIfCanceled()
+        val pin=if(profile in setOf("E01","E02","E03","E04"))NexusOrdinaryVisualEdition.open(c,profile,signal)
+            else NexusControlAssetWork.general(c,profile)
+        require(pin.kind=="integrated"&&pin.profile==profile)
+        NexusIntegratedExecutables.retained(c,pin)
+        return listOf(NexusInferredCreativeRoutes.Pairing(pin.sha,""))
     }
     private fun deferRecurringProducer(c:Context,row:JSONObject,producer:String,ideation:String):Boolean=
         update(c,row){it.put("phase","awaiting-replacement").put("due",System.currentTimeMillis()+900_000L)
@@ -572,14 +571,27 @@ internal object NexusPersistentIntent {
         db.insertWithOnConflict("outcome",null,ContentValues().apply{
             put("objective",id);put("generation",generation);put("receipt",failed.toString())
         },SQLiteDatabase.CONFLICT_IGNORE)
-        val nextProducer=if(status.optBoolean("replacementProducerAvailable"))status.optString("replacementProducerSha")else producer
-        val nextIdeation=if(status.optBoolean("replacementIdeationAvailable"))status.optString("replacementIdeationProducerSha")else ideation
-        val changed=nextProducer!=producer||nextIdeation!=ideation
-        val eligible=changed&&NexusCorpusProtocol.sha.matches(nextProducer)&&
-            (nextIdeation.isEmpty()||NexusCorpusProtocol.sha.matches(nextIdeation))&&
-            !(status.optBoolean("replacementIdeationAvailable")&&nextIdeation.isEmpty())&&
-            !db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
-                arrayOf(id,digest,nextProducer,nextIdeation)).use{it.moveToFirst()}
+        val fallback=NexusInferredCreativeRoutes.Pairing(
+            if(status.optBoolean("replacementProducerAvailable"))status.optString("replacementProducerSha")else producer,
+            if(status.optBoolean("replacementIdeationAvailable"))status.optString("replacementIdeationProducerSha")else ideation)
+        val listed=status.optJSONArray("alternativeProducerRoutes")
+        // Inferred objective recovery uses the actually acquired route
+        // opportunities, which can include a different independent route
+        // on the same producer. An explicitly commanded job keeps the
+        // previous exact replacement-edition policy.
+        val available=if(listed!=null)(0 until listed.length()).mapNotNull{index->
+            val route=listed.optJSONObject(index)?:return@mapNotNull null
+            if(route.optBoolean("independentlyQualified",true))null
+            else NexusInferredCreativeRoutes.Pairing(route.optString("producer"),route.optString("ideation"))
+        }else if(status.optBoolean("replacementIdeationAvailable")&&fallback.ideation.isEmpty())emptyList()else listOf(fallback)
+        val selected=available.firstOrNull{route->
+            (route.producer!=producer||route.ideation!=ideation)&&NexusCorpusProtocol.sha.matches(route.producer)&&
+                (route.ideation.isEmpty()||NexusCorpusProtocol.sha.matches(route.ideation))&&
+                !db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
+                    arrayOf(id,digest,route.producer,route.ideation)).use{it.moveToFirst()}
+        }
+        val nextProducer=selected?.producer.orEmpty();val nextIdeation=selected?.ideation.orEmpty()
+        val eligible=selected!=null
         live.put("observed",failed)
         if(eligible){
             live.put("generation",Math.addExact(generation,1L)).put("phase","pending").put("due",0L).put("automaticRetry",true)
@@ -754,20 +766,26 @@ internal object NexusPersistentIntent {
                 // rather than blocking its good frozen pair because the current
                 // selector has since rolled back.
                 val enrolled=NexusOriginalInitiative.objectiveStatus(c,deterministic)
-                val pair=try{
+                val pairs=try{
                     if(enrolled!=null){
                         require(enrolled.optString("objective")==id&&enrolled.optString("objectiveRevision")==generation)
                         val p=enrolled.optString("producerSha");val i=enrolled.optString("ideationProducerSha")
                         require(NexusCorpusProtocol.sha.matches(p)&&(i.isEmpty()||NexusCorpusProtocol.sha.matches(i)))
-                        p to i
-                    }else recurringPair(c,row,signal)
+                        listOf(NexusInferredCreativeRoutes.Pairing(p,i))
+                    }else recurringPairs(c,row,signal)
                 }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
-                if(rejectedPair(c,row,pair.first,pair.second)){
-                    if(enrolled!=null)return waitForRecurringProducer(c,row,deterministic,pair.first,pair.second)
-                    deferRecurringProducer(c,row,pair.first,pair.second);return false
+                val first=pairs.firstOrNull()?:run{deferred(c,row,"producer-unavailable",15);return false}
+                if(NexusInferredCreativeRoutes.admissible(pairs,{route->rejectedPair(c,row,route.producer,route.ideation)}).isEmpty()){
+                    if(enrolled!=null)return waitForRecurringProducer(c,row,deterministic,first.producer,first.ideation)
+                    deferRecurringProducer(c,row,first.producer,first.ideation);return false
                 }
             }
-            val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,row.getJSONObject("evidence").toString(),scope.optString("project").takeIf{it.isNotBlank()})
+            val expected=row.optJSONObject("expectedReplacement")?.let{NexusInferredCreativeRoutes.Pairing(it.getString("producer"),it.getString("ideation"))}
+            val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))
+                NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,
+                    row.getJSONObject("evidence").toString(),scope.optString("project").takeIf{it.isNotBlank()}){route->
+                    (expected==null||expected==route)&&(!(avoidsRecurringRejected(row)||row.optBoolean("automaticRetry"))||!rejectedPair(c,row,route.producer,route.ideation))
+                }
                 else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()},scope.optJSONObject("requiredOriginal"))
             }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
             require(started==deterministicWork(row))

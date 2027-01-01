@@ -24,7 +24,7 @@ class NexusControlArtifactStoreTest {
             "budget","work","read_bytes","memory_bytes","output_bytes","compute","tasks")) {
             assertThrows(ControlDenied::class.java) { parse(body().put(key, "x")) }
         }
-        for (n in listOf<Any>("4096", 4096.25, 0, 199, 67108865L, true)) {
+        for (n in listOf<Any>("4096", 4096.25, 0, 199, Long.MIN_VALUE, true)) {
             assertThrows(ControlDenied::class.java) { parse(body().put("bytes", n)) }
         }
         for (k in listOf("namespace","operationId","revision","sha256","profile")) {
@@ -32,6 +32,8 @@ class NexusControlArtifactStoreTest {
         }
         assertThrows(ControlDenied::class.java) { parse(body().put("profile", "E09")) }
         for (i in 1..7) assertEquals("K0$i", parse(body().put("profile", "K0$i")).profile)
+        val large=parse(body().put("bytes",768L*1024*1024));assertEquals(768L*1024*1024,large.bytes)
+        assertNotEquals(q.pin(),large.pin())
     }
 
     // Neutral response vectors exercise the host gate, not a native signature.
@@ -147,5 +149,21 @@ class NexusControlArtifactStoreTest {
             assertEquals(1, jobs.count { it.get() })
             assertTrue(NexusOriginalStore.matches(File(originals, sha), q.bytes, sha))
         } finally { pool.shutdownNow(); root.deleteRecursively() }
+    }
+    @Test fun interruptedLinkRecoveryOnlyAdoptsExactReadyInode(){
+        val root=Files.createTempDirectory("control-ready-recovery").toFile().canonicalFile
+        try{
+            val ready=File(root,"verified.ready").apply{writeBytes(bytes)}
+            val originals=File(root,"originals").apply{mkdir()}
+            val dest=File(originals,sha)
+            store.publishNew(ready,originals,q)
+            assertTrue(Files.isSameFile(ready.toPath(),dest.toPath()))
+            store.publishRecoverable(ready,originals,q)
+            val lookalike=File(root,"different.ready").apply{writeBytes(bytes)}
+            assertThrows(IllegalArgumentException::class.java){store.publishRecoverable(lookalike,originals,q)}
+            dest.writeBytes(bytes.reversedArray())
+            assertThrows(IllegalArgumentException::class.java){store.publishRecoverable(ready,originals,q)}
+            assertArrayEquals(bytes.reversedArray(),dest.readBytes())
+        }finally{root.deleteRecursively()}
     }
 }

@@ -38,7 +38,7 @@ internal object NexusMediaDuplicateDiscovery {
     private fun supported(m:Member)=m.mime.startsWith("audio/")||m.mime.startsWith("video/")
     private fun family(m:Member)=if(m.mime.startsWith("video/"))"video" else "audio"
     private const val fields="scope,path,id,bytes,modified,md5,mime"
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_media_duplicate_discovery.sqlite",null,3){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_media_duplicate_discovery.sqlite",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
             db.execSQL("""CREATE TABLE members(scope TEXT NOT NULL,id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -49,6 +49,7 @@ internal object NexusMediaDuplicateDiscovery {
             db.execSQL("CREATE TABLE pair(key TEXT PRIMARY KEY,state TEXT NOT NULL,proof TEXT)")
             mp3Coverage(db,false)
             reviewSchema(db,false)
+            discoverySchema(db)
         }
         private fun mp3Coverage(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS mp3_coverage(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '')")
@@ -64,10 +65,20 @@ internal object NexusMediaDuplicateDiscovery {
             db.execSQL("CREATE TABLE IF NOT EXISTS decoded_coverage(scope TEXT NOT NULL,kind TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,kind))")
             if(legacy)for(kind in listOf("audio","video"))db.execSQL("INSERT OR IGNORE INTO decoded_coverage(scope,kind,generation,through_revision) SELECT scope,?,generation,revision FROM frontier",arrayOf(kind))
         }
+        private fun discoverySchema(db:SQLiteDatabase){
+            db.execSQL("ALTER TABLE members ADD COLUMN probe_complete INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE members ADD COLUMN probe_retry_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX members_probe_due ON members(scope,probe_complete,probe_retry_at,id)")
+            db.execSQL("""CREATE TABLE discovery_keys(scope TEXT NOT NULL,id INTEGER NOT NULL,key TEXT NOT NULL,
+                duration INTEGER NOT NULL, PRIMARY KEY(scope,id,key))""")
+            db.execSQL("CREATE INDEX discovery_by_content ON discovery_keys(scope,key,duration,id)")
+            db.execSQL("CREATE INDEX discovery_by_member ON discovery_keys(scope,id,key,duration)")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..2&&newVersion==3)
+            check(oldVersion in 1..3&&newVersion==4)
             if(oldVersion<2)mp3Coverage(db,true)
-            reviewSchema(db,true)
+            if(oldVersion<3)reviewSchema(db,true)
+            discoverySchema(db)
         }
     }
     private fun clocks(m:Member)=listOf(m.modified,m.modified/1000L,FgCloudRevision.canonicalMillis(m.modified))
@@ -333,9 +344,18 @@ internal object NexusMediaDuplicateDiscovery {
             val md5=media.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}?:continue
             val m=Member(account,media.path,id,media.size,media.modified,md5,FgTeraboxClient.mime(media.name))
             if(m.bytes<=0||m.id<=0||m.modified<=0||!supported(m)||mp3Only&&m.mime !in mp3||!allowed(m,roots))continue
+            // A new physical path or modified timestamp invalidates the
+            // comparison cursor, but already measured content keys remain
+            // reusable only when byte identity and the admitted media type
+            // still match. No stale key survives a changed original.
+            db.execSQL("""DELETE FROM discovery_keys WHERE scope=? AND id=? AND EXISTS(
+                SELECT 1 FROM members WHERE scope=? AND id=? AND (bytes<>? OR md5<>? OR mime<>?))""",
+                arrayOf(account,m.id,account,m.id,m.bytes,m.md5,m.mime))
             db.execSQL("""INSERT INTO members(scope,id,path,bytes,modified,md5,mime,stem,family) VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(scope,id) DO UPDATE SET path=excluded.path,bytes=excluded.bytes,modified=excluded.modified,
-                    md5=excluded.md5,mime=excluded.mime,stem=excluded.stem,family=excluded.family,after_peer=0,complete=0,retry_at=0
+                    md5=excluded.md5,mime=excluded.mime,stem=excluded.stem,family=excluded.family,after_peer=0,complete=0,retry_at=0,
+                    probe_complete=CASE WHEN members.bytes=excluded.bytes AND members.md5=excluded.md5 AND members.mime=excluded.mime THEN members.probe_complete ELSE 0 END,
+                    probe_retry_at=0
                 WHERE members.path<>excluded.path OR members.bytes<>excluded.bytes OR members.modified<>excluded.modified
                     OR members.md5<>excluded.md5 OR members.mime<>excluded.mime""",
                 arrayOf(account,m.id,m.path,m.bytes,m.modified,m.md5,m.mime,m.stem,family(m)))
@@ -409,6 +429,44 @@ internal object NexusMediaDuplicateDiscovery {
         }finally{db.endTransaction()}
         return true
     }
+    /** Exact provider revision binding precedes content-only candidate
+     * indexing through the existing cancellable range source. Full-byte
+     * source verification is reserved for actual candidate comparisons.
+     * A failed decode leaves this independent frontier pending. On a new
+     * success, reset its peer cursor so earlier lower-id works are searched
+     * too. Existing pair proofs remain valid and are not recalculated. */
+    private fun probe(c:Context,db:SQLiteDatabase,m:Member,current:()->Boolean):Boolean{
+        active(current)
+        val provider=FgTeraboxClient.forScope(c,m.account);provider.requireScope(m.account)
+        val pin=FgCloudRevision.Selection(m.path,m.id,m.bytes,m.modified,m.md5)
+        pin.requireDetails(provider.selectedFileMetadata(m.path))
+        val measured=com.openlocal.office.core.FgRounderVideoPreviews.originalMetadataSource(provider,pin){!current()}.use{source->
+            NexusMediaReviewAgreement.discovery(source){!current()}
+        }
+        active(current);provider.requireScope(m.account);pin.requireDetails(provider.selectedFileMetadata(m.path))
+        db.beginTransactionNonExclusive()
+        try{
+            check(current())
+            val exact=arrayOf(m.account,m.id.toString(),m.path,m.bytes.toString(),m.modified.toString(),m.md5,m.mime)
+            check(db.rawQuery("SELECT 1 FROM members WHERE scope=? AND id=? AND path=? AND bytes=? AND modified=? AND md5=? AND mime=? AND probe_complete=0",exact).use{it.moveToFirst()})
+            db.delete("discovery_keys","scope=? AND id=?",arrayOf(m.account,m.id.toString()))
+            for(key in measured.keys){
+                active(current)
+                db.execSQL("INSERT INTO discovery_keys VALUES(?,?,?,?)",arrayOf(m.account,m.id,key,measured.durationMs))
+            }
+            db.execSQL("UPDATE members SET probe_complete=1,probe_retry_at=0,after_peer=0,complete=0,retry_at=0 WHERE scope=? AND id=?",arrayOf(m.account,m.id))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+    private fun contentPeers(db:SQLiteDatabase,m:Member,after:Long):List<Long> =
+        db.rawQuery("""SELECT k.id FROM discovery_keys a INDEXED BY discovery_by_member CROSS JOIN discovery_keys k INDEXED BY discovery_by_content
+            ON k.scope=a.scope AND k.key=a.key AND k.duration BETWEEN a.duration-max(100,a.duration/100) AND a.duration+max(100,a.duration/100)
+            JOIN members peer ON peer.scope=k.scope AND peer.id=k.id AND peer.family=?
+            WHERE a.scope=? AND a.id=? AND k.id>? AND k.id<>a.id
+            GROUP BY k.id HAVING COUNT(*)>=2 ORDER BY k.id LIMIT 64""",
+            arrayOf(family(m),m.account,m.id.toString(),after.toString())).use{q->buildList{while(q.moveToNext())add(q.getLong(0))}}
+
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         if(!keepGoing())return Slice(false)
         var more=false;var retryAt=0L
@@ -442,23 +500,55 @@ internal object NexusMediaDuplicateDiscovery {
                         more=more||page.size==256||mp3More||reviewMore
                         if(frontier.complete){val pendingReviewSweep=reconcileReviewPage(db,index,account,frontier.generation,keepGoing);more=more||pendingReviewSweep}
                         val now=System.currentTimeMillis()
+                        fun valid(member:Member)=keepGoing()&&allowed(member,excluded(account))&&indexedCurrent(index,frontier.generation,member)
+                        // Independent keyset-free pending queue, including
+                        // migration of every preexisting media member.
+                        // Process one probe and one existing pair per
+                        // cooperative slice; neither blocks the other.
+                        val candidate=db.rawQuery("SELECT $fields FROM members WHERE scope=? AND probe_complete=0 AND probe_retry_at<=? ORDER BY probe_retry_at,id LIMIT 1",
+                            arrayOf(account,now.toString())).use{q->if(q.moveToFirst())Member.row(q)else null}
+                        if(candidate!=null){
+                            if(!valid(candidate)){
+                                if(!keepGoing())return Slice(false)
+                                if(frontier.complete){
+                                    db.beginTransactionNonExclusive()
+                                    try{
+                                        db.delete("discovery_keys","scope=? AND id=?",arrayOf(account,candidate.id.toString()))
+                                        db.delete("members","scope=? AND id=? AND path=?",arrayOf(account,candidate.id.toString(),candidate.path))
+                                        db.setTransactionSuccessful()
+                                    }finally{db.endTransaction()}
+                                }else db.execSQL("UPDATE members SET probe_retry_at=? WHERE scope=? AND id=?",arrayOf(now+15*60_000L,account,candidate.id))
+                            }else try{probe(c,db,candidate){valid(candidate)}}catch(failure:Exception){
+                                if(!keepGoing()||failure is InterruptedException)throw failure
+                                db.execSQL("UPDATE members SET probe_retry_at=? WHERE scope=? AND id=?",arrayOf(now+15*60_000L,account,candidate.id))
+                            }
+                            more=true
+                        }
+                        val probeDue=db.rawQuery("SELECT MIN(probe_retry_at) FROM members WHERE scope=? AND probe_complete=0",arrayOf(account)).use{q->
+                            if(q.moveToFirst()&&!q.isNull(0))q.getLong(0)else null}
+                        if(probeDue!=null){if(probeDue<=now)more=true else retry(probeDue)}
                         val work=db.rawQuery("SELECT $fields,after_peer FROM members WHERE scope=? AND complete=0 AND retry_at<=? ORDER BY retry_at,id LIMIT 1",
                             arrayOf(account,now.toString())).use{q->if(q.moveToFirst())Member.row(q) to q.getLong(7)else null}
                         if(work!=null){
                             val (m,after)=work
-                            fun valid(member:Member)=keepGoing()&&allowed(member,excluded(account))&&
-                                indexedCurrent(index,frontier.generation,member)
                             if(!valid(m)){
                                 // A paused switch is not proof of departure.
                                 // Preserve the exact pending member and its keyset.
                                 if(!keepGoing())return Slice(false)
-                                if(frontier.complete)db.delete("members","scope=? AND id=? AND path=?",arrayOf(account,m.id.toString(),m.path))
-                                else db.execSQL("UPDATE members SET retry_at=? WHERE scope=? AND id=?",arrayOf(now+15*60_000L,account,m.id))
+                                if(frontier.complete){
+                                    db.beginTransactionNonExclusive()
+                                    try{
+                                        db.delete("discovery_keys","scope=? AND id=?",arrayOf(account,m.id.toString()))
+                                        db.delete("members","scope=? AND id=? AND path=?",arrayOf(account,m.id.toString(),m.path))
+                                        db.setTransactionSuccessful()
+                                    }finally{db.endTransaction()}
+                                }else db.execSQL("UPDATE members SET retry_at=? WHERE scope=? AND id=?",arrayOf(now+15*60_000L,account,m.id))
                             }else{
                                 val sameName=db.rawQuery("SELECT id FROM members WHERE scope=? AND family=? AND stem=? AND id>? AND id<>? ORDER BY id LIMIT 64",
                                     arrayOf(account,family(m),m.stem,after.toString(),m.id.toString())).use{q->buildList{while(q.moveToNext())add(q.getLong(0))}}
                                 val sameSource=NexusDownloadV11Store(c).use{it.mediaDuplicatePeers(account,m.id,m.bytes,m.md5,after,64)}
-                                val next=(sameName+sameSource).distinct().sorted().firstOrNull()
+                                val sameContent=contentPeers(db,m,after)
+                                val next=(sameName+sameSource+sameContent).distinct().sorted().firstOrNull()
                                 if(!keepGoing())return Slice(false)
                                 if(next==null)db.execSQL("UPDATE members SET complete=1 WHERE scope=? AND id=?",arrayOf(account,m.id))
                                 else{

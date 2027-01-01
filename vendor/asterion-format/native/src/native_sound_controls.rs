@@ -6,21 +6,8 @@ use super::*;
 
 pub(crate) const POLICY:&str="asterion.sound-arranged-pcm/1";
 
-pub(crate) fn ends(bpm:usize,beats:usize,bars:usize,count:usize,rate:u32)->Result<Vec<usize>>{
-    if !(30..=300).contains(&bpm)||!(1..=16).contains(&beats)||bars==0||count==0||rate==0{
-        return Err("E_TYPE: arrangement clock and section count".into())
-    }
-    let frame=|i:usize|->Result<usize>{
-        let ticks=(i as u64).checked_mul(bars as u64).and_then(|n|n.checked_mul(beats as u64))
-            .and_then(|n|n.checked_mul(60*u64::from(rate))).and_then(|n|n.checked_add(bpm as u64/2))
-            .ok_or("E_LIMIT: arrangement sample clock")?/bpm as u64;
-        Ok(usize::try_from(ticks)?)
-    };
-    if frame(count)?>u32::MAX as usize{return Err("E_LIMIT: WAV sample clock".into())}
-    let mut result=Vec::new();result.try_reserve_exact(count)?;
-    for i in 1..=count{result.push(frame(i)?);}
-    Ok(result)
-}
+#[path="native_sound_clock.rs"]mod musical_clock;
+pub(crate) use musical_clock::{musical_frame,ends};
 pub(crate) fn header(frames:usize,rate:u32,channels:usize)->Result<Vec<u8>>{
     let stride=u16::try_from(channels.checked_mul(3).ok_or("E_LIMIT: PCM stride")?)?;
     let data=u32::try_from(frames.checked_mul(usize::from(stride)).ok_or("E_LIMIT: WAV samples")?)?;

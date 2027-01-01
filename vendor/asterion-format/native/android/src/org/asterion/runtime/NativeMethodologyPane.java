@@ -31,12 +31,20 @@ final class NativeMethodologyPane {
     private final ArrayList<Choice> choices=new ArrayList<>(), visible=new ArrayList<>(), slots=new ArrayList<>();
     private final LinkedHashMap<String,Double> scores=new LinkedHashMap<>();
     private final Set<String> autonomous=new HashSet<>();
+    private final Set<String> allowedKinds=new HashSet<>();
 
     NativeMethodologyPane(Context context,JSONObject descriptor,JSONObject defaults,JSONObject fixedInputs)throws Exception{
         this.context=context;this.descriptor=descriptor;
         fixed=fixedInputs==null?new JSONObject():new JSONObject(fixedInputs.toString());
         fixedSelections=fixed.has("selections");fixedControls=fixed.has("controls");
         distinct=descriptor.optBoolean("distinctWithinCandidate",false);
+        JSONArray authored=descriptor.optJSONArray("allowedKinds");
+        if(authored==null){Collections.addAll(allowedKinds,"fixed","constrained","wildcard");if(descriptor.optBoolean("openLiteral",false))allowedKinds.add("literal");}
+        else for(int i=0;i<authored.length();i++){
+            String kind=authored.getString(i);
+            if(!Arrays.asList("fixed","constrained","wildcard","literal").contains(kind)||!allowedKinds.add(kind))throw new IOException("Invalid signed Methodology selection mode.");
+        }
+        if(allowedKinds.contains("literal")&&!descriptor.optBoolean("openLiteral",false))throw new IOException("This Methodology does not expose a native literal constructor.");
         maximum=descriptor.isNull("maximumTerms")?Long.MAX_VALUE:descriptor.getLong("maximumTerms");
         minimum=descriptor.optInt("minimumTerms",1);
         if(minimum<0||maximum<0||maximum<minimum)throw new IOException("Invalid Methodology slot policy.");
@@ -45,21 +53,24 @@ final class NativeMethodologyPane {
         JSONObject nodes=descriptor.getJSONObject("nodes"), entries=descriptor.getJSONObject("entries");
         JSONArray roots=descriptor.getJSONArray("roots");
         index(roots,nodes,entries);
-        TextView heading=new TextView(context);heading.setText("Concepts for this study");root.addView(heading);
+        TextView heading=new TextView(context);heading.setText(descriptor.optBoolean("singleConstruction")?"Concepts":"Concepts for this study");root.addView(heading);
         TextView guidance=new TextView(context);
-        guidance.setText((!descriptor.isNull("fixedCount")?descriptor.getLong("fixedCount")+" results. ":"")+
+        guidance.setText((!descriptor.optBoolean("singleConstruction")&&!descriptor.isNull("fixedCount")?descriptor.getLong("fixedCount")+" results. ":"")+
             (distinct?"Each candidate needs distinct concepts. ":"")+
-            (fixedSelections?"This operation fixes the selections.":"A branch draws from its eligible leaves. X can draw from any branch."));
+            (fixedSelections?"This operation fixes the selections.":(allowedKinds.contains("constrained")?"A branch draws from its eligible leaves. ":"")+
+                (allowedKinds.contains("wildcard")?"X can draw from any branch.":"")));
         root.addView(guidance);
-        search=new EditText(context);search.setSingleLine(true);search.setHint("Find a branch or leaf");
+        search=new EditText(context);search.setSingleLine(true);search.setHint(allowedKinds.contains("constrained")?"Find a branch or leaf":"Find a concept");
         picker=new Spinner(context);picker.setContentDescription("Select a Methodology branch or leaf");
         Button add=new Button(context);add.setAllCaps(false);add.setText("Add selected concept or branch");
         add.setOnClickListener(v->{int i=picker.getSelectedItemPosition();if(i>=0&&i<visible.size())append(visible.get(i));});
-        Button wildcard=new Button(context);wildcard.setAllCaps(false);wildcard.setText("Add wildcard ×");wildcard.setEnabled(!choices.isEmpty());
+        Button wildcard=new Button(context);wildcard.setAllCaps(false);wildcard.setText("Add wildcard ×");wildcard.setEnabled(branches.values().stream().anyMatch(branch->branch.eligible));
         wildcard.setOnClickListener(v->append(new Choice("X","wildcard","X · any eligible concept")));
         if(!fixedSelections){
-            root.addView(search);root.addView(picker);root.addView(add);root.addView(wildcard);
-            if(descriptor.optBoolean("openLiteral",false)){
+            if(allowedKinds.contains("fixed")||allowedKinds.contains("constrained")||allowedKinds.contains("literal"))root.addView(search);
+            if(allowedKinds.contains("fixed")||allowedKinds.contains("constrained")){root.addView(picker);root.addView(add);}
+            if(allowedKinds.contains("wildcard"))root.addView(wildcard);
+            if(allowedKinds.contains("literal")){
                 search.setHint("Find a branch or type a fixed concept");
                 Button literal=new Button(context);literal.setAllCaps(false);literal.setText("Add typed fixed concept");
                 literal.setOnClickListener(v->{
@@ -80,13 +91,15 @@ final class NativeMethodologyPane {
         if(existing!=null)for(int i=0;i<existing.length();i++){
             JSONObject row=existing.getJSONObject(i);
             String kind=row.getString("kind"), id=row.getString("value");
-            if("wildcard".equals(kind)&&"X".equals(id)){slots.add(new Choice(id,kind,"X · any eligible concept"));continue;}
+            String effective="fixed".equals(kind)&&row.optBoolean("openLiteral",false)?"literal":"branch".equals(kind)?"constrained":kind;
+            if(!allowedKinds.contains(effective)&&authored!=null)throw new IOException("A retained Methodology selection mode is not declared at this exact revision: "+effective);
+            if("wildcard".equals(kind)&&"X".equals(id)&&allowedKinds.contains("wildcard")){slots.add(new Choice(id,kind,"X · any eligible concept"));continue;}
             // A disappeared canonical ID must not turn into a new literal.
-            if("fixed".equals(kind)&&descriptor.optBoolean("openLiteral",false)&&row.optBoolean("openLiteral",false)&&!id.trim().isEmpty()){
+            if("literal".equals(effective)&&allowedKinds.contains("literal")&&!id.trim().isEmpty()){
                 slots.add(new Choice(id,kind,id+" · fixed input",true));continue;
             }
             Choice retained=null;
-            for(Choice choice:choices)if(choice.kind.equals(kind)&&choice.id.equals(id)){retained=choice;break;}
+            for(Choice choice:choices)if(choice.kind.equals(effective)&&choice.id.equals(id)){retained=choice;break;}
             if(retained==null){
                 if(!fixedSelections)throw new IOException("A retained Methodology slot is unavailable at this exact revision: "+id);
                 retained=new Choice(id,kind,id+" · "+kind);
@@ -181,7 +194,7 @@ final class NativeMethodologyPane {
                 }
             }
         }
-        choices.addAll(ordered.values());
+        for(Choice choice:ordered.values())if(allowedKinds.contains(choice.kind))choices.add(choice);
     }
     private void filter(){
         String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);
@@ -189,6 +202,11 @@ final class NativeMethodologyPane {
         for(Choice choice:choices){
             if(!query.isEmpty()&&!(choice.label+" "+choice.id).toLowerCase(Locale.ROOT).contains(query))continue;
             if(matches.add(choice.id)&&branches.containsKey(choice.id))pending.add(branches.get(choice.id));
+        }
+        // Selection-only methods may search branches without making the
+        // branch itself a selectable (randomly resolved) choice.
+        if(!query.isEmpty())for(Map.Entry<String,Branch> branch:branches.entrySet()){
+            if((branch.getKey()+" "+branch.getValue().name).toLowerCase(Locale.ROOT).contains(query)&&matches.add(branch.getKey()))pending.add(branch.getValue());
         }
         // A shared leaf remains findable under every parent, independent
         // of which route to it was encountered first.
@@ -205,6 +223,7 @@ final class NativeMethodologyPane {
         picker.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));
     }
     private void append(Choice choice){
+        if(!allowedKinds.contains(choice.literal?"literal":choice.kind)){search.setError("This selection mode is not declared by the Methodology.");return;}
         if(slots.size()>=maximum){search.setError("This Methodology accepts at most "+maximum+" concepts.");return;}
         if(distinct&&"fixed".equals(choice.kind)){
             for(Choice slot:slots)if("fixed".equals(slot.kind)&&slot.id.equals(choice.id)){
@@ -269,6 +288,7 @@ final class NativeMethodologyPane {
             if(slots.size()>maximum)throw new IOException("Reduce the selection to "+maximum+" concepts.");
             Set<String> fixedIds=new HashSet<>();
             for(Choice choice:slots){
+                if(!allowedKinds.contains(choice.literal?"literal":choice.kind))throw new IOException("A selected concept mode is not declared by this Methodology.");
                 if(distinct&&"fixed".equals(choice.kind)&&!fixedIds.add(choice.id))
                     throw new IOException("Choose a distinct concept for each fixed slot.");
                 JSONObject slot=new JSONObject().put("kind",choice.kind).put("value",choice.id);

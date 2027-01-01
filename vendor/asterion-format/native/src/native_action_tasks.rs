@@ -178,9 +178,18 @@ fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
     let fixed=policy.get("fixedCount").map(|value|value.as_u64().filter(|n|*n>0&&*n<=9_007_199_254_740_991)
         .ok_or("E_TYPE: signed fixed Methodology population")).transpose()?
         .or_else(||policy["phaseOnePopulation"].as_u64().filter(|n|*n==15));
-    Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":open,
+    let kinds=crate::knowledge_native::methodology_selection_kinds(policy)?;
+    if kinds.as_ref().is_some_and(|k|k.contains("literal"))&&!open{
+        return Err("E_SCOPE: signed literal selection needs its actual native constructor".into())
+    }
+    let literal=open&&kinds.as_ref().is_none_or(|k|k.contains("literal"));
+    let single=method["integration"]["mode"]=="authored-validation";
+    if single&&fixed!=Some(1){return Err("E_TYPE: authored direct construction must bind one result".into())}
+    let mut result=json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":literal,
         "minimumTerms":minimum,"maximumTerms":maximum,"distinctWithinCandidate":policy["distinctWithinCandidate"]==true,
-        "fixedCount":fixed}))
+        "fixedCount":fixed,"singleConstruction":single});
+    if let Some(kinds)=kinds{result["allowedKinds"]=json!(kinds)}
+    Ok(result)
 }
 
 impl NativeSession{
@@ -986,9 +995,20 @@ impl NativeSession{
                 if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){
                     return Err("E_PERMISSION: open the exact Methodology before starting its Laboratory".into());
                 }
+                let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Methodology profile")?;
+                let profile=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: Methodology profile record")?;
+                let profile_bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
+                let _profile=self.reserve_external(profile_bytes)?;
+                if profile["payload"]["data"]["methodology"]["integration"]["mode"]=="authored-validation"&&
+                    (supplied.get("count").and_then(Value::as_u64)!=Some(1)||supplied.get("maximumRepairs").and_then(Value::as_u64)!=Some(0)){
+                    return Err("E_SCOPE: this Methodology authors one construction without population repair".into());
+                }
+                if profile["payload"]["data"]["methodology"]["selectionPolicy"].get("allowedKinds").is_some(){
+                    crate::knowledge_native::validate_methodology_selection(
+                        &profile["payload"]["data"]["methodology"]["selectionPolicy"],
+                        supplied.get("selections").ok_or("E_TYPE: signed Methodology concept selection")?)?;
+                }
                 if object["payload"]["producerRole"].is_null(){
-                    let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Methodology profile")?;
-                    let profile=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: Methodology profile record")?;
                     let ids=profile["payload"]["content"]["methodology.laboratory"].as_array().filter(|ids|ids.len()==1)
                         .ok_or("E_INCOMPLETE: unique actual Methodology Laboratory")?;
                     let id=ids[0].as_str().ok_or("E_TYPE: Methodology Laboratory identity")?;
@@ -1716,6 +1736,21 @@ mod exact_restart_source_fixtures{
         assert_eq!(form["maximumTerms"],6);
         assert_eq!(form["fixedCount"],3);
         method["controls"]["extent"]["default"]=json!(371);
+        assert!(methodology_form(&method,true,&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn signed_methodology_form_removes_undeclared_selection_modes()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&cancel);
+        let mut method=json!({"taxonomy":{"roots":["root"],"nodes":{"root":{"name":"Branch","leaves":["leaf"]}},
+            "entries":{"leaf":{"name":"Leaf"}}},"controls":{},"selectionPolicy":{"allowedKinds":["fixed"],"fixedCount":1}});
+        let form=methodology_form(&method,true,&mut b)?;
+        assert_eq!(form["openLiteral"],false);assert_eq!(form["allowedKinds"],json!(["fixed"]));
+        method["selectionPolicy"]["allowedKinds"]=json!(["literal"]);
+        assert!(methodology_form(&method,false,&mut b).is_err());
+        assert_eq!(methodology_form(&method,true,&mut b)?["openLiteral"],true);
+        method["selectionPolicy"]["allowedKinds"]=json!(["fixed","fixed"]);
         assert!(methodology_form(&method,true,&mut b).is_err());
         Ok(())
     }

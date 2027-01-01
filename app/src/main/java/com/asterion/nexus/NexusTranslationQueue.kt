@@ -19,7 +19,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,22){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,23){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -39,6 +39,7 @@ class NexusTranslationQueue(context:Context){
             NexusProseReview.installWordLocations(db)
             addPauseGeneration(db)
             NexusTranslationReadingReadiness.install(db)
+            NexusMixedComicAuthority.install(db)
         }
         private fun addPauseGeneration(db:SQLiteDatabase){
             // Leases rotate per part. Advance this separate owner-control
@@ -69,7 +70,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(new in 16..22 && old in 1 until new){"Unsupported translation schema migration"}
+            require(new in 16..23 && old in 1 until new){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -94,6 +95,7 @@ class NexusTranslationQueue(context:Context){
             if(old<20&&new>=20)NexusProseTermEvidence.install(db)
             if(old<21&&new>=21)NexusProseContext.installHistory(db)
             if(old<22&&new>=22)NexusProseReview.installEpubAttributes(db)
+            if(old<23&&new>=23)NexusMixedComicAuthority.install(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)
@@ -117,6 +119,9 @@ class NexusTranslationQueue(context:Context){
             WHEN NOT EXISTS(SELECT 1 FROM translation_locations i
                 WHERE i.source_sha=j.sha AND i.revision=j.model AND i.draft=j.output
                 AND i.source_location=j.source_location) THEN 'review'
+            WHEN j.model LIKE 'mixed-certified-v1:%' AND EXISTS(SELECT 1 FROM reading_readiness r
+                WHERE r.source=j.sha AND r.revision=j.model AND r.draft=j.output AND r.source_location=j.source_location
+                AND r.state='ready' AND r.next=j.total) THEN 'technical'
             WHEN (SELECT c.kind='accepted' AND c.source_sha=j.sha AND c.revision=j.model
                     AND c.source_location=j.source_location AND c.draft_location=(
                         SELECT i.draft_location FROM translation_locations i
@@ -132,6 +137,7 @@ class NexusTranslationQueue(context:Context){
         internal fun reviewLabel(decision:String)=when(decision){
             "wording"->"You accepted the wording"
             "lettering"->"You accepted the lettering"
+            "technical"->"Reading evidence retained"
             else->"Draft ready for review"
         }
         internal fun locations(db:SQLiteDatabase,source:String,revision:String,draft:String):Locations?=
@@ -255,9 +261,10 @@ class NexusTranslationQueue(context:Context){
                 NexusComicEdition.supports(mime)||NexusRasterEdition.supports(mime)
 
         internal fun independentMixedEpub(mime:String,authority:String)=independentMixedBook(mime,authority,false)
+        internal fun mixedComicMime(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz","application/zip","application/x-zip-compressed")
         internal fun independentMixedBook(mime:String,authority:String,verifiedBook:Boolean)=
             authority=="conflicting-source-evidence"&&(mime=="application/epub+zip"||
-                verifiedBook&&mime in setOf("text/plain",NexusDocxEdition.MIME))
+                verifiedBook&&(mime in setOf("text/plain",NexusDocxEdition.MIME)||mixedComicMime(mime)))
 
         internal fun hasCjk(text:String):Boolean=text.codePoints().anyMatch{
             Character.UnicodeScript.of(it) in setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,
@@ -284,7 +291,8 @@ class NexusTranslationQueue(context:Context){
         // actual scoped markup goes through the existing independently
         // certified per-block English acquisition path.
         val mixed=independentMixedBook(mime,evidence.authority,
-            evidence.authority=="conflicting-source-evidence"&&NexusTranslationReadingReadiness.standaloneBook(app,source))
+            evidence.authority=="conflicting-source-evidence"&&(NexusTranslationReadingReadiness.standaloneBook(app,source)||
+                NexusTranslationReadingReadiness.mixedIllustratedBook(app,source)))
         val language=if(mixed)"mul" else evidence.language
         val authority=if(mixed)"mixed-scoped" else evidence.authority
         val state=when{
@@ -335,6 +343,7 @@ class NexusTranslationQueue(context:Context){
         reconcileChineseModelAvailability()
         rearmPriorComicDrafts()
         rearmMixedEpubs()
+        rearmMixedIllustrated()
         rearmLocalSources()
         if(hasPending())schedule()
     }
@@ -387,16 +396,16 @@ class NexusTranslationQueue(context:Context){
     }
     private fun supportedQueueLanguages()=if(NexusMarianEngine.chineseModelAvailable(app))"('ja','ko','zh','mul')" else "('ja','ko','mul')"
     /** Keep old working editions and explicit owner selections untouched.
-     * A legacy per-occurrence correction has a different segmentation
-     * contract: never silently replace it with a new acquisition projection. */
+     * EPUB occurrence corrections may enter the exact whole-node projection
+     * path. A legacy standalone document keeps its original cut contract. */
     private fun rearmMixedEpubs(){
         DB(app).use{h->
             val db=h.writableDatabase
             db.execSQL("""UPDATE jobs SET language='mul',language_authority='mixed-scoped',state='queued',next=0,total=0,
                 error=NULL,run_token=NULL,updated=?
                 WHERE mime='application/epub+zip' AND language_authority<>'owner' AND source_location IS NOT NULL
-                  AND output IS NULL AND NOT EXISTS(SELECT 1 FROM prose_edits e WHERE e.source_sha=jobs.sha)
-                  AND ((state='language_review' AND language_authority='conflicting-source-evidence')
+                  AND output IS NULL
+                  AND ((state='language_review' AND (language_authority='conflicting-source-evidence' OR error LIKE 'Existing passage-specific corrections need%'))
                     OR (state='failed' AND (error LIKE 'Multilingual readable block%' OR error LIKE 'Conflicting readable source language%' OR error LIKE 'Mixed readable attribute%' OR error LIKE 'Conflicting readable attribute%')))""",
                 arrayOf(System.currentTimeMillis()))
             // Standalone TXT/Word are books only with exact retained
@@ -429,6 +438,30 @@ class NexusTranslationQueue(context:Context){
                 db.execSQL("""UPDATE jobs SET state='queued',error=NULL,run_token=NULL,updated=?
                     WHERE language='mul' AND language_authority='mixed-scoped' AND state='deferred_language'""",
                     arrayOf(System.currentTimeMillis()))
+        }
+    }
+    /** Recover previously held mixed-language illustrated archives only
+     * when they are admitted books. A generic ZIP in Assets/Games never
+     * becomes a comic just because some members contain Asian lettering. */
+    private fun rearmMixedIllustrated(){
+        DB(app).use{h->
+            val db=h.writableDatabase;var after=""
+            while(true){
+                val rows=db.rawQuery("""SELECT sha,mime,source_location FROM jobs WHERE sha>? AND
+                    mime IN ('application/vnd.comicbook+zip','application/x-cbz','application/zip','application/x-zip-compressed')
+                    AND source_location IS NOT NULL AND output IS NULL AND language_authority<>'owner'
+                    AND state='language_review' AND language_authority='conflicting-source-evidence' ORDER BY sha LIMIT 128""",arrayOf(after)).use{r->
+                    buildList{while(r.moveToNext())add(Triple(r.getString(0),r.getString(1),r.getLong(2)))}}
+                if(rows.isEmpty())break
+                for((sha,mime,location) in rows){
+                    after=sha
+                    val original=registry.findLocation(location,sha)?:continue
+                    if(original.mime!=mime||!NexusTranslationReadingReadiness.mixedIllustratedBook(app,original))continue
+                    db.execSQL("""UPDATE jobs SET language='mul',language_authority='mixed-scoped',state='queued',next=0,total=0,error=NULL,
+                        run_token=NULL,updated=? WHERE sha=? AND source_location=? AND output IS NULL AND state='language_review'
+                        AND language_authority='conflicting-source-evidence'""",arrayOf(System.currentTimeMillis(),sha,location))
+                }
+            }
         }
     }
     /** Positive selected source authority only. Never resurrect the historical
@@ -1412,61 +1445,84 @@ class NexusTranslationQueue(context:Context){
     }
     private fun processMixedReading(job:Work,item:NexusRegistry.Item,db:SQLiteDatabase,slice:Slice,cancelled:()->Boolean):Boolean{
         val shouldStop={val stopped=cancelled();if(!stopped)slice.input.guard();stopped}
-        fun noOccurrenceEdits()=db.rawQuery("SELECT 1 FROM prose_edits WHERE source_sha=? LIMIT 1",arrayOf(job.sha)).use{!it.moveToFirst()}
+        val comic=NexusTranslationReadingReadiness.mixedIllustratedBook(app,item)
+        val comicAuthority=if(comic)NexusMixedComicAuthority.snapshot(db,job.sha)else null
+        val initialOccurrenceEpoch=NexusEpubOccurrenceCorrections.epoch(db,job.sha)
+        fun currentOccurrences()=NexusEpubOccurrenceCorrections.epoch(db,job.sha)==initialOccurrenceEpoch&&
+            (comicAuthority==null||NexusMixedComicAuthority.snapshot(db,job.sha)==comicAuthority)
+        fun verifyOccurrences(){if(!currentOccurrences())throw InterruptedIOException("Occurrence corrections changed; retry with the approved wording")}
         try{
-            check(job.mime=="application/epub+zip"||NexusTranslationReadingReadiness.standaloneBook(app,item)){"Certified mixed-language admission requires an EPUB or an exact retained Book document"}
-            if(!noOccurrenceEdits()){
+            check(job.mime=="application/epub+zip"||NexusTranslationReadingReadiness.standaloneBook(app,item)||comic){"Certified mixed-language admission requires an exact retained book"}
+            if(comicAuthority!=null&&!comicAuthority.clear)throw NexusBookEnglishStaging.Incomplete(
+                "Existing illustrated wording, order or withdrawal must retain its exact prior contract; no replacement was produced")
+            if(initialOccurrenceEpoch>0&&job.mime!="application/epub+zip"){
                 update(job,"language_review","Existing passage-specific corrections need their exact prior wording contract; no replacement was produced.")
                 return hasPending()
             }
             val memory=lore.snapshot(job.sha)
+            val occurrences=if(initialOccurrenceEpoch>0)NexusEpubOccurrenceCorrections.load(db,job.sha,memory.terms,shouldStop)else null
+            verifyOccurrences()
+            if(occurrences!=null&&occurrences.epoch!=initialOccurrenceEpoch)throw InterruptedIOException("Occurrence corrections changed")
             if(!update(job,"running","Preparing independently verified mixed-language passages",next=0,total=0))return hasPending()
             val root=File(File(app.noBackupFilesDir.canonicalFile,"nexus-translations/"+job.sha),"mixed-certified-preparation-v1")
             check(root.canonicalFile==root.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
             val certified=slice.input.file(app,registry,item,shouldStop){file->
-                if(job.mime==NexusDocxEdition.MIME)NexusBookEnglishStaging.prepareStandaloneProse(app,file,job.mime,"mul",root,shouldStop)
+                if(occurrences!=null)NexusBookEnglishStaging.prepareCorrectedMixedEpub(app,file,root,occurrences,shouldStop)
+                else if(job.mime==NexusDocxEdition.MIME)NexusBookEnglishStaging.prepareStandaloneProse(app,file,job.mime,"mul",root,shouldStop)
                 else NexusBookEnglishStaging.prepare(app,file,job.mime,"mul",root,shouldStop)
             }
             checkStop(shouldStop)
-            val certificate=certified.provenance
-            check(certified.sourceSha256==job.sha&&certified.mime=="application/epub+zip")
+            val certificate=JSONObject(certified.provenance.toString()).apply{comicAuthority?.let{put("comicSourceAuthority",it.digest)}}
+            val expectedMime=if(comic)"application/zip" else "application/epub+zip"
+            check(certified.sourceSha256==job.sha&&certified.mime==expectedMime)
             check(certificate.getString("sourceSha256")==job.sha&&certificate.getLong("sourceBytes")==item.length&&
                 certificate.getString("outputSha256")==certified.sha256&&certificate.getLong("outputBytes")==certified.bytes&&
                 certificate.getString("terms")==memory.policy&&certificate.getBoolean("completeReadingCoverage")&&
                 certificate.getBoolean("independentTechnicalReadiness")&&!certificate.getBoolean("ownerAccepted"))
+            verifyOccurrences()
+            check(occurrences==null||NexusCorpusProtocol.same(certificate.getJSONObject("occurrenceCorrections"),occurrences.proof()))
             val count=certificate.getInt("readerUnits");check(count>0)
             if(!certified.changed){
-                check(certified.sha256==job.sha&&certified.bytes==item.length)
-                NexusTranslationInput.verifyFinal(app,registry,item,shouldStop)
-                if(update(job,"source_english","Existing retained source is independently verified as readable English",next=count,total=count)){
+                check(certified.sha256==job.sha&&certified.bytes==item.length&&(occurrences==null||occurrences.edits.isEmpty()))
+                NexusTranslationInput.verifyFinal(app,registry,item,shouldStop);verifyOccurrences()
+                val retainedStatus=if(certificate.optBoolean("languageNeutralReading"))"Existing illustrated source has no observed translatable dialogue"
+                    else "Existing retained source is independently verified as readable English"
+                if(update(job,"source_english",retainedStatus,next=count,total=count)){
                     runCatching{NexusTranslationSourceStage.release(app,item)};root.deleteRecursively()
                 }
                 return hasPending()
             }
             check(certified.sha256!=job.sha)
-            val revision=NexusProseReview.revision("mixed-certified-v1:"+NexusCorpusProtocol.digest(certificate)+":lore-v1:"+memory.policy+":scoped-native","mul",0L)
-            val key=job.sha+":"+revision+":draft-v2"
-            val existing=registry.findSourceIdentity("nexus-translation","device",key)
+            val occurrenceMarker=if(occurrences==null)"" else ":occurrences-v1:"+initialOccurrenceEpoch
+            val comicMarker=comicAuthority?.let{":comic-authority-v1:"+it.digest}.orEmpty()
+            val revision=NexusProseReview.revision("mixed-certified-v1:"+NexusCorpusProtocol.digest(certificate)+":lore-v1:"+memory.policy+":scoped-native"+occurrenceMarker+comicMarker,
+                "mul",NexusProseReview.epoch(db,job.sha,"mul"))
+            val key=if(comic)NexusRegistry.certifiedComicIdentity(job.sha,revision)else job.sha+":"+revision+":draft-v2"
+            val kind=if(comic)NexusComicRelease.KIND else "nexus-translation"
+            val existing=registry.findSourceIdentity(kind,"device",key)
             val edition=if(existing!=null){
                 check(existing.sha256==certified.sha256&&existing.length==certified.bytes&&existing.mime==certified.mime)
                 existing
             }else{
-                val target=File(File(File(app.noBackupFilesDir.canonicalFile,"nexus-translations"),job.sha),NexusOriginalStore.sourceKey(revision))
+                val target=if(comic)File(File(app.noBackupFilesDir.canonicalFile,"nexus-comic-releases"),NexusOriginalStore.sourceKey(key))
+                    else File(File(File(app.noBackupFilesDir.canonicalFile,"nexus-translations"),job.sha),NexusOriginalStore.sourceKey(revision))
                 check(target.canonicalFile==target.absoluteFile&&(target.isDirectory||target.mkdirs()||target.isDirectory))
-                val staged=File(target,"edition.epub")
+                val staged=File(target,if(comic)"edition.zip" else "edition.epub")
                 java.io.FileOutputStream(staged).use{out->certified.file.inputStream().use{input->
                     NexusTranslationCheckpoint.verifyAndCopy(0,input,out,certified.bytes,certified.sha256,shouldStop)
                     out.fd.sync()
                 }}
                 checkStop(shouldStop);slice.input.recheck(registry,item)
                 NexusTranslationInput.verifyFinal(app,registry,item,shouldStop)
-                check(noOccurrenceEdits()&&lore.snapshot(job.sha).policy==memory.policy)
-                registry.adoptTranslation(item,revision,item.displayName.substringBeforeLast('.')+" — English.epub",
+                verifyOccurrences();check(lore.snapshot(job.sha).policy==memory.policy)
+                if(comic)registry.adoptCertifiedComic(item,revision,item.displayName.substringBeforeLast('.').replace('/','_').replace('\\','_').take(220).trim().ifEmpty{"Book"}+" — English.zip",
+                    certified.bytes,certified.sha256){shouldStop()}
+                else registry.adoptTranslation(item,revision,item.displayName.substringBeforeLast('.')+" — English.epub",
                     certified.mime,certified.bytes,certified.sha256){shouldStop()}
             }
             checkStop(shouldStop);slice.input.recheck(registry,item)
             NexusTranslationInput.verifyFinal(app,registry,item,shouldStop)
-            check(noOccurrenceEdits()&&lore.snapshot(job.sha).policy==memory.policy&&registry.translationSourceMatches(edition.sha256,job.sha,revision))
+            verifyOccurrences();check(lore.snapshot(job.sha).policy==memory.policy&&registry.translationSourceMatches(edition.sha256,job.sha,revision))
             val proof=NexusTranslationReadingReadiness.retainMixedCertificate(app,revision,certificate,shouldStop)
             if(update(job,"draft_verified","Complete independently verified English reading edition",next=count,total=count,
                     model=revision,output=edition.sha256,pair=Locations(item.locationId,edition.locationId),certificate=proof)){
@@ -1489,7 +1545,7 @@ class NexusTranslationQueue(context:Context){
             else update(job,"language_review",e.message)
         }catch(e:NexusPhoneBudget.NotReady){update(job,"queued",e.reason.explanation);throw e}
         catch(e:OutOfMemoryError){update(job,"failed","Insufficient working memory; complete certified checkpoints retained")}
-        catch(e:Exception){if(cancelled())update(job,"queued","Interrupted safely; will resume")else update(job,"failed",e.message?.take(240))}
+        catch(e:Exception){if(cancelled()||!currentOccurrences())update(job,"queued","Interrupted safely; will resume")else update(job,"failed",e.message?.take(240))}
         return hasPending()
     }
     private fun processNext(stop:AtomicBoolean,db:SQLiteDatabase,slice:Slice):Boolean{

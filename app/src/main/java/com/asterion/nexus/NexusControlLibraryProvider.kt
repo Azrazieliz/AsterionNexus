@@ -174,10 +174,15 @@ class NexusControlLibraryProvider : ContentProvider() {
                     val body = args.getString("request_json") ?: return failure("INVALID_REQUEST")
                     if (body.toByteArray(Charsets.UTF_8).size !in 1..8192) return failure("INVALID_REQUEST")
                     val request = NexusControlArtifactStore.Request.parse(JSONObject(body))
+                    val deadline=store().expiry(who,token)
+                    val remaining=(deadline-System.currentTimeMillis()).coerceAtLeast(0L)
                     val started = SystemClock.elapsedRealtime()
                     fun active() {
-                        if (SystemClock.elapsedRealtime() - started > 60_000L ||
-                            NexusControlCaller.check(app(), uid) != who) throw ControlDenied("CALLER_DENIED")
+                        // A large exact write may use its actual remaining owner
+                        // grant, never a hard-coded one-minute transfer window.
+                        if (remaining<=0||SystemClock.elapsedRealtime()-started>=remaining||System.currentTimeMillis()>=deadline)
+                            throw ControlDenied("EXPIRED")
+                        if(NexusControlCaller.check(app(), uid) != who) throw ControlDenied("CALLER_DENIED")
                     }
                     active()
                     val receipt = if (method == RECEIPT) {

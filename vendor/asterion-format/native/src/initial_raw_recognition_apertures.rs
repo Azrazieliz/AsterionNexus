@@ -271,7 +271,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                     return Err("E_EVIDENCE: prior semantic mode belongs to another raw encoder edition".into());
                 }
             }}
-            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"]});
+            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"],"allowImageScope":payload["allowImageScope"]});
             let mut result=if paged{
                 concepts::ordinary_motifs::semantic_fit_paged(&fit,&mut numeric,c,|descriptor,numeric|{
                     let cap=numeric.max_bytes.saturating_sub(numeric.live_bytes);
@@ -300,7 +300,8 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                     return Err("E_EVIDENCE: semantic vocabulary belongs to another raw encoder edition".into());
                 }
             }
-            concepts::ordinary_motifs::semantic_observe(&json!({"source":original,"models":payload["models"]}),&mut numeric,c)?
+            concepts::ordinary_motifs::semantic_observe(&json!({"source":original,"models":payload["models"],
+                "returnGeometry":payload["returnGeometry"],"geometryObservations":payload["geometryObservations"]}),&mut numeric,c)?
         };
         b.record_observed(numeric.work,0,false)?;
         let mut reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,

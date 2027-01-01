@@ -30,6 +30,9 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
     realization. An interrupted native operation is retried from its preceding
     durable boundary with the same seed. No partial operation becomes a result.
     """
+    from .knowledge_methodology_direct import direct_methodology, compile_direct_task
+    if direct_methodology(methodology):
+        return compile_direct_task(methodology, operation_ids, profile_id, task_operation)
     broad = methodology["selectionPolicy"].get("phaseOnePopulation") == 15
     def invoke(operation, inputs):
         if broad and operation == "methodology.population":

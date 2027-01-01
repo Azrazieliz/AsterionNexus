@@ -355,7 +355,17 @@ internal object CoreOwnerArtworkEvidence {
      * filing or a human-resolved subject merely because the roster grew. */
     fun requeueUnresolved(db:SQLiteDatabase,scope:String):Int{
         check(db.inTransaction())
-        return db.update("fusion_automation_state",ContentValues().apply{
+        // An ordinary raw geometry observation before the first semantic
+        // bank exists is not an owner Review obligation. A changed exact
+        // producer/roster re-admits only that specifically deferred work.
+        val waiting=db.update("fusion_automation_state",ContentValues().apply{
+            put("state","pending");put("pipeline_complete",0);put("organization_complete",0);put("needs_review",0)
+            put("last_error","");put("updated_at_ms",System.currentTimeMillis())
+        },"""state='waiting_for_knowledge' AND last_error='e08-semantic-bank-not-yet-qualified'
+            AND EXISTS (SELECT 1 FROM images i WHERE i.image_id=fusion_automation_state.image_id AND i.active=1)
+            AND NOT EXISTS (SELECT 1 FROM fusion_e08_recognition_attempt_scope a WHERE a.image_id=fusion_automation_state.image_id AND a.scope=?)""",
+            arrayOf(scope))
+        return waiting+db.update("fusion_automation_state",ContentValues().apply{
             put("state","pending");put("pipeline_complete",0);put("organization_complete",0)
             put("needs_review",1);put("updated_at_ms",System.currentTimeMillis())
         },"""state='review_pending' AND organization_complete=0
@@ -696,10 +706,61 @@ internal object CoreOwnerArtworkEvidence {
         for(i in 0 until (weakSemantic?.length()?:0)){
             val row=weakSemantic!!.getJSONObject(i)
             val bounds=row.optJSONArray("sourceBounds")?:continue
-            if(bounds.length()!=4||row.optString("scope")!="local-candidate"||row.opt("canonicalWrite")!=false)continue
+            if(bounds.length()!=4||row.optString("scope") !in setOf("local-candidate","image-candidate")||row.opt("canonicalWrite")!=false)continue
+            if(row.optString("scope")=="image-candidate"){
+                if(row.optString("taxonomyScope")=="image")result.add("Held-qualified whole-image association · "+
+                    row.optString("name",row.getString("concept"))+" · no regional or subject authority")
+                continue
+            }
             result.add("Held-qualified local proposal · "+row.optString("name",row.getString("concept"))+" · original "+
                 bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3)+(if(row.optString("taxonomyScope")=="image")" · Inferred image observation; region uncertain"
                     else row.optJSONObject("subjectAssociation")?.let{" · Subject "+(it.getInt("subjectIndex")+1)+" (inferred association; attribute region uncertain)"}?:" · Unassigned region; Review only"))
+        }
+        // A frozen raw encoder can reveal several connected appearance
+        // components without a previously signed subject continuation.
+        // Present only their actual geometry, never fabricate a person or
+        // a relationship/interaction that those apertures cannot establish.
+        val geometry=evidence.optJSONObject("ordinarySemanticCandidates")?.takeIf{
+            it.optString("schema")=="nexus.e08-ordinary-semantic-candidates/1"&&it.opt("canonicalWrite")==false&&
+                it.opt("semanticLabelEstablished")==false&&it.opt("subjectEstablished")==false
+        }
+        val geometryFrame=if(geometry?.optBoolean("coordinateFrameVerified")==true)"original" else "oriented image"
+        val proposals=geometry?.optJSONArray("subjectProposals")
+        for(i in 0 until (proposals?.length()?:0)){
+            val candidate=proposals!!.optJSONObject(i)?:continue
+            val bounds=candidate.optJSONArray("sourceBounds")?:continue
+            if(bounds.length()!=4||candidate.opt("subjectEstablished")!=false||candidate.opt("localizedRegionGroundTruth")!=false||
+                candidate.opt("canonicalWrite")!=false)continue
+            result.add("Unidentified appearance component "+(i+1)+" · Review only · "+geometryFrame+" "+
+                bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3))
+        }
+        if(geometry?.optBoolean("localGeometryComplete")==true){
+            val instances=geometry.optJSONArray("localInstances")
+            val candidates=hashMapOf<String,String>()
+            val names=hashMapOf<String,String>()
+            for(i in 0 until (weakSemantic?.length()?:0)){
+                val row=weakSemantic!!.getJSONObject(i)
+                names[row.getString("concept")]=row.optString("name",row.getString("concept"))
+            }
+            for(i in 0 until (instances?.length()?:0)){
+                val row=instances!!.optJSONObject(i)?:continue
+                val bounds=row.optJSONArray("sourceBounds")?:continue
+                if(bounds.length()!=4||row.opt("semanticLabelEstablished")!=false||row.opt("localizedRegionGroundTruth")!=false||
+                    row.opt("canonicalWrite")!=false)continue
+                val concept=row.getString("concept");val label=names[concept]?:concept
+                val id=row.getString("id")
+                candidates[id]=label
+                result.add("Connected local proposal · "+label+" · "+geometryFrame+" "+bounds.getLong(0)+", "+bounds.getLong(1)+
+                    " · "+bounds.getLong(2)+" × "+bounds.getLong(3)+" · semantic/subject association unconfirmed")
+            }
+            val relations=geometry.optJSONArray("observedRelations")
+            for(i in 0 until (relations?.length()?:0)){
+                val row=relations!!.optJSONObject(i)?:continue
+                val first=candidates[row.optString("a")]?:continue;val second=candidates[row.optString("b")]?:continue
+                if(row.opt("semanticRelationEstablished")!=false||row.opt("canonicalWrite")!=false||
+                    row.optString("kind") !in setOf("adjacent","overlap","ordered-neighbor"))continue
+                result.add("Sampled geometry only · "+first+" / "+second+" · "+row.getString("kind"))
+            }
         }
         val ordinaryAttributes=evidence.optJSONObject("ordinaryAttributeCandidates")?.takeIf{
             it.optString("schema")=="nexus.e08-ordinary-attribute-candidates/1"&&it.opt("sourceLevelOnly")==true&&

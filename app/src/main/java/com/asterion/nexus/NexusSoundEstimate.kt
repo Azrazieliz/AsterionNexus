@@ -75,7 +75,7 @@ internal object NexusSoundEstimate {
     }
 
     fun sections(lines:List<String>,bpm:Int,beats:Int,bars:Int):List<List<String>>{
-        require(bpm in 30..300&&beats in 1..16&&bars>0){"Use 30–300 BPM, 1–16 beats and a positive number of bars per section."}
+        require(bpm>0&&beats>0&&bars>0){"Use positive tempo, beats and bars for the musical clock."}
         return choices(lines)
     }
     fun choices(lines:List<String>):List<List<String>>{
@@ -91,10 +91,10 @@ internal object NexusSoundEstimate {
         val minimumMiB get()=(wave+MIB-1)/MIB
     }
     fun space(layout:Edition,count:Int,bpm:Int,beats:Int,bars:Int,memory:Boolean,oneCopy:Boolean):Space{
-        require(count>0&&bpm in 30..300&&beats in 1..16&&bars>0)
+        require(count>0&&bpm>0&&beats>0&&bars>0)
         val totalBars=Math.multiplyExact(count.toLong(),bars.toLong())
-        val ticks=Math.multiplyExact(totalBars,beats*60L)
-        val frames=Math.addExact(Math.multiplyExact(ticks,layout.rate.toLong()),bpm/2L)/bpm
+        val frames=NexusSampleClock.musicalFrame(totalBars,layout.rate,bpm,beats)
+        require(frames>=count&&(!memory||frames>=totalBars)){"The actual musical clock must retain a nonempty frame interval for every section or remembered bar."}
         return spaceAt(layout,frames,if(memory)Math.toIntExact(totalBars) else count,memory,oneCopy)
     }
     fun durationEnds(rate:Int,count:Int,micros:Long):LongArray=NexusSampleClock.elapsedEnds(rate,count,micros)

@@ -201,4 +201,54 @@ class NexusPreferencePeerContractTest{
         assertNull(p.improvementReceipt(JSONObject().put("schema",p.SCHEMA).put("profile","E03").put("reportId",report).put("disposition","presented")).result)
     }
 
+    @Test fun usageContinuationRequiresExactAuthorityAndIndexPosition(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val after=NexusPreferencePeerContract.UsagePosition(987L,"b".repeat(64))
+        val query=JSONObject().put("schema",p.SCHEMA).put("after",after.wire()).put("limit",4)
+        assertTrue(runCatching{p.usageQuery(query)}.isFailure)
+        query.put("expectedAuthority",authority).put("expectedRevision",11L)
+        assertEquals(after,p.usageQuery(query).after)
+        assertTrue(runCatching{p.usageQuery(JSONObject(query.toString()).put("after",after.wire().put("last",0L)))}.isFailure)
+        assertTrue(runCatching{p.usageQuery(JSONObject(query.toString()).put("after",after.wire().put("sha256","not-sha")))}.isFailure)
+    }
+    @Test fun reviewedHostProgressRequiresExactIndependentBehaviorAndLocalActivation(){
+        val report="a".repeat(64);val base="1".repeat(40);val originalTree="2".repeat(40);val next="3".repeat(40);val tree="4".repeat(40)
+        val result=JSONObject().put("schema","asterion.control.nexus-improvement-result/2")
+            .put("profile","E08").put("reportId",report).put("project","fixture-project").put("repositoryId","fixture-repository").put("repositoryRevision",base)
+            .put("sourceSnapshotDigest","b".repeat(64)).put("indexTaskId","index-1").put("authorizationId","123e4567-e89b-12d3-a456-426614174000")
+            .put("jobId","job-1").put("resultDigest","c".repeat(64)).put("resultState","isolated-source-candidate")
+            .put("outcome","reviewed-source-activated").put("candidateDigest","d".repeat(64)).put("ownerConfirmed",true)
+            .put("sourceModified",true).put("publicationAuthorized",false).put("behaviorQualified",true)
+        fun test(t:String,code:Int,id:Char)=JSONObject().put("tree",t).put("exitCode",code).put("testReceipt",id.toString().repeat(64))
+            .put("runner","isolated_container").put("witness","actual reviewed test")
+        val host=JSONObject().put("schema","asterion.control.nexus-repair-observation/1")
+        for(key in listOf("profile","reportId","authorizationId","jobId","resultDigest","candidateDigest","sourceSnapshotDigest","repositoryId"))host.put(key,result.get(key))
+        host.put("phase","activated").put("sequence",2).put("approvalDigest","e".repeat(64)).put("packageDigest","f".repeat(64))
+            .put("baselineCommit",base).put("candidateCommit",next).put("candidateTree",tree).put("branch","refs/heads/reviewed/nexus")
+            .put("targetBaseline",test(originalTree,1,'5')).put("regressionBaseline",test(originalTree,0,'6'))
+            .put("targetCandidate",test(tree,0,'7')).put("regressionCandidate",test(tree,0,'8'))
+            .put("sourceModified",true).put("behaviorQualified",true).put("publicationAuthorized",false).put("installed",false)
+        fun wire(value:JSONObject,observation:JSONObject):JSONObject{
+            val raw=observation.toString()
+            val body=JSONObject(value.toString()).put("hostObservationJson",raw).put("qualificationReceiptDigest",NexusCorpusProtocol.digest(raw))
+            return JSONObject().put("schema",p.SCHEMA).put("profile","E08").put("reportId",report)
+                .put("disposition","investigation-result").put("result",body).put("receiptSha256",NexusCorpusProtocol.digest(body))
+        }
+        assertEquals("reviewed-source-activated",p.improvementReceipt(wire(result,host)).result!!.getString("outcome"))
+        val rollback=JSONObject(host.toString()).put("phase","rolled-back").put("sequence",3).put("sourceModified",false)
+        assertEquals("reviewed-source-rolled-back",p.improvementReceipt(wire(JSONObject(result.toString()).put("outcome","reviewed-source-rolled-back").put("sourceModified",false),rollback)).result!!.getString("outcome"))
+        val failed=JSONObject(host.toString()).apply{
+            for(key in listOf("candidateCommit","candidateTree","targetBaseline","regressionBaseline","targetCandidate","regressionCandidate"))remove(key)
+        }.put("schema","asterion.control.nexus-repair-failure/1").put("phase","qualification-failed").put("sequence",1)
+            .put("sourceModified",false).put("behaviorQualified",false).put("failedStage","targetCandidate")
+            .put("failedTest",test(tree,1,'7').put("expectedExitCode",0).put("witnessObserved",false))
+        val failedResult=JSONObject(result.toString()).put("outcome","independent-qualification-failed").put("sourceModified",false).put("behaviorQualified",false)
+        assertFalse(p.improvementReceipt(wire(failedResult,failed)).result!!.getBoolean("behaviorQualified"))
+        assertTrue(runCatching{p.improvementReceipt(wire(failedResult,JSONObject(failed.toString()).put("failedTest",test(tree,0,'7').put("expectedExitCode",0).put("witnessObserved",true))))}.isFailure)
+        for(bad in listOf(JSONObject(host.toString()).put("installed",true),JSONObject(host.toString()).put("candidateDigest","9".repeat(64)),
+            JSONObject(host.toString()).put("targetBaseline",test(originalTree,0,'5')),JSONObject(host.toString()).put("targetCandidate",test(originalTree,0,'7')),
+            JSONObject(host.toString()).put("regressionCandidate",test(tree,1,'8')),JSONObject(host.toString()).put("sequence",1)))
+            assertTrue(runCatching{p.improvementReceipt(wire(result,bad))}.isFailure)
+    }
+
 }

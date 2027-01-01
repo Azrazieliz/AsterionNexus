@@ -23,6 +23,10 @@ internal object NexusE08SourceAliasCache {
  * enter this authority. */
 internal object NexusE08OrdinarySourceEvidence {
     private val p=NexusCorpusProtocol
+    internal fun isVisualOriginal(mime:String):Boolean{
+        val value=mime.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+        return value.startsWith("image/")&&value.length>6||value.startsWith("video/")&&value.length>6
+    }
     private fun strings(a:JSONArray?):List<String> = if(a==null)emptyList()else
         (0 until a.length()).mapNotNull{(a.opt(it) as? String)?.trim()?.takeIf{v->v.isNotBlank()&&v.none(Char::isISOControl)}}
     internal fun aliasGroups(facts:JSONObject):List<List<String>>{
@@ -75,7 +79,18 @@ internal object NexusE08OrdinarySourceEvidence {
             val facts=publication.facts
             val artist=facts.optString("artistId").takeIf{it.isNotBlank()}?.let{
                 p.digest("publisher-artist:"+facts.optString("site")+":"+it)
-            }?:NexusDownloadPeopleIdentity.identities("Artworks",publication.source,facts.toString()).singleOrNull()?.let{p.digest(it.key)}
+            }?:run {
+                // A video performer or subject is not automatically its
+                // publishing creator. Prefer a typed creator identity from
+                // the selected work; then use an exact known directory
+                // identity as conservative composition-group custody.
+                val typed=facts.optJSONObject("publisherNaming")?.optJSONArray("creatorIdentities")
+                val creator=(0 until (typed?.length()?:0)).mapNotNull{typed?.optJSONObject(it)?.optString("identity")
+                    ?.takeIf(String::isNotBlank)}.distinct().singleOrNull()
+                creator?.let{p.digest("publisher-creator:"+it)}?:
+                    NexusDownloadPeopleIdentity.identities(facts.optString("e08ReceivingModule","Artworks"),publication.source,facts.toString())
+                        .singleOrNull()?.let{p.digest(it.key)}
+            }
             val publisherFacts=JSONObject().put("site",facts.optString("site")).put("postId",facts.optString("postId"))
                 .put("artistId",facts.optString("artistId")).put("artistName",facts.optString("artistName"))
                 .put("aliases",JSONArray(aliases.map{JSONArray(it)}))

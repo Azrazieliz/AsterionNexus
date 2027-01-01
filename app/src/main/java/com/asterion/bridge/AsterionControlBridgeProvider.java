@@ -410,7 +410,9 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
     private static Bundle reply(JSONObject result) {
         Bundle output = new Bundle();
         String json = result.toString();
-        if (json.length() > 8192) throw new IllegalStateException("Response limit exceeded");
+        boolean preference=com.asterion.nexus.NexusPreferenceBridge.handles(result.optString("action", ""));
+        if (preference ? json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 96 * 1024 : json.length() > 8192)
+            throw new IllegalStateException("Response limit exceeded");
         output.putString("result_json", json);
         return output;
     }

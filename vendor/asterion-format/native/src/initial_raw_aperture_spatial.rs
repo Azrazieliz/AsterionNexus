@@ -62,12 +62,17 @@ struct Score{
     known:u64,
     local:u64,
     whole:u64,
+    predicted_positive:u64,
+    predicted_negative:u64,
+    abstained:u64,
 }
 impl Score{
     fn add(&mut self,count:u64,prediction:Option<bool>,whole:Option<bool>,truth:bool)->Result<()>{
         self.known=self.known.checked_add(count).ok_or("E_LIMIT: held observed pixels")?;
         if prediction==Some(truth){self.local=self.local.checked_add(count).ok_or("E_LIMIT: held local agreement")?;}
         if whole==Some(truth){self.whole=self.whole.checked_add(count).ok_or("E_LIMIT: held whole agreement")?;}
+        let count_for=match prediction{Some(true)=>&mut self.predicted_positive,Some(false)=>&mut self.predicted_negative,None=>&mut self.abstained};
+        *count_for=count_for.checked_add(count).ok_or("E_LIMIT: held local decision incidence")?;
         Ok(())
     }
 }
@@ -301,19 +306,44 @@ impl Frozen{
     let mut result=Vec::new();
     for (term,model) in models{
         let mut summary=Vec::new();let mut group_scores=Vec::new();
+        let mut known_positive=0u64;let mut known_negative=0u64;
+        let(mut true_positive,mut false_positive,mut abstained)=(0u64,0u64,0u64);
         for polarity in [true,false]{
             let (mut local,mut whole,mut groups,mut known)=(0.,0.,0u64,0u64);
+            let(mut positive_incidence,mut negative_incidence,mut abstained_incidence)=(0u64,0u64,0u64);
+            let(mut macro_positive_rate,mut macro_abstain_rate)=(0.,0.);
             for ((measured_term,_,truth),score) in measured.range((term.clone(),String::new(),false)..){
                 if measured_term!=&term{break;}
                 b.charge(1,0)?;
                 if *truth!=polarity||score.known==0{continue;}
                 local+=score.local as f64/score.known as f64;whole+=score.whole as f64/score.known as f64;groups+=1;
                 known=known.checked_add(score.known).ok_or("E_LIMIT: held local known support")?;
+                positive_incidence=positive_incidence.checked_add(score.predicted_positive).ok_or("E_LIMIT: held positive decisions")?;
+                negative_incidence=negative_incidence.checked_add(score.predicted_negative).ok_or("E_LIMIT: held negative decisions")?;
+                abstained_incidence=abstained_incidence.checked_add(score.abstained).ok_or("E_LIMIT: held abstained decisions")?;
+                macro_positive_rate+=score.predicted_positive as f64/score.known as f64;
+                macro_abstain_rate+=score.abstained as f64/score.known as f64;
             }
-            if groups>0{local/=groups as f64;whole/=groups as f64;group_scores.push((local,whole));}
+            if groups>0{local/=groups as f64;whole/=groups as f64;macro_positive_rate/=groups as f64;macro_abstain_rate/=groups as f64;group_scores.push((local,whole));}
+            if polarity{known_positive=known;true_positive=positive_incidence}else{known_negative=known;false_positive=positive_incidence}
+            abstained=abstained.checked_add(abstained_incidence).ok_or("E_LIMIT: total held abstentions")?;
             summary.push(json!({"positive":polarity,"groups":groups,"observedPixels":known,
-                "localAgreement":if groups>0{Some(local)}else{None},"wholeAgreement":if groups>0{Some(whole)}else{None}}));
+                "localAgreement":if groups>0{Some(local)}else{None},"wholeAgreement":if groups>0{Some(whole)}else{None},
+                "predictedPositiveObservedPixels":positive_incidence,"predictedNegativeObservedPixels":negative_incidence,
+                "abstainedObservedPixels":abstained_incidence,"macroPositiveDecisionRate":if groups>0{Some(macro_positive_rate)}else{None},
+                "macroAbstentionRate":if groups>0{Some(macro_abstain_rate)}else{None}}));
         }
+        let divide=|p:u64,n:u64|(n>0).then(||p as f64/n as f64);
+        let predicted_positive=true_positive.checked_add(false_positive).ok_or("E_LIMIT: known positive decisions")?;
+        let known=known_positive.checked_add(known_negative).ok_or("E_LIMIT: all explicitly held support")?;
+        let observed_metrics=json!({"knownPositiveSupport":known_positive,"knownNegativeSupport":known_negative,
+            "truePositiveObservedSupport":true_positive,"falsePositiveObservedSupport":false_positive,
+            "observedSupportPrecision":divide(true_positive,predicted_positive),
+            "observedSupportRecall":divide(true_positive,known_positive),
+            "observedSupportFalsePositiveRate":divide(false_positive,known_negative),
+            "observedSupportAbstentionRate":divide(abstained,known),
+            "scope":"explicitly-observed-region-support-only","wholeImageAccuracyEstablished":false,
+            "pixelPerfectMaskGroundTruthEstablished":false,"unobservedSupportIsUnknown":true});
         // Both actual polarities must have independent observed support.
         // Optional review guidance has to improve the matched whole-image
         // control without reducing its agreement for either observed class.
@@ -331,7 +361,7 @@ impl Frozen{
         let row=json!({"term":term,"positive":model.centroid.as_ref().map(|(p,_)|p),
             "negative":model.centroid.as_ref().map(|(_,n)|n),
             "positiveModes":model.modes.as_ref().map(|(p,_)|p),"negativeModes":model.modes.as_ref().map(|(_,n)|n),
-            "fitOnlyModeComparison":model.fit_comparison,"heldLabels":summary,
+            "fitOnlyModeComparison":model.fit_comparison,"heldLabels":summary,"heldObservedSupportMetrics":observed_metrics,
             "eligibleForTentativeRegions":eligible,"observedSourceGroups":sources.remove(&term).unwrap_or_default(),
             "calibrated":false,"canonicalWrite":false});
         free=free.checked_sub(value_bytes(&row,free,0)?).ok_or("E_RESOURCE_EXHAUSTED: spatial model result")?;
@@ -534,6 +564,12 @@ mod tests{
         let edition="e".repeat(64);
         let model=acquire(&rows,&edition,&mut b)?;
         assert_eq!(model["terms"][0]["eligibleForTentativeRegions"],true);
+        let metrics=&model["terms"][0]["heldObservedSupportMetrics"];
+        assert_eq!(metrics["observedSupportPrecision"],json!(1.));
+        assert_eq!(metrics["observedSupportRecall"],json!(1.));
+        assert_eq!(metrics["observedSupportFalsePositiveRate"],json!(0.));
+        assert_eq!(metrics["unobservedSupportIsUnknown"],true);
+        assert_eq!(metrics["wholeImageAccuracyEstablished"],false);
         let q=source('f',false,true,true)?;
         let observed=suggest(&model,&edition,&q.sha,&q.group,&q.field,[1,7],&mut b)?;
         assert_eq!(observed["regions"].as_array().unwrap().len(),1);

@@ -1150,6 +1150,34 @@ class PortableKnowledgeTests(unittest.TestCase):
         selected = self.invoke(broad, inputs, outputs)
         self.assertEqual([x["identity"] for x in selected["candidates"][0]["bindings"]], ["A"] * 5)
 
+    def test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input(self):
+        from asterion.knowledge_providers import compile_selection
+        method = {"taxonomy": {"roots": ["branch"], "nodes": {"branch": {"name": "Branch", "leaves": ["A", "B"]}},
+            "entries": {"A": {"name": "A", "fragment": {"value": 7}}, "B": {"name": "B", "fragment": {"value": 11}}},
+            "aliases": [{"name": "ambiguous", "kind": "leaf", "targets": ["A", "B"]}]},
+            "selectionPolicy": {"allowedKinds": ["fixed"], "minimumTerms": 1, "maximumTerms": 1, "fixedCount": 1}}
+        program = compile_selection(method)
+        outputs = ["state", "candidates", "seed", "replacementAcrossCandidates", "taxonomyUnchanged", "producedArtwork", "selections"]
+        def select(row, seed):
+            return self.invoke(program, {"selections": [row], "count": 1, "seed": seed}, outputs)
+        for seed in (2, 71):
+            yes = select({"kind": "fixed", "value": "B"}, seed)
+            self.assertEqual(yes["state"], "bound-selection")
+            self.assertEqual(yes["candidates"][0]["bindings"][0]["identity"], "B")
+            self.assertEqual(yes["candidates"][0]["bindings"][0]["native"]["fragment"], {"value": 11})
+        for row in ({"kind": "wildcard", "value": "X"}, {"kind": "constrained", "value": "branch"},
+                    {"kind": "fixed", "value": "unknown"}, {"kind": "fixed", "value": "branch"},
+                    {"kind": "fixed", "value": "ambiguous"}, {"kind": "fixed", "openLiteral": True, "value": "unknown"}):
+            no = select(row, 71)
+            self.assertEqual(no["state"], "clarification-required")
+            self.assertEqual(no["candidates"], [])
+        method["selectionPolicy"]["allowedKinds"] = ["literal"]
+        program = compile_selection(method)
+        temporary = select({"kind": "fixed", "openLiteral": True, "value": "new"}, 71)
+        self.assertEqual(temporary["state"], "bound-selection")
+        self.assertEqual(temporary["selections"][0]["kind"], "temporary-literal")
+        self.assertEqual(select({"kind": "fixed", "openLiteral": True, "value": "A"}, 71)["state"], "clarification-required")
+
     def test_grand_convergence_rejects_names_without_readable_predecessor_forms(self):
         from asterion.knowledge_methodology_concepts import PREDECESSORS, predecessor_slots, with_predecessors
         spec = {"familyPath": "/baseIdentity", "formPath": "/form",

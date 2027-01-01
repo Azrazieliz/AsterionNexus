@@ -2993,26 +2993,51 @@ async function operationOutputs(result, box, owner, expanded, rasterCohort = nul
 function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {}) {
   const box = el("section", null, "card-body"), search = el("input"), picker = el("select"), selected = el("div", null, "actions"), count = el("output");
   const choices = [], slots = [], scores = {};
+  const allowed = new Set(descriptor.allowedKinds ?? ["fixed", "constrained", "wildcard", ...(descriptor.openLiteral ? ["literal"] : [])]);
+  const modes = new Set(["fixed", "constrained", "wildcard", "literal"]);
+  if ((descriptor.allowedKinds && allowed.size !== descriptor.allowedKinds.length) || [...allowed].some(kind => !modes.has(kind)) ||
+      (allowed.has("literal") && !descriptor.openLiteral)) throw new Error("Invalid signed Methodology selection modes.");
   const fixedSelections = Object.hasOwn(fixed, "selections"), fixedControls = Object.hasOwn(fixed, "controls");
-  const walk = (id, parent, active) => {
-    if (active.has(id)) throw new Error("Cyclic Methodology branch.");
-    const node = descriptor.nodes[id]; if (!node) throw new Error("Unavailable Methodology branch.");
-    const path = parent + node.name, insertion = choices.length, next = new Set(active); next.add(id);
-    let leaves = 0;
-    for (const leaf of node.leaves || []) {
-      const row = descriptor.entries[leaf]; if (!row) throw new Error("Unavailable Methodology leaf.");
-      if (row.eligible) { choices.push({ kind: "fixed", value: leaf, label: path + " / " + row.name }); leaves++; }
+  // Traverse each signed identity once. Shared descendants stay searchable
+  // from every branch without creating duplicated selectable concepts.
+  const branches = new Map(), ordered = new Map(), eligibleIds = new Set();
+  for (const root of descriptor.roots) {
+    if (branches.has(root)) continue;
+    const stack = [root];
+    while (stack.length) {
+      const id = stack[stack.length - 1];
+      let branch = branches.get(id);
+      if (!branch) {
+        const node = descriptor.nodes[id]; if (!node || Object.hasOwn(descriptor.entries, id)) throw new Error("Unavailable Methodology branch.");
+        branch = {node, next:0, eligible:false, done:false}; branches.set(id, branch);
+        if (allowed.has("constrained")) ordered.set(id, {kind:"constrained",value:id,label:node.name+" · any eligible concept"});
+        for (const leaf of node.leaves || []) {
+          const row = descriptor.entries[leaf]; if (!row || Object.hasOwn(descriptor.nodes, leaf)) throw new Error("Unavailable Methodology leaf.");
+          if (!row.eligible) continue;
+          branch.eligible = true; eligibleIds.add(leaf);
+          if (allowed.has("fixed")) ordered.set(leaf, {kind:"fixed",value:leaf,label:row.name+" · "+leaf});
+        }
+      }
+      const children = branch.node.children || [];
+      if (branch.next === children.length) {
+        branch.done = true; stack.pop(); if (!branch.eligible) ordered.delete(id);
+        continue;
+      }
+      const childId = children[branch.next], child = branches.get(childId);
+      if (!child) {stack.push(childId); continue;}
+      if (!child.done) throw new Error("Cyclic Methodology branch.");
+      branch.eligible ||= child.eligible; branch.next++;
     }
-    for (const child of node.children || []) leaves += walk(child, path + " / ", next);
-    if (leaves) choices.splice(insertion, 0, { kind: "constrained", value: id, label: path + " · any eligible concept" });
-    return leaves;
-  };
-  for (const id of descriptor.roots) walk(id, "", new Set());
+  }
+  choices.push(...ordered.values());
+  const eligibleLeaves = eligibleIds.size;
   const wildcard = { kind: "wildcard", value: "X", label: "Wildcard ×" };
   const wireSlot = ({kind,value,openLiteral}) => ({kind,value,...(openLiteral ? {openLiteral:true} : {})});
   for (const row of (fixedSelections ? fixed.selections : defaults.selections) || []) {
-    const choice = row.kind === "wildcard" && row.value === "X" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
-    if (descriptor.openLiteral && row.openLiteral === true && row.kind === "fixed" && typeof row.value === "string" && row.value.trim())
+    const kind = row.kind === "fixed" && row.openLiteral === true ? "literal" : row.kind === "branch" ? "constrained" : row.kind;
+    if (descriptor.allowedKinds && !allowed.has(kind)) throw new Error("A retained Methodology selection mode is not declared at this revision: " + kind);
+    const choice = kind === "wildcard" && allowed.has(kind) && row.value === "X" ? wildcard : choices.find(c => c.kind === kind && c.value === row.value);
+    if (allowed.has("literal") && kind === "literal" && typeof row.value === "string" && row.value.trim())
       slots.push({ kind: "fixed", value: row.value, label: row.value + " · fixed input", openLiteral: true });
     else if (choice) slots.push(choice);
     else if (fixedSelections) slots.push({ kind: row.kind, value: row.value, label: row.value + " · " + row.kind });
@@ -3023,7 +3048,19 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
   picker.setAttribute("aria-label", "Choose a Methodology branch or leaf");
   const filter = () => {
     const query = search.value.trim().toLocaleLowerCase();
-    visible = choices.filter(c => (c.label + " " + c.value).toLocaleLowerCase().includes(query));
+    if (!query) visible = choices;
+    else {
+      const matching = new Set(), pending = [];
+      for (const choice of choices) if ((choice.label+" "+choice.value).toLocaleLowerCase().includes(query)) matching.add(choice.value);
+      const visited = new Set();
+      for (const [id, branch] of branches) if ((id+" "+branch.node.name).toLocaleLowerCase().includes(query)) {pending.push(id); visited.add(id);}
+      while (pending.length) {
+        const node = branches.get(pending.pop()).node;
+        for (const leaf of node.leaves || []) matching.add(leaf);
+        for (const child of node.children || []) if (!visited.has(child)) {visited.add(child);matching.add(child);pending.push(child);}
+      }
+      visible = choices.filter(choice=>matching.has(choice.value));
+    }
     picker.replaceChildren(...visible.map((c, i) => { const option = el("option", c.label); option.value = String(i); return option; }));
   };
   const refresh = () => {
@@ -3033,13 +3070,15 @@ function methodologySelection(descriptor, defaults = {}, draft = null, fixed = {
       : button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
   };
   search.oninput = filter;
-  const addWildcard = button("Add wildcard ×", () => { slots.push(wildcard); refresh(); }); addWildcard.disabled = !choices.length;
+  const addWildcard = button("Add wildcard ×", () => { slots.push(wildcard); refresh(); }); addWildcard.disabled = !eligibleLeaves;
   box.append(el("h3", "Concept selection"));
   if(!fixedSelections) {
-    box.append(search, picker, button("Add selected concept or branch", () => {
+    if (allowed.has("fixed") || allowed.has("constrained") || allowed.has("literal")) box.append(search);
+    if (allowed.has("fixed") || allowed.has("constrained")) box.append(picker, button("Add selected concept or branch", () => {
       if (picker.value !== "" && visible[Number(picker.value)]) { slots.push(visible[Number(picker.value)]); refresh(); }
-    }), addWildcard);
-    if (descriptor.openLiteral) {
+    }));
+    if (allowed.has("wildcard")) box.append(addWildcard);
+    if (allowed.has("literal")) {
       search.placeholder = "Find a branch or type a fixed concept";
       box.append(button("Add typed fixed concept", () => {
         const value = search.value.trim();
@@ -3135,7 +3174,7 @@ async function production(card, expanded) {
     if(ownMethod)form.append(ownMethod.box);
     const controls = (d.parameterControls || []).filter(p => !Object.hasOwn(fixed,p.id) && !(ownMethod && p.id==="count" && d.methodologySelection.fixedCount!=null));
     for(const field of controls)if(!Object.hasOwn(task.parameters,field.id)&&Object.hasOwn(defaults,field.id))task.parameters[field.id]=defaults[field.id];
-    if(ownMethod&&(Object.hasOwn(fixed,"count")||d.methodologySelection.fixedCount!=null))
+    if(ownMethod&&!d.methodologySelection.singleConstruction&&(Object.hasOwn(fixed,"count")||d.methodologySelection.fixedCount!=null))
       form.append(el("p","Population: "+(Object.hasOwn(fixed,"count")?fixed.count:d.methodologySelection.fixedCount),"caption"));
     if(d.producerRole)form.append(nativeProducer(local,d.producers || [],d.producerRole));
     for(const slot of d.cooperationSlots || []){if(Object.hasOwn(fixed,slot.id))form.append(el("p",(slot.label||words(slot.id))+": bound by this operation","caption"));else form.append(nativeCooperation(local,slot));}

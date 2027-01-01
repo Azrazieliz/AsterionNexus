@@ -19,7 +19,10 @@ interface CoreOwnerArtworkAnalysis {
     }
     data class Original(val file: File, val sha: String, val bytes: Long, val mime: String,
                         val reviewedConceptExamples: String? = null,
-                        val reviewedConceptSnapshot: ConceptSnapshot? = null)
+                        val reviewedConceptSnapshot: ConceptSnapshot? = null,
+                        /** Current Core catalogue row; never supplied by a
+                         * raw studio/request that cannot commit a page. */
+                        val analysisImageId:Int? = null)
     /** Immutable exact reviewed rows are shared across ordinary observations.
      * Only the compact population moments change after an unlabelled original. */
     data class ConceptSnapshot(val reviewedRows:String,val reviewDigest:String,val population:String){

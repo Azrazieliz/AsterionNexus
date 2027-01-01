@@ -42,7 +42,7 @@ internal object NexusControlAssetWork {
         require(record.getString("schema")=="nexus.sound-arrangement/3"&&record.getString("revision")==revision&&
             record.getString("executable")==producer&&!record.has("measuredProduction"))
         val choices=record.getJSONArray("choices")
-        require(choices.length() in 1..128)
+        require(choices.length()>0)
         val parts=List(choices.length()){choices.get(it) as String}
         require(parts.all{it.isNotBlank()&&it.none(Char::isISOControl)})
         val brief=record.getString("brief")
@@ -55,7 +55,9 @@ internal object NexusControlAssetWork {
         val bars=record.getInt("bars")
         val beats=record.getInt("beats")
         val bpm=record.getInt("bpm")
-        require(bars>0&&bars%choices.length()==0&&bars/choices.length() in 1..128&&bpm in 30..300&&beats in 1..16)
+        require(bars>0&&bars%choices.length()==0&&bpm>0&&beats>0)
+        val frames=NexusSampleClock.musicalFrame(bars.toLong(),record.getInt("sampleRate"),bpm,beats)
+        require(frames>=choices.length()&&frames==record.getLong("frames")){"The retained arrangement's actual musical clock differs."}
         return Score(brief,parts.joinToString("\n"),bpm,beats,bars/choices.length())
     }
 

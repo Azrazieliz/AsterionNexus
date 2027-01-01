@@ -75,6 +75,7 @@ internal object NexusComicReviewDialog{
             fromOriginal->issuedDraft(registry,queue,opened)
             else->opened
         }
+        check(item.sourceKind!=NexusComicRelease.KIND){"This independently verified clean reading edition has no private lettering draft."}
         val ranged=NexusComicPageIndex.read(context,item,page){stop.get()}
         return try{
             compare(context,opened,item,fromOriginal,expectedSource,page,ranged,files,stop)

@@ -42,12 +42,16 @@ internal object NexusGroundedOpenConcepts {
         signal.throwIfCanceled()
         val store=NexusIntegratedExecutables
         val trust=p.copy(store.evaluatorTrust(c,"E08")?:error("No independent E08 evaluator authority"))
-        val pin=checkNotNull(store.coreRecognitionPin(c))
-        val producer=store.retained(c,pin)
+        val pin=store.coreRecognitionPin(c)
+        val producer=pin?.let{store.retained(c,it)}
         val keys=trust.getJSONObject("trustedKeys")
-        val ownerKeys=producer.admission.trust.getJSONObject("trustedKeys").optJSONArray(pin.namespace)
+        val ownerKeys=producer?.admission?.trust?.getJSONObject("trustedKeys")?.optJSONArray(checkNotNull(pin).namespace)
             ?.let{a->(0 until a.length()).map{a.getString(it).lowercase()}.toSet()}.orEmpty()
-        keys.remove(pin.namespace);keys.remove(store.identity(c,"E08"))
+        // The evaluator enrollment already excludes the E08 producer's
+        // author/signing keys. No usable signed inference edition is a
+        // legitimate first-use state, not grounds to require one.
+        pin?.let{keys.remove(it.namespace)}
+        keys.remove(store.identity(c,"E08"))
         for(issuer in keys.keys().asSequence().toList()){
             val rows=keys.getJSONArray(issuer);val external=(0 until rows.length()).map(rows::getString).filter{it.lowercase() !in ownerKeys}
             if(external.isEmpty())keys.remove(issuer)else keys.put(issuer,JSONArray(external))
@@ -58,12 +62,17 @@ internal object NexusGroundedOpenConcepts {
         return Authority(p.digest("E08-independent-annotation-authority:"+store.identity(c,"E08")),trust)
     }
     private fun group(sha:String)=StandaloneRuntime.e08ReviewSourceFamily(sha)
+    private fun rawProducer(head:JSONObject)=CoreOwnerArtworkAnalysis.Ref(
+        p.digest("independent-named-raw:"+head.getString("checkpointSha256")+":"+head.getString("requestSha256")),1L)
+    private fun rawCurrent(c:Context,head:JSONObject)=NexusE08RawApertures.namedHead(c)?.let{
+        rawProducer(it)==rawProducer(head)}==true
     // Keep an annotating publisher in a fixed partition across revisions,
     // before ever observing its labels or model outcome. Same-key reuse
     // across publishers is additionally excluded by the native cohort gate.
     private fun held(publisher:String)=p.digest("e08-independent-annotation-partition:"+publisher).substring(0,8).toLong(16)%3L==0L
     private data class Member(val source:StandaloneRuntime.E08SemanticOriginal,val location:StandaloneRuntime.NexusRatingSource,
-        val group:String,val publication:NexusDownloadV11Store.NamedRegionClaim,val proof:String,val raster:String,val revision:String){
+        val group:String,val publication:NexusDownloadV11Store.NamedRegionClaim,val proof:String,val raster:String,val revision:String,
+        val rawWitness:Boolean=false){
         val claim get()=publication.claim
         val held get()=NexusGroundedOpenConcepts.held(publication.publisher)
         fun pin()=JSONObject().put("sha",source.sha).put("bytes",source.bytes).put("imageId",source.imageId)
@@ -71,6 +80,7 @@ internal object NexusGroundedOpenConcepts {
             .put("claimReceipt",claim.receipt).put("publisher",publication.publisher).put("publication",publication.publication)
             .put("lineage",publication.lineage.wire()).put("publicKey",claim.publicKey).put("positive",claim.positive)
             .put("partition",if(held)"held" else "study").put("bounds",claim.bounds).put("extent",claim.extent)
+            .apply{if(rawWitness)put("witnessKind","verified-independent-raw-field") }
         fun page()=JSONObject().put("source",source.sha).put("qualificationGroup",group).put("extent",claim.extent)
             .put("partition",if(held)"held" else "study").put("independentAssertion",claim.assertion)
             .put("attestationSha256",claim.receipt).put("annotationPublicKey",claim.publicKey).put("publisher",publication.publisher)
@@ -85,13 +95,15 @@ internal object NexusGroundedOpenConcepts {
             row.claim.positive==pin.getBoolean("positive")&&p.canonical(row.claim.bounds)==p.canonical(pin.getJSONArray("bounds"))&&
             p.canonical(row.claim.extent)==p.canonical(pin.getJSONArray("extent"))
 
-    private fun memberCurrent(c:Context,db:SQLiteDatabase,m:Member,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref):Boolean{
+    private fun memberCurrent(c:Context,db:SQLiteDatabase,m:Member,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,head:JSONObject,signal:CancellationSignal):Boolean{
         return StandaloneRuntime.e08SemanticOriginalCurrent(m.source)&&m.location.matchesRevision(StandaloneRuntime.nexusRatingSource(m.source.imageId))&&
             group(m.source.sha)==m.group&&NexusDownloadV11Store(c).use{store->
                 val current=store.namedRegionClaims(m.source.sha,m.source.bytes,auth.trust).filter{it.claim.key==m.claim.key}
                 agreeing(current)&&current.any{row->matchesPin(row,m.pin())}
             }&&
-            db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=?
+            if(m.rawWitness)NexusE08RawApertures.cachedNamedRawWitness(c,head,m.source,m.claim.extent,signal)?.let{
+                it.proof==m.proof&&it.raster==m.raster}==true
+            else db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=?
                 AND edition=? AND authority=? AND proof=?""",arrayOf(m.source.imageId.toString(),m.revision,ref.edition,ref.authority.toString(),m.proof)).use{it.moveToFirst()}
     }
     /** Incremental current publication scan, no network search and no
@@ -131,7 +143,8 @@ internal object NexusGroundedOpenConcepts {
             changed
         }
     }
-    private fun cohort(c:Context,db:SQLiteDatabase,key:String,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,incumbent:JSONObject?):List<Member>{
+    private fun cohort(c:Context,db:SQLiteDatabase,key:String,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,head:JSONObject,
+                       signal:CancellationSignal,incumbent:JSONObject?,preferRaw:Boolean):List<Member>{
         val retainedPins=incumbent?.getJSONArray("sourcePins")?.let(::array)?.associateBy{it.getString("sha")}.orEmpty()
         val members=mutableListOf<Member>()
         val definition=mutableSetOf<Triple<String,String,String>>()
@@ -156,18 +169,28 @@ internal object NexusGroundedOpenConcepts {
                     if(members.any{m->m.group==group||m.publication.publication==publication.publication||
                             !NexusDepictionIndependence.different(m.publication.lineage,publication.lineage)||
                             (m.held!=held(publication.publisher)&&m.claim.publicKey==publication.claim.publicKey)})continue
-                    val observed=db.rawQuery("""SELECT proof,evidence FROM fusion_native_recognition_evidence
-                        WHERE image_id=? AND source_revision=? AND edition=? AND authority=?""",
-                        arrayOf(source.imageId.toString(),revision,ref.edition,ref.authority.toString()),signal).use{n->
-                        if(!n.moveToFirst())null else (n.getString(0) to JSONObject(n.getString(1))).takeUnless{n.moveToNext()}
-                    }?:continue
-                    val (proof,evidence)=observed
-                    if(p.digest(evidence)!=proof||evidence.optJSONObject("original")?.optString("sha256")!=sha||
-                        evidence.getJSONObject("original").getLong("size")!=bytes)continue
-                    val raster=com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),sha)?:continue
-                    if(members.any{it.raster==raster})continue
-                    val member=Member(source,location,group,publication,proof,raster,revision)
-                    if(memberCurrent(c,db,member,auth,ref))members.add(member)
+                    val member=if(preferRaw){
+                        // This consumes an independently signed external
+                        // annotation on an exact original with a directly
+                        // measured, private native raw field. No existing
+                        // semantic prediction, subject mask or owner-review
+                        // is a prerequisite or a teaching label.
+                        val witness=NexusE08RawApertures.namedRawWitness(c,head,source,publication.claim.extent,signal)?:continue
+                        Member(source,location,group,publication,witness.proof,witness.raster,revision,true)
+                    }else{
+                        val observed=db.rawQuery("""SELECT proof,evidence FROM fusion_native_recognition_evidence
+                            WHERE image_id=? AND source_revision=? AND edition=? AND authority=?""",
+                            arrayOf(source.imageId.toString(),revision,ref.edition,ref.authority.toString()),signal).use{n->
+                            if(!n.moveToFirst())null else (n.getString(0) to JSONObject(n.getString(1))).takeUnless{n.moveToNext()}
+                        }?:continue
+                        val (proof,evidence)=observed
+                        if(p.digest(evidence)!=proof||evidence.optJSONObject("original")?.optString("sha256")!=sha||
+                            evidence.getJSONObject("original").getLong("size")!=bytes)continue
+                        val raster=com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),sha)?:continue
+                        Member(source,location,group,publication,proof,raster,revision)
+                    }
+                    if(members.any{it.raster==member.raster})continue
+                    if(memberCurrent(c,db,member,auth,ref,head,signal))members.add(member)
                 }
             }
         }
@@ -180,12 +203,16 @@ internal object NexusGroundedOpenConcepts {
         listOf(false,true).all{held->listOf(false,true).all{positive->
             m.count{it.held==held&&it.claim.positive==positive}>=2
         }}&&m.filter{it.held}.map{it.claim.publicKey}.toSet().intersect(m.filterNot{it.held}.map{it.claim.publicKey}.toSet()).isEmpty()
-    private fun verifyCurrent(c:Context,db:SQLiteDatabase,m:Member,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal){
-        signal.throwIfCanceled();require(memberCurrent(c,db,m,auth,ref))
+    private fun verifyCurrent(c:Context,db:SQLiteDatabase,m:Member,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,head:JSONObject,signal:CancellationSignal){
+        signal.throwIfCanceled();require(memberCurrent(c,db,m,auth,ref,head,signal))
+        if(m.rawWitness){
+            require(rawCurrent(c,head))
+            return
+        }
         val evidence=db.rawQuery("SELECT evidence FROM fusion_native_recognition_evidence WHERE image_id=? AND edition=? AND authority=? AND proof=?",
             arrayOf(m.source.imageId.toString(),ref.edition,ref.authority.toString(),m.proof)).use{r->check(r.moveToFirst());JSONObject(r.getString(0))}
         val actual=NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,m.proof,evidence,signal){
-            require(memberCurrent(c,db,m,auth,ref))}
+            require(memberCurrent(c,db,m,auth,ref,head,signal))}
         require(actual.getString("raster")==m.raster)
     }
     private fun qualified(term:JSONObject)=NexusRawAttributeEvidence.qualified(term)&&array(term.getJSONArray("heldLabels")).all{
@@ -196,7 +223,7 @@ internal object NexusGroundedOpenConcepts {
     @Synchronized fun runSlice(c:Context,signal:CancellationSignal):Boolean{
         val head=NexusE08RawApertures.namedHead(c)?:return false
         val auth=authority(c,signal)
-        val ref=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return false
+        val ref=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:rawProducer(head)
         return LocalDatabase(c).use{local->
             val db=local.writableDatabase;install(db)
             val added=discover(c,db,auth,signal)
@@ -212,8 +239,10 @@ internal object NexusGroundedOpenConcepts {
                     arrayOf<Any?>(System.currentTimeMillis()+wait,state,attempt,retained?.toString(),retained?.toString(),key))
             }
             try{
-                val incumbent=due.third?.takeIf{current(c,db,key,it,head,auth,ref)}
-                val source=cohort(c,db,key,auth,ref,signal,incumbent)
+                val incumbent=due.third?.takeIf{current(c,db,key,it,head,auth,ref,signal)}
+                val preferRaw=incumbent==null||incumbent.optString("producerKind")=="independent-raw-region"
+                val producer=if(preferRaw)rawProducer(head)else ref
+                val source=cohort(c,db,key,auth,ref,head,signal,incumbent,preferRaw)
                 if(!sufficient(source)){finish("insufficient-independent-named-polarities",null);return@use added}
                 val first=source.first().claim
                 val pins=JSONArray(source.map{it.pin()})
@@ -223,19 +252,19 @@ internal object NexusGroundedOpenConcepts {
                         finish("prior-qualified-cohort-preserved",null);return@use added
                     }
                 }
-                val attempt=p.digest(JSONObject().put("sourcePins",pins).put("authority",auth.identity).put("producer",ref.edition)
-                    .put("producerAuthority",ref.authority).put("checkpoint",head.getString("checkpointSha256")))
+                val attempt=p.digest(JSONObject().put("sourcePins",pins).put("authority",auth.identity).put("producer",producer.edition)
+                    .put("producerAuthority",producer.authority).put("checkpoint",head.getString("checkpointSha256")))
                 if(attempt==due.second){finish("identical-source-study-already-evaluated",attempt);return@use added}
                 val result=NexusIntegratedExecutables.learningLease(c,"E08"){
                     NexusPhoneBudget.exclusive(c,signal){
-                source.forEach{verifyCurrent(c,db,it,auth,ref,signal)}
+                source.forEach{verifyCurrent(c,db,it,auth,ref,head,signal)}
                 // Each exact original field is acquired/cached once at this
                 // raw checkpoint, then streamed under actual native resource
                 // grant. No duplicate acquisition of a retained original.
                 // Do not nest the exact raw checkpoint's exclusive fit lock:
                 // finish and verify each immutable field before paging.
                 for(m in source){
-                    require(memberCurrent(c,db,m,auth,ref))
+                    require(memberCurrent(c,db,m,auth,ref,head,signal))
                     NexusE08RawApertures.namedField(c,head,m.source,m.claim.extent,signal)
                     require(NexusE08RawApertures.namedCachedField(c,head,m.source,m.claim.extent,signal)!=null){
                         "An exact independently measured field needs more private cache capacity"}
@@ -252,14 +281,15 @@ internal object NexusGroundedOpenConcepts {
                 }
                 NexusCreatorTraining.rawRecognitionApertures(c,head,request,signal,pages){metadata->
                     val m=source.single{it.source.sha==metadata.getString("source")}
-                    require(memberCurrent(c,db,m,auth,ref))
+                    require(memberCurrent(c,db,m,auth,ref,head,signal))
                     p.copy(metadata).put("cachedField",checkNotNull(NexusE08RawApertures.namedCachedField(c,head,m.source,m.claim.extent,signal)))
                 }
                     }
                 }
                 val latestAuthority=authority(c,signal)
-                require(latestAuthority.identity==auth.identity&&NexusCoreRecognitionNative(c).selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)&&
-                    source.all{memberCurrent(c,db,it,latestAuthority,ref)}&&result.getString("groundedConcept")==first.concept&&
+                require(latestAuthority.identity==auth.identity&&
+                    (if(preferRaw)rawCurrent(c,head)else NexusCoreRecognitionNative(c).selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref))&&
+                    source.all{memberCurrent(c,db,it,latestAuthority,ref,head,signal)}&&result.getString("groundedConcept")==first.concept&&
                     result.getString("semanticAuthority")=="independent-source-attestations-not-K07"&&result.get("ownerReviewEstablished")==false)
                 val attest=array(result.getJSONArray("sourceAttestations"))
                 require(attest.size==source.size&&source.all{m->attest.count{row->
@@ -283,8 +313,9 @@ internal object NexusGroundedOpenConcepts {
                         compared.get("priorFittedGroupsExcluded")==true&&compared.get("heldLabelsConsumedByFit")==false)
                 }
                 val record=JSONObject().put("schema","nexus.grounded-open-concept-study/1").put("concept",first.concept).put("name",first.name)
-                    .put("definition",first.definition).put("term",first.term).put("authority",auth.identity).put("producer",ref.edition)
-                    .put("producerAuthority",ref.authority).put("sourcePins",pins).put("sourceDigest",attempt)
+                    .put("definition",first.definition).put("term",first.term).put("authority",auth.identity).put("producer",producer.edition)
+                    .put("producerAuthority",producer.authority).put("sourcePins",pins).put("sourceDigest",attempt)
+                    .apply{if(preferRaw)put("producerKind","independent-raw-region")}
                     .put("evaluationTrustDigest",p.digest(auth.trust))
                     .put("nativeResultDigest",p.digest(result)).put("nativeResult",result).put("canonicalWrite",false)
                 finish("qualified-independent-region-contrast",attempt,record)
@@ -293,16 +324,20 @@ internal object NexusGroundedOpenConcepts {
             catch(_:Exception){signal.throwIfCanceled();finish("source-or-native-resources-deferred",null,wait=30*60*1000L);added}
         }
     }
-    private fun currentPin(c:Context,db:SQLiteDatabase,pin:JSONObject,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,key:String):Boolean{
+    private fun currentPin(c:Context,db:SQLiteDatabase,pin:JSONObject,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,key:String,head:JSONObject,signal:CancellationSignal):Boolean{
         val source=StandaloneRuntime.E08SemanticOriginal(pin.getInt("imageId"),pin.getString("sha"),pin.getLong("bytes"))
         val location=StandaloneRuntime.nexusRatingSource(source.imageId)?:return false
         if(!StandaloneRuntime.e08SemanticOriginalCurrent(source)||group(source.sha)!=pin.getString("group")||
             com.ailm.android.runtime.exactReviewSourceRevision(source.imageId,location)!=pin.getString("sourceRevision"))return false
         val current=NexusDownloadV11Store(c).use{it.namedRegionClaims(source.sha,source.bytes,auth.trust).filter{m->m.claim.key==key}}
-        return agreeing(current)&&current.any{row->matchesPin(row,pin)}&&db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND proof=?""",
+        if(!agreeing(current)||current.none{row->matchesPin(row,pin)})return false
+        if(pin.optString("witnessKind")=="verified-independent-raw-field")
+            return NexusE08RawApertures.cachedNamedRawWitness(c,head,source,pin.getJSONArray("extent"),signal)?.let{
+                it.proof==pin.getString("proof")&&it.raster==pin.getString("raster")}==true
+        return db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND proof=?""",
             arrayOf(source.imageId.toString(),pin.getString("sourceRevision"),ref.edition,ref.authority.toString(),pin.getString("proof"))).use{it.moveToFirst()}
     }
-    private fun current(c:Context,db:SQLiteDatabase,key:String,record:JSONObject,head:JSONObject,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref):Boolean{
+    private fun current(c:Context,db:SQLiteDatabase,key:String,record:JSONObject,head:JSONObject,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):Boolean{
         val result=record.getJSONObject("nativeResult")
         // A newly arrived conflicting definition under the same external
         // identity may not silently coexist with the old named model.
@@ -317,9 +352,10 @@ internal object NexusGroundedOpenConcepts {
                 agreed
             }
         }
-        return consistent&&record.getString("authority")==auth.identity&&record.getString("producer")==ref.edition&&record.getLong("producerAuthority")==ref.authority&&
+        val producer=if(record.optString("producerKind")=="independent-raw-region")rawProducer(head)else ref
+        return consistent&&record.getString("authority")==auth.identity&&record.getString("producer")==producer.edition&&record.getLong("producerAuthority")==producer.authority&&
             result.getString("rawCheckpointSha256")==head.getString("checkpointSha256")&&result.getString("rawRequestSha256")==head.getString("requestSha256")&&
-            record.getString("nativeResultDigest")==p.digest(result)&&array(record.getJSONArray("sourcePins")).all{currentPin(c,db,it,auth,ref,key)}
+            record.getString("nativeResultDigest")==p.digest(result)&&array(record.getJSONArray("sourcePins")).all{currentPin(c,db,it,auth,ref,key,head,signal)}
     }
     /** Normal E08 calls this only with a staged original. Separate named
      * observations retain exact local candidate bounds and real comparative
@@ -352,7 +388,7 @@ internal object NexusGroundedOpenConcepts {
                 val actual=NexusCreatorTraining.rawRecognitionApertures(c,head,request,signal)
                 currentOriginal()
                 val latestAuthority=authority(c,signal)
-                require(latestAuthority.identity==auth.identity&&batch.values.all{(key,record)->current(c,db,key,record,head,latestAuthority,ref)}&&
+                require(latestAuthority.identity==auth.identity&&batch.values.all{(key,record)->current(c,db,key,record,head,latestAuthority,ref,signal)}&&
                     actual.getString("edition")==request.getJSONObject("spatialModel").getString("edition")&&actual.get("localOnly")==true&&actual.get("canonicalWrite")==false)
                 val regions=actual.getJSONArray("tentativeSpatialReview")
                 require(regions.length()==1&&regions.getJSONObject(0).getString("source")==sha)
@@ -374,7 +410,7 @@ internal object NexusGroundedOpenConcepts {
             db.rawQuery("SELECT concept,retained FROM nx_e08_named_concept WHERE retained IS NOT NULL ORDER BY concept",null,signal).use{r->
                 while(r.moveToNext()){
                     signal.throwIfCanceled();val key=r.getString(0);val record=JSONObject(r.getString(1))
-                    if(!current(c,db,key,record,head,auth,ref))continue
+                    if(!current(c,db,key,record,head,auth,ref,signal))continue
                     val pins=array(record.getJSONArray("sourcePins"))
                     if(pins.any{it.getString("sha")==sha||it.getString("group")==group})continue
                     val result=record.getJSONObject("nativeResult");val model=result.getJSONObject("spatialModel")

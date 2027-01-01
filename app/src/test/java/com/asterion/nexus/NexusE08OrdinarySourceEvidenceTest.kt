@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusE08OrdinarySourceEvidenceTest {
+    @Test fun exactVisualEvidenceIsIndependentOfReceivingModuleButNotNonvisualMedia(){
+        assertTrue(NexusE08OrdinarySourceEvidence.isVisualOriginal("image/png"))
+        assertTrue(NexusE08OrdinarySourceEvidence.isVisualOriginal("video/mp4"))
+        assertTrue(NexusE08OrdinarySourceEvidence.isVisualOriginal("Video/WebM; codecs=vp9"))
+        assertFalse(NexusE08OrdinarySourceEvidence.isVisualOriginal("audio/mpeg"))
+        assertFalse(NexusE08OrdinarySourceEvidence.isVisualOriginal("application/zip"))
+        assertFalse(NexusE08OrdinarySourceEvidence.isVisualOriginal("image/"))
+    }
     @Test fun explicitPublisherAliasesNeverRecycleRatingsPredictionsOrDescriptions(){
         val facts=JSONObject().put("site","Pixiv").put("tags",JSONArray(listOf("legacy ignored","prediction")))
             .put("rating",-100).put("suggestedRating",100).put("prediction","not a source label")

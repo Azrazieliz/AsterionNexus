@@ -193,3 +193,31 @@ failed-result rollback, source preservation, deterministic replay, portable
 reopening, a multi-chunk `.asta` original, and future-version inspection.
 These are universal runtime tests. They do not qualify complete character,
 art-style, theme or Mutation Creation intelligence.
+
+## File-authored direct K02 construction
+
+A complete signed K02 may explicitly opt for one authored construction instead
+of an experimental population. In the Methodology profile, declare
+`integration.mode: "authored-validation"` and `selectionPolicy.fixedCount: 1`.
+The ordinary request uses `count: 1` and `maximumRepairs: 0`; `defaultPopulation`
+and `maximumRepairs`, if declared in the file, must agree. Do not supply a
+population archive or numerical intervention-lattice requirements in this mode.
+The same signed taxonomy, concept materialization operations, controls,
+constructor, invariants, optional native `jointPredicate`, and compatible actual
+producer are used by immediate invocation and the durable Laboratory task.
+The task retains separate selection, controls, construction, validation,
+integration, and realization checkpoints. A validated native construction is
+not a claim of artistic quality; no statistical interactions or unperformed
+counterfactuals are reported in this mode. Existing authored experimental
+methodologies keep their original native population and investigation laws.
+
+An optional `selectionPolicy.allowedKinds` is the exact set of declared modes:
+`fixed`, `constrained`, `wildcard`, and `literal`. A fixed slot chooses one
+eligible canonical leaf, not a random branch or unknown text. Constrained
+slots draw from a declared branch; wildcard slots draw from the eligible
+catalogue; literal slots need the file's actual operative literal constructor.
+A selection-only file may therefore declare `["fixed"]` without exposing
+roulette, open text, or hidden fallback. Omission retains the historical source
+policy. Explicit `minimumTerms`, `maximumTerms`, control `minimum`/`maximum`,
+`autonomous`, and calibration continue to be file-owned. No initial methodology
+content is supplied by the runtime.

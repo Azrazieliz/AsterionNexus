@@ -69,6 +69,7 @@ jobs:
           python3 scripts/test_creator_teaching_intake.py
           python3 scripts/test_gallery_visual_identity.py
           python3 scripts/test_nexus_comic_revision_recovery.py
+          python3 scripts/test_nexus_semantic_inference_recovery.py
           python3 app/src/test/python/test_automation_activity_projection.py -v
       - name: Keep source and physical qualification distinct
         if: always()
@@ -129,12 +130,24 @@ jobs:
             learned_screen_coverage_removes_transparent_actor_ghost_and_retains_only_uncovered_rays \
             authored_methodology_conditions_actual_output_and_never_guesses_or_vetoes \
             signed_methodology_bound_operations_resume_after_exact_source_reopening \
+            authored_methodology_controls_use_exact_native_dispatch_and_declared_domain \
+            methodology_fixed_selection_cannot_turn_into_roulette_and_zero_slots_are_valid \
+            signed_methodology_form_removes_undeclared_selection_modes \
+            musical_clock_respects_authored_meter_and_tempo \
+            authored_tempo_is_not_limited_to_the_observed_pulse_training_band \
             native_artwork_canvas_keeps_source_codes_alpha_and_fixed_extent \
             physical_and_whole_parent_conditioning_require_same_exact_parent_and_fine_stage \
             selected_knowledge_proves_actual_acquired_pitch_and_spectral_controller_chain \
             gallery_atlas_tabs_preserve_exact_native_selection_and_bottom_navigation \
             picked_native_face_selectors_do_not_leak_into_the_other_sheet \
             weak_semantic_learns_transferred_local_positive_unlabeled_structure \
+            weak_semantic_hard_local_contrast_removes_shared_feature_without_inventing_negative_labels \
+            weak_semantic_new_originals_of_familiar_artist_are_not_excluded \
+            ordinary_semantic_pixels_localize_disjoint_marks_and_ignore_misleading_query_metadata \
+            ordinary_semantic_uniform_pixels_require_separate_held_whole_image_association \
+            geometry_reconciliation_is_exact_provisional_and_never_promotes_caller_hits \
+            weak_semantic_multimode_union_must_not_add_disjoint_false_matches \
+            source_disjoint_reviewed_cells_improve_matched_whole_control \
             weak_semantic_does_not_invent_identifiability_or_use_held_to_fit \
             weak_semantic_paged_fit_is_joint_and_exact_after_reopen \
             weak_semantic_joint_qualification_preserves_fixed_prior_and_excludes_reused_holdout \
@@ -153,6 +166,25 @@ jobs:
             rm -f "$log"
           done
           exit "$status"
+      - name: Exercise authored K02 compiler and signed native task recovery with actual FFI
+        working-directory: vendor/asterion-format
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p test_methodology_selection_source_policy.py -v
+          cargo +1.101.0 build --manifest-path native/Cargo.toml --locked --lib -j1
+          library="$PWD/native/target/debug/libasterion_store.so"
+          if [ ! -f "$library" ]; then
+            mapfile -t libs < <(find "$PWD/native/target/debug" -type f -name 'libasterion_store.so')
+            [ "${#libs[@]}" = 1 ]
+            library="${libs[0]}"
+          fi
+          test -s "$library"
+          export ASTERION_NATIVE_LIBRARY="$library"
+          export PYTHONPATH="$PWD:$PWD/tests"
+          python3 -m unittest test_knowledge_portable.PortableKnowledgeTests.test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input -v
+          python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once -v
+          echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

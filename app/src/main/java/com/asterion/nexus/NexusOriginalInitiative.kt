@@ -585,11 +585,27 @@ internal object NexusOriginalInitiative {
         return name
     }
 
+    private data class InferredProducers(val native:NexusPrivateReviewSource.Binding,val writer:NexusPrivateReviewSource.Binding?){
+        fun routes(profile:String)=NexusInferredCreativeRoutes.ordered(profile,native.sha,writer?.sha,NexusSpecialistInitiative.supports(profile))
+    }
+    private fun inferredProducers(c:Context,profile:String,signal:CancellationSignal):InferredProducers{
+        val native=producer(c,profile,signal)
+        val writer=if(profile=="E07")native else try{producer(c,"E07",signal)}
+        catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+        return InferredProducers(native,writer)
+    }
+    /** The scheduler and ordinary enrollment consult exactly the same
+     * acquired producer policy. A listed independent route is only an
+     * opportunity; actual specialist planning still must succeed. */
+    internal fun availableInferredPairs(c:Context,profile:String,signal:CancellationSignal):List<NexusInferredCreativeRoutes.Pairing> =
+        inferredProducers(c,profile,signal).routes(profile)
+
     /** An inferred objective is not an owner brief. The exact evidence and
      * proposed direction remain attached, while native ideation can choose a
      * different coherent original. */
     fun enqueueInferredObjective(c:Context,objectiveId:String,revision:String,profile:String,direction:String,
-                                 signal:CancellationSignal,evidenceReceipt:String,project:String?=null):String{
+                                 signal:CancellationSignal,evidenceReceipt:String,project:String?=null,
+                                 admitted:(NexusInferredCreativeRoutes.Pairing)->Boolean={true}):String{
         require(objectiveId.isNotBlank()&&revision.isNotBlank()&&profile in profiles&&direction.isNotBlank()&&evidenceReceipt.isNotBlank())
         val id=UUID.nameUUIDFromBytes(p.utf8(p.canonical(JSONObject().put("objective",objectiveId).put("revision",revision)))).toString()
         load(c,id)?.let{work->
@@ -598,16 +614,28 @@ internal object NexusOriginalInitiative {
             return id
         }
         signal.throwIfCanceled()
-        val native=producer(c,profile,signal)
-        val ideation=try{producer(c,"E07",signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
+        val producers=inferredProducers(c,profile,signal);val native=producers.native
         if(project!=null)require(DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().any{it.id==project})
         val work=JSONObject().put("id",id).put("profile",profile).put("objective",objectiveId).put("objectiveRevision",revision).put("requestedProject",project.orEmpty())
             .put("inferredDirection",direction).put("objectiveEvidence",evidenceReceipt).put("phase","idea").put("due",0L)
             .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
             .put("preference",preference(c,profile)).put("ideas",JSONArray()).put("explore",true).put("ownerAccepted",false)
-        if(ideation!=null)work.put("ideation",NexusPrivateReviewSource.uri(c,ideation).toString())
-        else require(prepareSpecialist(c,work,native,signal,direction)){"Neither a compatible specialist-led direction nor a retained writing ideator is currently available"}
-        put(c,work);return id
+        for(route in NexusInferredCreativeRoutes.admissible(producers.routes(profile),{route->!admitted(route)})){
+            signal.throwIfCanceled()
+            if(route.ideation.isEmpty()){
+                if(!prepareSpecialist(c,work,native,signal,direction))continue
+            }else{
+                val writer=checkNotNull(producers.writer);require(writer.sha==route.ideation)
+                work.put("ideation",NexusPrivateReviewSource.uri(c,writer).toString())
+                // Let actual E07 concept intent determine song vs instrumental
+                // only when the E06 performance capability is also available.
+                // The absence of that voice route never invents lyrics or vocals.
+                if(profile=="E05")work.put("song",try{producer(c,"E06",signal);true}
+                    catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();false})
+            }
+            put(c,work);return id
+        }
+        throw IllegalStateException("No compatible, independently admissible creative producer route is currently available")
     }
     fun objectiveStatus(c:Context,workId:String):JSONObject?{
         val work=load(c,workId)?:return null
@@ -622,6 +650,17 @@ internal object NexusOriginalInitiative {
             val replacement=current!=null&&current.kind=="integrated"&&current.profile==selected.profile&&current.sha!=selected.sha
             status.put("replacementProducerAvailable",replacement)
             if(replacement)status.put("replacementProducerSha",checkNotNull(current).sha).put("replacementProducerRevision",current.revision)
+            if(work.has("inferredDirection")){
+                // A failed writing-assisted route need not indefinitely block
+                // a compatible independent specialist. Conversely, do not
+                // silently offer an instrumental replacement for a decided
+                // vocal original. Available pairs are untested possibilities.
+                val alternatives=try{availableInferredPairs(c,selected.profile,CancellationSignal())}
+                    catch(_:Exception){emptyList()}
+                status.put("alternativeProducerRoutes",JSONArray(alternatives.filterNot{selected.profile=="E05"&&work.optBoolean("song")&&it.ideation.isEmpty()}.map{
+                    JSONObject().put("producer",it.producer).put("ideation",it.ideation).put("independentlyQualified",false)
+                }))
+            }
             if(work.has("ideation")){
                 val previousIdea=binding(c,work,"ideation")
                 val nextIdea=runCatching{producer(c,"E07",CancellationSignal())}.getOrNull()
@@ -4288,10 +4327,13 @@ internal object NexusOriginalInitiative {
         }.apply{isDaemon=true;start()}
         try{
             val intensive=NexusInitiativePower.intensiveReady(app)
-            val designOffered=if(intensive)try{recoverDesignOffer(app,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}else false
-            val motionOffered=intensive&&recoverMotionOffer(app,signal)
-            val rigObserved=intensive&&recoverRigCycleObservation(app,signal)
-            val rigIssued=intensive&&recoverRigCycleKnowledge(app,signal)
+            fun recoverIndependent(operation:()->Boolean):Boolean=if(!intensive)false else try{operation()}
+                catch(e:OperationCanceledException){throw e}catch(e:NexusPhoneBudget.NotReady){throw e}
+                catch(_:Exception){signal.throwIfCanceled();false}catch(_:LinkageError){signal.throwIfCanceled();false}
+            val designOffered=recoverIndependent{recoverDesignOffer(app,signal)}
+            val motionOffered=recoverIndependent{recoverMotionOffer(app,signal)}
+            val rigObserved=recoverIndependent{recoverRigCycleObservation(app,signal)}
+            val rigIssued=recoverIndependent{recoverRigCycleKnowledge(app,signal)}
             val now=System.currentTimeMillis()
             val migration=normalizeWorkPriority(app,signal)
             val moreNative=recoverNativeWorkers(app,signal)
@@ -4372,7 +4414,15 @@ internal object NexusOriginalInitiative {
                 // Independent exploration is not solely an emergency
                 // fallback. Give specialized learned producers ordinary
                 // opportunities to originate without the writing engine.
-                if(!continuationOpportunity&&(prepareSpecialist(app,new,pin,signal)||prepareIndependentExpression(app,new,pin,signal))){put(app,new);return true}
+                // A fresh E05 work with an acquired writer and voice was
+                // previously always consumed by prepareSpecialist(), which
+                // intentionally produces an acoustic-only proposal and clears
+                // the song flag. Let the independent concept actually choose
+                // vocal versus instrumental form on that available route.
+                // With no compatible vocal route, E05 still originates by
+                // its own acquired acoustic capability.
+                if(!continuationOpportunity&&!(profile=="E05"&&new.optBoolean("song"))&&
+                    (prepareSpecialist(app,new,pin,signal)||prepareIndependentExpression(app,new,pin,signal))){put(app,new);return true}
                 if(profile in setOf("E01","E02")&&continuationOpportunity){
                     specialistCharacterContinuation(app,profile,pin,signal)?.let{(design,character)->
                         new.put("requestedProject",design.getString("project")).put("characterDesign",design)

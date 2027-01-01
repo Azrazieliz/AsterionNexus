@@ -24,14 +24,14 @@ internal class NexusSoundPulse(
     private val minimum=(rate+24)/25
     private val guaranteed=window-prefix-minOf(prefix/4,(window-prefix-2)/2)
     init {
-        require(rate in 8000..192000&&bpm in 30..300&&beats in 1..16&&bars>=2&&channels>0)
+        require(rate in 8000..192000&&bpm>0&&beats>0&&bars>=2&&channels>0)
         require(prefix>=2&&prefix<=window/2&&guaranteed>=minimum){
             "Choose a Sound edition with at least 40 ms of new audio per continuation."
         }
     }
 
     data class Span(val bar:Int,val count:Int,val reference:Int?)
-    private fun at(i:Int)=(i.toLong()*beats*60*rate+bpm/2)/bpm
+    private fun at(i:Int)=NexusSampleClock.musicalFrame(i.toLong(),rate,bpm,beats)
     fun span(position:Int,section:Int,reprise:Boolean):Span {
         require(section>=0)
         val sectionStart=Math.multiplyExact(section,bars)

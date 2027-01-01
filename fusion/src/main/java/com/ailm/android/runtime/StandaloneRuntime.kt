@@ -5022,6 +5022,8 @@ object StandaloneRuntime {
                 if(priorDecision!=null&&(saved.abstained||analysisReviewKey(revision,ref,saved.receipt)!=priorDecision.key))return@run null
                 val evidence=JSONObject(retained.evidence)
                 if(evidence.optJSONObject("original")?.optString("sha256")!=sha)return@run null
+                if(database.readableDatabase.rawQuery("SELECT 1 FROM nx_e08_semantic_inference_cursor WHERE image_id=? AND finished=0",
+                    arrayOf(imageId.toString())).use{it.moveToFirst()})return@run null
                 val reuseRoute=if(priorDecision==null){
                     if(evidence.optString("recognitionRosterDigest")!=port.recognitionRoster(ref)||
                         evidence.optString("recognitionReviewDigest")!=concepts?.reviewDigest.orEmpty())return@run null
@@ -5029,8 +5031,54 @@ object StandaloneRuntime {
                 }else null
                 CoreOwnerArtworkAnalysis.Result(ref.edition,sha,saved.receipt,emptyList(),saved.score,saved.abstained,retained.evidence,reuseRoute)
             }else null
-            val output = priorOutput ?: port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,reviewedConceptSnapshot=concepts),signal,::current)
+            val output = priorOutput ?: port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,
+                reviewedConceptSnapshot=concepts,analysisImageId=imageId),signal,::current)
             current()
+            if(CoreE08InferredImageObservations.hasPendingPage(output.nativeRecognition)){
+                // Partial semantic evidence is durable without replacing a
+                // previous exact signed identity, dispatching a move, or
+                // opening Review solely because of a resource window.
+                val body=JSONObject(checkNotNull(output.nativeRecognition)).getJSONObject("ordinarySemanticCandidates")
+                val retained=withOwnerArtworkAnalysis(ref,generation){
+                    database.writableDatabase.transaction(exclusive=false){
+                        current()
+                        if(input!=nexusRatingSource(imageId)||output.edition!=ref.edition||output.sourceSha!=sha||
+                            nexusArtworkCatalogStore().hasSourceConflict(imageId))return@transaction false
+                        CoreE08InferredImageObservations.replace(this,imageId,sha,output.receiptSha,body)
+                        true
+                    }
+                }==true
+                if(!retained)return interruptedAutomationResult()
+                return mapOf("ok" to true,"status" to "semantic_retrieval_pending",
+                    "automation_state" to "observation_saved","automation_skipped" to 1,
+                    "message" to "Exact semantic observation window saved; remaining models stay eligible for automatic continuation.")
+            }
+            val waitingGeometry=output.nativeRecognition?.let(::JSONObject)?.let{raw->
+                raw.opt("ordinaryWeakSemanticOnly")==true&&raw.optJSONObject("ordinarySemanticCandidates")?.opt("semanticModelsAvailable")==false
+            }==true
+            if(waitingGeometry&&generation!=null&&completionStep!=null&&retryReview==null){
+                // First-use unlabelled component discovery is productive,
+                // but an untrained semantic bank cannot make every image
+                // a manual identity-review task. Keep the actual evidence,
+                // defer only identity authority, and let a new roster wake
+                // these exact originals without overwriting prior filing.
+                val raw=checkNotNull(output.nativeRecognition)
+                val retained=withOwnerArtworkAnalysis(ref,generation){
+                    database.writableDatabase.transaction(exclusive=false){
+                        current()
+                        if(input!=nexusRatingSource(imageId)||output.edition!=ref.edition||output.sourceSha!=sha||
+                            nexusArtworkCatalogStore().hasSourceConflict(imageId))return@transaction false
+                        val revision=ReviewProcessing.revision(imageId,input)?:return@transaction false
+                        CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,CoreOwnerArtworkEvidence.nativeSuggestions(raw),null,null)
+                        if(!hasCompletedFiling(this,imageId,input))
+                            resolutionStore.markAutomationState(imageId,"waiting_for_knowledge",false,false,false,"e08-semantic-bank-not-yet-qualified")
+                        true
+                    }
+                }==true
+                if(!retained)return interruptedAutomationResult()
+                return mapOf("ok" to true,"status" to "semantic_bank_learning","automation_state" to "waiting_for_knowledge",
+                    "automation_skipped" to 1,"message" to "Pixel component evidence saved. Semantic competence is still being acquired independently.")
+            }
             // Same verified original and native descriptor: no additional
             // download or model dependency. OCR is optional existing local
             // enrichment, never required for independent E08 recognition.
@@ -5193,7 +5241,8 @@ object StandaloneRuntime {
                                 else "Check identity and required tags before filing. Analysis suggestions are unconfirmed.",
                                 mapOf("processing_revision" to revision,
                                     "analysis_key" to analysisReviewKey(revision, ref, output.receiptSha),
-                                    "suggestions" to if (output.abstained) emptyList() else labels,
+                                    "suggestions" to if (output.abstained&&output.nativeRecognition?.let{JSONObject(it).optBoolean("ordinaryWeakSemanticOnly")}!=true)
+                                        emptyList() else labels,
                                     "native_recognition" to output.nativeRecognition.orEmpty()))
                             resolutionStore.markAutomationState(imageId,"review_pending",false,false,true)
                         } else if (retryReview != null && retryNotice != null) {

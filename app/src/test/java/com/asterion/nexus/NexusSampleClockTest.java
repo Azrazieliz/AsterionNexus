@@ -8,6 +8,13 @@ public class NexusSampleClockTest {
         assertArrayEquals(new long[]{0,1,2,3},NexusSampleClock.elapsedEnds(48000,3,21));
         assertArrayEquals(new long[]{0,2000},NexusSampleClock.elapsedEnds(16000,1,125000));
     }
+    @Test public void authoredMusicalMeterAndTempoAreNotLimitedByConventions(){
+        assertEquals(912000,NexusSampleClock.musicalFrame(1,16000,20,19));
+        assertEquals(1824000,NexusSampleClock.musicalFrame(2,16000,20,19));
+        assertEquals(252000,NexusSampleClock.musicalFrame(2,48000,480,21));
+        assertThrows(IllegalArgumentException.class,()->NexusSampleClock.musicalFrame(1,16000,0,21));
+        assertThrows(ArithmeticException.class,()->NexusSampleClock.musicalFrame(Long.MAX_VALUE,16000,480,21));
+    }
     @Test public void alignsRetainedSourcesToHighestRate(){
         assertEquals(12000,NexusSampleClock.startFrame(250000,48000));
         assertEquals(24000,NexusSampleClock.durationFrames(8000,16000,48000));

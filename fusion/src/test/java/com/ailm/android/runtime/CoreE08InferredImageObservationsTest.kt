@@ -70,4 +70,34 @@ class CoreE08InferredImageObservationsTest {
             JSONObject().put("family","BG").put("observation",JSONObject().put("status","inapplicable")))))))))
         assertTrue(CoreE08InferredImageObservations.parse(candidate,source,receipt).isEmpty())
     }
+    @Test fun retrievalPageCannotAdvanceAnInvalidOrContradictoryInterval(){
+        val payload=body(model()).put("retrievalComplete",false)
+        val page=JSONObject().put("schema","nexus.e08-inference-page/1").put("imageId",4)
+            .put("generation",17L).put("queryDigest","d".repeat(64)).put("after","").put("through","b".repeat(64)).put("finished",false)
+        payload.put("retrievalPage",page)
+        val decoded=CoreE08InferredImageObservations.retrievalPage(payload)!!
+        assertEquals(17L,decoded.generation);assertFalse(decoded.finished)
+        assertTrue(CoreE08InferredImageObservations.hasPendingPage(JSONObject().put("ordinarySemanticCandidates",payload).toString()))
+        page.put("after","c".repeat(64))
+        assertThrows(IllegalArgumentException::class.java){CoreE08InferredImageObservations.retrievalPage(payload)}
+        page.put("after","a".repeat(64)).put("finished",true)
+        assertThrows(IllegalArgumentException::class.java){CoreE08InferredImageObservations.retrievalPage(payload)}
+        payload.put("retrievalComplete",true)
+        assertFalse(CoreE08InferredImageObservations.hasPendingPage(JSONObject().put("ordinarySemanticCandidates",payload).toString()))
+        page.put("queryDigest","not-custody")
+        assertThrows(IllegalArgumentException::class.java){CoreE08InferredImageObservations.retrievalPage(payload)}
+    }
+    @Test fun independentlyQualifiedWholeImageObservationNeverBecomesSubjectAttribute(){
+        val global=model().put("scope","image-candidate").put("region",-1)
+            .put("confidenceKind","conservative-recorded-positive-vs-unlabeled-whole-image-association")
+            .put("sourceBounds",JSONArray(listOf(0,0,40,30)))
+        val candidate=body(global).put("sourceExtent",JSONArray(listOf(30,40)))
+        assertEquals(1,CoreE08InferredImageObservations.parse(candidate,source).size)
+        global.put("taxonomyScope","subject")
+        assertTrue(CoreE08InferredImageObservations.parse(candidate,source).isEmpty())
+        global.put("taxonomyScope","image").put("sourceBounds",JSONArray(listOf(1,0,39,30)))
+        assertTrue(CoreE08InferredImageObservations.parse(candidate,source).isEmpty())
+        global.put("sourceBounds",JSONArray(listOf(0,0,40,30))).put("region",1)
+        assertTrue(CoreE08InferredImageObservations.parse(candidate,source).isEmpty())
+    }
 }

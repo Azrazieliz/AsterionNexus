@@ -30,7 +30,7 @@ internal data class ControlItem(
 
 /** The owner-selected public trust document is validated by the native admission
  * path. Neither a destination path nor a caller-selected collection is accepted. */
-internal data class ControlWrite(val projectId: String, val trustJson: String, val maxBytes: Long) {
+internal data class ControlWrite(val projectId: String, val trustJson: String, val maxBytes: Long, val requestPin:String? = null) {
     override fun toString() = "ControlWrite($projectId, $maxBytes bytes)"
 }
 
@@ -137,7 +137,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
             "9bc439712a0a460cc4703ebf254aaaf9bf3cc6e67b0ced6fc12162ed3ca3b9ad")
         const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
         const val MAX_ITEMS = 64
-        const val MAX_WRITE_BYTES = 64L * 1024 * 1024
+        const val MAX_WRITE_BYTES = Long.MAX_VALUE // actual positive file extent; exact owner consent and available staging bind each write
         private const val MAX_RECORDS = 32
         private const val MAX_RECORD_BYTES = 320 * 1024
         private const val MAX_TRUST_BYTES = 256 * 1024
@@ -234,7 +234,7 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
 
     private fun validWrite(grant: ControlWrite): Boolean =
         project.matches(grant.projectId) && grant.maxBytes in 200..MAX_WRITE_BYTES &&
-            validText(grant.trustJson, MAX_TRUST_BYTES)
+            validText(grant.trustJson, MAX_TRUST_BYTES) && (grant.requestPin==null||hex.matches(grant.requestPin))
 
     fun issueRead(who: ControlPrincipal, items: List<ControlItem>, expiresAt: Long): String {
         if (items.size !in 1..MAX_ITEMS) deny("INVALID_SCOPE")
@@ -349,6 +349,8 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
             ControlReadLease.register(scope.id, item, scope.expiresAt - time)
         }
 
+    fun expiry(who:ControlPrincipal,token:String):Long=locked{active(who,token).scope.expiresAt}
+
     fun requireWrite(who: ControlPrincipal, token: String): ControlWrite = locked {
         val scope = active(who, token).scope
         if (scope.consumed) deny("CONSUMED")
@@ -377,6 +379,22 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
             active(who, token)
             runCatching { commit() }
         }.getOrThrow()
+
+    /** Only the exact request-pinned path may reopen a consumed grant after
+     * verified staging. The artifact store must first establish its own
+     * durable ready file and absence of an already committed receipt. */
+    fun exactRecoveryGrant(who:ControlPrincipal,token:String,requestPin:String):ControlWrite=locked{
+        val grant=active(who,token).scope.write?:deny("WRITE_REQUIRED")
+        if(grant.requestPin!=requestPin||!hex.matches(requestPin))deny("OUT_OF_SCOPE")
+        grant
+    }
+    fun <T> finishExactWrite(who:ControlPrincipal,token:String,expected:ControlWrite,requestPin:String,commit:()->T):T=locked{
+        val entry=active(who,token);val grant=entry.scope.write?:deny("WRITE_REQUIRED")
+        if(grant!=expected||grant.requestPin!=requestPin||!hex.matches(requestPin))deny("OUT_OF_SCOPE")
+        if(!entry.scope.consumed)save(entry.copy(scope=entry.scope.copy(consumed=true)))
+        active(who,token)
+        runCatching{commit()}
+    }.getOrThrow()
 
     // Fixed version, strict sizes and exact EOF. Only opaque private source
     // pins and validated public trust documents need length-prefixed UTF-8.
@@ -412,6 +430,9 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
                     out.writeUTF(s.write.projectId)
                     out.writeLong(s.write.maxBytes)
                     out.blob(s.write.trustJson)
+                    // Legacy create/consumed records have no trailing request pin.
+                    // A renewed exact request stores its SHA instead of widening consent.
+                    s.write.requestPin?.let(out::writeUTF)
                 }
                 else -> {
                     out.writeUTF("read")
@@ -469,7 +490,8 @@ internal class NexusControlGrants(directory: File, private val now: () -> Long =
                 "create", "consumed" -> {
                     val projectId = input.readUTF()
                     val cap = input.readLong()
-                    val write = ControlWrite(projectId, input.blob(MAX_TRUST_BYTES), cap)
+                    val trust=input.blob(MAX_TRUST_BYTES)
+                    val write = ControlWrite(projectId, trust, cap,if(input.available()>0)input.readUTF()else null)
                     check(validWrite(write))
                     base.copy(write = write, consumed = mode == "consumed")
                 }

@@ -22,6 +22,20 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(NexusE08OrdinarySemantic.independent(a,b))
     }
 
+    @Test fun servingRecognizesNewWorkFromFamiliarArtistWithoutReusingOriginals(){
+        val study=pin(1,sha(999),"study")
+        val fresh=pin(2,sha(999),"query")
+        fresh.put("group",study.getString("group"))
+        assertFalse(NexusE08OrdinarySemantic.independent(study,fresh))
+        assertTrue(NexusE08OrdinarySemantic.productionIndependent(study,fresh))
+        for(field in listOf("source","raster","location","projectionDigest","duplicateGroup")){
+            val duplicate=JSONObject(fresh.toString()).put(field,study.getString(field))
+            assertFalse(field,NexusE08OrdinarySemantic.productionIndependent(study,duplicate))
+        }
+        val legacy=JSONObject(study.toString()).apply{remove("duplicateGroup");put("group",fresh.getString("duplicateGroup"))}
+        assertFalse(NexusE08OrdinarySemantic.productionIndependent(legacy,fresh))
+    }
+
     @Test fun pagedSourceRosterRetainsCustodyWithoutResidentProjectionAndBalancesActualResourceFallback(){
         val wire=pin(1,sha(999),"study")
             .put("projection",JSONObject().put("large", "a".repeat(1_000_000)))
@@ -67,6 +81,8 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common,rare),listOf(stronger)))
         val distinct=model("00007f",0.8,0.8)
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(distinct)))
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),
+            listOf(JSONObject(stronger.toString()).put("observationScope","image-candidate"))))
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.79,0.9))))
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.8,0.9,4))))
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.8,0.1))))

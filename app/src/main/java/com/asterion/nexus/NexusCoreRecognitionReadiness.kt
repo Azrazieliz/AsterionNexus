@@ -49,7 +49,9 @@ internal object NexusCoreRecognitionReadiness {
                 val chosen=NexusIntegratedExecutables.coreRecognitionPin(app)
                 if(chosen==null){
                     if(NexusRawOrdinaryE08Motifs.semanticSelection(app)!=null){
-                        status="ordinary held-qualified local semantic candidates ready"
+                        status=if(NexusRawOrdinaryE08Motifs.semanticModelsAvailable(app))
+                            "ordinary held-qualified semantic candidates ready"
+                        else "ordinary unqualified appearance proposals ready; semantic learning continues"
                         StandaloneRuntime.ownerArtworkAnalysisChoiceChanged();return@thread
                     }
                     status=if(NexusIntegratedExecutables.hasIndexedGeneralSource(app,"E08"))
@@ -70,7 +72,9 @@ internal object NexusCoreRecognitionReadiness {
                     app.getSharedPreferences("nexus-native-recognition-readiness",Context.MODE_PRIVATE).edit()
                         .putString("signedPin",signedPin).putBoolean("signedContinuationAbsent",true).commit()
                     if(NexusRawOrdinaryE08Motifs.semanticSelection(app)!=null){
-                        status="ordinary held-qualified local semantic candidates ready"
+                        status=if(NexusRawOrdinaryE08Motifs.semanticModelsAvailable(app))
+                            "ordinary held-qualified semantic candidates ready"
+                        else "ordinary unqualified appearance proposals ready; semantic learning continues"
                         StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()
                     }
                     return@thread

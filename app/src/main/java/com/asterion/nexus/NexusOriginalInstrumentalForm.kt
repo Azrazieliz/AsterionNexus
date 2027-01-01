@@ -15,11 +15,11 @@ internal object NexusOriginalInstrumentalForm {
         fun wire()=JSONObject().put("policy",POLICY).put("authorship",source).put("roles",JSONArray(roles))
             .put("sections",JSONArray(sections.map{JSONObject().put("bars",it.bars).put("intention",it.intention).put("parts",JSONArray(it.parts))}))
         fun ends(rate:Int,bpm:Int,beats:Int,bars:Int,total:Long):LongArray{
-            require(rate>0&&bpm in 30..300&&beats in 1..16&&sections.sumOf{it.bars.toLong()}==bars.toLong())
-            val unit=Math.multiplyExact(Math.multiplyExact(60L,rate.toLong()),beats.toLong())
+            require(rate>0&&bpm>0&&beats>0&&sections.sumOf{it.bars.toLong()}==bars.toLong())
+            NexusSampleClock.requireClockMemory(sections.size)
             var through=0L
             return LongArray(sections.size){i->through=Math.addExact(through,sections[i].bars.toLong())
-                Math.addExact(Math.multiplyExact(through,unit),bpm/2L)/bpm
+                NexusSampleClock.musicalFrame(through,rate,bpm,beats)
             }.also{require(it.first()>0L&&it.last()==total&&it.asList().zipWithNext().all{(a,z)->a<z})}
         }
         /** Source-specific prior goals are passed to the actual encoder, not

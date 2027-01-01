@@ -62,6 +62,13 @@ class NexusSoundEstimateTest {
         check(NexusSoundEstimate.formSuffix(listOf("long unused","a","b"),listOf("c"),6)==listOf("a","b"))
     }
 
+    @Test fun authoredMeterAndTempoOutsideConventionalTrainingBandKeepExactSampleClock(){
+        check(NexusSoundEstimate.sections(listOf("independent section"),20,19,1).size==1)
+        check(NexusSoundEstimate.space(layout,1,20,19,1,false,true).frames==912_000L)
+        check(NexusSoundEstimate.space(layout,2,480,21,2,false,true).frames==168_000L)
+        check(runCatching{NexusSoundEstimate.space(layout,2,Int.MAX_VALUE,1,1,false,true)}.isFailure)
+    }
+
     @Test fun noSilentClockRepairScopeWideningOrWaveGrant(){
         fun checkScore(score:String,bars:String="1",reviewed:Boolean=false,memory:Boolean=false)=
             NexusSoundEstimate.preview(snapshot,"piano",score,"120","4",bars,1L,memory,reviewed).problem

@@ -10,15 +10,23 @@ internal object NexusSoundAutoSections{
         val macro=rate.toLong()*3L/5L
         val target=Math.multiplyExact(maxOf(1L,macro),16L)
         val count=Math.toIntExact((total-1)/target+1)
+        NexusSampleClock.requireClockMemory(count)
         return LongArray(count){i->Math.multiplyExact(total,i+1L)/count}.also{require(it.last()==total&&it.first()>0)}
     }
     fun musical(total:Long,rate:Int,bpm:Int,beats:Int,bars:Int):LongArray{
-        require(total>0&&rate>0&&bpm in 30..300&&beats in 1..16&&bars>0)
-        val count=(bars-1)/4+1
-        val unit=Math.multiplyExact(Math.multiplyExact(60L,rate.toLong()),beats.toLong())
+        require(total>0&&rate>0&&bpm>0&&beats>0&&bars>0)
+        require(NexusSampleClock.musicalFrame(bars.toLong(),rate,bpm,beats)==total)
+        // A four-bar horizon remains the ordinary automatic cadence. For
+        // clocks with sub-sample bars group enough complete bars to leave
+        // at least one actual frame, without changing tempo or meter.
+        val maximumCount=minOf((bars-1)/4+1L,total).toInt()
+        var count=maximumCount
+        while(count>1&&NexusSampleClock.musicalFrame(bars.toLong()/count,rate,bpm,beats)==0L)count=(count+1)/2
+        NexusSampleClock.requireClockMemory(count)
+        var previous=0L
         return LongArray(count){i->
             val through=Math.multiplyExact(bars.toLong(),i+1L)/count
-            Math.addExact(Math.multiplyExact(through,unit),bpm/2L)/bpm
+            NexusSampleClock.musicalFrame(through,rate,bpm,beats).also{end->require(end>previous);previous=end}
         }.also{require(it.last()==total&&it.first()>0)}
     }
 }

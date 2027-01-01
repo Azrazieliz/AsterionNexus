@@ -105,7 +105,7 @@ internal object NexusAudioTaskContract {
             require(NexusJournalWire.admitLocal(Math.multiplyExact(score.length().toLong(),256L),2))
             plan=Plan.Sound(text(q.get("instruction"),16384,false),
                 List(score.length()){text(score.get(it),16384,true).also{s->require('|' !in s)}},
-                q.whole("bpm",30L,300L).toInt(),q.whole("beats",1L,16L).toInt(),
+                q.whole("bpm",1L,Int.MAX_VALUE.toLong()).toInt(),q.whole("beats",1L,Int.MAX_VALUE.toLong()).toInt(),
                 q.whole("bars",1L,Int.MAX_VALUE.toLong()).toInt(),text(q.get("seed"),256,true))
         }else{
             artist=null

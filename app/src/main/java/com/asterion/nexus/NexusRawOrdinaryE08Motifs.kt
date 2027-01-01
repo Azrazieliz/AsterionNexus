@@ -273,7 +273,8 @@ internal object NexusRawOrdinaryE08Motifs {
     }
     private fun fitSemantic(c:Context,b:Basis,concept:String,pages:List<JSONObject>,prior:List<JSONObject>,prepare:(JSONObject)->JSONObject,signal:CancellationSignal):JSONObject{
         val payload=JSONObject().put("schema","asterion.e08-raw-ordinary-semantic-paged-fit/1").put("canonicalWrite",false)
-            .put("concept",concept).put("originals",JSONArray())
+            .put("concept",concept).put("originals",JSONArray()).put("allowImageScope",
+                NexusCoreRecognitionNative(c).ordinarySemanticScope(concept,signal)=="image")
         if(prior.isNotEmpty())payload.put("priorModels",JSONArray(prior))
         return NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload,signal,pages=pages,preparePage=prepare).also{
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
@@ -676,16 +677,22 @@ internal object NexusRawOrdinaryE08Motifs {
         }
     }
 
-    /** A qualified local semantic bank is not a full signed E08 task.
-     * Its producer identity is the exact frozen raw checkpoint, and its
-     * only automatic output is independently held-tested local candidates. */
+    /** A frozen ordinary raw checkpoint can discover connected appearance
+     * candidates before any semantic models qualify. It is not a full
+     * signed E08 task and cannot establish canonical identity or filing. */
     private fun semanticBank(c:Context,db:SQLiteDatabase):Pair<String,Basis>?{
         if(!exists(db))return null
         val scope=NexusE08VisualTraining.ordinaryRawScope(c)
-        return banks(db,scope).firstOrNull{b->NexusE08OrdinarySemantic.hasModels(db,scope,b.key)&&NexusCreatorTraining.ordinaryRawHeadPresent(c,b.head)}?.let{scope to it}
+        val candidates=banks(db,scope).filter{b->NexusCreatorTraining.ordinaryRawHeadPresent(c,b.head)}
+        return (candidates.firstOrNull{b->NexusE08OrdinarySemantic.hasModels(db,scope,b.key)}
+            ?:candidates.firstOrNull())?.let{scope to it}
     }
     private fun semanticRef(scope:String,b:Basis)=com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref(
         p.digest("ordinary-semantic/1:"+scope+":"+b.key),1L)
+    fun semanticModelsAvailable(c:Context):Boolean=LocalDatabase(c).use{local->
+        val db=local.readableDatabase;val (scope,b)=semanticBank(c,db)?:return@use false
+        NexusE08OrdinarySemantic.hasModels(db,scope,b.key)
+    }
     fun semanticSelection(c:Context):com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref?=LocalDatabase(c).use{local->
         semanticBank(c,local.readableDatabase)?.let{(scope,b)->semanticRef(scope,b)}
     }
@@ -695,8 +702,8 @@ internal object NexusRawOrdinaryE08Motifs {
         NexusE08OrdinarySemantic.roster(db,scope,b.key)
     }
     fun semanticQuery(c:Context,file:File,sha:String,bytes:Long,signal:CancellationSignal,
-                      expected:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref?=null):JSONObject?=LocalDatabase(c).use{local->
-        val db=local.readableDatabase;val (scope,b)=semanticBank(c,db)?:return@use null
+                      expected:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref?=null,analysisImageId:Int?=null):JSONObject?=LocalDatabase(c).use{local->
+        val db=local.writableDatabase;val (scope,b)=semanticBank(c,db)?:return@use null
         if(expected!=null)require(semanticRef(scope,b)==expected){"The qualified ordinary E08 checkpoint changed"}
         signal.throwIfCanceled()
         require(file.length()==bytes&&NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()})
@@ -711,8 +718,11 @@ internal object NexusRawOrdinaryE08Motifs {
             .put("raster",p.digest("raw-sampled-view:"+px)).put("location",p.digest("direct-original:"+sha))
             .put("projectionDigest",p.digest(value)).put("partition","query")
         val query=NexusE08OrdinarySemantic.Source(0,sha,bytes,pin,value)
-        NexusE08OrdinarySemantic.observe(c,db,scope,b.key,query,signal,{id->semanticSource(db,scope,b.key,id)}){source,models->
-            run(c,b,"semantic-observe",JSONArray().put(source),signal){it.put("models",models)}.getJSONObject("ordinarySemantic")
+        NexusE08OrdinarySemantic.observe(c,db,scope,b.key,query,signal,{id->semanticSource(db,scope,b.key,id)},analysisImageId){source,models,geometry->
+            run(c,b,"semantic-observe",JSONArray().put(source),signal){
+                it.put("models",models).put("returnGeometry",geometry!=null)
+                if(geometry!=null)it.put("geometryObservations",geometry)
+            }.getJSONObject("ordinarySemantic")
         }?.also{
             // ImageDecoder may apply EXIF rotation/transpose; the signed
             // E08 original-run frame must not be equated to an oriented
@@ -728,6 +738,38 @@ internal object NexusRawOrdinaryE08Motifs {
         }
     }
 
+    /** A real, decoded presentation frame of an exact verified video.
+     * The caller supplies measured RGB only, not the video's title, tags,
+     * publisher metadata, guessed duration or predicted labels. This
+     * derived locator is never registered as an independent Library original. */
+    fun semanticVideoFrame(c:Context,videoSha:String,videoBytes:Long,track:Int,clock:String,ordinal:Long,width:Int,height:Int,
+                           rgb:ByteArray,signal:CancellationSignal,resume:JSONObject?):JSONObject?=LocalDatabase(c).use{local->
+        require(p.sha.matches(videoSha)&&p.sha.matches(clock)&&videoBytes>0&&track>=0&&ordinal>=0&&width>0&&height>0&&rgb.size==64*64*3)
+        val db=local.writableDatabase;val (scope,b)=semanticBank(c,db)?:return@use null
+        val pixel=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgb))
+        val frame=p.digest("verified-video-frame:$videoSha:$track:$clock:$ordinal:$pixel")
+        val overview=JSONObject().put("source",frame).put("pixelSha256",pixel).put("extent",JSONArray(listOf(height,width))).put("overviewRgb",p.hex(rgb))
+        val actual=run(c,b,"project",JSONArray().put(overview),signal).getJSONObject("ordinaryMotifs")
+        val projection=actual.getJSONObject("projection")
+        require(actual.getString("source")==frame&&actual.getString("pixelSha256")==pixel&&common.validProjection(projection))
+        val pin=JSONObject().put("source",frame).put("group",p.digest("verified-video-original:$videoSha"))
+            .put("raster",p.digest("raw-sampled-view:"+pixel)).put("location",p.digest("video-presentation:$videoSha:$track:$clock:$ordinal"))
+            .put("projectionDigest",p.digest(projection)).put("partition","query")
+        val query=NexusE08OrdinarySemantic.Source(0,frame,videoBytes,pin,projection)
+        val result=NexusE08OrdinarySemantic.observe(c,db,scope,b.key,query,signal,
+            {id->semanticSource(db,scope,b.key,id)},externalResume=resume){candidate,models,geometry->
+            run(c,b,"semantic-observe",JSONArray().put(candidate),signal){
+                it.put("models",models).put("returnGeometry",geometry!=null)
+                if(geometry!=null)it.put("geometryObservations",geometry)
+            }.getJSONObject("ordinarySemantic")
+        }?:return@use null
+        NexusCoreRecognitionNative(c).ordinarySemanticNames(result,signal)
+        require(semanticBank(c,db)?.let{it.first==scope&&it.second.key==b.key}==true)
+        result.put("originalVideoSha256",videoSha).put("videoTrack",track).put("frameClockDigest",clock)
+            .put("frameOrdinal",ordinal).put("sampledRasterSha256",pixel).put("wholeVideoClassification",false)
+            .put("coordinateFrame","decoded-display-frame-top-left-y-down").put("coordinateFrameVerified",true)
+            .put("producer",semanticRef(scope,b).edition)
+    }
     /** Reuse already staged exact original bytes, including when a legacy
      * inline-aperture transport cannot carry the whole compressed image. */
     fun analyzeStaged(c:Context,file:File,source:JSONObject,signal:CancellationSignal):JSONObject{
@@ -740,7 +782,7 @@ internal object NexusRawOrdinaryE08Motifs {
             val px=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(sampled))
             val overview=JSONObject().put("source",sha).put("pixelSha256",px).put("extent",JSONArray().put(h).put(w)).put("overviewRgb",p.hex(sampled))
             return LocalDatabase(c).use{local->
-                val db=local.readableDatabase;val scope=NexusE08VisualTraining.ordinaryRawScope(c)
+                val db=local.writableDatabase;val scope=NexusE08VisualTraining.ordinaryRawScope(c)
                 val eligible=if(exists(db))banks(db,scope).filter{b->NexusE08OrdinarySemantic.hasModels(db,scope,b.key)||db.rawQuery("SELECT 1 FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL LIMIT 1",
                     arrayOf(scope,b.key)).use{it.moveToFirst()}}else emptyList()
                 // Best available verified historical raw bank remains usable
@@ -820,8 +862,11 @@ internal object NexusRawOrdinaryE08Motifs {
                             liveMode(c,db,scope,b.key,it,true,signal)}==true})
                         val semantic=try{
                             NexusE08OrdinarySemantic.observe(c,db,scope,b.key,
-                                NexusE08OrdinarySemantic.Source(0,sha,source.getLong("size"),query,value),signal,{id->semanticSource(db,scope,b.key,id)}){candidate,models->
-                                run(c,b,"semantic-observe",JSONArray().put(candidate),signal){it.put("models",models)}.getJSONObject("ordinarySemantic")
+                                NexusE08OrdinarySemantic.Source(0,sha,source.getLong("size"),query,value),signal,{id->semanticSource(db,scope,b.key,id)}){candidate,models,geometry->
+                                run(c,b,"semantic-observe",JSONArray().put(candidate),signal){
+                                    it.put("models",models).put("returnGeometry",geometry!=null)
+                                    if(geometry!=null)it.put("geometryObservations",geometry)
+                                }.getJSONObject("ordinarySemantic")
                             }
                         }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
                         val candidateEvidence=try{NexusCoreRecognitionNative(c).rawOrdinaryIdentityCandidates(contrastVotes,signal)}

@@ -239,7 +239,8 @@ internal object NexusCertifiedComicText {
                 while(rows.moveToNext()){
                     val scope=rows.getString(0);val source=rows.getString(1);val revision=rows.getString(2);val kind=rows.getString(3);val pages=rows.getInt(4)
                     val authorized=when(kind){
-                        "download"->NexusLoreStore(c).snapshot(source).policy==revision
+                        "download"->NexusLoreStore(c).snapshot(source).policy==revision&&
+                            (item.sourceKind!=NexusComicRelease.KIND||NexusTranslationReadingReadiness.readyComic(c,item)!=null)
                         "ordinary"->!rows.isNull(5)&&registry.findLocation(rows.getLong(5),item.sha256)?.let{
                             NexusTranslationReadingReadiness.readyComic(c,it)!=null
                         }==true

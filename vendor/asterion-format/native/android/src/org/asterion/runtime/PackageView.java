@@ -450,6 +450,7 @@ public final class PackageView extends View implements AutoCloseable {
             NativeThemeComparisonPane themeComparison=themeVersions==null?null:new NativeThemeComparisonPane(getContext(),themeVersions);
             if(themeComparison!=null)form.addView(themeComparison.view());
             JSONObject method=descriptor.optJSONObject("methodologySelection");
+            final boolean directMethodology=method!=null&&method.optBoolean("singleConstruction");
             final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs,fixedInputs);
             if(methodology!=null)form.addView(methodology.view());
             JSONObject originals=inputs.optJSONObject("nativeInputs")==null?new JSONObject():new JSONObject(inputs.getJSONObject("nativeInputs").toString());JSONArray slots=descriptor.optJSONArray("inputSlots");
@@ -525,7 +526,7 @@ public final class PackageView extends View implements AutoCloseable {
                 JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
                 if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText(field.optString("label",id)+": "+String.valueOf(fixedInputs.opt(id)));form.addView(fixed);continue;}
                 final Object initial=inputs.has(id)&&!inputs.isNull(id)?inputs.get(id):field.opt("default");
-                if(method!=null&&"count".equals(id)&&!method.isNull("fixedCount")){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText("Population: "+method.getLong("fixedCount"));form.addView(fixed);continue;}
+                if(method!=null&&"count".equals(id)&&!method.isNull("fixedCount")){if(!directMethodology){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText("Population: "+method.getLong("fixedCount"));form.addView(fixed);}continue;}
                 android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
                 View control;
                 if("choice".equals(field.optString("type"))){android.widget.Spinner choices=new android.widget.Spinner(getContext());JSONArray options=field.getJSONArray("options");java.util.ArrayList<String> labels=new java.util.ArrayList<>();int chosen=0;
@@ -570,7 +571,8 @@ public final class PackageView extends View implements AutoCloseable {
             if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                 java.util.ArrayList<String> labels=new java.util.ArrayList<>();if(offers!=null)for(int i=0;i<offers.length();i++){JSONObject offer=offers.getJSONObject(i);labels.add(offer.optString("profile","Executable")+" · "+offer.getString("operation"));}
                 if(labels.isEmpty())labels.add("Attach a compatible executable to this file");
-                producers.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));producers.setContentDescription("Actual native construction executable");form.addView(producers);
+                producers.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));producers.setContentDescription("Actual native construction executable");
+                if(directMethodology&&offers!=null&&offers.length()==1)producers.setSelection(0);else form.addView(producers);
             }
             JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
@@ -773,12 +775,13 @@ public final class PackageView extends View implements AutoCloseable {
             }
             if(historicalBenchmark)refreshBenchmark.run();
             AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(protectedCorrection?"Correct selected text":descriptor.optString("title","Production request")).setView(scroll)
-                .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":"Start",null);
+                .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":directMethodology?"Create":"Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
             AlertDialog dialog=builder.create();
             productionDialog[0]=dialog;
             dialog.setOnDismissListener(ignored->retiredOriginalForm.set(true));
-            if(!protectedCorrection&&(cooperation!=null&&cooperation.length()>0||descriptor.has("producerRole")&&!descriptor.isNull("producerRole"))){
+            if(!protectedCorrection&&(cooperation!=null&&cooperation.length()>0||descriptor.has("producerRole")&&!descriptor.isNull("producerRole")&&
+                (!directMethodology||offers==null||offers.length()!=1))){
                 android.widget.Button knowledge=new android.widget.Button(getContext());knowledge.setAllCaps(false);knowledge.setText("Choose contextual Knowledge");
                 knowledge.setOnClickListener(v->showContextClips(descriptor,single,dialog,null));form.addView(knowledge,0);
             }

@@ -92,7 +92,7 @@ object NexusPreferenceBridge {
         }
         val receipt=envelope(entry.method,id,true,"completed")
             .put("preference_receipt",result).put("result_sha256",hash(result.toString()))
-        require(receipt.toString().length<=8192){"Exact mutation receipt extent"}
+        require(receipt.toString().toByteArray(Charsets.UTF_8).size<=p.RESPONSE_BYTES){"Exact mutation receipt extent"}
         db.update("delivery",ContentValues().apply{put("result",receipt.toString());putNull("pending")},"id=?",arrayOf(id))
         return receipt
     }

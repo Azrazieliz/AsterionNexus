@@ -57,6 +57,123 @@ internal object NexusE08SubjectAssociation {
         if(touched.map{it.subject to it.group}.distinct().size!=1)return null
         return touched.maxByOrNull{it.pixels}?.takeIf{it.pixels>box.area/2}
     }
+    /** Validate independent native appearance components and local-instance
+     * geometry against the actual projection apertures. These proposals can
+     * be inspected before signed subject segmentation exists, but are never
+     * promoted to a person, canonical label, anatomical mask or semantic
+     * interaction. Native and Android must agree on exact partial support. */
+    fun provisionalGeometry(projection:JSONObject,body:JSONObject,native:JSONObject?){
+        val extent=projection.optJSONArray("sourceExtent")?:return
+        if(extent.length()!=2)return
+        val width=extent.optLong(1);val height=extent.optLong(0)
+        if(width<=0||height<=0)return
+        val raw=projection.optJSONArray("regions")?:return
+        val regions=linkedMapOf<Int,Box>()
+        for(i in 0 until raw.length()){
+            val row=raw.optJSONObject(i)?:return
+            val id=row.optInt("region",-1)
+            val bounds=box(row.optJSONArray("sourceBounds"),width,height)?:return
+            if(id<0||regions.put(id,bounds)!=null)return
+        }
+        fun indices(rows:JSONArray?):List<Int>?=runCatching{
+            require(rows!=null&&rows.length()>0)
+            List(rows.length()){i->
+                val v=rows.get(i);require(v is Int||v is Long&&(v in 0L..Int.MAX_VALUE.toLong()))
+                (v as Number).toInt().also{require(it>=0&&regions.containsKey(it))}
+            }.also{require(it==it.distinct().sorted())}
+        }.getOrNull()
+        fun overlap(a:Box,z:Box)=maxOf(a.x,z.x)<minOf(a.x+a.w,z.x+z.w)&&maxOf(a.y,z.y)<minOf(a.y+a.h,z.y+z.h)
+        fun adjacent(a:Box,z:Box)=
+            ((a.x+a.w==z.x||z.x+z.w==a.x)&&maxOf(a.y,z.y)<minOf(a.y+a.h,z.y+z.h))||
+            ((a.y+a.h==z.y||z.y+z.h==a.y)&&maxOf(a.x,z.x)<minOf(a.x+a.w,z.x+z.w))
+        fun verifySupport(row:JSONObject,ids:List<Int>):Boolean=runCatching{
+            val cells=ids.map(regions::getValue)
+            require(cells.indices.all{i->(i+1 until cells.size).none{j->overlap(cells[i],cells[j])}})
+            val left=cells.minOf{it.x};val top=cells.minOf{it.y}
+            val actual=Box(left,top,cells.maxOf{it.x+it.w}-left,cells.maxOf{it.y+it.h}-top)
+            require(box(row.optJSONArray("sourceBounds"),width,height)==actual)
+            require(row.getLong("coveredPixels")==cells.fold(0L){n,v->Math.addExact(n,v.area)})
+            true
+        }.getOrDefault(false)
+        val proposals=projection.optJSONArray("subjectProposals")?:JSONArray()
+        val accepted=JSONArray();val owner=hashMapOf<Int,Int>()
+        val used=hashSetOf<Int>()
+        for(i in 0 until proposals.length()){
+            val row=proposals.optJSONObject(i)?:return
+            val id=row.optInt("id",-1)
+            val ids=indices(row.optJSONArray("regions"))?:return
+            if(id!=ids.first()||!used.add(id)||row.opt("subjectEstablished")!=false||row.opt("canonicalWrite")!=false||
+                row.opt("localizedRegionGroundTruth")!=false||row.optString("supportKind")!="connected-frozen-feature-apertures"||
+                row.optString("coverageKind")!="sampled-aperture-area"||!verifySupport(row,ids)||
+                row.optDouble("boundaryContrast",Double.NaN).let{!it.isFinite()||it !in 0.0..1.0}||
+                ids.any{owner.put(it,id)!=null})return
+            val touches=ids.any{val r=regions.getValue(it);r.x==0L||r.y==0L||r.x+r.w==width||r.y+r.h==height}
+            if(row.opt("touchesFrame")!=touches)return
+            accepted.put(NexusCorpusProtocol.copy(row))
+        }
+        body.put("subjectProposals",accepted).put("subjectEstablished",false)
+        body.put("localGeometryComplete",false)
+        if(native==null)return
+        if(native.opt("canonicalWrite")!=false||native.opt("semanticLabelEstablished")!=false||
+            native.opt("localGeometryComplete")!=true||native.optJSONArray("subjectProposals")?.let{
+                NexusCorpusProtocol.canonical(it)==NexusCorpusProtocol.canonical(proposals)}!=true)return
+        val observations=body.optJSONArray("observations")?:return
+        val hits=hashMapOf<Pair<String,Int>,Double>()
+        for(i in 0 until observations.length()){
+            val row=observations.optJSONObject(i)?:return
+            if(row.optString("scope")=="image-candidate")continue
+            val c=row.optString("concept");val id=row.optInt("region",-1);val confidence=row.optDouble("confidence",Double.NaN)
+            if(c.isBlank()||id !in regions||!confidence.isFinite()||confidence !in 0.0..1.0||row.opt("canonicalWrite")!=false||
+                row.opt("semanticLabelEstablished")!=false)return
+            val key=c to id;hits[key]=maxOf(confidence,hits[key]?:0.0)
+        }
+        val instances=native.optJSONArray("localInstances")?:return
+        val valid=JSONArray();val byId=hashMapOf<String,List<Int>>()
+        for(i in 0 until instances.length()){
+            val row=instances.optJSONObject(i)?:return
+            val ids=indices(row.optJSONArray("regions"))?:return
+            val id=row.optString("id");val concept=row.optString("concept")
+            if(!NexusCorpusProtocol.sha.matches(id)||concept.isBlank()||byId.put(id,ids)!=null||!verifySupport(row,ids)||
+                row.opt("semanticLabelEstablished")!=false||row.opt("canonicalWrite")!=false||row.opt("localizedRegionGroundTruth")!=false||
+                row.optString("coverageKind")!="sampled-aperture-area")return
+            val expected=ids.map{hits[concept to it]?:return}.minOrNull()?:return
+            if(row.optDouble("confidence",Double.NaN).let{!it.isFinite()||kotlin.math.abs(it-expected)>1e-12})return
+            val names=row.optJSONArray("subjectCandidates")?:return
+            val claimed=(0 until names.length()).map{names.optInt(it,-1)}
+            if(claimed!=ids.mapNotNull(owner::get).distinct().sorted())return
+            valid.put(NexusCorpusProtocol.copy(row))
+        }
+        val relations=native.optJSONArray("observedRelations")?:return
+        val checked=JSONArray()
+        for(i in 0 until relations.length()){
+            val row=relations.optJSONObject(i)?:return
+            val first=row.optString("a");val second=row.optString("b")
+            val aa=byId[first]?:return;val zz=byId[second]?:return
+            if(first==second||row.opt("semanticRelationEstablished")!=false||row.opt("canonicalWrite")!=false)return
+            val shared=aa.any{it in zz}
+            val touching=aa.any{a->zz.any{z->adjacent(regions.getValue(a),regions.getValue(z))}}
+            val kind=if(shared)"overlap"else if(touching)"adjacent"else ""
+            val actualKind=row.optString("kind")
+            if(actualKind=="ordered-neighbor"){
+                if(kind.isNotBlank())return
+            }else if(kind.isBlank()||actualKind!=kind)return
+            fun combined(ids:List<Int>):Box{
+                val cells=ids.map(regions::getValue);val x=cells.minOf{it.x};val y=cells.minOf{it.y}
+                return Box(x,y,cells.maxOf{it.x+it.w}-x,cells.maxOf{it.y+it.h}-y)
+            }
+            val a=combined(aa);val z=combined(zz)
+            val hgap=(maxOf(a.x,z.x)-minOf(a.x+a.w,z.x+z.w)).coerceAtLeast(0)
+            val vgap=(maxOf(a.y,z.y)-minOf(a.y+a.h,z.y+z.h)).coerceAtLeast(0)
+            // Twice the center coordinates can exceed a signed long for
+            // malformed huge dimensions; use exact integer arithmetic.
+            fun center(start:Long,length:Long)=java.math.BigInteger.valueOf(start).shiftLeft(1).add(java.math.BigInteger.valueOf(length))
+            if(row.opt("leftOf")!=(center(a.x,a.w)<center(z.x,z.w))||row.opt("above")!=(center(a.y,a.h)<center(z.y,z.h))||
+                row.optLong("horizontalGap",-1)!=hgap||row.optLong("verticalGap",-1)!=vgap)return
+            checked.put(NexusCorpusProtocol.copy(row))
+        }
+        body.put("localInstances",valid).put("observedRelations",checked).put("localGeometryComplete",true)
+    }
+
     fun associate(body:JSONObject,source:String,taxonomy:String,task:String,objectId:String,checkpoint:JSONObject,
                   slots:JSONArray,groups:JSONArray,read:(Int)->JSONObject?,check:()->Unit){
         if(body.optString("source")!=source||body.optString("coordinateFrame")!="original-top-left-y-down-unrotated"||
@@ -68,7 +185,7 @@ internal object NexusE08SubjectAssociation {
         val candidates=(0 until rows.length()).mapNotNull{i->
             val row=rows.getJSONObject(i)
             val pin=row.optJSONObject("taxonomyPin")
-            if(row.optString("taxonomyScope")!="subject"||pin?.optString("sha256")!=taxonomy)return@mapNotNull null
+            if(row.optString("taxonomyScope")!="subject"||row.optString("scope","local-candidate")!="local-candidate"||pin?.optString("sha256")!=taxonomy)return@mapNotNull null
             box(row.optJSONArray("sourceBounds"),width,height)?.let{row to it}
         }
         if(candidates.isEmpty())return

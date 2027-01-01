@@ -51,14 +51,16 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         self.resources = {"work": 80_000_000, "read_bytes": 256 << 20, "output_bytes": 16 << 20,
             "memory_bytes": 256 << 20, "wall_nanos": 120_000_000_000, "cpu_nanos": 120_000_000_000}
 
-    def fixture(self, *, role_search=False, repair=False, assignments=8, materialize=False, reject_leaf=False):
-        item = WorkItem("authored-Laboratory-regression", "K07", "original", None, (), self.namespace,
+    def fixture(self, *, role_search=False, repair=False, assignments=8, materialize=False, reject_leaf=False, direct=False):
+        profile_code = "K02" if direct else "K07"
+        item = WorkItem("authored-Laboratory-regression", profile_code, "original", None, (), self.namespace,
             "local-mathematical-fixture", ("native-law-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
         assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         profile = assembly.identity("asterion.profile")
         laboratory = assembly.identity("mechanism/methodology.produce-task")
-        taxonomy = {"roots": ["root"], "nodes": {"root": {"name": "Authored finite domain", "children": [], "leaves": ["A", "B"]}},
-            "entries": {name: {"id": name, "name": name, "fragment": {"role": name}, "constructionOperations": ["methodology.construct"]} for name in ("A", "B")}}
+        concepts = [f"selected-{i}" for i in range(72)] if direct else ["A", "B"]
+        taxonomy = {"roots": ["root"], "nodes": {"root": {"name": "Authored finite domain", "children": [], "leaves": concepts}},
+            "entries": {name: {"id": name, "name": name, "fragment": {"role": name}, "constructionOperations": ["methodology.construct"]} for name in concepts}}
         validation = Q("eq", Len(Filter(G(I("/context"), "/bindings"),
             Q("in", G(V("item"), "/identity"), G(I("/native"), "/roles")))), Len(G(I("/context"), "/bindings")))
         methodology = {"authority": self.namespace, "taxonomy": taxonomy, "controls": {},
@@ -68,6 +70,11 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             "integration": {"statisticPath": "/statistic", "minimumEffect": 0.5, "minimumMixedInteraction": 0.5},
             "differentiation": {"minimumDistance": 0.5, "descriptors": {
                 "native-ordinal": {"path": "/ordinal", "metric": "normalized-absolute", "scale": 1.0, "minimumDistinct": 1}}}}
+        if direct:
+            methodology["selectionPolicy"] = {"fixedCount": 1, "allowedKinds": ["fixed"], "defaultPopulation": 1, "maximumRepairs": 0}
+            methodology["integration"] = {"mode": "authored-validation"}
+            methodology["differentiation"] = {}
+            methodology["controls"] = {"scale": {"minimum": 150, "maximum": 300, "default": 200, "autonomous": False}}
         ordinal = G(I("/state"), "/seed/candidate")
         if repair:
             ordinal = T(Q("eq", G(I("/state"), "/seed/repair"), C(0)), C(0), ordinal)
@@ -75,7 +82,8 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         if materialize:
             statistic = Fold(G(I("/state"), "/selectedBindings"), C(0.0), A("add", V("acc"), G(V("item"), "/native/fragment/materializedValue")))
         proposal = Program(R(native=R(roles=Map(G(I("/state"), "/selectedBindings"), G(V("item"), "/identity")),
-            statistic=A("pow", statistic, C(2)), ordinal=ordinal), receiverModified=C(False)))
+            statistic=A("pow", statistic, C(2)), ordinal=ordinal,
+            **({"scale": G(I("/state"), "/controls/scale/value")} if direct else {})), receiverModified=C(False)))
         if role_search:
             methodology["roleFitting"] = {
                 "sourceRoles": C([{"id": "support", "index": 0}, {"id": "function", "index": 1}]),
@@ -108,10 +116,11 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             assembly.program("methodology.construct", proposal, ordinary_contract("methodology", "construct", ["state"], ["native", "receiverModified"]))
         assembly.program("methodology.select", compile_selection(methodology), ordinary_contract("methodology", "select", ["selections", "count", "seed"],
             ["state", "candidates", "seed", "replacementAcrossCandidates", "taxonomyUnchanged", "producedArtwork", "selections"]))
-        assembly.program("methodology.controls", compile_controls({}), ordinary_contract("methodology", "controls", ["control", "score"],
+        assembly.program("methodology.controls", compile_controls(methodology["controls"]), ordinary_contract("methodology", "controls", ["control", "score"],
             ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"]))
-        assembly.program("methodology.literal", Program(R(fragment=R(role=I("/literal")), canonicalAdmission=C(False), evidence=C(["authored-literal-law"]))),
-            ordinary_contract("methodology", "literal", ["literal", "context", "seed"], ["fragment", "canonicalAdmission", "evidence"]))
+        if not direct:
+            assembly.program("methodology.literal", Program(R(fragment=R(role=I("/literal")), canonicalAdmission=C(False), evidence=C(["authored-literal-law"]))),
+                ordinary_contract("methodology", "literal", ["literal", "context", "seed"], ["fragment", "canonicalAdmission", "evidence"]))
         assembly.program("methodology.validate", compile_methodology_validation(methodology), ordinary_contract("methodology", "validate", ["native", "context"],
             ["valid", "predicates", "authority", "independentArtisticEvaluation"]))
         assembly.program("methodology.integration", compile_methodology_integration(methodology), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"], INTEGRATION_OUTPUTS))
@@ -145,6 +154,11 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         operations = {name: assembly.operation(name) for name in assembly.operations}
         if specialist is not None:
             operations["methodology.construct"] = specialist
+        if direct:
+            from asterion.knowledge_providers import compile_methodology_production
+            assembly.program("methodology.produce", compile_methodology_production(methodology, operations),
+                ordinary_contract("methodology", "produce", ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
+                    ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), dependencies=[profile, *operations.values()])
         assembly.program("methodology.produce-task", compile_laboratory(methodology, operations, profile, laboratory),
             ordinary_contract("methodology", "laboratory-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile, *operations.values()])
@@ -160,14 +174,14 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             "policy": {}, "closureRoots": [{"table": "objects", "id": profile}]}}
         self.path = self.root / "native-Laboratory-arithmetic.asterion"
         self.library.construct({"construct": True, "edit": True, "path": str(self.path), "namespace": self.namespace,
-            "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": self.trust, "records": native["records"],
+            "profile": profile_code, "signingKeyFile": str(self.key), "trustedKeys": self.trust, "records": native["records"],
             "chunks": native["chunks"], "exports": exports, "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
         with self.open() as session:
             self.revision = session.request({"method": "capabilities"})["revision"]
         self.host = {"journal": str(self.root / "journal"), "files": [{"namespace": self.namespace, "revision": self.revision, "path": str(self.path)}],
             "trustedKeys": self.trust, "budget": self.limits, "taskGrant": True, "executionAuthorized": True, "worker": "future-native-regression"}
-        self.request = {"instruction": "Authored finite arithmetic intervention", "selections": [{"kind": "fixed", "value": "A"}, {"kind": "fixed", "value": "B"}],
-            "controls": {}, "count": 2, "context": {}, "maximumRepairs": 1, "seed": "recorded-authored-seed", "maximumStageSteps": 1,
+        self.request = {"instruction": "Authored finite arithmetic intervention", "selections": [{"kind": "fixed", "value": name} for name in concepts],
+            "controls": {"scale": 225} if direct else {}, "count": 1 if direct else 2, "context": {}, "maximumRepairs": 0 if direct else 1, "seed": "recorded-authored-seed", "maximumStageSteps": 1,
             "producer": {"namespace": self.namespace, "revision": self.revision, "operation": "realize", "constructionRole": "construction", "inputs": {}}}
         return methodology
 
@@ -201,6 +215,36 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             if result["task"]["status"] in ("completed", "paused", "failed", "cancelled", "invalidated"):
                 return result, history
         self.fail("The finite authored experiment did not reach its declared terminal or resource boundary")
+
+    def test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once(self):
+        methodology = self.fixture(direct=True)
+        self.assertNotIn("archiveSearch", methodology)
+        self.submit()
+        first = self.step()
+        self.library.task({**self.host, "operation": "pause", "task": "laboratory", "reason": {"owner": "authored interruption"}})
+        self.assertEqual(self.library.task({**self.host, "operation": "state", "task": "laboratory"})["checkpoint"], first["checkpoint"])
+        self.library.task({**self.host, "operation": "resume", "task": "laboratory"})
+        result, history = self.finish()
+        self.assertEqual(result["task"]["status"], "completed")
+        state = result["checkpoint"]["native_state"]
+        self.assertEqual(state["state"], "constructed-native-population")
+        self.assertEqual(len(state["population"]), 1)
+        self.assertEqual(len(state["outputs"]), 1)
+        candidate = state["population"][0]
+        self.assertEqual(candidate["native"]["roles"], [f"selected-{i}" for i in range(72)])
+        self.assertEqual(candidate["native"]["scale"], 506.25)
+        self.assertTrue(candidate["integrationEvidence"]["valid"])
+        self.assertFalse(candidate["integrationEvidence"]["allSubsetsResolved"])
+        self.assertIsNone(candidate["integrationEvidence"]["mixedInteraction"])
+        self.assertLessEqual(len(history), 5)
+        self.assertEqual(len(result["checkpoint"]["artifacts"]), 1)
+        actual = self.library.task({**self.host, "operation": "readArtifact", "task": "laboratory", "artifact": result["checkpoint"]["artifacts"][0], "start": 0, "end": 2})
+        self.assertEqual(actual["bytes"], [7, 11])
+        with self.open() as session:
+            request = {key: value for key, value in self.request.items() if key != "maximumStageSteps"}
+            direct = session.request({"method": "nativeInvoke", "operation": "methodology.produce", "inputs": request})["result"]
+            self.assertEqual(direct["population"][0]["native"], candidate["native"])
+            self.assertEqual(len(direct["outputs"]), 1)
 
     def test_complete_native_subset_lattice_survives_each_session_restart(self):
         self.fixture()

@@ -414,6 +414,11 @@ internal object NexusSpecialistImprovement {
                 val result=db.rawQuery("SELECT body FROM control_work_result WHERE profile=? AND report=? ORDER BY received DESC LIMIT 1",arrayOf(profile,id)).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
                 if(result!=null)row.put("controlInvestigationResult",result)
             }
+            val controlJob=row.optJSONObject("controlInvestigationResult")?.optString("jobId")
+            if(!controlJob.isNullOrBlank()&&db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_repair_progress'",null).use{it.moveToFirst()}){
+                val result=db.rawQuery("SELECT body FROM control_repair_progress WHERE profile=? AND report=? AND job=? ORDER BY sequence DESC LIMIT 1",arrayOf(profile,id,controlJob)).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
+                if(result!=null)row.put("controlInvestigationResult",result).put("currentPhoneBehaviorReverified",false)
+            }
             row
         }
         val unavailable=db.rawQuery("SELECT state,COUNT(*) FROM unreadable WHERE profile=? GROUP BY state",arrayOf(profile)).use{r->buildMap{while(r.moveToNext())put(r.getString(0),r.getLong(1))}}
@@ -435,8 +440,67 @@ internal object NexusSpecialistImprovement {
         db.execSQL("""CREATE TABLE IF NOT EXISTS control_work_result(profile TEXT NOT NULL,report TEXT NOT NULL,job TEXT NOT NULL,
             digest TEXT NOT NULL,body TEXT NOT NULL,received INTEGER NOT NULL,PRIMARY KEY(profile,report,job)) WITHOUT ROWID""")
         val job=result.getString("jobId")
-        val prior=db.rawQuery("SELECT digest FROM control_work_result WHERE profile=? AND report=? AND job=?",arrayOf(profile,id,job)).use{if(it.moveToFirst())it.getString(0)else null}
-        require(prior==null||prior==digest){"Conflicting exact Control Work result"}
+        val prior=db.rawQuery("SELECT digest,body FROM control_work_result WHERE profile=? AND report=? AND job=?",arrayOf(profile,id,job)).use{if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null}
+        if(result.getString("schema")=="asterion.control.nexus-improvement-result/2"){
+            // A new host result cannot replace the original native Work
+            // provenance. Require the exact retained isolated candidate;
+            // subsequent local source findings have independent phase receipts.
+            val initial=requireNotNull(prior?.second){"Original isolated candidate receipt is missing"}
+            require(initial.getString("outcome")=="isolated-candidate-verified")
+            for(key in listOf("profile","reportId","project","repositoryId","repositoryRevision","sourceSnapshotDigest","indexTaskId",
+                "authorizationId","jobId","resultDigest","resultState","candidateDigest"))
+                require(initial.getString(key)==result.getString(key)){"Changed original source candidate"}
+            val observed=JSONObject(result.getString("hostObservationJson"));val sequence=observed.getInt("sequence")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS control_repair_progress(profile TEXT NOT NULL,report TEXT NOT NULL,job TEXT NOT NULL,
+                sequence INTEGER NOT NULL,digest TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(profile,report,job,sequence)) WITHOUT ROWID""")
+            val previous=db.rawQuery("SELECT sequence,digest,body FROM control_repair_progress WHERE profile=? AND report=? AND job=? ORDER BY sequence DESC LIMIT 1",arrayOf(profile,id,job)).use{
+                if(it.moveToFirst())Triple(it.getInt(0),it.getString(1),JSONObject(it.getString(2)))else null
+            }
+            if(previous!=null&&sequence<previous.first){
+                val historic=db.rawQuery("SELECT digest FROM control_repair_progress WHERE profile=? AND report=? AND job=? AND sequence=?",arrayOf(profile,id,job,sequence.toString())).use{if(it.moveToFirst())it.getString(0)else null}
+                require(historic==digest){"Stale or changed worker repair phase"}
+                return@write JSONObject().put("profile",profile).put("reportId",id).put("jobId",job).put("resultDigest",result.getString("resultDigest"))
+                    .put("qualificationReceiptDigest",result.getString("qualificationReceiptDigest")).put("receiptSha256",digest)
+                    .put("authenticatedControlResultRetained",true).put("softwareChangeAuthorized",false).put("behaviorQualified",result.getBoolean("behaviorQualified"))
+                    .put("currentPhoneBehaviorReverified",false)
+            }
+            if(previous!=null){
+                require(sequence>=previous.first){"Stale worker repair phase"}
+                if(sequence==previous.first)require(digest==previous.second){"Conflicting exact repair receipt"}
+                val older=JSONObject(previous.third.getString("hostObservationJson"))
+                require(older.getString("schema")==observed.getString("schema")){"Conflicting worker qualification type"}
+                val keys=if(observed.getString("phase")=="qualification-failed")listOf("approvalDigest","packageDigest","baselineCommit","branch","failedStage","failedTest")
+                    else listOf("approvalDigest","packageDigest","baselineCommit","candidateCommit","candidateTree","branch","targetBaseline","regressionBaseline","targetCandidate","regressionCandidate")
+                for(key in keys)
+                    require(p.canonical(JSONObject().put("value",older.get(key)))==p.canonical(JSONObject().put("value",observed.get(key)))){"Changed worker qualification scope"}
+            }
+            if(previous==null||sequence>previous.first)db.insertOrThrow("control_repair_progress",null,ContentValues().apply{
+                put("profile",profile);put("report",id);put("job",job);put("sequence",sequence);put("digest",digest);put("body",p.canonical(result))
+            })
+            return@write JSONObject().put("profile",profile).put("reportId",id).put("jobId",job).put("resultDigest",result.getString("resultDigest"))
+                .put("qualificationReceiptDigest",result.getString("qualificationReceiptDigest")).put("receiptSha256",digest)
+                .put("authenticatedControlResultRetained",true).put("softwareChangeAuthorized",false).put("behaviorQualified",result.getBoolean("behaviorQualified"))
+                .put("currentPhoneBehaviorReverified",false)
+        }
+        if(prior!=null&&prior.first!=digest){
+            val historic=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_work_result_history'",null).use{it.moveToFirst()}&&
+                db.rawQuery("SELECT 1 FROM control_work_result_history WHERE profile=? AND report=? AND job=? AND digest=?",arrayOf(profile,id,job,digest)).use{it.moveToFirst()}
+            if(historic)return@write JSONObject().put("profile",profile).put("reportId",id).put("jobId",job).put("resultDigest",result.getString("resultDigest"))
+                .put("receiptSha256",digest).put("authenticatedControlResultRetained",true).put("softwareChangeAuthorized",false).put("behaviorQualified",false)
+            // Older Control editions could not validate the native objective
+            // envelope and delivered "unresolved". Permit genuine improved
+            // validation of exactly that same Work, never a changed candidate
+            // or different source/result. Retain the former receipt as history.
+            val original=prior.second
+            require(original.getString("outcome")=="investigation-unresolved"&&result.getString("outcome")=="isolated-candidate-verified")
+            for(key in listOf("schema","profile","reportId","project","repositoryId","repositoryRevision","sourceSnapshotDigest","indexTaskId",
+                "authorizationId","jobId","resultDigest","resultState","ownerConfirmed","sourceModified","publicationAuthorized","behaviorQualified"))
+                require(original.get(key)==result.get(key)){"Conflicting exact Control Work result"}
+            db.execSQL("""CREATE TABLE IF NOT EXISTS control_work_result_history(profile TEXT NOT NULL,report TEXT NOT NULL,job TEXT NOT NULL,
+                digest TEXT NOT NULL,body TEXT NOT NULL,received INTEGER NOT NULL,PRIMARY KEY(profile,report,job,digest)) WITHOUT ROWID""")
+            db.execSQL("INSERT OR IGNORE INTO control_work_result_history SELECT profile,report,job,digest,body,received FROM control_work_result WHERE profile=? AND report=? AND job=?",arrayOf(profile,id,job))
+            db.execSQL("UPDATE control_work_result SET digest=?,body=?,received=? WHERE profile=? AND report=? AND job=?",arrayOf<Any>(digest,p.canonical(result),System.currentTimeMillis(),profile,id,job))
+        }
         if(prior==null)db.insertOrThrow("control_work_result",null,ContentValues().apply{
             put("profile",profile);put("report",id);put("job",job);put("digest",digest);put("body",p.canonical(result));put("received",System.currentTimeMillis())
         })

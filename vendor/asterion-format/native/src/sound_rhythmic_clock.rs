@@ -17,10 +17,13 @@ fn clock(bpm:f64,phase:f64)->Result<Clock>{
 /// Exact rational owner sample clock. Using absolute frame position rather
 /// than repeated rounded beat boundaries prevents accumulation or resume drift.
 pub(crate) fn requested(bpm:u64,rate:u64,position:u64)->Result<Clock>{
-    if !(30..=300).contains(&bpm)||rate==0{return Err("E_CLOCK: requested Sound tempo".into())}
+    if bpm==0||rate==0{return Err("E_CLOCK: requested Sound tempo".into())}
     let denominator=60u128*rate as u128;
-    let phase=((position as u128*bpm as u128)%denominator)as f64/denominator as f64;
-    clock(bpm as f64,phase)
+    // Observed-pulse limits belong to the acquisition observer, not to an
+    // exact authored input. Preserve any finite positive requested tempo and
+    // its integer rational phase without claiming delivered beat accuracy.
+    let phase=(((position as u128*bpm as u128)%denominator)*64/denominator)as u64;
+    Ok(Clock{tempo:bpm,phase})
 }
 /// A layer retains its local production extent and owner placement. Only
 /// the phase condition uses the common master sample-clock coordinate.
@@ -181,6 +184,14 @@ impl Tracker{
     assert_eq!(layer_request(&layer,rate,231123)?.0,layer_request(&base,rate,237123)?.0);
     assert_ne!(layer_request(&base,rate,0)?.0,placed);
     let mut broken=layer;broken["sharedPolicy"]=json!("wrong");assert!(layer_request(&broken,rate,0).is_err());Ok(())
+ }
+ #[test]fn authored_tempo_is_not_limited_to_the_observed_pulse_training_band()->Result<()>{
+    let slow=json!({"policy":POLICY,"bpm":20});
+    let fast=json!({"policy":POLICY,"bpm":480,"sharedPolicy":SHARED_POLICY,"phaseOriginFrames":400});
+    let (_,a)=layer_request(&slow,48000,36000)?;assert_eq!(a["tempoBin"],20);assert_eq!(a["phaseBin"],16);
+    let (_,b)=layer_request(&fast,48000,1100)?;assert_eq!(b["tempoBin"],480);assert_eq!(b["phaseBin"],16);
+    assert_eq!(b["globalPosition"],1500);assert_eq!(b["claimsDeliveredBeatAccuracy"],false);
+    assert!(requested(0,48000,0).is_err());Ok(())
  }
  #[test]fn three_real_pulses_teach_exact_clock_and_irregular_evidence_does_not()->Result<()>{
     let rate=1000;let mut data=vec![0.01;1600];for p in [100,500,900,1300]{data[p..p+30].fill(0.7)}

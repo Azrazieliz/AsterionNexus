@@ -446,25 +446,31 @@ def validate_taxonomy(taxonomy):
     nodes, entries = keyed(taxonomy["nodes"]), keyed(taxonomy["entries"])
     paths = {}
     active = set()
-    def walk(identity, parent):
+    # Iterative DFS keeps deep authored hierarchies independent of Python's
+    # recursion limit, and materializes paths only for actual canonical leaves.
+    route = []
+    stack = [(root, False) for root in reversed(taxonomy["roots"])]
+    while stack:
+        identity, leaving = stack.pop()
+        if leaving:
+            route.pop()
+            active.remove(identity)
+            continue
         if identity in active:
             fail("cyclic_taxonomy", "Canonical hierarchy contains a cycle", identity=identity)
         if identity not in nodes:
             fail("unavailable_taxonomy_node", "Canonical branch is absent", identity=identity)
         active.add(identity)
+        route.append(identity)
         node = nodes[identity]
-        path = (*parent, identity)
         for leaf in node.get("leaves", ()):
             if leaf not in entries:
                 fail("unavailable_taxonomy_leaf", "Canonical leaf body is absent", identity=leaf)
             if leaf in paths:
                 fail("multiple_canonical_paths", "An SC identity has multiple canonical paths", identity=leaf)
-            paths[leaf] = list(path)
-        for child in node.get("children", ()):
-            walk(child, path)
-        active.remove(identity)
-    for root in taxonomy["roots"]:
-        walk(root, ())
+            paths[leaf] = list(route)
+        stack.append((identity, True))
+        stack.extend((child, False) for child in reversed(node.get("children", ())))
     if set(paths) != set(entries):
         fail("taxonomy_registry_mismatch", "Canonical hierarchy and complete entry registry differ",
              absent=sorted(set(entries) - paths.keys()), unregistered=sorted(paths.keys() - entries.keys()))
@@ -477,12 +483,33 @@ def validate_taxonomy(taxonomy):
 def pools_for_taxonomy(taxonomy):
     nodes, entries = keyed(taxonomy["nodes"]), keyed(taxonomy["entries"])
     excluded = set(taxonomy.get("excludedLeaves", ()))
+    # A shared branch must not expand once per path. Use iterative postorder
+    # and reuse the exact eligible set for both the compiler and aliases.
+    # This also diagnoses malformed cycles without relying on Python's stack.
+    cache = {identity: ([] if identity in excluded or any(entry.get(key) is False
+        for key in ("eligible", "canonical", "selectable")) else [identity])
+        for identity, entry in entries.items()}
+    if set(nodes) & set(entries):
+        fail("invalid_taxonomy", "A taxonomy branch and leaf share an identity")
     def pool(identity):
-        if identity in entries:
-            return [] if identity in excluded or any(entries[identity].get(key) is False
-                for key in ("eligible", "canonical", "selectable")) else [identity]
-        node = nodes[identity]
-        return sorted(set(leaf for target in (*node.get("leaves", ()), *node.get("children", ())) for leaf in pool(target)))
+        active, stack = set(), [(identity, False)]
+        while stack:
+            current, leaving = stack.pop()
+            if current in cache:
+                continue
+            if current not in nodes:
+                fail("invalid_taxonomy", "Unknown Methodology branch or leaf", identity=current)
+            targets = (*nodes[current].get("leaves", ()), *nodes[current].get("children", ()))
+            if leaving:
+                cache[current] = sorted({leaf for target in targets for leaf in cache[target]})
+                active.remove(current)
+                continue
+            if current in active:
+                fail("invalid_taxonomy", "Cyclic Methodology branch", identity=current)
+            active.add(current)
+            stack.append((current, True))
+            stack.extend((target, False) for target in reversed(targets) if target not in cache)
+        return cache[identity]
     branches, leaves = {}, {}
     precedence = {}
     def register(table, name, ids, rank=0):
@@ -497,11 +524,11 @@ def pools_for_taxonomy(taxonomy):
         if ids not in choices:
             choices.append(ids)
     for identity, entry in entries.items():
-        for name in (identity, entry["name"]):
-            register(leaves, name, pool(identity))
+        register(leaves, identity, pool(identity), -1)
+        register(leaves, entry["name"], pool(identity))
     for identity, node in nodes.items():
-        for name in (identity, node["name"]):
-            register(branches, name, pool(identity))
+        register(branches, identity, pool(identity), -1)
+        register(branches, node["name"], pool(identity))
     # Canonical names outrank aliases/views, then owned semantic readings.
     # Preserve ambiguity within one level; never widen an empty exact pool.
     for field, rank in (("aliases", 1), ("domains", 1), ("semanticLexicon", 2)):
@@ -1618,6 +1645,10 @@ def compile_selection(methodology):
     """Compile complete source pools and actual unbiased multi-slot sampling."""
     policy = methodology.get("selectionPolicy", {})
     taxonomy = methodology["taxonomy"]
+    broad = policy.get("phaseOnePopulation") == 15
+    minimum = policy.get("minimumTerms", 2 if broad else 0 if "grandConvergence" in policy else 1)
+    if type(minimum) is not int or minimum < 0 or broad and minimum < 2:
+        fail("invalid_selection_limit", "Signed minimum concept multiplicity must be nonnegative and preserve authored phase-one requirements")
     excluded = set(taxonomy.get("excludedLeaves", ())) | set(policy.get("excludedLeaves", ()))
     pools = pools_for_taxonomy({**taxonomy, "excludedLeaves": sorted(excluded)})
     functions = random_functions()
@@ -1629,18 +1660,46 @@ def compile_selection(methodology):
     branch_choice, leaf_choice = named(pools["branches"]), named(pools["leaves"])
     ordinary = T(Q("gt", Len(V("leafPools")), C(0)), V("leafPools"), V("branchPools"))
     constrained = T(Q("gt", Len(V("branchPools")), C(0)), V("branchPools"), V("leafPools"))
-    functions["resolve"] = {"parameters": ["selection"], "body": L([
-        ("query", normalized), ("branchPools", branch_choice), ("leafPools", leaf_choice),
-        ("choices", T(Q("in", G(V("selection"), "/kind"), C(["constrained", "branch"])), constrained, ordinary))],
-        T(Q("eq", G(V("selection"), "/kind"), C("wildcard")),
-          R(state=C("bound"), kind=C("canonical"), pool=C(pools["all"])),
-          T(Q("eq", Len(V("choices")), C(1)),
-            R(state=C("bound"), kind=C("canonical"), pool=At(V("choices"), C(0))),
-            T(Both(Q("eq", Len(V("choices")), C(0)), Q("gt", Len(V("query")), C(0)), Q("eq", G(V("selection"), "/kind"), C("fixed"))),
-              R(state=C("bound"), kind=C("temporary-literal"), pool=List(G(V("selection"), "/value")),
-                literal=G(V("selection"), "/value"), operativeFragment=G(V("selection"), "/operativeFragment", C(None)),
-                canonicalAdmission=C(False), constructionRequired=Q("eq", G(V("selection"), "/operativeFragment", C(None)), C(None))),
-              R(state=C("clarification-required"), query=G(V("selection"), "/value"), alternatives=V("choices"))))))}
+    declared_kinds = methodology.get("selectionPolicy", {}).get("allowedKinds")
+    if "allowedKinds" in policy and (not isinstance(declared_kinds, list) or
+            any(not isinstance(kind, str) or kind not in {"fixed", "constrained", "wildcard", "literal"} for kind in declared_kinds) or
+            len(set(declared_kinds)) != len(declared_kinds)):
+        fail("invalid_selection_kind", "Signed selection kinds must be a distinct subset of fixed, constrained, wildcard and literal")
+    kind = G(V("selection"), "/kind", C(""))
+    clarification = R(state=C("clarification-required"), query=G(V("selection"), "/value", C("")), alternatives=V("choices"))
+    canonical = R(state=C("bound"), kind=C("canonical"), pool=At(V("choices"), C(0)))
+    temporary = R(state=C("bound"), kind=C("temporary-literal"), pool=List(G(V("selection"), "/value")),
+        literal=G(V("selection"), "/value"), operativeFragment=G(V("selection"), "/operativeFragment", C(None)),
+        canonicalAdmission=C(False), constructionRequired=Q("eq", G(V("selection"), "/operativeFragment", C(None)), C(None)))
+    if declared_kinds is None:
+        # Preserve the actual semantics of historical open-literal studies.
+        choice = T(Q("in", kind, C(["constrained", "branch"])), constrained, ordinary)
+        body = T(Q("eq", kind, C("wildcard")),
+            R(state=C("bound"), kind=C("canonical"), pool=C(pools["all"])),
+            T(Q("eq", Len(V("choices")), C(1)), canonical,
+                T(Both(Q("eq", Len(V("choices")), C(0)), Q("gt", Len(V("query")), C(0)), Q("eq", kind, C("fixed"))),
+                    temporary, clarification)))
+        bindings = [("query", normalized), ("branchPools", branch_choice), ("leafPools", leaf_choice), ("choices", choice)]
+    else:
+        # An explicit policy is authoritative: a fixed choice cannot secretly
+        # become a random draw from a branch or an unrecognised temporary term.
+        effective_kind = T(Both(Q("eq", kind, C("fixed")), Q("eq", G(V("selection"), "/openLiteral", C(False)), C(True))),
+            C("literal"), T(Q("eq", kind, C("branch")), C("constrained"), kind))
+        choice = T(Q("eq", V("choiceKind"), C("fixed")), V("leafPools"),
+            T(Q("eq", V("choiceKind"), C("constrained")), V("branchPools"), C([])))
+        # A fixed leaf alias can itself refer ambiguously to several leaves;
+        # requiring a singleton prevents a hidden random selection. Literal
+        # admission must not bypass a known but excluded taxonomy identity.
+        canonical_ready = Both(Q("eq", Len(V("choices")), C(1)),
+            T(Q("eq", V("choiceKind"), C("fixed")), Q("eq", Len(At(V("choices"), C(0))), C(1)), C(True)))
+        body = T(Q("in", V("choiceKind"), C(declared_kinds)),
+            T(Q("eq", V("choiceKind"), C("wildcard")), R(state=C("bound"), kind=C("canonical"), pool=C(pools["all"])),
+                T(Q("eq", V("choiceKind"), C("literal")),
+                    T(Both(Q("gt", Len(V("query")), C(0)), Q("eq", Len(V("leafPools")), C(0)), Q("eq", Len(V("branchPools")), C(0))), temporary, clarification),
+                    T(canonical_ready, canonical, clarification))),
+            R(state=C("clarification-required"), query=G(V("selection"), "/value", C("")), alternatives=C([]), reason=C("selection-kind-not-declared")))
+        bindings = [("query", normalized), ("branchPools", branch_choice), ("leafPools", leaf_choice), ("choiceKind", effective_kind), ("choices", choice)]
+    functions["resolve"] = {"parameters": ["selection"], "body": L(bindings, body)}
     resolved = Map(I("/selections"), Merge(Call("resolve", V("item")), R(requested=V("item"))))
     ready = Q("eq", Len(Filter(V("resolved"), Both(Q("eq", G(V("item"), "/state"), C("bound")),
         Q("gt", Len(G(V("item"), "/pool", C([]))), C(0))))), Len(V("resolved")))
@@ -1654,7 +1713,7 @@ def compile_selection(methodology):
             Map(V("prior"), G(V("item"), "/identity")))
         possible = Call("methodology.selection.eligible", G(At(V("resolved"), C(0)), "/pool"),
             Filter(V("resolved"), Q("gt", V("index"), C(0))), C([]))
-        ready = Both(ready, T(Q("eq", Len(V("resolved")), C(0)), C(True), Q("gt", Len(possible), C(0))) if policy.get("minimumTerms")==0 else Q("gt", Len(possible), C(0)))
+        ready = Both(ready, T(Q("eq", Len(V("resolved")), C(0)), C(True), Q("gt", Len(possible), C(0))) if minimum==0 else Q("gt", Len(possible), C(0)))
     else:
         eligible = G(V("choice"), "/pool")
     binding = L([("slot", V("index")), ("eligible", eligible),
@@ -1664,7 +1723,6 @@ def compile_selection(methodology):
           native=T(Q("eq", G(V("choice"), "/kind"), C("canonical")),
                    At(C(keyed(methodology["taxonomy"]["entries"])), V("identity")), G(V("choice"), "/operativeFragment", C(None)))))
     bindings = Fold(V("resolved"), C([]), Concat(V("prior"), List(binding)), "choice", "prior") if distinct else Map(V("resolved"), binding, "choice")
-    broad = policy.get("phaseOnePopulation") == 15
     candidates = Map(Range(C(0), I("/count")), R(index=V("candidate"),
         group=Z("div", V("candidate"), C(5)) if broad else C(None), bindings=bindings, frozen=C(True)), "candidate")
     main = L([("resolved", resolved)], T(ready,
@@ -1675,9 +1733,6 @@ def compile_selection(methodology):
     if broad:
         main = Require(Both(Q("eq", I("/count"), C(15)), Q("ge", Len(I("/selections")), C(2))),
                        main, "source-phase-one-fifteen-candidates-two-or-more-explicit-primaries")
-    minimum = policy.get("minimumTerms", 2 if broad else 1)
-    if type(minimum) is not int or minimum < 0:
-        fail("invalid_selection_limit", "Signed minimum concept multiplicity must be nonnegative")
     if "maximumTerms" in policy:
         if type(policy["maximumTerms"]) is not int or policy["maximumTerms"] < minimum:
             fail("invalid_selection_limit", "Signed maximum concept multiplicity must admit its minimum")
@@ -1687,7 +1742,7 @@ def compile_selection(methodology):
         if type(fixed) is not int or fixed <= 0 or broad and fixed != 15:
             fail("invalid_selection_limit", "Signed fixed population must be positive and preserve historical phase-one policy")
         main = Require(Q("eq", I("/count"), C(fixed)), main, "owned-methodology-fixed-population")
-    if "minimumTerms" in policy:
+    if "minimumTerms" in policy or minimum==0:
         main = Require(Both(Q("gt", I("/count"), C(0)), Q("ge", Len(I("/selections")), C(minimum))), main, "owned-methodology-minimum-concepts")
     else:
         main = Require(Both(Q("gt", I("/count"), C(0)), Q("gt", Len(I("/selections")), C(0))), main, "nonempty-population-and-concept-selection")
@@ -1779,7 +1834,9 @@ def compile_controls(controls):
         if calibration["kind"] == "signed-parabolic":
             forward = A("div", A("mul", V("score"), A("abs", V("score"))), C(100.0))
             inverse = A("mul", T(Q("lt", V("y"), C(0.0)), C(-10.0), C(10.0)), A("sqrt", A("abs", V("y"))))
-            value = L([("y", forward)], Require(Q("le", A("abs", A("sub", V("score"), inverse)), C(1e-10)),
+            inverse_roundoff = A("mul", A("abs", V("score")), C(8 * 2.220446049250313e-16))
+            value = L([("y", forward)], Require(Q("le", A("abs", A("sub", V("score"), inverse)),
+                T(Q("gt", inverse_roundoff, C(1e-10)), inverse_roundoff, C(1e-10))),
                 V("y"), "signed-parabolic-inverse-score"))
         else:
             a, b, c = calibration["coefficients"]
@@ -1843,6 +1900,20 @@ def methodology_measurements(descriptors):
 
 def compile_methodology_population(methodology):
     """Measure every candidate pair and the complete native design population."""
+    from .knowledge_methodology_direct import direct_methodology
+    if direct_methodology(methodology):
+        # Single construction does not have a diversity cohort. Retain the
+        # native validation decision, not a fictional pair comparison.
+        rows = I("/candidates")
+        actual = T(Q("eq", Len(rows), C(1)), At(rows, C(0)), C({}))
+        ready = Both(Q("eq", I("/requested"), C(1)), Q("eq", Len(rows), C(1)),
+            Q("ne", G(V("candidate"), "/native", C(None)), C(None)),
+            Q("eq", G(V("candidate"), "/validation/valid", C(None)), C(True)),
+            Q("eq", G(V("candidate"), "/integrationEvidence/valid", C(None)), C(True)))
+        return Program(L([("candidate", actual), ("ready", ready)],
+            R(state=T(V("ready"), C("native-predicates-satisfied"), C("incomplete")), pairs=C([]), dimensions=C([]),
+              failures=T(V("ready"), C([]), List(R(code=C("authored-construction-unvalidated")))), accepted=C(False),
+              artisticDifferentiation=C("not-a-population-study"))))
     descriptors = keyed(methodology["differentiation"]["descriptors"])
     if not descriptors:
         fail("unacquired_differentiation", "A Methodology must own actual native differentiation measurements")
@@ -1944,6 +2015,9 @@ def compile_methodology_integration(methodology):
     by an owned effect/joint predicate; it is not silently assigned a statistic.
     Both numeric interaction and nonphysical typed witnesses remain usable.
     """
+    from .knowledge_methodology_direct import direct_methodology, compile_direct_integration
+    if direct_methodology(methodology):
+        return compile_direct_integration(methodology)
     integration = methodology["integration"]
     threshold = finite(integration["minimumEffect"])
     mixed_threshold = finite(integration["minimumMixedInteraction"])
@@ -2186,6 +2260,9 @@ def compile_methodology_production(methodology, operation_ids, namespace=None, p
     producer under its declared construction role. No knowledge is converted
     into a prompt, receiver adaptation or a transient substitute knowledge file.
     """
+    from .knowledge_methodology_direct import direct_methodology, compile_direct_production
+    if direct_methodology(methodology):
+        return compile_direct_production(methodology, operation_ids)
     def invoke(operation, inputs):
         # A standalone construction starts its own population. Only the
         # retained Laboratory can extend a signed, related task family.
@@ -3833,6 +3910,10 @@ def validate_native_candidate(request, value, context):
             "K06": ("identity", "drivers", "loops", "interactions", "variation", "retargeting", "closure"),
             "K07": ("families", "terms", "candidates"),
         }[profile]
+        if profile == "K02":
+            from .knowledge_methodology_direct import direct_methodology
+            if direct_methodology(knowledge):
+                knowledge.setdefault("differentiation", {})
         missing = [field for field in required if field not in knowledge]
         if missing:
             fail("incomplete_native_knowledge", "Native proposal omits binding domain construction paths", fields=missing)
@@ -4561,6 +4642,10 @@ class KnowledgeProvider:
 
     def _methodology(self, assembly, method, descriptors, item, evidence, context, budget):
         from .knowledge_laboratory import compile_laboratory, TASK_INPUTS, TASK_OUTPUTS, REQUEST_INPUTS, ROLE_OUTPUTS
+        from .knowledge_methodology_direct import direct_methodology
+        direct = direct_methodology(method)
+        if direct:
+            method.setdefault("differentiation", {})
         profile_id = assembly.identity("asterion.profile")
         laboratory_task = assembly.identity("mechanism/methodology.produce-task")
         from .knowledge_written_methodology import bind_written_source
@@ -4669,8 +4754,9 @@ class KnowledgeProvider:
             assembly.program("methodology.rewrite", compile_dpo(method, assembly.namespace, profile_id=profile_id),
                 ordinary_contract("methodology", "rewrite", ["state", "rule", "seed", "requiredConcepts"],
                     ["native", "rule", "bindings", "receiverModified", "witness", "acceptance"]), creative=True, dependencies=[profile_id])
-        if not assembly.has_operation("methodology.literal"):
-            fail("unacquired_literal_intelligence", "A complete Methodology requires its actual owned literal concept constructor")
+        literal_enabled = "allowedKinds" not in method["selectionPolicy"] or "literal" in method["selectionPolicy"]["allowedKinds"]
+        if not assembly.has_operation("methodology.literal") and (not direct or literal_enabled):
+            fail("unacquired_literal_intelligence", "A Methodology permitting literal concepts requires its actual owned literal concept constructor")
         if not assembly.has_operation("methodology.validate"):
             validation_roles = ["valid", "predicates", "authority", "independentArtisticEvaluation"]
             if "writtenPolicy" in method:
@@ -4690,28 +4776,34 @@ class KnowledgeProvider:
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
                 ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
                     "counterfactualIntegrity", "properSubsetExclusions", "variableDiscovery", "independentArtisticEvaluation"]))
-        assembly.program("methodology.discover-variables", compile_methodology_variable_discovery(method),
-            ordinary_contract("methodology", "discover-variables", ["counterfactuals", "requiredConcepts", "cursor"],
-                ["schema", "latticeDigest", "variables", "unmeasuredCandidates", "examinedPaths", "nextAfter", "complete",
-                 "independentAcceptance", "canonicalMutation", "meaning"], nullable=["cursor"]))
+        if not direct:
+            assembly.program("methodology.discover-variables", compile_methodology_variable_discovery(method),
+                ordinary_contract("methodology", "discover-variables", ["counterfactuals", "requiredConcepts", "cursor"],
+                    ["schema", "latticeDigest", "variables", "unmeasuredCandidates", "examinedPaths", "nextAfter", "complete",
+                     "independentAcceptance", "canonicalMutation", "meaning"], nullable=["cursor"]))
         comparison_roles = ["candidates", "requested"] + (["comparisonHistory"] if broad else [])
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", comparison_roles,
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
-        operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
-            "methodology.validate", "methodology.integration", "methodology.discover-variables", "methodology.population")}
+        operation_names = ["methodology.construct", "methodology.controls", "methodology.select", "methodology.validate", "methodology.integration", "methodology.population"]
+        if assembly.has_operation("methodology.literal"):
+            operation_names.append("methodology.literal")
+        if not direct:
+            operation_names.append("methodology.discover-variables")
+        operation_ids = {name: assembly.operation(name) for name in operation_names}
         operation_ids["methodology.construct"] = specialist
         operation_ids["methodology.activate-concepts"] = activation
         if method.get("roleFitting") is not None:
             operation_ids["methodology.propose-native"] = prepared if broad else assembly.operation(proposal)
             operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
-        # Reusable search allocation lives in the same file and is exercised
-        # by both the ordinary and checkpointed native production paths.
-        method.setdefault("learnedVariableSearch", None)
-        learning = assembly.program("methodology.learn-variables", compile_methodology_learning(method, profile_id, assembly.namespace),
-            ordinary_contract("methodology", "learn-variables", ["evidence", "revision"],
-                ["sourceRevision", "derivative", "canonicalWrite", "acquisitionPerformed", "independentAcceptance", "observation", "nativeCandidate"]),
-            dependencies=[profile_id])
-        assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
+        # A reusable experimental allocation program is only applicable to a
+        # file that actually declares the intervention and archive mechanisms.
+        if not direct:
+            method.setdefault("learnedVariableSearch", None)
+            assembly.program("methodology.learn-variables", compile_methodology_learning(method, profile_id, assembly.namespace),
+                ordinary_contract("methodology", "learn-variables", ["evidence", "revision"],
+                    ["sourceRevision", "derivative", "canonicalWrite", "acquisitionPerformed", "independentAcceptance", "observation", "nativeCandidate"]),
+                dependencies=[profile_id])
+            assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
         assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed", *source_inputs],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True,
@@ -4720,8 +4812,8 @@ class KnowledgeProvider:
             ordinary_contract("methodology", "produce-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile_id, *operation_ids.values()])
         stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
-        defaults = {"context": method["taskContext"], "count": method["selectionPolicy"]["defaultPopulation"],
-            "maximumRepairs": method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps, "instruction": ""}
+        defaults = {"context": method["taskContext"], "count": 1 if direct else method["selectionPolicy"]["defaultPopulation"],
+            "maximumRepairs": 0 if direct else method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps, "instruction": ""}
         if sources:
             defaults["selections"] = []
         request_contract = ordinary_contract("methodology", "produce-request", [*REQUEST_INPUTS, *source_inputs],
@@ -4812,7 +4904,7 @@ class KnowledgeProvider:
         producer_role = laboratory.get("producerRole", "asterion:native/construction")
         if not isinstance(producer_role, str) or not producer_role:
             fail("invalid_methodology_laboratory", "A Laboratory must name a supported signed native producer role")
-        parameters = {row["id"]: row for row in [
+        parameters = {} if direct else {row["id"]: row for row in [
             {"id": "count", "label": "Candidates", "type": "integer", "minimum": 1, "default": method["selectionPolicy"]["defaultPopulation"]},
             {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0, "default": method["selectionPolicy"]["maximumRepairs"]}]}
         declared = laboratory.get("parameterControls", [])
@@ -4823,6 +4915,7 @@ class KnowledgeProvider:
             identity = row.get("id") if isinstance(row, dict) else None
             if (not isinstance(identity, str) or not identity or identity in seen or
                     identity in {"producer", "seed", "revision", "namespace", "controls", "selections", "context", "nativeInputs"} or
+                    (direct and identity in {"count", "maximumRepairs"}) or
                     row.get("type") not in {"integer","number","choice","text","boolean"}):
                 fail("invalid_methodology_laboratory", "A Laboratory control must bind one distinct task or native producer input")
             seen.add(identity)
@@ -4832,7 +4925,7 @@ class KnowledgeProvider:
             "producerRole": producer_role, "inputSlots": method["laboratoryInputs"],
             "hideInstruction": laboratory.get("hideInstruction", True),
             "parameterControls": list(parameters.values()),
-            "actions": {"Construct": {**task_action, "inputs": {"context": method["taskContext"]}}}}, role="methodology.laboratory")
+            "actions": {"Create" if direct else "Construct": {**task_action, "inputs": {"context": method["taskContext"], **({"count":1,"maximumRepairs":0} if direct else {})}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
             assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget, retained=assembly.retained), role="methodology.experiments")
 

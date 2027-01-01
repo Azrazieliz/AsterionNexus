@@ -114,6 +114,25 @@ public final class NativeMethodologyLockedInputsTest extends InstrumentationTest
             }
         }catch(Exception error){throw new AssertionError(error);}
     });}
+    public void testFixedOnlyMethodologyOffersActualLeavesWithoutRandomOrLiteralControls()throws Throwable{runTestOnUiThread(()->{
+        try{
+            JSONObject form=descriptor().put("allowedKinds",new JSONArray().put("fixed")).put("openLiteral",false);
+            JSONObject defaults=new JSONObject().put("selections",new JSONArray().put(new JSONObject().put("kind","fixed").put("value","c")));
+            NativeMethodologyPane pane=new NativeMethodologyPane(getInstrumentation().getTargetContext(),form,defaults,null);
+            android.widget.Spinner choices=first(pane.view(),android.widget.Spinner.class);
+            android.widget.EditText search=first(pane.view(),android.widget.EditText.class);
+            assertEquals(1,choices.getAdapter().getCount());search.setText("Branch");assertEquals(1,choices.getAdapter().getCount());
+            JSONObject actual=new JSONObject();pane.bind(actual);
+            assertEquals(defaults.getJSONArray("selections").toString(),actual.getJSONArray("selections").toString());
+            for(JSONObject rejected:new JSONObject[]{new JSONObject().put("kind","wildcard").put("value","X"),
+                new JSONObject().put("kind","fixed").put("value","outside").put("openLiteral",true)}){
+                try{new NativeMethodologyPane(getInstrumentation().getTargetContext(),form,
+                    new JSONObject().put("selections",new JSONArray().put(rejected)),null);fail("An undeclared selection mode was restored");}
+                catch(java.io.IOException expected){assertTrue(expected.getMessage().contains("not declared"));}
+            }
+        }catch(Exception error){throw new AssertionError(error);}
+    });}
+
     public void testSignedMultiplicityAndDistinctSlotsNeverSilentlyDropRetainedChoices()throws Throwable{runTestOnUiThread(()->{
         try{
             JSONObject concept=new JSONObject().put("kind","fixed").put("value","c");

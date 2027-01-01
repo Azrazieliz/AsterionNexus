@@ -5,7 +5,7 @@ package com.asterion.nexus
  * owner-selected placement. */
 internal object NexusSharedRhythm{
     data class Track(val startUs:Long,val bpm:Int?){
-        init{require(startUs>=0&&(bpm==null||bpm in 30..300))}
+        init{require(startUs>=0&&(bpm==null||bpm>0))}
     }
     fun origins(tracks:List<Track>,rate:Int,enabled:Boolean):List<Long?>{
         require(rate>0)

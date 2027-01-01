@@ -29,8 +29,10 @@ def validate_archive_policy(methodology):
     if not policy.get("authority") or not policy.get("scope") or not policy.get("evidence"):
         fail("unscoped_methodology_archive", "Archive measurements and variation require their own authority, scope and evidence")
     axes = keyed(policy.get("axes", {}))
-    if not axes or not FAMILIES <= {axis.get("family") for axis in axes.values()}:
-        fail("incomplete_methodology_archive", "Archive axes must measure actual role topology, function distribution, silhouette and expression")
+    if not axes or any(not isinstance(axis.get("family"), str) or not axis["family"].strip() for axis in axes.values()):
+        fail("incomplete_methodology_archive", "Archive axes must measure actual declared domain families")
+    if methodology.get("selectionPolicy", {}).get("phaseOnePopulation") == 15 and not FAMILIES <= {axis["family"] for axis in axes.values()}:
+        fail("incomplete_methodology_archive", "Historical phase-one studies retain their declared character-diversity families")
     for name, axis in axes.items():
         if axis.get("path"):
             if not isinstance(axis["path"], str) or not axis["path"].startswith("/"):

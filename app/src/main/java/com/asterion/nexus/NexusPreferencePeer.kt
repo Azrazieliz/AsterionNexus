@@ -64,9 +64,7 @@ internal object NexusPreferencePeer {
                 observed INTEGER NOT NULL,PRIMARY KEY(authority,sha)) WITHOUT ROWID""")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported usage receipt migration")
-        fun settled(authority:String):Set<String> = readableDatabase.rawQuery("SELECT sha FROM receipt WHERE authority=?",arrayOf(authority)).use{q->
-            buildSet{while(q.moveToNext())add(q.getString(0))}
-        }
+        fun settled(authority:String,sha:String):Boolean = readableDatabase.rawQuery("SELECT 1 FROM receipt WHERE authority=? AND sha=?",arrayOf(authority,sha)).use{it.moveToFirst()}
         fun offer(authority:String,sha:String,revision:Long,observed:Long){
             writableDatabase.execSQL("INSERT OR IGNORE INTO offered VALUES(?,?,?,?)",arrayOf<Any>(authority,sha,revision,observed))
         }
@@ -90,9 +88,9 @@ internal object NexusPreferencePeer {
         check(query.authority==null||query.authority==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
         check(query.revision==null||query.revision==revision){"PREFERENCE_REVISION_CONFLICT"}
         val out=JSONArray()
-        UsageReceipts(c).use{db->
-            val candidates=NexusUsageEvidence.pending(c,query.limit,{Thread.currentThread().isInterrupted},db.settled(authority))
-            for(candidate in candidates){
+        val next=UsageReceipts(c).use{db->
+            val page=NexusUsageEvidence.pendingPage(c,query.limit,{Thread.currentThread().isInterrupted},query.after){sha->db.settled(authority,sha)}
+            for(candidate in page.candidates){
                 db.offer(authority,candidate.sourceSha,revision,candidate.lastObservedAt)
                 out.put(JSONObject().put("sha256",candidate.sourceSha).put("domain",candidate.domain).put("context",JSONObject(candidate.context))
                     .put("observations",candidate.observations).put("distinctSessions",candidate.distinctSessions)
@@ -100,11 +98,12 @@ internal object NexusPreferencePeer {
                     .put("displayName",candidate.displayName?:JSONObject.NULL)
                     .put("optional",true).put("appreciationEstablished",false))
             }
+            page.next
         }
         val latest=model.authorityState(c)
         check(latest.getString("knowledgeAuthority")==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
         check(latest.getLong("revision")==revision){"PREFERENCE_REVISION_CONFLICT"}
-        return state.put("schema","nexus.preference.usage-agenda/1").put("proposals",out)
+        return state.put("schema","nexus.preference.usage-agenda/1").put("proposals",out).put("next",next?.wire()?:JSONObject.NULL)
     }
     private fun scopeKey(scope:NexusPreferencePeerContract.Scope,authority:String?=null):String{
         fun norm(s:String)=s.trim().lowercase(Locale.ROOT)

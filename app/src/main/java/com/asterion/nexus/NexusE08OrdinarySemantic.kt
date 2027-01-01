@@ -193,6 +193,20 @@ internal object NexusE08OrdinarySemantic {
     }&&(a.optString("partition")==b.optString("partition")||
         a.optString("artistGroup").let{x->x.isBlank()||b.optString("artistGroup").isBlank()||x!=b.optString("artistGroup")})
 
+    /** Serving is not a new held-out experiment. Familiar artists and other
+     * independent attachments of the same publication are legitimate new
+     * queries. Exact raster, duplicate family and source custody remain hard
+     * exclusions. For legacy pins with no explicit duplicate family retain
+     * the old group as its conservative duplicate fallback. */
+    internal fun productionIndependent(a:JSONObject,b:JSONObject):Boolean{
+        val exact=listOf("source","raster","location","projectionDigest","duplicateGroup").all{k->
+            val x=a.optString(k);val y=b.optString(k);x.isBlank()||y.isBlank()||x!=y
+        }
+        val af=a.optString("duplicateGroup").ifBlank{a.optString("group")}
+        val bf=b.optString("duplicateGroup").ifBlank{b.optString("group")}
+        return exact&&(af.isBlank()||bf.isBlank()||af!=bf)
+    }
+
     private data class Page(val image:Int,val digest:String,val pin:JSONObject,val extent:Long,val lane:Int)
     private fun Member.page(concept:String):Page{
         val size=p.utf8(wire.toString()).size.toLong()+256L
@@ -216,7 +230,7 @@ internal object NexusE08OrdinarySemantic {
             .takeIf{it.size<lanes.size}.orEmpty()
     }
     private fun actualFitWindowRefusal(failure:Throwable):Boolean=generateSequence(failure){it.cause}.take(8).any{
-        it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope",
+        it is NexusResidentBudget.MemoryPressure||it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope",
             "E_RESOURCE_EXHAUSTED: semantic joint control envelope")
     }
     private data class Cohort(val epoch:Long,val members:List<Page>,val ready:Boolean)
@@ -406,7 +420,8 @@ internal object NexusE08OrdinarySemantic {
     // direction, dimension and cutoff in the same exact producer. Similar
     // concepts or close cosine scores are not grounds for losing a rare mode.
     private fun sameServingMode(prior:JSONObject,next:JSONObject):Boolean{
-        if(prior.optString("concept")!=next.optString("concept")||!prior.has("direction")||!prior.has("dimension")||
+        if(prior.optString("concept")!=next.optString("concept")||
+            prior.optString("observationScope","local-candidate")!=next.optString("observationScope","local-candidate")||!prior.has("direction")||!prior.has("dimension")||
             !prior.has("cutoff")||prior.optString("direction")!=next.optString("direction")||
             prior.optInt("dimension",-1)!=next.optInt("dimension",-2)||prior.optDouble("cutoff",Double.NaN)!=next.optDouble("cutoff",Double.NaN))return false
         if(listOf("producerRevision","producerNamespace","rawCheckpointSha256","rawEncoderEdition").any{prior.optString(it)!=next.optString(it)})return false
@@ -739,81 +754,163 @@ internal object NexusE08OrdinarySemantic {
     }
     fun roster(db:SQLiteDatabase,scope:String,basis:String):String{
         val digest=java.security.MessageDigest.getInstance("SHA-256")
-        db.rawQuery("SELECT id FROM nx_e08_semantic_model WHERE scope=? AND basis=? ORDER BY id",arrayOf(scope,basis)).use{r->
+        if(installed(db))db.rawQuery("SELECT id FROM nx_e08_semantic_model WHERE scope=? AND basis=? ORDER BY id",arrayOf(scope,basis)).use{r->
             while(r.moveToNext())digest.update(p.utf8(r.getString(0)+"\n"))
         }
         return p.hex(digest.digest())
     }
     fun hasModels(db:SQLiteDatabase,scope:String,basis:String)=installed(db)&&db.rawQuery("SELECT 1 FROM nx_e08_semantic_model WHERE scope=? AND basis=? LIMIT 1",arrayOf(scope,basis)).use{it.moveToFirst()}
+    /** A serving generation is independent of observed Gallery output.
+     * Saving a partial page must not invalidate its own continuation. */
+    private fun inferenceGeneration(db:SQLiteDatabase,scope:String,basis:String):Long{
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_inference_generation(scope TEXT NOT NULL,basis TEXT NOT NULL,
+            generation INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        for(table in listOf("nx_e08_semantic_model","nx_e08_semantic_taxonomy"))for(event in listOf("INSERT","UPDATE","DELETE")){
+            val side=if(event=="DELETE")"OLD" else "NEW"
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS ${table}_serving_$event AFTER $event ON $table
+                BEGIN INSERT INTO nx_e08_semantic_inference_generation VALUES($side.scope,$side.basis,1)
+                ON CONFLICT(scope,basis) DO UPDATE SET generation=generation+1; END""")
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_model_keyset ON nx_e08_semantic_model(scope,basis,id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_custody_keyset ON nx_e08_semantic_model_source(scope,basis,id,image)")
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_inference_generation VALUES(?,?,0)",arrayOf(scope,basis))
+        return db.rawQuery("SELECT generation FROM nx_e08_semantic_inference_generation WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            .use{r->check(r.moveToFirst());r.getLong(0)}
+    }
+
     /** Exact source-disjoint local candidates. Revalidate each contributor
-     * against current source authority before a model can participate. */
+     * against current source authority before a model can participate.
+     * Processing windows are acknowledged only when Core commits the
+     * corresponding observation page; interruption before that transaction
+     * repeats just the uncommitted window. Serving consumes pixels/custody,
+     * never original publication tags or artist names. */
     fun observe(c:Context,db:SQLiteDatabase,scope:String,basis:String,query:Source,signal:CancellationSignal,
-                get:(Int)->Source?,infer:(JSONObject,JSONArray)->JSONObject):JSONObject?{
-        if(!hasModels(db,scope,basis))return null
-        val startEpoch=db.rawQuery("SELECT epoch FROM nx_e08_inferred_epoch WHERE slot=1",null).use{r->check(r.moveToFirst());r.getLong(0)}
-        val queryPin=pin(query,evidence(c,query,signal)).put("partition","query").put("projection",query.projection)
-        val observations=linkedMapOf<Pair<String,Int>,JSONObject>()
+                get:(Int)->Source?,imageId:Int?=null,externalResume:JSONObject?=null,infer:(JSONObject,JSONArray,JSONArray?)->JSONObject):JSONObject?{
+        if(!hasModels(db,scope,basis))return JSONObject().put("schema","nexus.e08-ordinary-semantic-candidates/1")
+            .put("source",query.sha).put("bankScope",scope).put("basis",basis).put("sourceExtent",query.projection.getJSONArray("sourceExtent"))
+            .put("testedModels",0).put("semanticModelsAvailable",false).put("observations",JSONArray()).put("retrievalComplete",true)
+            .put("canonicalWrite",false).put("automaticFilingAuthority",false).put("semanticLabelEstablished",false)
+            .also{NexusE08SubjectAssociation.provisionalGeometry(query.projection,it,null)}
+        val startEpoch=inferenceGeneration(db,scope,basis)
+        val queryPin=p.copy(query.pin).put("partition","query").put("projection",query.projection)
+        query.pin.optString("group").takeIf(p.sha::matches)?.let{queryPin.put("duplicateGroup",it)}
+        val queryDigest=p.digest(pagePin(queryPin))
+        val resumed=if(imageId!=null)db.rawQuery("""SELECT after_model FROM nx_e08_semantic_inference_cursor
+            WHERE image_id=? AND scope=? AND basis=? AND source=? AND query_digest=? AND generation=? AND finished=0""",
+            arrayOf(imageId.toString(),scope,basis,query.sha,queryDigest,startEpoch.toString())).use{r->if(r.moveToFirst())r.getString(0)else ""}
+            else externalResume?.takeIf{it.optString("schema")=="nexus.e08-external-inference-page/1"&&
+                it.optString("source")==query.sha&&it.optString("scope")==scope&&it.optString("basis")==basis&&
+                it.optString("queryDigest")==queryDigest&&it.optLong("generation",-1)==startEpoch&&!it.optBoolean("finished")}
+                ?.optString("through")?.takeIf{it.isEmpty()||p.sha.matches(it)}.orEmpty()
+        val observations=linkedMapOf<Triple<String,String,Int>,JSONObject>()
         val contributorCache=HashMap<Int,Pair<String,JSONObject>?>()
-        var after="";var tested=0L;var memoryUsed=0L;var complete=true
+        var after=resumed;var tested=0L;var memoryUsed=0L;var complete=true
         val runtime=Runtime.getRuntime()
-        val maximum=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8L
+        // The serialized result, signed receipt, parsed structures and
+        // SQLite cursor window coexist. Use a resource-sized output page,
+        // not an arbitrary number of semantic concepts.
+        val maximum=minOf((runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8L,
+            NexusJournalWire.request.toLong()/2L)
+        val regions=rows(query.projection.getJSONArray("regions")).associateBy{it.getInt("region")}
         while(true){
             signal.throwIfCanceled()
             val batch=db.rawQuery("SELECT id,model FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND id>? ORDER BY id LIMIT 8",arrayOf(scope,basis,after))
                 .use{r->buildList{while(r.moveToNext())add(r.getString(0) to JSONObject(r.getString(1)))}}
             if(batch.isEmpty())break
-            after=batch.last().first
             val admitted=ArrayList<JSONObject>()
             for((id,model) in batch){
-                val contributors=db.rawQuery("SELECT image,digest FROM nx_e08_semantic_model_source WHERE scope=? AND basis=? AND id=?",arrayOf(scope,basis,id))
-                    .use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getString(1))}}
-                if(contributors.isEmpty()||contributors.any{(image,digest)->
-                    val live=if(contributorCache.containsKey(image))contributorCache[image] else
-                        member(c,db,scope,basis,image,get,signal,queueStale=false)?.let{it.digest to JSONObject(it.wire.toString()).apply{remove("projection");remove("topics")}}.also{contributorCache[image]=it}
-                    live==null||live.first!=digest||!independent(queryPin,live.second)
-                })continue
+                var seen=false;var invalid=false;var cursor=0
+                // Contributor lists can grow with cumulative joint
+                // qualification. Never materialize the entire list.
+                while(!invalid){
+                    signal.throwIfCanceled()
+                    val contributors=db.rawQuery("""SELECT image,digest FROM nx_e08_semantic_model_source
+                        WHERE scope=? AND basis=? AND id=? AND image>? ORDER BY image LIMIT 64""",
+                        arrayOf(scope,basis,id,cursor.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getString(1))}}
+                    if(contributors.isEmpty())break
+                    seen=true;cursor=contributors.last().first
+                    invalid=contributors.any{(image,digest)->
+                        val live=if(contributorCache.containsKey(image))contributorCache[image] else
+                            member(c,db,scope,basis,image,get,signal,queueStale=true)?.let{it.digest to pagePin(it.wire)}.also{contributorCache[image]=it}
+                        live==null||live.first!=digest||!productionIndependent(queryPin,live.second)
+                    }
+                    if(contributorCache.size.toLong()*1024>maximum/4)contributorCache.clear()
+                }
+                if(!seen||invalid)continue
                 require(p.digest(model)==id&&model.getJSONObject("qualification").getBoolean("admitted"))
                 admitted.add(JSONObject().put("id",id).put("model",model))
             }
-            if(admitted.isEmpty())continue
-            fun compare(batch:List<JSONObject>){
-                if(batch.isEmpty()||!complete)return
-                val result=try{infer(queryPin,JSONArray(batch))}
+            val hits=HashMap<String,MutableList<JSONObject>>()
+            val failed=HashSet<String>();val compared=HashSet<String>()
+            fun compare(request:List<JSONObject>){
+                if(request.isEmpty())return
+                val result=try{infer(queryPin,JSONArray(request),null)}
                 catch(cancel:OperationCanceledException){throw cancel}
                 catch(failure:Exception){
-                    if(batch.size==1)throw failure
-                    val mid=batch.size/2
-                    compare(batch.subList(0,mid));compare(batch.subList(mid,batch.size));return
+                    if(!actualFitWindowRefusal(failure))throw failure
+                    if(request.size==1){failed+=request.single().getString("id");return}
+                    val mid=request.size/2
+                    compare(request.subList(0,mid));compare(request.subList(mid,request.size));return
                 }
                 require(result.getString("schema")=="asterion.e08-weak-semantic-observe/1"&&result.opt("canonicalWrite")==false)
-                val models=batch.associateBy{it.getString("id")}
-                val regions=rows(query.projection.getJSONArray("regions")).associateBy{it.getInt("region")}
+                val models=request.associateBy{it.getString("id")}
                 for(row in rows(result.getJSONArray("observations"))){
-                    val model=models[row.optString("id")]?.getJSONObject("model")?:continue
-                    if(row.optString("concept")!=model.getString("concept")||row.opt("canonicalWrite")!=false||row.optString("scope")!="local-candidate"||
-                        row.opt("semanticLabelEstablished")!=false)continue
+                    val modelId=row.optString("id")
+                    val model=models[modelId]?.getJSONObject("model")?:continue
+                    val observationScope=model.optString("observationScope","local-candidate")
+                    if(observationScope !in setOf("local-candidate","image-candidate")||row.optString("scope")!=observationScope||
+                        row.optString("concept")!=model.getString("concept")||row.opt("canonicalWrite")!=false||row.opt("semanticLabelEstablished")!=false)continue
                     val bounds=row.optJSONArray("sourceBounds")?:continue
-                    val region=regions[row.optInt("region",-1)]?:continue
-                    if(p.canonical(region.getJSONArray("sourceBounds"))!=p.canonical(bounds))continue
+                    val regionId=row.optInt("region",Int.MIN_VALUE)
+                    val expectedBounds=if(observationScope=="image-candidate"){
+                        if(regionId != -1)continue
+                        val extent=query.projection.getJSONArray("sourceExtent")
+                        JSONArray(listOf(0,0,extent.getLong(1),extent.getLong(0)))
+                    }else regions[regionId]?.getJSONArray("sourceBounds")?:continue
+                    if(p.canonical(expectedBounds)!=p.canonical(bounds))continue
                     val confidence=row.optDouble("confidence",Double.NaN)
                     if(bounds.length()!=4||!confidence.isFinite()||confidence !in 0.0..1.0)continue
-                    val key=row.getString("concept") to row.getInt("region")
-                    val prior=observations[key]
-                    if(prior!=null&&prior.optDouble("margin")>=row.optDouble("margin"))continue
-                    val delta=p.utf8(row.toString()).size.toLong()*3+192-(prior?.let{p.utf8(it.toString()).size.toLong()*3+192}?:0)
-                    if(memoryUsed+delta>maximum){complete=false;break}
-                    memoryUsed+=delta;observations[key]=row
+                    hits.getOrPut(modelId){ArrayList()}.add(row)
                 }
-                tested+=batch.size
+                compared+=models.keys
             }
             compare(admitted)
-            if(contributorCache.size.toLong()*1024>maximum/4)contributorCache.clear()
+            for((id,_) in batch){
+                if(id in failed){complete=false;break}
+                val page=hits[id].orEmpty().groupBy{Triple(it.getString("concept"),id,it.getInt("region"))}
+                    .mapValues{(_,rows)->rows.maxBy{it.optDouble("margin")}}
+                val delta=page.values.sumOf{p.utf8(it.toString()).size.toLong()*4L+256L}
+                if(memoryUsed+delta>maximum){complete=false;break}
+                memoryUsed+=delta;observations.putAll(page)
+                if(id in compared)tested++
+                // Never advance beyond an uncommitted model, including an
+                // individually blocked native result window.
+                after=id
+            }
             if(!complete)break
         }
-        val endEpoch=db.rawQuery("SELECT epoch FROM nx_e08_inferred_epoch WHERE slot=1",null).use{r->check(r.moveToFirst());r.getLong(0)}
-        if(startEpoch!=endEpoch)return null // no mixed-generation union
-        return JSONObject().put("schema","nexus.e08-ordinary-semantic-candidates/1").put("source",query.sha)
-            .put("bankScope",scope).put("basis",basis).put("sourceExtent",query.projection.getJSONArray("sourceExtent")).put("testedModels",tested).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
+        if(startEpoch!=inferenceGeneration(db,scope,basis))return null // no mixed-generation union
+        val body=JSONObject().put("schema","nexus.e08-ordinary-semantic-candidates/1").put("source",query.sha)
+            .put("bankScope",scope).put("basis",basis).put("sourceExtent",query.projection.getJSONArray("sourceExtent")).put("testedModels",tested)
+            .put("semanticModelsAvailable",true).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
+            .apply{if(imageId!=null)put("retrievalPage",JSONObject().put("schema","nexus.e08-inference-page/1").put("imageId",imageId)
+                .put("generation",startEpoch).put("queryDigest",queryDigest).put("after",resumed).put("through",after)
+                .put("finished",complete))
+                else put("externalRetrievalPage",JSONObject().put("schema","nexus.e08-external-inference-page/1").put("source",query.sha)
+                    .put("scope",scope).put("basis",basis).put("generation",startEpoch).put("queryDigest",queryDigest)
+                    .put("after",resumed).put("through",after).put("finished",complete))}
             .put("canonicalWrite",false).put("automaticFilingAuthority",false).put("semanticLabelEstablished",false)
+        val compact=JSONArray(observations.values.filter{it.optString("scope")=="local-candidate"}.groupBy{it.getString("concept") to it.getInt("region")}
+            .map{(key,rows)->JSONObject().put("concept",key.first).put("region",key.second)
+                .put("confidence",rows.maxOf{it.getDouble("confidence")})})
+        val geometry=if(compact.length()==0)null else try{infer(queryPin,JSONArray(),compact)}
+            catch(cancel:OperationCanceledException){throw cancel}
+            catch(failure:Exception){signal.throwIfCanceled();body.put("geometryDeferred",true);null}
+        // A geometry-only pass reconciles all independently validated model
+        // batches in this committed window. It never feeds proposals back
+        // into native semantic fitting or the canonical subject projection.
+        NexusE08SubjectAssociation.provisionalGeometry(query.projection,body,geometry)
+        if(startEpoch!=inferenceGeneration(db,scope,basis))return null
+        return body
     }
 }

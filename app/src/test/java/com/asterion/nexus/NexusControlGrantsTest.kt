@@ -239,7 +239,7 @@ class NexusControlGrantsTest {
     @Test fun destinationTrustAndByteBudgetCannotBeSubstituted() {
         val invalid = listOf(write.copy(projectId = "../other"), write.copy(projectId = "a/b"),
             write.copy(projectId = "a".repeat(65)), write.copy(projectId = ""), write.copy(maxBytes = 199),
-            write.copy(maxBytes = NexusControlGrants.MAX_WRITE_BYTES + 1), write.copy(trustJson = ""),
+            write.copy(maxBytes = -1), write.copy(requestPin="not-a-sha"), write.copy(trustJson = ""),
             write.copy(trustJson = "a".repeat(256 * 1024 + 1)))
         for (candidate in invalid) denied("INVALID_SCOPE") { store().issueWrite(owner, candidate, now + 1) }
         val writer = create()
@@ -322,5 +322,23 @@ class NexusControlGrantsTest {
         assertEquals(1, store().approvals().size)
         assertEquals(2, store().list(owner, fresh).size)
         denied("NOT_APPROVED") { store().list(owner, first) }
+    }
+    @Test fun exactLargeWriteGrantPreservesRequestPinAcrossReopenAndConsumption(){
+        val exact=write.copy(maxBytes=768L*1024*1024,requestPin="f".repeat(64))
+        val token=store().issueWrite(owner,exact,now+1000)
+        assertEquals(exact,store().requireWrite(owner,token))
+        denied("OUT_OF_SCOPE"){store().consumeWrite(owner,token,exact.copy(requestPin="e".repeat(64))){fail()}}
+        store().consumeWrite(owner,token,exact){}
+        assertEquals(exact,store().requireReceipt(owner,token))
+    }
+    @Test fun exactReadyCommitMayRecoverConsumedGrantButCannotWidenIt(){
+        val exact=write.copy(requestPin="f".repeat(64));val token=store().issueWrite(owner,exact,now+1000)
+        assertThrows(IllegalStateException::class.java){store().finishExactWrite(owner,token,exact,exact.requestPin!!){error("interrupted commit")}}
+        denied("CONSUMED"){store().requireWrite(owner,token)}
+        denied("OUT_OF_SCOPE"){store().finishExactWrite(owner,token,exact,"e".repeat(64)){fail()}}
+        assertEquals(7,store().finishExactWrite(owner,token,exact,exact.requestPin!!){7})
+        assertEquals(exact,store().requireReceipt(owner,token))
+        store().revoke(token)
+        denied("REVOKED"){store().finishExactWrite(owner,token,exact,exact.requestPin!!){fail()}}
     }
 }

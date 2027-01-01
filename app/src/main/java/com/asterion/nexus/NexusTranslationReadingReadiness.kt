@@ -32,6 +32,19 @@ internal object NexusTranslationReadingReadiness {
         val parent=remote.path.substringBeforeLast('/',"")
         return NexusFolderPolicy.bookLocation(parent)&&NexusFolderPolicy.visible("Books",remote.path,item.mime,false)
     }
+    /** CBZ is explicitly typed illustrated reading. An ordinary ZIP must
+     * have the exact physical book shelf identity, not merely image files
+     * inside an unrelated archive. Full page inventory is independently
+     * checked later by the existing certified comic preparation. */
+    internal fun mixedIllustratedBook(c:Context,item:NexusRegistry.Item):Boolean{
+        if(!NexusTranslationQueue.mixedComicMime(item.mime))return false
+        if(item.mime in setOf("application/vnd.comicbook+zip","application/x-cbz"))return true
+        if(item.sourceKind in setOf("downloader/comics","downloader/comic-selection","nexus-comic","nexus-book-assembly"))return true
+        // The same exact registered backing/physical book authority used
+        // by NexusBookIndex; do not impose a new folder spelling or skip
+        // already admitted local illustrated-book acquisitions.
+        return NexusCloudRetention.registeredBookArchive(c,item)
+    }
     /** The bounded existing-book seed pass revisits old standalone
      * drafts already marked ready before canonical publication existed.
      * Retain their proof and bytes; only a new canonical output is due. */
@@ -72,6 +85,14 @@ internal object NexusTranslationReadingReadiness {
         require(db.inTransaction()&&revision.startsWith("mixed-certified-v1:")&&parts>0)
         require(certificate.getString("sourceSha256")==source&&certificate.getString("outputSha256")==output&&
             certificate.getInt("readerUnits")==parts&&certificate.getBoolean("completeRetainedSourceCoverage"))
+        val epoch=NexusEpubOccurrenceCorrections.epoch(db,source)
+        require(certificate.optLong("occurrenceEpoch",0L)==epoch&&
+            (epoch==0L||revision.contains(":occurrences-v1:$epoch:")))
+        if(NexusTranslationQueue.mixedComicMime(mime)){
+            val authority=NexusMixedComicAuthority.snapshot(db,source)
+            require(authority.clear&&certificate.optString("readingMime")=="application/zip"&&
+                certificate.optString("comicSourceAuthority")==authority.digest&&revision.contains(":comic-authority-v1:${authority.digest}:"))
+        }else require(certificate.optString("readingMime","application/epub+zip")=="application/epub+zip")
         val w=Work(source,revision,output,locations.source,locations.draft,parts,"mul",mime,parts)
         val ready=proof(w,parts,certificate)
         db.execSQL("""INSERT OR REPLACE INTO reading_readiness(source,revision,draft,source_location,draft_location,state,next,proof,updated)
@@ -92,7 +113,14 @@ internal object NexusTranslationReadingReadiness {
     private fun work(row:android.database.Cursor)=Work(row.getString(0),row.getString(1),row.getString(2),row.getLong(3),
         row.getLong(4),row.getInt(5),row.getString(6),row.getString(7),row.getInt(8))
     private fun live(db:SQLiteDatabase,w:Work)=db.rawQuery("SELECT 1 $CURRENT AND r.source=? AND r.revision=? AND r.draft=? AND r.source_location=? AND r.draft_location=? LIMIT 1",w.args()).use{it.moveToFirst()}
+    private fun directComic(w:Work)=w.language=="mul"&&NexusTranslationQueue.mixedComicMime(w.mime)&&
+        w.revision.startsWith("mixed-certified-v1:")&&w.revision.contains(":comic-authority-v1:")
     private fun flagged(db:SQLiteDatabase,w:Work):Boolean{
+        if(directComic(w)){
+            val authority=NexusMixedComicAuthority.snapshot(db,w.source)
+            return !authority.clear||!w.revision.contains(":comic-authority-v1:${authority.digest}:")||
+                NexusEpubOccurrenceCorrections.epoch(db,w.source)>0L
+        }
         if(NexusComicEdition.supports(w.mime)){
             val rejected=db.rawQuery("""SELECT 1 FROM comic_review_events e WHERE e.draft_sha=? AND e.revision=? AND e.source_sha=?
                 AND e.id=(SELECT MAX(x.id) FROM comic_review_events x WHERE x.draft_sha=e.draft_sha AND x.page=e.page AND x.region_key=e.region_key)
@@ -104,7 +132,8 @@ internal object NexusTranslationReadingReadiness {
         }
         if(w.revision.startsWith("mixed-certified-v1:")){
             if(w.language!="mul")return true
-            if(db.rawQuery("SELECT 1 FROM prose_edits WHERE source_sha=? LIMIT 1",arrayOf(w.source)).use{it.moveToFirst()})return true
+            val epoch=NexusEpubOccurrenceCorrections.epoch(db,w.source)
+            if(epoch>0L&&!w.revision.contains(":occurrences-v1:$epoch:"))return true
         }
         val run=NexusProseReview.run(w.source,w.revision)
         return !w.revision.endsWith(":passages-v1:${w.language}:"+NexusProseReview.epoch(db,w.source,w.language))||
@@ -117,9 +146,12 @@ internal object NexusTranslationReadingReadiness {
     private fun currentDraft(c:Context,w:Work):Pair<NexusRegistry.Item,NexusRegistry.Item>{
         val registry=NexusRegistry(c);val original=registry.findLocation(w.sourceLocation,w.source)?:throw IOException("Original reading source unavailable")
         val draft=registry.findLocation(w.draftLocation,w.draft)?:throw IOException("Exact translated draft unavailable")
-        check(original.mime==w.mime&&draft.accountKey=="device"&&draft.sourceKind=="nexus-translation"&&
+        val kind=if(directComic(w))NexusComicRelease.KIND else "nexus-translation"
+        val identity=if(directComic(w))NexusRegistry.certifiedComicIdentity(w.source,w.revision)else w.source+":"+w.revision+":draft-v2"
+        check(original.mime==w.mime&&draft.accountKey=="device"&&draft.sourceKind==kind&&
+            (!directComic(w)||draft.mime=="application/zip"&&draft.displayName.endsWith(".zip"))&&
             registry.translationSourceMatches(w.draft,w.source,w.revision)&&
-            registry.findSourceIdentity("nexus-translation","device",w.source+":"+w.revision+":draft-v2")?.locationId==draft.locationId)
+            registry.findSourceIdentity(kind,"device",identity)?.locationId==draft.locationId)
         if(!currentPolicy(c,w))throw NexusBookEnglishStaging.Incomplete("Approved terminology changed; regenerate the current edition")
         return original to draft
     }
@@ -259,12 +291,24 @@ internal object NexusTranslationReadingReadiness {
         return file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}
     }
     internal fun retainMixedCertificate(c:Context,revision:String,certificate:JSONObject,stop:()->Boolean):JSONObject{
+        val mime=certificate.getString("mime")
+        val language=certificate.getJSONObject("englishLanguageAuthority")
+        val neutral=mime=="application/zip"&&certificate.optBoolean("languageNeutralReading")&&
+            NexusBookEnglishStaging.visualNeutralReading(language,certificate.optJSONArray("memberMap"),certificate.getInt("readerUnits"))
         require(revision.startsWith("mixed-certified-v1:")&&certificate.getString("schema")==NexusBookEnglishStaging.SCHEMA&&
-            certificate.getString("mime")=="application/epub+zip"&&certificate.getBoolean("completeReadingCoverage")&&
+            mime in setOf("application/epub+zip","application/zip")&&certificate.getBoolean("completeReadingCoverage")&&
             certificate.getBoolean("independentTechnicalReadiness")&&!certificate.getBoolean("ownerAccepted")&&
-            certificate.getJSONObject("englishLanguageAuthority").optBoolean("qualifiedSourceOrTargetAuthority"))
+            (language.optBoolean("qualifiedSourceOrTargetAuthority")||neutral))
+        val comicAuthority=if(mime=="application/zip")certificate.getString("comicSourceAuthority") else null
+        require(comicAuthority==null||comicAuthority.matches(Regex("[0-9a-f]{64}"))&&revision.contains(":comic-authority-v1:$comicAuthority:"))
+        val edits=certificate.optJSONObject("occurrenceCorrections")
+        val epoch=edits?.getLong("epoch")?:0L
+        require(epoch==0L||revision.contains(":occurrences-v1:$epoch:"))
         val digest=retainCanonicalProof(c,revision,certificate,stop)
-        return JSONObject().put("mixedCertificateSha256",digest).put("sourceSha256",certificate.getString("sourceSha256"))
+        return JSONObject().put("occurrenceEpoch",epoch).put("readingMime",mime).apply{
+            edits?.let{put("occurrenceCorrectionDigest",it.getString("digest"));put("occurrenceCorrectionCount",it.getInt("count"))}
+            comicAuthority?.let{put("comicSourceAuthority",it)}
+        }.put("mixedCertificateSha256",digest).put("sourceSha256",certificate.getString("sourceSha256"))
             .put("sourceBytes",certificate.getLong("sourceBytes")).put("outputSha256",certificate.getString("outputSha256"))
             .put("outputBytes",certificate.getLong("outputBytes")).put("readerUnits",certificate.getInt("readerUnits"))
             .put("completeRetainedSourceCoverage",true).put("externalPublisherCompletenessInferred",false)
@@ -517,6 +561,24 @@ internal object NexusTranslationReadingReadiness {
      * created and currently admissible clean comic reading release. */
     fun readyComic(c:Context,item:NexusRegistry.Item):NexusRegistry.Item?{
         if(item.sourceKind!=NexusComicRelease.KIND||item.mime!="application/zip"||!item.displayName.endsWith(".zip"))return null
+        // A directly certified clean ZIP has no editable CBZ draft. The
+        // same exact source relationship and certificate authorize reading
+        // and publication; returning the selected clean item supplies its
+        // original-source account lineage, not a fictional review archive.
+        readyRow(c,item,false)?.let{(w,proof)->
+            if(!directComic(w))return null
+            return runCatching{
+                val (source,draft)=currentDraft(c,w)
+                val e=proof.getJSONObject("evidence")
+                check(draft.locationId==item.locationId&&e.optString("readingMime")=="application/zip"&&
+                    e.optString("sourceSha256")==source.sha256&&e.optLong("sourceBytes")==source.length&&
+                    e.optString("outputSha256")==item.sha256&&e.optLong("outputBytes")==item.length&&
+                    e.optInt("readerUnits")==w.total&&e.optBoolean("completeRetainedSourceCoverage")&&
+                    w.revision.contains(":comic-authority-v1:"+e.getString("comicSourceAuthority")+":")&&
+                    canonicalProofFile(c,w.revision).inputStream().use{NexusTranslationCheckpoint.sha(it){false}}==e.getString("mixedCertificateSha256"))
+                draft
+            }.getOrNull()
+        }
         val (w,proof)=readyRow(c,item,true)?:return null
         val e=proof.getJSONObject("evidence");val identity=e.getString("releaseIdentity")
         val registry=NexusRegistry(c)

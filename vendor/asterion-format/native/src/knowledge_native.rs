@@ -287,19 +287,29 @@ pub(crate) fn character_deform_bounded(snapshot:&Value,q:&Value,b:&mut crate::op
     Ok(json!({"pin":pin(snapshot),"mesh":id,"native":result,"anchors":anchors,"scope":"task-state","receiverModified":false}))
 }
 
+/// The score interval is declared by this exact Methodology. Historical
+/// files without an explicit interval keep the original signed scale.
+fn methodology_control_interval(control:&Value)->Result<(f64,f64)>{
+    let lower=control.get("minimum").map(number).transpose()?.unwrap_or(-100.);
+    let upper=control.get("maximum").map(number).transpose()?.unwrap_or(100.);
+    if lower>upper||!(upper-lower).is_finite(){return Err("E_TYPE: signed creative control interval".into())}
+    Ok((lower,upper))
+}
 /// Signed parabolic mapping is explicit calibration, never inferred owner history.
 pub fn control_value(control:&Value,s:f64)->Result<Value>{
-    if !(-100. ..=100.).contains(&s){return Err("E_RANGE: creative control must be -100 through 100".into());}
+    let (lower,upper)=methodology_control_interval(control)?;
+    if !(lower..=upper).contains(&s){return Err("E_RANGE: creative control outside its signed interval".into());}
     let calibration=&control["calibration"];
     let (value,origin)=match calibration["kind"].as_str(){
         Some("signed-parabolic")|None=>(s*s.abs()/100.,"checkpoint19-symmetric-default"),
         Some("source-polynomial")=>{
-            if calibration["sourceRevision"].as_str().is_none(){return Err("E_EVIDENCE: unpinned historical calibration".into());}
+            if calibration["sourceRevision"].as_str().is_none_or(str::is_empty){return Err("E_EVIDENCE: unpinned historical calibration".into());}
             let coefficients=array(&calibration["coefficients"])?;if coefficients.len()!=3{return Err("E_SHAPE: quadratic coefficients".into());}
             (number(&coefficients[0])?*s*s+number(&coefficients[1])?*s+number(&coefficients[2])?,"source-pinned")
         },
         _=>return Err("E_UNSUPPORTED: control calibration".into()),
     };
+    if !value.is_finite(){return Err("E_NUMERIC: finite Methodology calibration".into())}
     Ok(json!({"input":s,"value":value,"units":control["units"],"calibrationOrigin":origin,
         "historicalCalibrationRecovered":origin=="source-pinned"}))
 }
@@ -314,19 +324,30 @@ pub(crate) fn evaluate_methodology_control(control:&Value,score:&Value)->Result<
             control["calibration"]["sourceRevision"].as_str().is_none_or(str::is_empty){
         return Err("E_TYPE: actual Methodology control calibration".into());
     }
-    for anchor in [-100.,-50.,0.,50.,100.]{
-        if control_value(control,anchor)?["value"].as_f64().is_none_or(|v|!v.is_finite()){
-            return Err("E_NUMERIC: finite Methodology calibration".into());
-        }
+    let(lower,upper)=methodology_control_interval(control)?;
+    let mut anchors=vec![lower,lower+(upper-lower)*0.25,lower+(upper-lower)*0.5,lower+(upper-lower)*0.75,upper];
+    if lower<=0.&&upper>=0.{anchors.push(0.)}
+    // As in the signed compiler, include any interior polynomial turning
+    // point; an autonomous choice must not bypass calibration validation.
+    if control["calibration"]["kind"]=="source-polynomial"{
+        let coefficients=array(&control["calibration"]["coefficients"])?;
+        if coefficients.len()!=3{return Err("E_SHAPE: quadratic coefficients".into())}
+        let a=number(&coefficients[0])?;let z=number(&coefficients[1])?;
+        if a!=0.{let turning=(-0.5*z)/a;if turning>lower&&turning<upper{anchors.push(turning)}}
     }
-    if score=="X"{return Ok(json!({"value":"X","input":"X","units":control["units"],
+    for anchor in anchors{control_value(control,anchor)?;}
+    if score=="X"{
+        if control["autonomous"]==false{return Err("E_PERMISSION: fixed signed creative control".into())}
+        return Ok(json!({"value":"X","input":"X","units":control["units"],
         "calibrationOrigin":"autonomous-native-construction","historicalCalibrationRecovered":false}));}
     let s=number(score)?;
     let mut result=control_value(control,s)?;
     let output=result["value"].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: finite Methodology control output")?;
     if result["calibrationOrigin"]=="checkpoint19-symmetric-default"{
         let inverse=if output<0.0{-10.0}else{10.0}*libm::sqrt(output.abs());
-        if (s-inverse).abs()>1e-10{return Err("E_PREDICATE: signed-parabolic-inverse-score".into());}
+        // Preserve the exact inverse check while allowing roundoff at
+        // genuinely larger authored domains (not an absolute -100..100 ABI).
+        if (s-inverse).abs()>1e-10f64.max(s.abs()*8.*f64::EPSILON){return Err("E_PREDICATE: signed-parabolic-inverse-score".into());}
     }
     // Preserve the actual numeric input kind, as the existing static
     // program does; only the mapping uses the numerical scalar.
@@ -423,6 +444,42 @@ fn named_pools(taxonomy:&Value,nodes:&BTreeMap<String,Value>,query:&str,branch_f
         else if leaf_names.is_empty(){branches}else{leaf_names};
     let mut pools=BTreeSet::new();found.retain(|row|pools.insert(row["pool"].to_string()));Ok(found)
 }
+/// Optional authored selection modes. Existing signed files without this
+/// declaration keep their historical selection law; new methods may require
+/// canonical selection only, without random or textual fallback.
+pub(crate) fn methodology_selection_kinds(policy:&Value)->Result<Option<BTreeSet<&str>>>{
+    let Some(value)=policy.get("allowedKinds")else{return Ok(None)};
+    let rows=value.as_array().ok_or("E_TYPE: signed Methodology selection kinds")?;
+    let mut kinds=BTreeSet::new();
+    for row in rows{
+        let kind=row.as_str().filter(|v|matches!(*v,"fixed"|"constrained"|"wildcard"|"literal"))
+            .ok_or("E_TYPE: signed Methodology selection kind")?;
+        if !kinds.insert(kind){return Err("E_TYPE: duplicate signed Methodology selection kind".into())}
+    }
+    Ok(Some(kinds))
+}
+fn structured_selection_kind(row:&Value)->Option<&str>{
+    match row["kind"].as_str()?{
+        "fixed" if row["openLiteral"]==true=>Some("literal"),
+        "branch"=>Some("constrained"),
+        kind=>Some(kind)
+    }
+}
+/// Enforce the authored modes at native admission as well as in the owned
+/// selector's compiled operation. No stale imported form may reintroduce a
+/// random draw or open literal into a fixed-selection Methodology.
+pub(crate) fn validate_methodology_selection(policy:&Value,rows:&Value)->Result<()>{
+    let Some(kinds)=methodology_selection_kinds(policy)?else{return Ok(())};
+    let rows=rows.as_array().ok_or("E_TYPE: signed Methodology concept selection")?;
+    for row in rows{
+        let kind=structured_selection_kind(row).ok_or("E_TYPE: structured Methodology selection")?;
+        if !kinds.contains(kind){return Err("E_SCOPE: selection kind is not declared by this Methodology".into())}
+        if kind!="wildcard"&&row["value"].as_str().is_none_or(|v|v.trim().is_empty()){
+            return Err("E_TYPE: selected Methodology identity".into())
+        }
+    }
+    Ok(())
+}
 pub fn methodology_select(snapshot:&Value,q:&Value)->Result<Value>{
     let cancel=std::sync::atomic::AtomicBool::new(false);
     let mut b=crate::operative::Budget::new(crate::operative::Limits{work:MAX_WORK as u64,..Default::default()},&cancel);
@@ -436,16 +493,27 @@ pub(crate) fn methodology_select_bounded(snapshot:&Value,q:&Value,b:&mut crate::
     if source>cap/8{return Err("E_RESOURCE_EXHAUSTED: Methodology selector workspace".into())}
     b.charge(source.div_ceil(32)+1,0)?;
     let nodes=taxonomy_nodes(taxonomy)?;
-    let selections=array(&q["selections"])?;
-    let max_terms=methodology["selectionPolicy"].get("maximumTerms").map(|n|n.as_u64().filter(|v|*v>0)
-        .ok_or("E_TYPE: signed Methodology multiplicity")).transpose()?;
-    if selections.is_empty()||max_terms.is_some_and(|limit|selections.len()as u64>limit){return Err("E_LIMIT: methodology selection multiplicity".into());}
+    let selections=q["selections"].as_array().ok_or("E_TYPE: Methodology selection")?;
+    let policy=&methodology["selectionPolicy"];
+    validate_methodology_selection(policy,&q["selections"])?;
+    let min_terms=policy.get("minimumTerms").map(|n|n.as_u64()
+        .ok_or("E_TYPE: signed Methodology minimum multiplicity")).transpose()?
+        .unwrap_or(if policy["phaseOnePopulation"]==15{2}else if policy["grandConvergence"].is_object(){0}else{1});
+    let max_terms=policy.get("maximumTerms").map(|n|n.as_u64().filter(|v|*v>=min_terms)
+        .ok_or("E_TYPE: signed Methodology maximum multiplicity")).transpose()?;
+    if (selections.len()as u64)<min_terms||max_terms.is_some_and(|limit|selections.len()as u64>limit){return Err("E_LIMIT: methodology selection multiplicity".into());}
     let count=usize::try_from(q["count"].as_u64().filter(|n|*n>0).ok_or("E_LIMIT: candidate count")?)?;
+    let fixed=policy.get("fixedCount").map(|n|n.as_u64().filter(|v|*v>0)
+        .ok_or("E_TYPE: signed Methodology population")).transpose()?;
+    if fixed.is_some_and(|n|n!=count as u64){return Err("E_POPULATION: signed Methodology population".into())}
     if methodology["selectionPolicy"]["phaseOnePopulation"]==15&&q["phase"].as_u64().unwrap_or(1)==1&&count!=15{
         return Err("E_POPULATION: this native methodology requires fifteen Phase-1 candidates".into());
     }
     let bindings=selections.len().checked_mul(count).ok_or("E_LIMIT: selection count")? as u64;
-    if bindings>b.limits.work.saturating_sub(b.work)||bindings>cap/1024{
+    // Zero-selection methods still retain one result record per requested
+    // construction and must be bounded by actual workspace, not slot count.
+    let work=bindings.checked_add(count as u64).ok_or("E_LIMIT: selection work")?;
+    if work>b.limits.work.saturating_sub(b.work)||work>cap/1024{
         return Err("E_RESOURCE_EXHAUSTED: frozen selection work and storage".into())
     }
     let seed=q["seed"].as_u64().ok_or("E_REPLAY: recorded seed required")?;let mut random=Random(seed);
@@ -456,14 +524,37 @@ pub(crate) fn methodology_select_bounded(snapshot:&Value,q:&Value,b:&mut crate::
     let mut pool_bytes=0u64;
     let mut pools=Vec::new();let mut literals=BTreeMap::new();let mut unresolved=Vec::new();
     for (slot,selection) in selections.iter().enumerate(){
-        let literal=selection.as_str().or_else(||selection["literal"].as_str());
+        let structured=structured_selection_kind(selection);
+        let value=selection["value"].as_str();
+        let literal=selection.as_str().or_else(||selection["literal"].as_str()).or_else(||(structured==Some("literal")).then_some(value).flatten());
         if literal.is_some_and(|s|s.trim().is_empty()){return Err("E_TYPE: empty Methodology concept".into())}
-        let wildcard=literal.is_some_and(|s|s.eq_ignore_ascii_case("x"))||selection["wildcard"]==true;
-        let constrained=selection["query"].as_str().or_else(||literal.and_then(|s|{
+        let wildcard=structured==Some("wildcard")||structured.is_none()&&(literal.is_some_and(|s|s.eq_ignore_ascii_case("x"))||selection["wildcard"]==true);
+        let constrained=selection["query"].as_str().or_else(||(structured==Some("constrained")).then_some(value).flatten()).or_else(||literal.and_then(|s|{
             if (s.starts_with("X{")||s.starts_with("x{"))&&s.ends_with('}'){Some(&s[2..s.len()-1])}else{None}
         }));
-        let id=selection["leaf"].as_str().or_else(||selection["branch"].as_str()).or(literal);
-        let mut pool=if let Some(query)=constrained{
+        let id=selection["leaf"].as_str().or_else(||selection["branch"].as_str()).or(literal).or(value);
+        let mut pool=if policy.get("allowedKinds").is_some()&&structured==Some("fixed"){
+            let id=value.ok_or("E_TYPE: canonical Methodology selection")?;
+            if !nodes.get(id).is_some_and(|node|selectable_leaf(node,id)){
+                return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,"query":id,"alternatives":[],"reason":"exact-leaf-required","taxonomyUnchanged":true,"seed":seed}));
+            }
+            target_pool(&nodes,&[id.to_owned()],&exclusions,b)?
+        }else if policy.get("allowedKinds").is_some()&&structured==Some("constrained"){
+            let id=value.ok_or("E_TYPE: canonical Methodology branch")?;
+            if !nodes.get(id).is_some_and(|node|!selectable_leaf(node,id)){
+                return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,"query":id,"alternatives":[],"reason":"exact-branch-required","taxonomyUnchanged":true,"seed":seed}));
+            }
+            target_pool(&nodes,&[id.to_owned()],&exclusions,b)?
+        }else if policy.get("allowedKinds").is_some()&&structured==Some("literal"){
+            let id=value.ok_or("E_TYPE: literal Methodology selection")?;
+            if !named_pools(taxonomy,&nodes,id,false,&exclusions,b)?.is_empty(){
+                return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,"query":id,"alternatives":[],"reason":"canonical-identity-not-literal","taxonomyUnchanged":true,"seed":seed}));
+            }
+            let fragment=selection.get("operativeFragment").cloned().unwrap_or(Value::Null);
+            if fragment.is_null(){unresolved.push(json!({"slot":slot,"literal":id,"obligation":"construct-scoped-operative-fragment"}));}
+            if literals.get(id).is_some_and(|prior|prior!=&fragment){return Err("E_CONFLICT: one literal has different operative fragments".into())}
+            literals.insert(id.to_owned(),fragment);vec![id.to_owned()]
+        }else if let Some(query)=constrained{
             let alternatives=named_pools(taxonomy,&nodes,query,true,&exclusions,b)?;
             if alternatives.len()!=1{return Ok(json!({"pin":pin(snapshot),"state":"clarification-required","slot":slot,
                 "query":query,"alternatives":alternatives,"reason":if alternatives.is_empty(){"semantic-branch-interpretation-required"}else{"materially-different-eligible-pools"},
@@ -516,12 +607,12 @@ pub(crate) fn methodology_select_bounded(snapshot:&Value,q:&Value,b:&mut crate::
             b.charge(size.div_ceil(32)+1,0)?;
             bindings.push(binding);
         }
-        candidates.push(json!({"index":index,"group":if count==15{json!(index/5)}else{Value::Null},"bindings":bindings,"frozen":true}));
+        candidates.push(json!({"index":index,"group":if policy["phaseOnePopulation"]==15&&count==15{json!(index/5)}else{Value::Null},"bindings":bindings,"frozen":true}));
     }
     let mut controls=Map::new();if let Some(values)=q["controls"].as_object(){
         let available=keyed(&methodology["controls"])?;for (id,value) in values{
             let control=available.get(id).ok_or("E_UNAVAILABLE: methodology-specific control")?;
-            controls.insert(id.clone(),control_value(control,number(value)?)?);
+            controls.insert(id.clone(),evaluate_methodology_control(control,value)?);
         }}
     Ok(json!({"pin":pin(snapshot),"seed":seed,"candidates":candidates,"controls":controls,
         "constructionObligations":unresolved,"taxonomyUnchanged":true,"replacementAcrossCandidates":true,
@@ -2027,5 +2118,67 @@ mod character_deform_budget_fixtures{
         assert_eq!(snapshot["objects"]["mesh"]["payload"]["vertices"][0],json!([1,2,3]));
         let mut denied=Budget::new(Limits{work:1,..Default::default()},&cancel);
         assert!(character_deform_bounded(&snapshot,&q,&mut denied).unwrap_err().to_string().contains("E_RESOURCE_EXHAUSTED"));
+    }
+}
+
+#[cfg(test)]
+mod methodology_source_policy_fixtures{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn authored_methodology_controls_use_exact_native_dispatch_and_declared_domain()->Result<()>{
+        use crate::operative::{Budget,Limits};
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":{
+            "op":"knowledge.evaluate-control","control":{"op":"input","path":"/control"},"score":{"op":"input","path":"/score"}}});
+        let stop=AtomicBool::new(false);
+        let run=|control:Value,score:Value|->Result<Value>{
+            let input=json!({"control":control,"score":score});
+            let mut budget=Budget::new(Limits::default(),&stop);
+            let mut no_call=|_:u32,_:&Value,_:u64,_:u64|->Result<(Value,u64)>{Err("undeclared test call".into())};
+            crate::native_program::execute(&program,&input,&mut budget,&mut no_call)
+        };
+        let control=json!({"minimum":100.25,"maximum":900.75,"autonomous":false,"units":"authored",
+            "calibration":{"kind":"source-polynomial","sourceRevision":"exact","coefficients":[0.0,2.0,-1.0]}});
+        let observed=run(control.clone(),json!(345.125))?;
+        assert_eq!(observed["value"],689.25);assert_eq!(observed["input"],345.125);
+        assert_eq!(observed["units"],"authored");assert_eq!(observed["historicalCalibrationRecovered"],true);
+        assert!(run(control.clone(),json!(100)).is_err());assert!(run(control.clone(),json!(901)).is_err());
+        assert!(run(control.clone(),json!("X")).is_err());
+        let mut free=control.clone();free["autonomous"]=json!(true);
+        assert_eq!(run(free,json!("X"))?["value"],"X");
+        assert_eq!(run(json!({}),json!(-50))?["value"],-25.0);
+        assert!(run(json!({}),json!(101)).is_err());
+        assert!(run(json!({"minimum":4,"maximum":3}),json!("X")).is_err());
+        let parabolic=json!({"minimum":150,"maximum":350});
+        assert_eq!(run(parabolic,json!(225))?["value"],506.25);
+        Ok(())
+    }
+
+    #[test]
+    fn methodology_fixed_selection_cannot_turn_into_roulette_and_zero_slots_are_valid()->Result<()>{
+        let mut snapshot=json!({"namespace":"source","revision":"exact","methodology":{
+            "taxonomy":{"roots":["branch"],"nodes":{"branch":{"name":"Branch","leaves":["a","b"]}},
+                "entries":{"a":{"name":"A"},"b":{"name":"B"}}},
+            "selectionPolicy":{"allowedKinds":["fixed"],"minimumTerms":1,"maximumTerms":1,"fixedCount":1},"controls":{}}});
+        let request=json!({"expected":"exact","count":1,"seed":42,"selections":[{"kind":"fixed","value":"a"}]});
+        let result=methodology_select(&snapshot,&request)?;
+        assert_eq!(result["candidates"][0]["bindings"][0]["identity"],"a");
+        assert_eq!(result["taxonomyUnchanged"],true);
+        for row in [json!({"kind":"wildcard","value":"X"}),json!({"kind":"constrained","value":"branch"}),
+            json!({"kind":"fixed","value":"unknown","openLiteral":true})]{
+            let mut rejected=request.clone();rejected["selections"]=json!([row]);assert!(methodology_select(&snapshot,&rejected).is_err());
+        }
+        for id in ["branch","unknown"]{
+            let mut rejected=request.clone();rejected["selections"]=json!([{"kind":"fixed","value":id}]);
+            assert_eq!(methodology_select(&snapshot,&rejected)?["state"],"clarification-required");
+        }
+        let mut wrong_count=request.clone();wrong_count["count"]=json!(2);
+        assert!(methodology_select(&snapshot,&wrong_count).is_err());
+        snapshot["methodology"]["selectionPolicy"]=json!({"allowedKinds":[],"minimumTerms":0,"maximumTerms":0,"fixedCount":1});
+        let mut zero=request;zero["selections"]=json!([]);
+        let frozen=methodology_select(&snapshot,&zero)?;
+        assert_eq!(frozen["candidates"][0]["bindings"],json!([]));assert_eq!(frozen["candidates"][0]["frozen"],true);
+        Ok(())
     }
 }

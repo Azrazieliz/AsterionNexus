@@ -27,6 +27,19 @@ public final class NexusSampleClock {
         }
         return ends;
     }
+    /** Exact rounded absolute musical clock. A musical meter or tempo has
+     * no arbitrary practical-range limit; nonempty sample intervals, actual
+     * representation extent and device resources govern admission instead. */
+    public static long musicalFrame(long completedBars,int rate,int bpm,int beats){
+        if(completedBars<0||rate<=0||bpm<=0||beats<=0)throw new IllegalArgumentException("Check the positive musical clock.");
+        long ticks=Math.multiplyExact(Math.multiplyExact(completedBars,(long)beats),60L);
+        return Math.addExact(Math.multiplyExact(ticks,rate),bpm/2L)/bpm;
+    }
+    public static void requireClockMemory(int count){
+        if(count<1)throw new IllegalArgumentException("A section clock requires a positive count.");
+        Runtime vm=Runtime.getRuntime();long bytes=Math.multiplyExact((long)count,Long.BYTES);
+        if(bytes>(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/4)throw new IllegalStateException("Insufficient live memory for section clock.");
+    }
     public static long startFrame(long micros,int rate){
         if(micros<0||rate<=0)throw new IllegalArgumentException("Check the track start time.");
         return Math.addExact(Math.multiplyExact(micros,rate),MICROS-1)/MICROS;

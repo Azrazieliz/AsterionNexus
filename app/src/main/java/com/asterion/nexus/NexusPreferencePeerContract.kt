@@ -63,7 +63,10 @@ internal object NexusPreferencePeerContract {
     data class CalibrationRequest(val scope:Scope,val voluntary:Boolean)
     data class AgendaKey(val domain:String,val term:String,val scope:String="{}")
     data class AgendaRequest(val authority:String?,val revision:Long?,val after:AgendaKey?,val limit:Int)
-    data class UsageQuery(val authority:String?,val revision:Long?,val limit:Int)
+    data class UsagePosition(val last:Long,val sha:String){
+        fun wire()=JSONObject().put("last",last).put("sha256",sha)
+    }
+    data class UsageQuery(val authority:String?,val revision:Long?,val limit:Int,val after:UsagePosition?=null)
     data class UsageReceipt(val authority:String,val sha:String,val revision:Long,val observedAt:Long,val disposition:String)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
@@ -109,9 +112,13 @@ internal object NexusPreferencePeerContract {
         return AgendaRequest(a,r,after,if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10)
     }
     fun usageQuery(row:JSONObject):UsageQuery{
-        expect(row,setOf("schema"),setOf("expectedAuthority","expectedRevision","limit"))
-        return UsageQuery(authority(row),if(row.has("expectedRevision"))integer(row,"expectedRevision",0,Long.MAX_VALUE)else null,
-            if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10)
+        expect(row,setOf("schema"),setOf("expectedAuthority","expectedRevision","limit","after"))
+        val a=authority(row);val r=if(row.has("expectedRevision"))integer(row,"expectedRevision",0,Long.MAX_VALUE)else null
+        val after=if(row.has("after"))row.getJSONObject("after").let{cursor->
+            require(a!=null&&r!=null);expect(cursor,setOf("last","sha256"))
+            UsagePosition(integer(cursor,"last",1,Long.MAX_VALUE),text(cursor,"sha256",64).also{require(it.matches(Regex("[a-f0-9]{64}")))})
+        }else null
+        return UsageQuery(a,r,if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10,after)
     }
     fun usageReceipt(row:JSONObject):UsageReceipt{
         expect(row,setOf("schema","expectedAuthority","sha256","revision","observedAt","disposition"))
@@ -287,8 +294,10 @@ internal object NexusPreferencePeerContract {
         expect(row,setOf("schema","profile","reportId","disposition","result","receiptSha256"))
         val result=row.getJSONObject("result")
         expect(result,setOf("schema","profile","reportId","project","repositoryId","repositoryRevision","sourceSnapshotDigest","indexTaskId",
-            "authorizationId","jobId","resultDigest","resultState","outcome","ownerConfirmed","sourceModified","publicationAuthorized","behaviorQualified"),setOf("candidateDigest"))
-        require(result.getString("schema")=="asterion.control.nexus-improvement-result/1"&&result.getString("profile")==profile&&result.getString("reportId")==id)
+            "authorizationId","jobId","resultDigest","resultState","outcome","ownerConfirmed","sourceModified","publicationAuthorized","behaviorQualified"),
+            setOf("candidateDigest","qualificationReceiptDigest","hostObservationJson"))
+        val version=result.getString("schema")
+        require(version in setOf("asterion.control.nexus-improvement-result/1","asterion.control.nexus-improvement-result/2")&&result.getString("profile")==profile&&result.getString("reportId")==id)
         for(key in listOf("project","repositoryId","repositoryRevision"))text(result,key,512)
         fun hash(key:String)=text(result,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
         hash("sourceSnapshotDigest");hash("resultDigest")
@@ -297,10 +306,69 @@ internal object NexusPreferencePeerContract {
         require(result.getString("indexTaskId")!=result.getString("jobId"))
         text(result,"resultState",128).also{require(it.matches(Regex("[a-z0-9_-]+"))&&it !in setOf("queued","running","accepted","pending","in_progress"))}
         val outcome=text(result,"outcome",40)
-        require(outcome in setOf("investigation-unresolved","isolated-candidate-verified"))
-        require(result.has("candidateDigest")== (outcome=="isolated-candidate-verified"))
-        if(result.has("candidateDigest"))hash("candidateDigest")
-        require(result.get("ownerConfirmed")==true&&result.get("sourceModified")==false&&result.get("publicationAuthorized")==false&&result.get("behaviorQualified")==false)
+        require(result.get("ownerConfirmed")==true&&result.get("publicationAuthorized")==false)
+        if(version.endsWith("/1")){
+            require(!result.has("qualificationReceiptDigest")&&!result.has("hostObservationJson"))
+            require(outcome in setOf("investigation-unresolved","isolated-candidate-verified"))
+            require(result.has("candidateDigest")== (outcome=="isolated-candidate-verified"))
+            if(result.has("candidateDigest"))hash("candidateDigest")
+            require(result.get("sourceModified")==false&&result.get("behaviorQualified")==false)
+        }else{
+            hash("candidateDigest");val digest=hash("qualificationReceiptDigest");val raw=literal(result,"hostObservationJson")
+            require(NexusCorpusProtocol.digest(raw)==digest)
+            val host=JSONObject(raw)
+            val common=setOf("schema","profile","reportId","authorizationId","jobId","resultDigest","candidateDigest","phase","sequence",
+                "approvalDigest","packageDigest","sourceSnapshotDigest","repositoryId","baselineCommit","branch","sourceModified","behaviorQualified",
+                "publicationAuthorized","installed")
+            for(key in listOf("profile","reportId","authorizationId","jobId","resultDigest","candidateDigest","sourceSnapshotDigest","repositoryId"))
+                require(host.getString(key)==result.getString(key))
+            val sha=NexusCorpusProtocol.sha
+            for(key in listOf("approvalDigest","packageDigest"))require(sha.matches(text(host,key,64)))
+            val baseline=text(host,"baselineCommit",40)
+            require(baseline.matches(Regex("[0-9a-f]{40}"))&&baseline==result.getString("repositoryRevision"))
+            val branch=text(host,"branch");require(branch.startsWith("refs/heads/")&&!branch.contains(".."))
+            val phase=text(host,"phase",24)
+            if(phase=="qualification-failed"){
+                expect(host,common+setOf("failedStage","failedTest"))
+                require(host.getString("schema")=="asterion.control.nexus-repair-failure/1"&&integer(host,"sequence",1,1)==1L&&
+                    outcome=="independent-qualification-failed"&&host.get("sourceModified")==false&&result.get("sourceModified")==false&&
+                    host.get("behaviorQualified")==false&&result.get("behaviorQualified")==false&&host.get("publicationAuthorized")==false&&host.get("installed")==false)
+                val stage=text(host,"failedStage",32);require(stage in setOf("targetBaseline","regressionBaseline","targetCandidate","regressionCandidate"))
+                val test=host.getJSONObject("failedTest")
+                expect(test,setOf("tree","exitCode","testReceipt","runner","witness","expectedExitCode","witnessObserved"))
+                require(text(test,"tree",40).matches(Regex("[0-9a-f]{40}"))&&sha.matches(text(test,"testReceipt",64))&&text(test,"runner",24) in setOf("isolated_container","isolated_vm"))
+                // Interrupted or rejected qualification is not a successful behavioral observation.
+                val code=integer(test,"exitCode",-255,255);val expected=integer(test,"expectedExitCode",0,255)
+                require((if(stage=="targetBaseline")expected in setOf(1L,101L)else expected==0L)&&test.get("witnessObserved") is Boolean&&
+                    (code!=expected||test.get("witnessObserved")==false))
+                literal(test,"witness")
+            }else{
+            expect(host,common+setOf("candidateCommit","candidateTree","targetBaseline","regressionBaseline","targetCandidate","regressionCandidate"))
+            require(host.getString("schema")=="asterion.control.nexus-repair-observation/1")
+            val candidate=text(host,"candidateCommit",40);val tree=text(host,"candidateTree",40)
+            require(listOf(candidate,tree).all{it.matches(Regex("[0-9a-f]{40}"))}&&baseline!=candidate)
+            val expected=when(phase){
+                "qualified"->1 to "independent-source-qualified"
+                "activated"->2 to "reviewed-source-activated"
+                "rolled-back"->3 to "reviewed-source-rolled-back"
+                else->throw IllegalArgumentException("Unrecognized repair phase")
+            }
+            require(integer(host,"sequence",1,3).toInt()==expected.first&&outcome==expected.second)
+            require(host.get("sourceModified")== (phase=="activated")&&result.get("sourceModified")==host.get("sourceModified")&&
+                host.get("behaviorQualified")==true&&result.get("behaviorQualified")==true&&host.get("publicationAuthorized")==false&&host.get("installed")==false)
+            fun run(key:String,expectedExit:Int?,expectedTree:String?):String{
+                val test=host.getJSONObject(key);expect(test,setOf("tree","exitCode","testReceipt","runner","witness"))
+                val testTree=text(test,"tree",40);require(testTree.matches(Regex("[0-9a-f]{40}"))&&(expectedTree==null||testTree==expectedTree))
+                val code=integer(test,"exitCode",0,255).toInt();require(if(expectedExit==null)code in setOf(1,101)else code==expectedExit)
+                require(sha.matches(text(test,"testReceipt",64))&&text(test,"runner",24) in setOf("isolated_container","isolated_vm"))
+                literal(test,"witness");return testTree
+            }
+            val originalTree=run("targetBaseline",null,null)
+            require(originalTree!=tree)
+            run("regressionBaseline",0,originalTree);run("targetCandidate",0,tree);run("regressionCandidate",0,tree)
+            require(listOf("targetBaseline","regressionBaseline","targetCandidate","regressionCandidate").map{host.getJSONObject(it).getString("testReceipt")}.distinct().size==4)
+            }
+        }
         val receiptSha=text(row,"receiptSha256",64)
         require(receiptSha==NexusCorpusProtocol.digest(result))
         return ImprovementReceipt(profile,id,disposition,result,receiptSha)

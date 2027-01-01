@@ -63,7 +63,8 @@ internal object NexusE08RawApertures{
         require(folder.canonicalFile==folder.absoluteFile&&(folder.isDirectory||folder.mkdir()||folder.isDirectory))
         return AtomicFile(File(folder,sha+".json"))
     }
-    private fun cachedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal):JSONObject?{
+    private fun savedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,
+                           signal:CancellationSignal):JSONObject?{
         signal.throwIfCanceled()
         val path=fieldFile(c,head,source.sha)
         val saved=try{NexusPhoneReview.load(path,maximumBytes=NexusJournalWire.request.toLong()+1024)}
@@ -71,16 +72,31 @@ internal object NexusE08RawApertures{
         catch(_:Exception){null}?:return null
         require(StandaloneRuntime.e08SemanticOriginalCurrent(source))
         val page=saved.optJSONObject("fieldPage")?:return null
-        return page.takeIf{saved.optString("rawCheckpointSha256")==head.getString("checkpointSha256")&&
-            saved.optString("rawRequestSha256")==head.getString("requestSha256")&&
-            saved.optBoolean("reviewOnly")&&!saved.optBoolean("calibrated")&&!saved.optBoolean("canonicalWrite")&&
-            !saved.optBoolean("automaticFilingAuthority")&&
-            it.optString("schema")=="asterion.e08-raw-original-field/1"&&it.optString("source")==source.sha&&
-            it.optString("edition")==saved.optString("edition")&&it.optJSONArray("extent")?.toString()==extent.toString()}
+        return saved.takeIf{it.optString("rawCheckpointSha256")==head.getString("checkpointSha256")&&
+            it.optString("rawRequestSha256")==head.getString("requestSha256")&&
+            it.optBoolean("reviewOnly")&&!it.optBoolean("calibrated")&&!it.optBoolean("canonicalWrite")&&
+            !it.optBoolean("automaticFilingAuthority")&&
+            page.optString("schema")=="asterion.e08-raw-original-field/1"&&page.optString("source")==source.sha&&
+            page.optString("edition")==it.optString("edition")&&page.optJSONArray("extent")?.toString()==extent.toString()}
     }
-    private fun acquireField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal,maximum:Long):JSONObject{
-        cachedField(c,head,source,extent,signal)?.let{return it}
+    private fun cachedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal):JSONObject?=
+        savedField(c,head,source,extent,signal)?.getJSONObject("fieldPage")
+    private fun acquireField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal,maximum:Long,
+                             rawWitnessRequired:Boolean=false):JSONObject{
+        savedField(c,head,source,extent,signal)?.let{saved->
+            if(!rawWitnessRequired||namedWitness(saved,head,source,extent)!=null)return saved.getJSONObject("fieldPage")
+        }
+        var pixelWitness:String?=null
         val result=StandaloneRuntime.withE08SemanticOriginalFile(source,NexusPhoneBudget.spendable(c.cacheDir),signal){file->
+            if(rawWitnessRequired){
+                val orientation=android.media.ExifInterface(file.absolutePath).getAttribute(android.media.ExifInterface.TAG_ORIENTATION)
+                require(orientation==null||orientation.toIntOrNull()==android.media.ExifInterface.ORIENTATION_NORMAL){
+                    "Independent region annotation uses unrotated original coordinates"}
+                val (w,h)=NexusE08VisualSamples.extent(file,signal)
+                require(extent.length()==2&&extent.getLong(0)==h.toLong()&&extent.getLong(1)==w.toLong())
+                val sampled=NexusE08VisualSamples.aperture(file,w,h,NexusE08VisualApertures.Rect(0,0,w,h))
+                pixelWitness=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(sampled))
+            }
             val original=JSONObject().put("source",source.sha).put("codec",codec(file)).put("extent",extent)
             val payload=JSONObject().put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false)
                 .put("originals",JSONArray().put(original))
@@ -89,6 +105,14 @@ internal object NexusE08RawApertures{
         val page=result.getJSONObject("fieldPage")
         require(page.getString("source")==source.sha&&page.getString("edition")==result.getString("edition")&&
             page.getJSONArray("extent").toString()==extent.toString()&&StandaloneRuntime.e08SemanticOriginalCurrent(source))
+        pixelWitness?.let{pixel->
+            result.put("independentRawWitness",JSONObject().put("schema","nexus.e08-independent-raw-witness/1")
+                .put("source",source.sha).put("bytes",source.bytes).put("extent",extent)
+                .put("coordinateFrame","original-top-left-y-down-unrotated").put("sampledRasterSha256",pixel)
+                .put("fieldSha256",page.getString("fieldSha256")).put("fieldDigest",p.digest(page))
+                .put("rawCheckpointSha256",head.getString("checkpointSha256")).put("rawRequestSha256",head.getString("requestSha256"))
+                .put("semanticGroundTruth",false).put("canonicalWrite",false))
+        }
         val file=fieldFile(c,head,source.sha)
         // Do not fill the phone merely to retain an optimization. Current
         // fit can still use the freshly measured field if caching is unsafe.
@@ -428,6 +452,36 @@ internal object NexusE08RawApertures{
     /** Named independent assertions are distinct from reviewed owner
      * teaching. Use the same exact learned field and signed native source
      * transport, without creating an owner-review row or changing weights. */
+    /** Exact raw source witness independent of an already calibrated E08
+     * interpretation. The raster digest measures true sampled RGB, and the
+     * field digest binds the private native acquisition checkpoint. Neither
+     * supplies the external signed semantic annotation. */
+    data class NamedRawWitness(val proof:String,val raster:String)
+    fun cachedNamedRawWitness(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,
+                              signal:CancellationSignal):NamedRawWitness?{
+        val saved=savedField(c,head,source,extent,signal)?:return null
+        return namedWitness(saved,head,source,extent)
+    }
+    private fun namedWitness(saved:JSONObject,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray):NamedRawWitness?{
+        val page=saved.getJSONObject("fieldPage")
+        val witness=saved.optJSONObject("independentRawWitness")?:return null
+        return runCatching{
+            require(witness.getString("schema")=="nexus.e08-independent-raw-witness/1"&&witness.getString("source")==source.sha&&
+                witness.getLong("bytes")==source.bytes&&p.canonical(witness.getJSONArray("extent"))==p.canonical(extent)&&
+                witness.getString("coordinateFrame")=="original-top-left-y-down-unrotated"&&witness.getString("fieldDigest")==p.digest(page)&&
+                witness.getString("fieldSha256")==page.getString("fieldSha256")&&witness.getString("rawCheckpointSha256")==head.getString("checkpointSha256")&&
+                witness.getString("rawRequestSha256")==head.getString("requestSha256")&&witness.opt("semanticGroundTruth")==false&&witness.opt("canonicalWrite")==false)
+            val raster=witness.getString("sampledRasterSha256");require(p.sha.matches(raster))
+            NamedRawWitness(p.digest(witness),raster)
+        }.getOrNull()
+    }
+    fun namedRawWitness(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,
+                       signal:CancellationSignal):NamedRawWitness?{
+        NexusVisualLessonVault.enforceBoundaries(c,setOf(source.sha),emptySet(),signal)
+        NexusCreatorPersonalVault.enforceBoundaries(c,setOf(source.sha),emptySet(),signal)
+        acquireField(c,head,source,extent,signal,NexusJournalWire.request.toLong(),rawWitnessRequired=true)
+        return cachedNamedRawWitness(c,head,source,extent,signal)
+    }
     fun namedHead(c:Context):JSONObject?=parent(c)
     fun namedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal):JSONObject{
         val maximum=NexusJournalWire.request.toLong()

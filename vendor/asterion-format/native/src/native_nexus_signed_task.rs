@@ -181,7 +181,7 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
                     return Err("E_TYPE: exact fixed Sound section, not alternate notation".into());
                 }
             }
-            integer(&q["bpm"],30,300)?;integer(&q["beats"],1,16)?;integer(&q["bars"],1,i32::MAX as u64)?;
+            integer(&q["bpm"],1,i32::MAX as u64)?;integer(&q["beats"],1,i32::MAX as u64)?;integer(&q["bars"],1,i32::MAX as u64)?;
             if (score.len() as u64).checked_mul(q["bars"].as_u64().unwrap()).is_none_or(|n|n>i32::MAX as u64){return Err("E_SHAPE: signed score clock addressing".into());}
         },
         6=>{

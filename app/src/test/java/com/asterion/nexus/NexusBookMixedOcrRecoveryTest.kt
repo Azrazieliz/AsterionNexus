@@ -30,4 +30,16 @@ class NexusBookMixedOcrRecoveryTest{
         val incomplete=changed.copy(boxesDetected=2)
         assertTrue(runCatching{NexusBookOcr.reconcileMixed(a,incomplete)}.isFailure)
     }
+    @Test fun ambiguousSameRegionRecoveryMustContinueToCoverBothOriginalReceipts(){
+        val a=result("cjk",listOf(region("雪が降る。눈이 온다",0.1,0.2,0.4,0.03)))
+        val b=result("korean",listOf(region("雪が降る。비가 온다",0.1,0.2,0.4,0.03)))
+        // Both actual OCR engines in the crop must agree. The strict mode
+        // cannot use the ordinary script-specific confidence preference.
+        assertTrue(runCatching{NexusBookOcr.reconcileMixed(a,b,strictWording=true)}.isFailure)
+        val recovered=region("雪が降る。눈이 온다",0.1,0.2,0.4,0.03)
+        val matching=NexusBookOcr.reconcileMixed(a,b){listOf(recovered)}
+        assertEquals(listOf(recovered),matching.regions)
+        assertTrue(matching.modelVersion.contains("dual-region-reopen-v1"))
+        assertTrue(runCatching{NexusBookOcr.reconcileMixed(a,b){listOf(region("눈이 온다",0.1,0.2,0.12,0.03))}}.isFailure)
+    }
 }

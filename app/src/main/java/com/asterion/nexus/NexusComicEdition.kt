@@ -186,7 +186,8 @@ internal object NexusComicEdition {
                 val safe=bubble(line,w,h,pixel,stop)
                 if(safe==null){retainedOutside.add(line);continue}
                 val detectedLanguage=NexusTranslationQueue.scriptEvidence(region.text)
-                if(detectedLanguage.mixed||!allowMixedLanguages&&detectedLanguage.language!=null&&detectedLanguage.language!=language){
+                if(detectedLanguage.mixed&&(!allowMixedLanguages||NexusMixedReadablePassages.plan(region.text,null,"mul",emptyMap())==null)||
+                    !allowMixedLanguages&&detectedLanguage.language!=null&&detectedLanguage.language!=language){
                     unresolved.put(evidence(line).put("reason","Conflicting source language inside a speech bubble; confirm original wording"));continue
                 }
                 val existing=groups.getOrPut(safe.box){safe to mutableListOf()}
@@ -228,20 +229,39 @@ internal object NexusComicEdition {
                 .put("untouched",JSONArray(untouched.map{(key,line)->JSONObject().put("key",key)
                     .put("rect",rect(line.box)).put("source",line.text)
                     .put("outside_dialogue",line in retainedOutside)}))
-            fun observedLanguages(d:Dialogue)=d.lines.mapNotNull{NexusTranslationQueue.scriptEvidence(it.text).language}.toSet()
-            fun dialogueLanguage(d:Dialogue)=observedLanguages(d).singleOrNull()?:language
+            fun observedLanguages(d:Dialogue)=d.lines.flatMap{line->
+                val evidence=NexusTranslationQueue.scriptEvidence(line.text)
+                if(evidence.mixed)NexusMixedReadablePassages.plan(line.text,null,"mul",emptyMap())?.mapNotNull{it.language}.orEmpty()
+                else listOfNotNull(evidence.language)
+            }.toSet()
+            fun mixedDialogue(d:Dialogue)=observedLanguages(d).size>1||d.lines.any{NexusTranslationQueue.scriptEvidence(it.text).mixed}
+            fun dialogueLanguage(d:Dialogue)=if(mixedDialogue(d))"mul" else observedLanguages(d).singleOrNull()?:language
             fun readingLines(d:Dialogue):List<Line>{
                 val lines=d.lines
                 val verticalOrder=dialogueLanguage(d) in setOf("ja","zh")&&lines.count(::vertical)*2>=lines.size
                 return if(verticalOrder)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
                     else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
             }
-            fun literal(d:Dialogue)=readingLines(d).joinToString(if(dialogueLanguage(d) in setOf("ja","zh"))"" else " "){it.text}
+            fun literal(d:Dialogue)=readingLines(d).joinToString(when(dialogueLanguage(d)){
+                "ja","zh"->"";"mul"->"\n";else->" "
+            }){it.text}
             // Multiple Chinese vertical columns need an independently
             // observed in-bubble reading direction. An owner panel-order
             // choice does not certify the order of its internal lines.
             fun chineseLinesUnresolved(d:Dialogue):Boolean{
-                if(observedLanguages(d).size>1)return true
+                if(mixedDialogue(d)){
+                    if(!allowMixedLanguages||NexusMixedReadablePassages.plan(literal(d),null,"mul",emptyMap())==null)return true
+                    // Single OCR region has its own independently attested
+                    // text order; multiple mixed-script lines must be
+                    // unambiguously aligned horizontal rows, not a guessed
+                    // vertical/horizontal hybrid composition.
+                    if(d.lines.size<=1)return false
+                    if(d.lines.any(::vertical))return true
+                    val ordered=d.lines.sortedBy{it.box.top}
+                    return ordered.zipWithNext().any{(a,b)->
+                        a.box.bottom>b.box.top||minOf(a.box.right,b.box.right)<=maxOf(a.box.left,b.box.left)
+                    }
+                }
                 if(dialogueLanguage(d)!="zh"||d.lines.size<=1)return false
                 if(d.lines.any(::vertical)){
                     if(!d.lines.all(::vertical))return true
@@ -260,7 +280,8 @@ internal object NexusComicEdition {
             val ambiguousLines=byKey.filterValues(::chineseLinesUnresolved).keys
             val sources=schedule.keys.associateWith{literal(byKey.getValue(it))}
             val layoutRanks=completeLayout.keys.withIndex().associate{it.value to it.index}
-            fun adjacent(a:String,b:String)=schedule.confirmed&&a !in ambiguousLines&&b !in ambiguousLines&&dialogueLanguage(byKey.getValue(a))==dialogueLanguage(byKey.getValue(b))&&(untouched.isEmpty()||
+            fun adjacent(a:String,b:String)=schedule.confirmed&&a !in ambiguousLines&&b !in ambiguousLines&&
+                dialogueLanguage(byKey.getValue(a))!="mul"&&dialogueLanguage(byKey.getValue(a))==dialogueLanguage(byKey.getValue(b))&&(untouched.isEmpty()||
                 completeLayout.confirmed&&layoutRanks.getValue(b)==layoutRanks.getValue(a)+1)
             var preceding:NexusProseContext.Prior?=null
             for((ordinal,dialogueKey) in schedule.keys.withIndex()){

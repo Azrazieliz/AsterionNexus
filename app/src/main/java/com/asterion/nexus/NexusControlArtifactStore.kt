@@ -27,6 +27,9 @@ internal object NexusControlArtifactStore {
                 !p.sha.matches(sha256) || bytes !in 200..NexusControlGrants.MAX_WRITE_BYTES)
                 throw ControlDenied("INVALID_REQUEST")
         }
+        /** All fields fixed-width or bounded ASCII except numeric extent.
+         * Hash the exact request identity before the owner confirms the grant. */
+        fun pin()=p.digest(listOf(operationId,profile,namespace,revision,bytes.toString(),sha256).joinToString("\u0000"))
         companion object {
             fun parse(body: JSONObject): Request {
                 if (body.keys().asSequence().toSet() != setOf("operationId", "profile", "namespace", "revision", "bytes", "sha256"))
@@ -50,7 +53,7 @@ internal object NexusControlArtifactStore {
         val label = q.profile + "-" + q.namespace + ".asterion"
         val options: String
         init {
-            if (q.bytes > grant.maxBytes) throw ControlDenied("OUT_OF_SCOPE")
+            if (q.bytes > grant.maxBytes||grant.requestPin?.let{it!=q.pin()||q.bytes!=grant.maxBytes}==true) throw ControlDenied("OUT_OF_SCOPE")
             val trust = NexusNativeDocumentSession.validatedTrust(grant.trustJson)
             if (!trust.getJSONObject("trustedKeys").has(q.namespace)) throw ControlDenied("OUT_OF_SCOPE")
             // No revision selector: authenticate the current physical head,
@@ -120,6 +123,28 @@ internal object NexusControlArtifactStore {
         FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
     }
 
+    /** Only the provider's durable ready hardlink may reconcile a target
+     * linked before an interrupted registry commit. Identical bytes at an
+     * unrelated inode or a symlink can never be adopted as that write. */
+    internal fun publishRecoverable(stage:File,directory:File,q:Request){
+        val dest=File(directory,q.sha256)
+        if(Files.notExists(dest.toPath(),LinkOption.NOFOLLOW_LINKS)){publishNew(stage,directory,q);return}
+        require(stage.canonicalFile==stage&&directory.canonicalFile==directory&&Files.isRegularFile(stage.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+            Files.isRegularFile(dest.toPath(),LinkOption.NOFOLLOW_LINKS)&&Files.isSameFile(stage.toPath(),dest.toPath())&&
+            NexusOriginalStore.matches(stage,q.bytes,q.sha256)){"Existing target does not belong to this exact verified ready write"}
+        FileChannel.open(directory.toPath(),StandardOpenOption.READ).use{it.force(true)}
+    }
+    private fun ready(root:File,b:Binding)=File(File(root,"staging"),"control-"+b.approval+"-"+b.q.pin()+".ready").also{
+        require(it.canonicalFile==it)
+    }
+    private fun admitReady(stage:File,ready:File){
+        require(stage.canonicalFile==stage&&ready.canonicalFile==ready&&Files.isRegularFile(stage.toPath(),LinkOption.NOFOLLOW_LINKS))
+        // NOREPLACE and sync the directory before consuming the grant. A
+        // pending file cannot masquerade as an independently verified ready file.
+        Files.createLink(ready.toPath(),stage.toPath())
+        FileChannel.open(ready.parentFile!!.toPath(),StandardOpenOption.READ).use{it.force(true)}
+    }
+
     private const val SCHEMA = """CREATE TABLE IF NOT EXISTS control_artifact_receipts(
         approval TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, operation_id TEXT NOT NULL,
         collection_id TEXT NOT NULL, profile TEXT NOT NULL, namespace TEXT NOT NULL UNIQUE,
@@ -136,7 +161,7 @@ internal object NexusControlArtifactStore {
 
     private const val LOCATION_GUARD = " AND (m.selected_location IS NULL OR m.selected_location=l.id)"
 
-    private fun commit(context: Context, stage: File, directory: File, b: Binding, active: () -> Unit) {
+    private fun commit(context: Context, stage: File, directory: File, b: Binding, active: () -> Unit, recovering:Boolean=false) {
         val q = b.q
         val now = System.currentTimeMillis()
         NexusRegistry(context).controlArtifactWriter().use { helper ->
@@ -155,7 +180,7 @@ internal object NexusControlArtifactStore {
                 active()
                 // Link only after all uniqueness checks. In an ambiguous
                 // crash never delete/adopt an existing content-addressed file.
-                publishNew(stage, directory, q)
+                if(recovering)publishRecoverable(stage,directory,q)else publishNew(stage, directory, q)
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
         }
@@ -170,7 +195,8 @@ internal object NexusControlArtifactStore {
         val files = context.filesDir.canonicalFile
         val root = File(files, "nexus-library")
         val staging = File(root, "staging")
-        require(staging.canonicalFile == staging && request.bytes <= files.usableSpace / 2)
+        val usable=files.usableSpace;val reserve=maxOf(64L*1024*1024,usable/20)
+        require(staging.canonicalFile == staging && request.bytes <= (usable-reserve).coerceAtLeast(0L))
         check(staging.isDirectory || staging.mkdirs() || staging.isDirectory)
         val stage = File.createTempFile("control-", ".part", staging)
         try {
@@ -186,7 +212,17 @@ internal object NexusControlArtifactStore {
             }
             NexusPublicationLock.withLock(files) {
                 active()
-                grants.consumeWrite(who, token, grant) {
+                if(grant.requestPin!=null){
+                    // The durable ready alias binds already checked bytes to
+                    // this one approval and complete exact request. Keep it
+                    // until a post-commit readback succeeds.
+                    val prepared=ready(root,b);admitReady(stage,prepared)
+                    grants.finishExactWrite(who,token,grant,request.pin()){
+                        StandaloneRuntime.nexusSmartCollections(context).controlProject(b.collection,b.project,true){
+                            commit(context,prepared,File(root,"originals"),b,active)
+                        }
+                    }
+                }else grants.consumeWrite(who, token, grant) {
                     StandaloneRuntime.nexusSmartCollections(context).controlProject(b.collection, b.project, true) {
                         commit(context, stage, File(root, "originals"), b, active)
                     }
@@ -201,8 +237,13 @@ internal object NexusControlArtifactStore {
     fun receipt(context: Context, who: ControlPrincipal, token: String, request: Request, active: () -> Unit): JSONObject {
         active()
         val grants = NexusControlGrants(context.noBackupFilesDir)
-        val b = Binding(who, grants.approvalId(token), grants.requireReceipt(who, token), request)
+        val grant=try{grants.requireReceipt(who,token)}catch(e:ControlDenied){
+            if(e.code!="NOT_COMMITTED")throw e
+            grants.exactRecoveryGrant(who,token,request.pin())
+        }
+        val b = Binding(who, grants.approvalId(token), grant, request)
         val registry = NexusRegistry(context)
+        val files=context.filesDir.canonicalFile;val root=File(files,"nexus-library")
         fun find(): NexusRegistry.Item {
             val id = registry.corpusReadDatabase().use { db ->
                 if (!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_artifact_receipts'", null)
@@ -217,7 +258,28 @@ internal object NexusControlArtifactStore {
             }
             return registry.corpusFindLocation(id, request.sha256) ?: throw ControlDenied("STALE")
         }
-        val original = find()
+        val original = try{find()}catch(e:ControlDenied){
+            if(e.code!="NOT_COMMITTED"||grant.requestPin!=request.pin())throw e
+            val prepared=ready(root,b)
+            if(!Files.isRegularFile(prepared.toPath(),LinkOption.NOFOLLOW_LINKS))throw e
+            // Status may finish the one durable, previously validated
+            // operation. A missing ready file or unrelated target cannot
+            // create anything; no caller media is accepted by RECEIPT.
+            inspect(context,prepared,b){
+                active();if(grants.exactRecoveryGrant(who,token,request.pin())!=grant)throw ControlDenied("REVOKED")
+            }
+            NexusPublicationLock.withLock(files){
+                try{find()}catch(missing:ControlDenied){
+                    if(missing.code!="NOT_COMMITTED")throw missing
+                    active();grants.finishExactWrite(who,token,grant,request.pin()){
+                        StandaloneRuntime.nexusSmartCollections(context).controlProject(b.collection,b.project,true){
+                            commit(context,prepared,File(root,"originals"),b,active,recovering=true)
+                        }
+                    }
+                    find()
+                }
+            }
+        }
         inspect(context, registry.original(original), b) {
             active()
             if (grants.requireReceipt(who, token) != b.grant) throw ControlDenied("REVOKED")
@@ -227,6 +289,9 @@ internal object NexusControlArtifactStore {
         }
         active()
         if (grants.requireReceipt(who, token) != b.grant) throw ControlDenied("REVOKED")
+        // Retire only the provider-owned pending hardlink after successful
+        // readback. The registered original remains independently linked.
+        if(grant.requestPin!=null)Files.deleteIfExists(ready(root,b).toPath())
         return JSONObject().put("contract", "asterion.control.library/1").put("state", "committed")
             .put("operationId", request.operationId).put("projectId", b.project).put("collectionId", b.collection)
             .put("itemId", b.origin).put("profile", request.profile).put("namespace", request.namespace)

@@ -57,7 +57,8 @@ internal object ControlApprovalDetails {
         if (write != null) {
             val right = if (record.consumed) "Creation used · Receipt only" else "Create one file"
             return right + " · Control / " + write.projectId +
-                "\nSigning trust " + NexusCorpusProtocol.digest(write.trustJson).take(12)
+                "\nSigning trust " + NexusCorpusProtocol.digest(write.trustJson).take(12) +
+                (write.requestPin?.let { " · exact request " + it.take(12) + " · " + write.maxBytes + " bytes" } ?: "")
         }
         return record.items.joinToString("\n") { item ->
             val name = try { label(NexusControlLibraryProvider.matched(item).label) }
@@ -74,6 +75,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
     private val grants get() = NexusControlGrants(noBackupFilesDir)
     private lateinit var principal: ControlPrincipal
     private var callerUid = -1
+    private var exactWrite:NexusControlArtifactStore.Request?=null
+    private var exactWriteProject:String?=null
     private val expiry get() = System.currentTimeMillis() + 15 * 60_000L
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,6 +95,16 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
         } catch (_: Exception) {
             finish()
             return
+        }
+        if(mode==NexusControlLibraryProvider.APPROVE_WRITE&&
+            (intent.hasExtra("write_request_json")||intent.hasExtra("write_project"))){
+            try{
+                val raw=checkNotNull(intent.getStringExtra("write_request_json"))
+                require(raw.toByteArray(Charsets.UTF_8).size in 1..8192)
+                val project=checkNotNull(intent.getStringExtra("write_project"))
+                require(project.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")))
+                exactWrite=NexusControlArtifactStore.Request.parse(org.json.JSONObject(raw));exactWriteProject=project
+            }catch(_:Exception){finish();return}
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.filterTouchesWhenObscured = true
@@ -674,7 +687,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
 
     @Composable private fun WriteConsent() {
         val scope = rememberCoroutineScope()
-        var project by remember { mutableStateOf("") }
+        var project by remember { mutableStateOf(exactWriteProject?:"") }
         var trust by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
@@ -697,11 +710,13 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
             }
         }
         ControlLibraryPane("Allow one new Control artifact", "Create only · 15 minutes") {
-            Text("Control can add one validated Knowledge file, up to 32 MiB, to its dedicated project collection. It cannot replace an existing file or gain read access.")
+            val exact=exactWrite
+            Text(if(exact==null) "Control can add one validated Knowledge file under the older 32 MiB grant. It cannot replace an existing file or gain read access."
+                else "Control can add this one exact ${exact.profile} Knowledge file to its dedicated project collection. Revision ${exact.revision.take(12)} · ${exact.bytes} bytes · SHA-256 ${exact.sha256.take(12)}. It cannot replace an existing file or gain read access.")
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             OutlinedTextField(project, { project = it.take(64) }, label = { Text("Control project ID") },
-                enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Text("Use letters, numbers, underscores, or hyphens.")
+                enabled = !busy&&exactWriteProject==null, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if(exactWriteProject==null)Text("Use letters, numbers, underscores, or hyphens.")
             OutlinedButton(enabled = !busy, onClick = {
                 selectTrust.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
             }) { Text(if (trust == null) "Select public signing trust" else "Replace selected signing trust") }
@@ -719,7 +734,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                 "\n\nNo overwrite or Library reading is allowed.") },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                val write = ControlWrite(project, checkNotNull(trust), 32L shl 20)
+                val exact=exactWrite
+                val write = ControlWrite(project, checkNotNull(trust), exact?.bytes?:(32L shl 20),exact?.pin())
                 busy = true
                 scope.launch {
                     try { deliver { expiresAt -> grants.issueWrite(principal, write, expiresAt) } }

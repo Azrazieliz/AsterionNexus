@@ -810,6 +810,37 @@ public final class NexusRegistry {
         });
     }
 
+    /** Direct independently certified illustrated ZIP: the acquisition
+     * staging engine already reopened its complete clean image roster, so
+     * no synthetic CBZ review archive or owner acceptance is constructed.
+     * Publication authority is still issued separately by the queue's
+     * exact reading-readiness transaction. */
+    static String certifiedComicIdentity(String source,String revision){
+        if(source==null||!source.matches("[0-9a-f]{64}")||revision==null||
+                !revision.startsWith("mixed-certified-v1:")||!revision.contains(":comic-authority-v1:"))
+            throw new IllegalArgumentException("Invalid certified illustrated source identity");
+        return "comic-auto-release-v1:"+NexusOriginalStore.sourceKey(source+":"+revision+":direct-certified-reading");
+    }
+    Item adoptCertifiedComic(Item source,String revision,String title,long length,String digest,
+                             java.util.function.BooleanSupplier stopped)throws IOException{
+        if(source==null||source.sha256.equals(digest)||source.sourceKind.equals("nexus-translation")||
+                source.sourceKind.equals("nexus-comic-release")||!Set.of("application/vnd.comicbook+zip","application/x-cbz",
+                "application/zip","application/x-zip-compressed").contains(source.mime)||title==null||!title.endsWith(".zip")||
+                !title.equals(label(title,""))||title.contains("/")||title.contains("\\"))
+            throw new IOException("Invalid direct certified illustrated edition");
+        String identity=certifiedComicIdentity(source.sha256,revision);
+        String kind="nexus-comic-release";
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            Item previous=findSourceIdentity(kind,"device",identity);
+            if(previous!=null&&(!previous.sha256.equals(digest)||previous.length!=length||
+                    !translationSourceMatches(previous.sha256,source.sha256,revision)))
+                throw new IOException("The exact certified illustrated edition changed");
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptComicReadingRelease(privateRoot,app.getNoBackupFilesDir(),identity,true,length,digest,stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Certified comic registration paused");
+            return registerVerified(bytes,title,"application/zip",kind,"device",NexusOriginalStore.sourceKey(identity),true,null,source,revision,true);
+        });
+    }
+
     /** A separate private, image-only edition. Neither the review archive
      * nor an arbitrary selected URI is a possible handoff path. Preserve
      * the exact origin and source edge in one Registry transaction. */

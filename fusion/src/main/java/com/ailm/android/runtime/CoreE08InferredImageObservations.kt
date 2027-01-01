@@ -27,15 +27,24 @@ internal object CoreE08InferredImageObservations {
             val q=row.optJSONObject("qualification")?:return@mapNotNull null
             val confidence=row.optDouble("confidence",Double.NaN);val margin=row.optDouble("margin",Double.NaN)
             val bounds=row.optJSONArray("sourceBounds")?:return@mapNotNull null
+            val observationScope=row.optString("scope")
+            val full=observationScope=="image-candidate"
+            if(observationScope!="local-candidate"&&!full)return@mapNotNull null
+            if(full){
+                val extent=body.optJSONArray("sourceExtent")?:return@mapNotNull null
+                if(scope!="image"||row.optInt("region",0)!=-1||extent.length()!=2||bounds.length()!=4||
+                    bounds.optLong(0,-1)!=0L||bounds.optLong(1,-1)!=0L||bounds.optLong(2,-1)!=extent.optLong(1,-2)||
+                    bounds.optLong(3,-1)!=extent.optLong(0,-2))return@mapNotNull null
+            }
             if(family in setOf("CH","SE","RT")||name.isBlank()||!sha.matches(model)||row.optString("taxonomyScope")!=scope||
-                row.optString("scope")!="local-candidate"||row.opt("canonicalWrite")!=false||
+                row.opt("canonicalWrite")!=false||
                 row.opt("semanticLabelEstablished")!=false||pin.optString("schema")!="nexus.signed-k07-$scope-term/1"||
                 pin.optString("scope")!=scope||pin.optString("term")!=term||pin.optString("family")!=family||pin.optString("name")!=name||
                 pin.opt("canonicalWrite")!=false||!sha.matches(pin.optString("sha256"))||!sha.matches(pin.optString("entryDigest"))||
                 q.opt("admitted")!=true||q.opt("heldUsedByFit")!=false||q.opt("heldSourceGroupsIndependent")!=true||
                 q.opt("semanticAccuracyEstablished")!=false||q.opt("localizedRegionGroundTruth")!=false||q.opt("absenceIsUnknown")!=true||
                 q.optJSONArray("studyConfounders")?.length()!=0||q.optJSONArray("heldConfounders")?.length()!=0||
-                row.optString("confidenceKind")!="conservative-recorded-positive-vs-unlabeled-local-association"||
+                row.optString("confidenceKind")!=(if(full)"conservative-recorded-positive-vs-unlabeled-whole-image-association"else "conservative-recorded-positive-vs-unlabeled-local-association")||
                 !confidence.isFinite()||confidence<=0.0||confidence>1.0||!margin.isFinite()||margin<=0.0||
                 confidence>q.optDouble("heldAdjustedConservativeLift",0.0)+1e-12||
                 confidence>(q.optJSONObject("study")?.optDouble("conservativeLift90",0.0)?:0.0)+1e-12||
@@ -85,9 +94,33 @@ internal object CoreE08InferredImageObservations {
         }
         return index to group
     }
+    /** The page cursor is owned by Core's evidence transaction. Querying
+     * an original alone cannot advance it. The model generation is distinct
+     * from the general Gallery inference epoch. */
+    data class RetrievalPage(val image:Int,val generation:Long,val pin:String,val after:String,val through:String,val finished:Boolean)
+    fun retrievalPage(body:JSONObject):RetrievalPage?{
+        val value=body.optJSONObject("retrievalPage")?:return null
+        require(value.optString("schema")=="nexus.e08-inference-page/1")
+        require(body.optString("schema")=="nexus.e08-ordinary-semantic-candidates/1"&&body.opt("canonicalWrite")==false&&body.opt("semanticLabelEstablished")==false)
+        val image=value.getInt("imageId");val generation=value.getLong("generation")
+        val pin=value.getString("queryDigest");val after=value.getString("after");val through=value.getString("through")
+        val finished=value.getBoolean("finished")
+        require(image>0&&generation>=0&&sha.matches(pin)&&(after.isEmpty()||sha.matches(after))&&
+            (through.isEmpty()||sha.matches(through))&&through>=after&&finished==body.getBoolean("retrievalComplete"))
+        return RetrievalPage(image,generation,pin,after,through,finished)
+    }
+    fun hasPendingPage(raw:String?):Boolean=raw?.let{JSONObject(it).optJSONObject("ordinarySemanticCandidates")}
+        ?.let{retrievalPage(it)?.finished==false}==true
+
     fun schema(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_inferred_epoch(slot INTEGER PRIMARY KEY,epoch INTEGER NOT NULL)")
         db.execSQL("INSERT OR IGNORE INTO nx_e08_inferred_epoch VALUES(1,0)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_inference_generation(scope TEXT NOT NULL,basis TEXT NOT NULL,
+            generation INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_inference_cursor(
+            image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,scope TEXT NOT NULL,basis TEXT NOT NULL,
+            source TEXT NOT NULL,query_digest TEXT NOT NULL,generation INTEGER NOT NULL,after_model TEXT NOT NULL,
+            finished INTEGER NOT NULL,last_after TEXT NOT NULL,proof TEXT NOT NULL)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_e08_inferred_image_observation(
             image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,source_sha TEXT NOT NULL,proof TEXT NOT NULL,
             term TEXT NOT NULL,name TEXT NOT NULL,model TEXT NOT NULL,bank TEXT NOT NULL,basis TEXT NOT NULL,
@@ -107,10 +140,56 @@ internal object CoreE08InferredImageObservations {
     fun replace(db:SQLiteDatabase,image:Int,source:String,proof:String,body:JSONObject?){
         // A new exact analysis replaces the old positive inferences. Partial
         // retrieval must not erase unrelated still-valid previous results.
-        if(body==null)return
-        if(body.optBoolean("retrievalComplete"))db.delete("nexus_e08_inferred_image_observation","image_id=?",arrayOf(image.toString()))
+        if(body==null){
+            if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_model'",null).use{it.moveToFirst()})
+                db.execSQL("""DELETE FROM nx_e08_semantic_inference_cursor WHERE image_id=? AND
+                    (source<>? OR NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=nx_e08_semantic_inference_cursor.scope
+                        AND m.basis=nx_e08_semantic_inference_cursor.basis))""",arrayOf(image,source))
+            return
+        }
+        val page=retrievalPage(body)
+        val parsed=parse(body,source)
+        if(page!=null){
+            check(db.inTransaction())
+            require(page.image==image&&body.getString("source")==source&&sha.matches(source))
+            val scope=body.getString("bankScope");val basis=body.getString("basis")
+            require(scope.isNotBlank()&&sha.matches(basis))
+            if((body.optJSONArray("observations")?.length()?:0)>0)
+                require(body.opt("taxonomyNameResolutionComplete")==true&&sha.matches(body.optString("taxonomyNameHead"))){
+                    "Current signed taxonomy names are not yet available"}
+            val active=db.rawQuery("SELECT generation FROM nx_e08_semantic_inference_generation WHERE scope=? AND basis=?",
+                arrayOf(scope,basis)).use{r->r.moveToFirst()&&r.getLong(0)==page.generation}
+            require(active){"The semantic model bank changed before page acknowledgement"}
+            val prior=db.rawQuery("""SELECT after_model,finished,last_after,proof FROM nx_e08_semantic_inference_cursor WHERE image_id=? AND scope=? AND basis=?
+                AND source=? AND query_digest=? AND generation=?""",arrayOf(image.toString(),scope,basis,source,page.pin,page.generation.toString()))
+                .use{r->if(r.moveToFirst())listOf(r.getString(0),r.getString(1),r.getString(2),r.getString(3))else null}
+            // A signed filing result is deliberately retained before its
+            // verified move and saved again afterwards. The final page is
+            // therefore acknowledged idempotently against that exact proof.
+            if(page.finished&&prior!=null&&prior[1]=="1"&&prior[0]==page.through&&prior[2]==page.after&&prior[3]==proof)return
+            val expected=prior?.takeIf{it[1]=="0"}?.get(0).orEmpty()
+            require(expected==page.after){"The semantic observation page was superseded before commit"}
+            require(parsed.all{it.model>page.after&&it.model<=page.through})
+            db.delete("nexus_e08_inferred_image_observation","image_id=? AND source_sha<>?",arrayOf(image.toString(),source))
+            // The interval is exact, with no gaps, including models that
+            // positively returned no observation. Preserve every unread
+            // interval until actually visited in a committed page.
+            if(page.after!=page.through)db.delete("nexus_e08_inferred_image_observation",
+                "image_id=? AND source_sha=? AND bank=? AND basis=? AND model>? AND model<=?",
+                arrayOf(image.toString(),source,scope,basis,page.after,page.through))
+            if(page.finished&&page.after.isEmpty())db.delete("nx_e08_semantic_inference_cursor","image_id=?",arrayOf(image.toString()))
+            else db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_inference_cursor VALUES(?,?,?,?,?,?,?,?,?,?)",
+                arrayOf(image,scope,basis,source,page.pin,page.generation,page.through,if(page.finished)1 else 0,page.after,proof))
+        }else if(body.optBoolean("retrievalComplete")){
+            db.delete("nexus_e08_inferred_image_observation","image_id=?",arrayOf(image.toString()))
+            // A geometry-only bank supersedes a revoked model cursor.
+            if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_model'",null).use{it.moveToFirst()})
+                db.execSQL("""DELETE FROM nx_e08_semantic_inference_cursor WHERE image_id=? AND
+                    (source<>? OR NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=nx_e08_semantic_inference_cursor.scope
+                        AND m.basis=nx_e08_semantic_inference_cursor.basis))""",arrayOf(image,source))
+        }
         else db.delete("nexus_e08_inferred_image_observation","image_id=? AND source_sha<>?",arrayOf(image.toString(),source))
-        for(row in parse(body,source)){
+        for(row in parsed){
             db.execSQL("""INSERT OR REPLACE INTO nexus_e08_inferred_image_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 arrayOf(image,source,proof,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
         }
