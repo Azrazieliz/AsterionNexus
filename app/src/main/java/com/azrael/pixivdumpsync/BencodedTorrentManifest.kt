@@ -26,34 +26,50 @@ internal object BencodedTorrentManifest {
         return multi.map{item->
             val row=dictionary(item,"Invalid torrent file entry")
             val path=(row["path.utf-8"]?:row["path"]) as? List<*>?:error("Missing torrent path")
-            require(path.isNotEmpty()&&path.size<=48)
+            require(path.isNotEmpty())
             Entry((listOf(name)+path.map(::part)).joinToString("/"),length(row),'p' in attrs(row))
         }
     }
     private fun v2Files(info:Map<*,*>):List<Entry>{
         val tree=dictionary(info["file tree"],"Missing BEP52 file tree")
         val entries=ArrayList<Entry>()
-        fun visit(node:Map<*,*>,path:List<String>){
-            require(path.size<=48&&node.isNotEmpty()){"Empty or excessively deep BEP52 file tree"}
+        val path=ArrayList<String>()
+        val stack=java.util.ArrayDeque<Iterator<Map.Entry<*,*>>>()
+        fun descend(node:Map<*,*>):Boolean{
+            require(node.isNotEmpty()){"Empty BEP52 file tree"}
             if(node.containsKey("")){
                 require(path.isNotEmpty()&&node.size==1){"File/directory path collision"}
                 val row=dictionary(node[""],"Invalid BEP52 file properties")
                 require('p' !in attrs(row)){"Unexpected padding in BEP52 file tree"}
                 val size=length(row);val hash=row["pieces root"] as? ByteArray
                 require(if(size==0L)hash==null else hash?.size==32){"Missing or invalid BEP52 file root"}
-                entries+=Entry(path.joinToString("/"),size,false,hash?.let(::hex));return
+                entries+=Entry(path.joinToString("/"),size,false,hash?.let(::hex));return false
             }
-            for((key,value) in node){
-                val component=part((key as String).toByteArray(StandardCharsets.ISO_8859_1))
-                visit(dictionary(value,"Invalid BEP52 file-tree node"),path+component)
-            }
+            stack.addLast(node.entries.iterator());return true
         }
-        visit(tree,emptyList());return entries
+        descend(tree)
+        while(stack.isNotEmpty()){
+            val iterator=stack.peekLast()
+            if(!iterator.hasNext()){
+                stack.removeLast()
+                if(path.isNotEmpty())path.removeAt(path.lastIndex)
+                continue
+            }
+            val (key,value)=iterator.next()
+            path.add(part((key as String).toByteArray(StandardCharsets.ISO_8859_1)))
+            if(!descend(dictionary(value,"Invalid BEP52 file-tree node")))path.removeAt(path.lastIndex)
+        }
+        return entries
     }
     private fun validatePaths(entries:List<Entry>){
         val files=HashMap<String,Entry>();val dirs=HashSet<String>();var total=0L
         for(entry in entries){
-            val path=entry.path;val prior=files.putIfAbsent(path,entry)
+            val path=entry.path
+            // The local selected-file staging path must be representable by
+            // the Android/Linux filesystem. This is a byte extent, not an
+            // artificial number of nested folders.
+            require(path.toByteArray(StandardCharsets.UTF_8).size<4096){"Torrent path exceeds local filesystem extent"}
+            val prior=files.putIfAbsent(path,entry)
             // BEP47 alignment pads may reuse a virtual path/extent. No
             // real member can share that path or be selected as padding.
             require((prior==null||prior.padding&&entry.padding&&prior.size==entry.size)&&path !in dirs){"Duplicate or conflicting file path"}
@@ -331,55 +347,62 @@ internal object BencodedTorrentManifest {
         fun infoSha256():String=java.security.MessageDigest.getInstance("SHA-256")
             .also{require(infoFrom>=0 && infoEnd>infoFrom);it.update(data,infoFrom,infoEnd-infoFrom)}.digest().joinToString(""){"%02x".format(it)}
         fun complete()=index==data.size
+        private class Frame(val map:LinkedHashMap<String,Any>?,val list:ArrayList<Any>?){
+            var key:String?=null
+            var previous:String?=null
+            var childStart=-1
+            fun result():Any=map?:checkNotNull(list)
+        }
+        /** Parse on an explicit heap-accounted stack. A deeply nested
+         * valid descriptor is not a recursive JVM stack failure. */
         fun value(depth:Int):Any {
-            require(depth<=48){"Torrent nesting exceeds safe recursive parser depth"}
-            charge(96)
-            require(index<data.size){"Truncated torrent descriptor"}
-            return when(val tag=data[index].toInt().toChar()){
-                'd'->{
-                    index++
-                    val result=LinkedHashMap<String,Any>();var previous:String?=null
-                    while(current()!='e'){
+            require(depth==0)
+            val stack=java.util.ArrayDeque<Frame>()
+            var completed:Any?=null
+            while(true){
+                val result=completed
+                if(result!=null){
+                    if(stack.isEmpty())return result
+                    val parent=stack.peekLast()
+                    if(parent.map!=null){
+                        val key=checkNotNull(parent.key)
+                        parent.map[key]=result
+                        if(stack.size==1&&key=="info"){infoFrom=parent.childStart;infoEnd=index}
+                        parent.key=null
+                    }else checkNotNull(parent.list).add(result)
+                    completed=null
+                    continue
+                }
+                val top=stack.peekLast()
+                if(top!=null&&(top.map==null||top.key==null)){
+                    if(current()=='e'){
+                        index++;stack.removeLast();completed=top.result();continue
+                    }
+                    if(top.map!=null){
                         val key=String(bytes(),StandardCharsets.ISO_8859_1)
-                        require(!result.containsKey(key)){"Duplicate metadata key"}
-                        if(previous!=null&&previous>=key)canonical=false
-                        previous=key
-                        if(depth==0 && key=="info"){
-                            val from=index
-                            result[key]=value(depth+1)
-                            infoFrom=from;infoEnd=index
-                        }else result[key]=value(depth+1)
+                        require(!top.map.containsKey(key)){"Duplicate metadata key"}
+                        if(top.previous?.let{it>=key}==true)canonical=false
+                        top.previous=key;top.key=key;top.childStart=index
                     }
-                    index++
-                    result
                 }
-                'l'->{
-                    index++
-                    val result=ArrayList<Any>()
-                    while(current()!='e'){
-                        result.add(value(depth+1))
-                    }
-                    index++
-                    result
-                }
-                'i'->{
-                    index++
-                    val start=index
-                    while(current()!='e'){
-                        require(data[index].toInt().toChar() in "-0123456789"){
-                            "Invalid torrent integer"
+                charge(96)
+                when(current()){
+                    'd'->{index++;charge(96);stack.addLast(Frame(LinkedHashMap(),null))}
+                    'l'->{index++;charge(64);stack.addLast(Frame(null,ArrayList()))}
+                    'i'->{
+                        index++;val start=index
+                        while(current()!='e'){
+                            require(data[index].toInt().toChar() in "-0123456789"){"Invalid torrent integer"}
+                            index++;require(index-start<=21){"Torrent integer overflow"}
                         }
+                        val integer=String(data,start,index-start,StandardCharsets.US_ASCII)
+                        if(integer=="-0"||integer.startsWith("00")||integer.startsWith("-0")||integer.length>1&&integer[0]=='0')canonical=false
+                        completed=integer.toLongOrNull()?:throw IllegalArgumentException("Bad torrent integer")
                         index++
-                        require(index-start<=21){"Torrent integer overflow"}
                     }
-                    val integer=String(data,start,index-start,StandardCharsets.US_ASCII)
-                    if(integer=="-0"||integer.startsWith("00")||integer.startsWith("-0")||integer.length>1&&integer[0]=='0')canonical=false
-                    val number=integer.toLongOrNull()?:throw IllegalArgumentException("Bad torrent integer")
-                    index++
-                    number
+                    in '0'..'9'->completed=bytes()
+                    else->throw IllegalArgumentException("Invalid bencode token")
                 }
-                in '0'..'9'->bytes()
-                else->throw IllegalArgumentException("Invalid bencode token")
             }
         }
         private fun current():Char {
