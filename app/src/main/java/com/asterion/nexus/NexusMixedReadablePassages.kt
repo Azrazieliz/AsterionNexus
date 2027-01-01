@@ -9,7 +9,8 @@ import java.util.BitSet
  * word lying between the two languages. Never split an approved term,
  * surrogate pair, combining cluster or ambiguously attributable word. */
 internal object NexusMixedReadablePassages {
-    data class Span(val start:Int,val end:Int,val language:String?)
+    data class Span(val start:Int,val end:Int,val language:String?,val independentlyEnglish:Boolean=false)
+    enum class LatinDecision{PRESERVE,ATTESTED,CONTRADICTED,UNKNOWN}
 
     private fun decisive(cp:Int)=when(Character.UnicodeScript.of(cp)){
         Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA->"ja"
@@ -36,6 +37,79 @@ internal object NexusMixedReadablePassages {
             cursor+=Character.charCount(cp)
         }
         return true
+    }
+
+    /** A genuinely qualified English interval need not have an authored
+     * sentence delimiter. Preserve it in place instead of passing its words
+     * through a Korean/Japanese/Chinese model. Short names and other
+     * unqualified Latin atoms remain part of the ordinary source context;
+     * an independently bounded foreign/ambiguous prose sentence is held. */
+    fun planReading(text:String,inline:String?,edition:String?,terms:Map<String,String>,
+                    assess:(String)->LatinDecision):List<Span>?{
+        if(!NexusTranslationQueue.hasCjk(text))return null
+        val mixed=NexusTranslationQueue.scriptEvidence(text).mixed
+        // Page-level publisher language is useful prior information, not
+        // authority to ignore an independently observed second script.
+        val localEdition=if(mixed&&inline==null)"mul" else edition
+        val protected=BitSet();NexusLorePolicy.occurrences(text,terms){start,end,_->protected.set(start+1,end)}
+        val english=mutableListOf<Span>()
+        var runStart=0;var cursor=0
+        fun latinLetter(cp:Int)=Character.isLetter(cp)&&Character.UnicodeScript.of(cp)==Character.UnicodeScript.LATIN
+        fun consider(end:Int){
+            if(end<=runStart)return
+            var at=runStart;var first=-1;var letters=0;var words=0;var word=false
+            while(at<end){
+                val cp=text.codePointAt(at);val isLatin=latinLetter(cp)
+                if(isLatin){if(first<0)first=at;letters++;if(!word)words++;word=true}
+                else if(Character.isWhitespace(cp)||Character.isSpaceChar(cp))word=false
+                at+=Character.charCount(cp)
+            }
+            if(letters==0)return
+            // Leading closing punctuation belongs to the preceding CJK
+            // utterance. Keep opening quote/bracket of an English run with
+            // that run; never move a word or modify the source bytes.
+            var start=first
+            while(start>runStart&&text[start-1] in "\"'“‘([{「『")start--
+            if(protected.get(start)||protected.get(end)||start>0&&extension(text.codePointAt(start))||
+                end<text.length&&extension(text.codePointAt(end)))return
+            val literal=text.substring(start,end)
+            var prior=start
+            while(prior>0){val cp=text.codePointBefore(prior);if(!Character.isWhitespace(cp)&&!Character.isSpaceChar(cp))break;prior-=Character.charCount(cp)}
+            val before=if(prior==0)null else text[prior-1]
+            val boundedStart=before==null||before in "。！？.!?；;"
+            val boundedEnd=end==text.length||literal.trimEnd().lastOrNull()?.let{it in ".!?。！？；;"}==true
+            val decision=assess(literal)
+            if(decision==LatinDecision.PRESERVE&&(words>=2||boundedStart&&boundedEnd)||
+                decision==LatinDecision.ATTESTED&&boundedStart&&boundedEnd){english.add(Span(start,end,null,true));return}
+            if(decision==LatinDecision.CONTRADICTED)throw NexusBookEnglishStaging.Incomplete("An independently observed Latin-language interval is not verified English")
+            if(boundedStart&&boundedEnd&&words>=2)throw NexusBookEnglishStaging.Incomplete("A distinct Latin-language source sentence has no independently established English wording")
+        }
+        while(cursor<text.length){
+            val cp=text.codePointAt(cursor)
+            if(Character.isLetter(cp)&&!latinLetter(cp)){
+                consider(cursor);runStart=cursor+Character.charCount(cp)
+            }
+            cursor+=Character.charCount(cp)
+        }
+        consider(text.length)
+        if(english.isEmpty())return plan(text,inline,localEdition,terms)
+        val out=ArrayList<Span>();var offset=0
+        fun append(end:Int){
+            if(end<=offset)return
+            val literal=text.substring(offset,end)
+            if(NexusTranslationQueue.scriptEvidence(literal).mixed){
+                val spans=plan(literal,inline,localEdition,terms)
+                    ?:throw NexusBookEnglishStaging.Incomplete("An original-language interval has unresolved script-transition boundaries")
+                out.addAll(spans.map{it.copy(start=it.start+offset,end=it.end+offset)})
+            }else{
+                val language=if(NexusTranslationQueue.hasCjk(literal))NexusBookEnglishStaging.sourceLanguage(literal,inline,localEdition)else null
+                out.add(Span(offset,end,language))
+            }
+            offset=end
+        }
+        for(span in english){append(span.start);out.add(span);offset=span.end}
+        append(text.length)
+        return out
     }
 
     fun plan(text:String,inline:String?,edition:String?,terms:Map<String,String>):List<Span>? {

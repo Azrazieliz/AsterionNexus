@@ -185,7 +185,7 @@ internal object NexusBookEnglishStaging {
         var nativeTargets=0L;private set
         var approvedTranslations=0L;private set
         val authority=NexusEnglishAuthority.Ledger(terms.terms.values.map(String::trim).toSet(),NexusLatinLanguageLearning.verifier(c))
-        fun preserve(text:String,inline:String?,edition:String?,label:Boolean=false,isolatedAtom:Boolean=false)=authority.observe(text,inline,edition,label,isolatedAtom)
+        fun preserve(text:String,inline:String?,edition:String?,label:Boolean=false,isolatedAtom:Boolean=false,independentScope:Boolean=false)=authority.observe(text,inline,edition,label,isolatedAtom,independentScope)
         fun preserveStream(edition:String?,visit:((Int)->Unit)->Unit)=authority.observeStream(visit,null,edition)
         fun languageReceipt()=authority.receipt(nativeTargets,approvedTranslations)
         val models=linkedSetOf<String>()
@@ -232,22 +232,26 @@ internal object NexusBookEnglishStaging {
          * independently bounded multilingual sentences in one source node.
          * Complete every span or do not issue an edition. A whole approved
          * reading has precedence over all automatic segmentation. */
+        fun languagePlan(text:String,inline:String?,edition:String?,sourceAttestation:String?)=
+            NexusMixedReadablePassages.planReading(text,inline,edition,terms.terms){literal->
+                authority.independentLatin(literal,inline,sourceAttestation)
+            }
         fun translateReading(text:String,inline:String?,edition:String?,address:String,nextSource:String?=null,
                              sourceAttestation:String?=null,label:Boolean=false,legacyStreamContext:Boolean=false):String{
             approvedReading(text,{sourceLanguage(text,inline,edition)},address,contextual=!label,actualNode=false)?.let{return it}
-            if(!NexusTranslationQueue.scriptEvidence(text).mixed){
+            val spans=languagePlan(text,inline,edition,sourceAttestation)
+            if(spans==null){
+                if(NexusTranslationQueue.scriptEvidence(text).mixed)throw Incomplete("A readable source passage combines scripts without independently resolved language-transition boundaries")
                 val lang=sourceLanguage(text,inline,edition)
                 return translate(text,lang,address,nextSource,sourceAttestation,inline,label,legacyStreamContext)
             }
-            val spans=NexusMixedReadablePassages.plan(text,inline,edition,terms.terms)
-                ?:throw Incomplete("A readable source passage combines scripts without independently resolved language-transition boundaries")
             val result=buildString {
                 for((i,span) in spans.withIndex()){
                     active(stop)
                     val literal=text.substring(span.start,span.end)
                     val lang=span.language
                     if(lang==null){
-                        preserve(literal,inline,sourceAttestation,label,isolatedAtom=true)
+                        preserve(literal,inline,sourceAttestation,label,isolatedAtom=!span.independentlyEnglish,independentScope=span.independentlyEnglish)
                         append(literal)
                         if(latin(literal))reset()
                     }else{
@@ -2037,10 +2041,15 @@ internal object NexusBookEnglishStaging {
                                 val mixed=declared=="mul"||observed.size>1||foreign.any{NexusTranslationQueue.scriptEvidence(it.text).mixed}
                                 val lang=if(mixed)"zh" else declared?.takeIf{it in supported}?:observed.singleOrNull()?:"zh"
                                 var occurrence=0;var priorLanguage:String?=null
+                                val sourcePlans=hashMapOf<String,List<NexusMixedReadablePassages.Span>?>()
+                                fun mixedPlan(literal:String):List<NexusMixedReadablePassages.Span>?{
+                                    if(sourcePlans.containsKey(literal))return sourcePlans[literal]
+                                    return passages.languagePlan(literal,null,"mul",if(mixed)"mul" else declared).also{sourcePlans[literal]=it}
+                                }
                                 fun localLanguage(literal:String):String{
                                     val exact=NexusTranslationQueue.scriptEvidence(literal)
                                     if(exact.mixed){
-                                        if(NexusMixedReadablePassages.plan(literal,null,"mul",terms.terms)==null)
+                                        if(mixedPlan(literal)==null)
                                             throw Incomplete("One speech bubble has unresolved mixed script")
                                         return "mul"
                                     }
@@ -2056,7 +2065,7 @@ internal object NexusBookEnglishStaging {
                                     priorLanguage=local
                                     val next=following?.takeIf{local!="mul"&&runCatching{localLanguage(it)==local}.getOrDefault(false)}
                                     passages.translateReading(literal,null,local,"comic:$i:"+(occurrence++),next,sourceAttestation=local).replace('\r',' ').replace('\n',' ').trim()
-                                },allowMixedLanguages=mixed,historical=historical?.let{page->{current:List<NexusComicHistoricalCorrespondence.Region>->page.bind(current)}},
+                                },allowMixedLanguages=mixed,mixedPlan=::mixedPlan,historical=historical?.let{page->{current:List<NexusComicHistoricalCorrespondence.Region>->page.bind(current)}},
                                     historicalWording={literal,english->
                                         val local=runCatching{localLanguage(literal)}.getOrNull()
                                         priorLanguage=local
@@ -3025,7 +3034,7 @@ internal object NexusBookEnglishStaging {
                 .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
                 .put("actualSourceLanguages",JSONArray((edition.languages+(if(neutral)emptyList()else listOfNotNull(declared?.takeUnless{it=="mul"}))).sorted()))
                 .put("declaredSourceLanguage",declared?:JSONObject.NULL).put("languageNeutralReading",neutral)
-                .put("sourceLanguageAuthorityConflict",declared=="mul")
+                .put("sourceLanguageAuthorityConflict",declared=="mul"||declared in supported&&edition.languages.any{it!=declared})
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)
                 .put("ownerAccepted",false).put("completeReadingCoverage",true).put("independentTechnicalReadiness",true)
                 .put("semanticFidelityIndependentlyProven",false)

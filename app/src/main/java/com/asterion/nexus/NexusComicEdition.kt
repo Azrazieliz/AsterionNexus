@@ -128,6 +128,7 @@ internal object NexusComicEdition {
                         order:NexusComicDialogue.Choice?=null,
                         contextual:((String,NexusProseContext.Prior?,String?,Boolean)->String)?=null,
                         allowMixedLanguages:Boolean=false,
+                        mixedPlan:((String)->List<NexusMixedReadablePassages.Span>?)?=null,
                         historical:((List<NexusComicHistoricalCorrespondence.Region>)->NexusComicHistoricalCorrespondence.Binding)?=null,
                         historicalWording:((String,String)->String)?=null,
                         corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
@@ -167,6 +168,7 @@ internal object NexusComicEdition {
             val retainedOutside=mutableListOf<Line>()
             val recognized=mutableListOf<Line>()
             fun rect(r:Rect)=JSONArray(listOf(r.left,r.top,r.right,r.bottom))
+            fun scopedMixed(text:String)=if(mixedPlan!=null)mixedPlan(text)else NexusMixedReadablePassages.plan(text,null,"mul",emptyMap())
             fun evidence(line:Line)=JSONObject().put("region",line.id).put("rect",rect(line.box))
                 .put("source",line.text).put("confidence",line.confidence)
             for((id,region) in result.regions.withIndex()){
@@ -188,7 +190,7 @@ internal object NexusComicEdition {
                 val safe=bubble(line,w,h,pixel,stop)
                 if(safe==null){retainedOutside.add(line);continue}
                 val detectedLanguage=NexusTranslationQueue.scriptEvidence(region.text)
-                if(detectedLanguage.mixed&&(!allowMixedLanguages||NexusMixedReadablePassages.plan(region.text,null,"mul",emptyMap())==null)||
+                if(detectedLanguage.mixed&&(!allowMixedLanguages||scopedMixed(region.text)==null)||
                     !allowMixedLanguages&&detectedLanguage.language!=null&&detectedLanguage.language!=language){
                     unresolved.put(evidence(line).put("reason","Conflicting source language inside a speech bubble; confirm original wording"));continue
                 }
@@ -232,7 +234,7 @@ internal object NexusComicEdition {
                     .put("outside_dialogue",line in retainedOutside)}))
             fun observedLanguages(d:Dialogue)=d.lines.flatMap{line->
                 val evidence=NexusTranslationQueue.scriptEvidence(line.text)
-                if(evidence.mixed)NexusMixedReadablePassages.plan(line.text,null,"mul",emptyMap())?.mapNotNull{it.language}.orEmpty()
+                if(evidence.mixed)scopedMixed(line.text)?.mapNotNull{it.language}.orEmpty()
                 else listOfNotNull(evidence.language)
             }.toSet()
             fun mixedDialogue(d:Dialogue)=observedLanguages(d).size>1||d.lines.any{NexusTranslationQueue.scriptEvidence(it.text).mixed}
@@ -251,7 +253,7 @@ internal object NexusComicEdition {
             // choice does not certify the order of its internal lines.
             fun chineseLinesUnresolved(d:Dialogue):Boolean{
                 if(mixedDialogue(d)){
-                    if(!allowMixedLanguages||NexusMixedReadablePassages.plan(literal(d),null,"mul",emptyMap())==null)return true
+                    if(!allowMixedLanguages||scopedMixed(literal(d))==null)return true
                     // Single OCR region has its own independently attested
                     // text order; multiple mixed-script lines must be
                     // unambiguously aligned horizontal rows, not a guessed

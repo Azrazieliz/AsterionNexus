@@ -46,19 +46,34 @@ internal object NexusEnglishAuthority {
     class Ledger(val approved:Set<String> = emptySet(),val verifier:NexusLatinLanguageLearning.Verifier?=null){
         var counts=Counts();private set
         fun merge(other:Counts){counts+=other}
-        fun observe(text:String,inline:String?,edition:String?,structuralLabel:Boolean=false,isolatedAtom:Boolean=false){
+        private fun declaredTag(raw:String?)=NexusBookEnglishStaging.language(raw.orEmpty())?.takeUnless{it=="mul"}
+        fun independentLatin(text:String,inline:String?,edition:String?):NexusMixedReadablePassages.LatinDecision{
+            val literal=text.trim()
+            val exact=declaredTag(inline)
+            val attested=exact?:declaredTag(edition)
+            if(literal in approved)return NexusMixedReadablePassages.LatinDecision.PRESERVE
+            val inferred=verifier?.identify(literal)
+            if(inferred!=null&&inferred.observedLanguages.any{it!="en"})return NexusMixedReadablePassages.LatinDecision.CONTRADICTED
+            if(exact!=null&&exact!="en"&&inferred?.language=="en")return NexusMixedReadablePassages.LatinDecision.CONTRADICTED
+            return when{
+                inferred?.language=="en"&&(exact==null||exact=="en")->NexusMixedReadablePassages.LatinDecision.PRESERVE
+                attested=="en"->NexusMixedReadablePassages.LatinDecision.ATTESTED
+                else->NexusMixedReadablePassages.LatinDecision.UNKNOWN
+            }
+        }
+        fun observe(text:String,inline:String?,edition:String?,structuralLabel:Boolean=false,isolatedAtom:Boolean=false,independentScope:Boolean=false){
             if(!latin(text))return
             val literal=text.trim()
-            val explicit=NexusBookEnglishStaging.language(inline.orEmpty())
-            val authority=explicit?:edition
+            val explicit=declaredTag(inline)
+            val authority=explicit?:declaredTag(edition)
             if(literal in approved){counts+=Counts(ownerTargets=1);return}
             // A qualified locally acquired classifier may contradict an
             // attestation only on actual supported-length passage windows.
             // Short names, labels and unknown/ambiguous windows abstain.
-            val inferred=if(structuralLabel||isolatedAtom&&label(literal,false))null else verifier?.identify(literal)
+            val inferred=if(!independentScope&&(structuralLabel||isolatedAtom&&label(literal,false)))null else verifier?.identify(literal)
             if(inferred!=null&&inferred.observedLanguages.any{it!="en"})
                 throw NexusBookEnglishStaging.Incomplete("Independently held-out qualified native language evidence contradicts English in this readable passage")
-            if(inferred?.language=="en"&&(authority==null||authority=="en")){
+            if(inferred?.language=="en"&&(authority==null||authority=="en"||independentScope&&explicit==null)){
                 counts+=Counts(nativeLatin=1,nativeLatinWindows=inferred.qualified.toLong())
                 if(authority=="en")counts+=Counts(attested=1)
                 return
@@ -111,7 +126,7 @@ internal object NexusEnglishAuthority {
             val inferred=verifier?.identifyStreaming(stream)?:run{if(calls==0)stream{};null}
             if(!hasLatin)return
             if(matchedAtLastContent){counts+=Counts(ownerTargets=1);return}
-            val authority=NexusBookEnglishStaging.language(inline.orEmpty())?:edition
+            val authority=declaredTag(inline)?:declaredTag(edition)
             if(inferred!=null&&inferred.observedLanguages.any{it!="en"})
                 throw NexusBookEnglishStaging.Incomplete("Independently held-out qualified native language evidence contradicts English in this readable resource")
             if(inferred?.language=="en"&&(authority==null||authority=="en")){
