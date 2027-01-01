@@ -144,7 +144,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,9) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,10) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -209,7 +209,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..8&&newVersion==9){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..9&&newVersion==10){"Unsupported preference evidence migration"}
             if(oldVersion<8)upgradeEvidenceV8(db,oldVersion)
             NexusPreferenceTiers.install(db)
         }

@@ -77,6 +77,22 @@ internal object NexusPreferenceTiersFixture {
             t.recordSourceFacts(db,k,listOf(CorePreferenceEvidence.TierIdentity("tags","AT2","Correct",listOf("old alias"))),
                 emptySet(),setOf("tags"),null);flush()
             check(t.scoreFor(db,canonical).count==0L&&t.scoreFor(db,term("tags","id:at2")).sum==100L)
+            // Reviewed identity facts may explicitly be empty. A stale
+            // publisher label in the descriptor cannot resurrect a removed
+            // character or classification. Other observed facts remain.
+            val empty=id(21);work(empty,"artworks",facets("character" to "obsolete name","series" to "obsolete series","classification" to "obsolete classification","tag" to "independent tag"));rate(empty,"artworks",72);flush()
+            check(t.scoreFor(db,term("characters","obsolete name")).sum==72L)
+            t.recordSourceFacts(db,empty,emptyList(),emptySet(),setOf("characters","series","classification"),null);flush()
+            check(t.scoreFor(db,term("characters","obsolete name")).count==0L)
+            check(t.scoreFor(db,term("series","obsolete series")).count==0L)
+            check(t.scoreFor(db,term("tags","obsolete classification")).count==0L)
+            check(t.scoreFor(db,term("tags","independent tag")).sum==72L)
+            t.recordSourceFacts(db,empty,listOf(CorePreferenceEvidence.TierIdentity("characters","identified","Correct identity")),emptySet(),setOf("characters"),null);flush()
+            check(t.scoreFor(db,term("characters","id:identified")).sum==72L)
+            check(t.scoreFor(db,term("characters","obsolete name")).count==0L)
+            t.recordSourceFacts(db,empty,emptyList(),emptySet(),setOf("characters"),null);flush()
+            check(t.scoreFor(db,term("characters","id:identified")).count==0L)
+            check(t.scoreFor(db,term("characters","obsolete name")).count==0L)
             // Direct feature evaluation scope is independent of whole-file
             // score; equivalent copies of that same feature do not multiply it.
             fun feature(key:String,value:Int?,label:String){

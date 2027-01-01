@@ -236,7 +236,11 @@ internal object NexusPreferenceTiers {
             val old=db.rawQuery("SELECT field,category,term,name,alias FROM tier_source_fact WHERE work=?",arrayOf(id)).use{r->buildSet{
                 while(r.moveToNext())if(r.getString(0) in scopes)add(Fact(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4)))
             }}
-            if(old==proposed)return
+            val retainedScopes=db.rawQuery("SELECT field FROM tier_source_scope WHERE work=?",arrayOf(id)).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+            // An authoritative empty identity/classification is different
+            // from having no verified source. Retain the scope even when
+            // neither the old nor the new row has a displayable value.
+            if(old==proposed&&retainedScopes.containsAll(scopes))return
             // Change only owned scopes. Inconsistent source aliases never
             // resolve to an arbitrary homonym.
             for(field in scopes){
@@ -318,10 +322,19 @@ internal object NexusPreferenceTiers {
             buildList{while(r.moveToNext())add(Term(r.getString(0),r.getString(1),r.getString(2)) to r.getString(3))}
         }
         val sound=db.rawQuery("SELECT 1 FROM tier_source_fact WHERE work=? AND field='audio-kind' AND name='sound'",arrayOf(id)).use{it.moveToFirst()}
+        val reviewedScopes=db.rawQuery("SELECT field FROM tier_source_scope WHERE work=?",arrayOf(id)).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+        // Accepted Core subject attribution and content classification are
+        // complete for their exact reviewed scopes. Never resurrect a
+        // corrected or explicitly absent identity from stale publisher or
+        // descriptor labels. Ordinary attribute tags are not exhaustive;
+        // preserve other independent observed facts outside these scopes.
+        fun reviewedScope(f:NexusPersonalUnderstanding.Facet,t:Term)=
+            (t.category in setOf("characters","series")&&t.category in reviewedScopes)||
+            (t.category=="tags"&&norm(f.key) in setOf("classification","content-rating")&&"classification" in reviewedScopes)
         val directTerms=explicit.map{it.first}
         fun hasCanonical(t:Term)=explicit.any{(known,alias)->known.category==t.category&&alias==t.key&&known.key.startsWith("id:")}
         val terms=(directTerms.filter{t->(!sound||t.category!="music-artists")&&(t.key.startsWith("id:")||!hasCanonical(t))}+
-            facts.mapNotNull{term(domain,it)}.filter{t->(!sound||t.category!="music-artists")&&!hasCanonical(t)}
+            facts.mapNotNull{f->term(domain,f)?.takeUnless{t->reviewedScope(f,t)}}.filter{t->(!sound||t.category!="music-artists")&&!hasCanonical(t)}
                 .mapNotNull{t->if(t.category in setOf("tags","characters","series"))canonicalTerm(db,source,t)else t})
             .distinctBy{it.category to it.key}
         // One current vote per exact authority work or proven logical
@@ -354,6 +367,9 @@ internal object NexusPreferenceTiers {
                 val term=term(domain,feature)?:continue
                 if(sound&&term.category=="music-artists")continue
                 val exact=explicit.filter{(typed,alias)->typed.category==term.category&&alias==term.key}.map{it.first}.distinctBy{it.key}
+                // An explicit owner description remains direct testimony;
+                // a rating of an obsolete source-derived feature does not.
+                if(exact.isEmpty()&&reviewedScope(feature,term)&&p.optString("featureSource")!="owner-described")continue
                 val target=(if(exact.isEmpty())canonicalTerm(db,source,term)else exact.singleOrNull())?:continue
                 val recorded=p.getJSONObject("work")
                 if(p.optBoolean("directExactLibraryFeature")){
