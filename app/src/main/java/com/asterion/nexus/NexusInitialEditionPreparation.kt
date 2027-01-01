@@ -13,7 +13,7 @@ internal object NexusInitialEditionPreparation {
     private val neutralLocal=setOf("E03","E04","E06","E09")
     fun advance(c:Context,signal:CancellationSignal):Boolean {
         if(!NexusInitiativePower.intensiveReady(c)||!NexusGenesisInput.available())return false
-        var progressed=false
+        var progressed=NexusSourceTrainingRecovery.adoptApprovedDefaults(c)
         for(profile in NexusExecutableInitialReadiness.templates.keys){
             signal.throwIfCanceled()
             if(!NexusInitiativePower.intensiveReady(c))break

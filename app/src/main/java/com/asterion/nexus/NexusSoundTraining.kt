@@ -45,6 +45,13 @@ internal object NexusSoundTraining {
     /** The standing grant survives connection interruption, but a new
      * account is never substituted. The old native course remains pinned
      * to its own capture and can be reopened separately. */
+    /** Adopt the ordinary charging-and-idle schedule only for a previously
+     * signed exact source grant and no retained explicit schedule decision. */
+    @Synchronized fun adoptApprovedDefault(c:Context,account:String):Boolean{
+        val exact=source(c,account)?:return false;val settings=prefs(c)
+        if(exact.account!=account||!NexusSourceScheduleDefault.eligible(settings.contains(key(account,"automatic"))){NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,"E05")})return false
+        check(settings.edit().putBoolean(key(account,"automatic"),true).commit());recoverAutomatic(c,account);return true
+    }
     @Synchronized fun recoverAutomatic(c:Context,account:String){
         val exact=source(c,account)?:return
         if(!automatic(c,account)||!NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,"E05"))return

@@ -7,6 +7,33 @@ import android.content.Context
  * in this process, including after reauthentication of the same account. */
 internal object NexusSourceTrainingRecovery{
     private val recovered=mutableMapOf<String,String>()
+    /** Ordinary autonomy can prepare independent already-approved source
+     * courses, but must never manufacture source consent or revive a
+     * deliberately disabled/paused profile. Each scheduler owns its exact
+     * connection epoch and durable state. */
+    fun adoptApprovedDefaults(c:Context):Boolean{
+        if(!NexusInitiativePower.intensiveReady(c))return false
+        val exact=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return false
+        val account=exact.account;var changed=false
+        for(profile in listOf("E01","E02","E03","E04","E05","E06","E07")){
+            if(Thread.currentThread().isInterrupted||!NexusInitiativePower.intensiveReady(c))break
+            try{
+                val state=NexusIntegratedExecutables.firstUse(c,profile)
+                if(state.learning in setOf("paused","interrupted","failed"))continue
+                changed=(when(profile){
+                    "E01","E02"->NexusArtworkLearning.adoptApprovedDefault(c,account,profile)
+                    "E03","E06"->NexusScheduledSourceTraining.adoptApprovedDefault(c,profile,account)
+                    "E04"->NexusAnimationTraining.adoptApprovedDefault(c,account)
+                    "E05"->NexusSoundTraining.adoptApprovedDefault(c,account)
+                    "E07"->NexusWritingTraining.adoptApprovedDefault(c,account)
+                    else->false
+                })||changed
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){if(Thread.currentThread().isInterrupted)break}
+            catch(_:LinkageError){if(Thread.currentThread().isInterrupted)break}
+        }
+        return changed
+    }
     @Synchronized fun refresh(c:Context){
         val exact=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return
         val account=exact.account

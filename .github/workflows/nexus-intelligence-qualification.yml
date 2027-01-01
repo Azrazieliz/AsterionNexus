@@ -96,6 +96,7 @@ jobs:
                                   includeTestsMatching '*NexusStructuredProjectionTest'
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
                                   includeTestsMatching '*NexusLocalLearningPolicyTest'
+                                  includeTestsMatching '*NexusSourceScheduleDefaultTest'
                                   includeTestsMatching '*NexusVoiceLanguageTest'
                                   includeTestsMatching '*NexusVoicePronunciationChoiceTest'
                                   includeTestsMatching '*NexusVoiceWorkflowTest'
@@ -128,7 +129,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusLocalLearningPolicyTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
           ran = set()
           for file in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
               root = ET.parse(file).getroot()

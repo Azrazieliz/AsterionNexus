@@ -190,6 +190,13 @@ class NexusArtworkPublicationWorker(c:Context,p:WorkerParameters):Worker(c,p){
 internal object NexusArtworkLearning {
     private fun key(profile:String):String{require(profile in setOf("E01","E02"));return profile.lowercase(java.util.Locale.ROOT)+"-library-learning"}
     private fun prefs(c:Context,profile:String)=c.getSharedPreferences(key(profile),Context.MODE_PRIVATE)
+    /** First-use autonomy may enroll already authorized Library learning.
+     * Never create a new consent or replace an explicit schedule choice. */
+    @Synchronized fun adoptApprovedDefault(c:Context,account:String,profile:String):Boolean{
+        val settings=prefs(c,profile)
+        if(!NexusSourceScheduleDefault.eligible(settings.contains("enabled")){NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,profile)})return false
+        check(settings.edit().putBoolean("enabled",true).commit());recover(c,profile);return true
+    }
     fun automaticEnabled(c:Context,profile:String="E01")=prefs(c,profile).getBoolean("enabled",false)
     fun enabled(c:Context,profile:String="E01")=automaticEnabled(c,profile)||prefs(c,profile).getBoolean("manualRun",false)
     fun allowed(c:Context,profile:String)=enabled(c,profile)||explicitTrain(c,profile)

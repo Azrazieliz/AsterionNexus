@@ -21,6 +21,12 @@ internal object NexusScheduledSourceTraining{
     private fun source(c:Context,account:String)=NexusLibraryNativeTraining.exactSource(account,
         NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
     fun enabled(c:Context,profile:String,account:String)=prefs(c).getBoolean(key(profile,account),false)
+    @Synchronized fun adoptApprovedDefault(c:Context,profile:String,account:String):Boolean{
+        require(profile in setOf("E03","E06"));val exact=source(c,account)?:return false
+        val settings=prefs(c);val key=key(profile,account)
+        if(exact.account!=account||!NexusSourceScheduleDefault.eligible(settings.contains(key)){NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,profile)})return false
+        check(settings.edit().putBoolean(key,true).commit());schedule(c,profile,account);return true
+    }
     @Synchronized fun set(c:Context,profile:String,account:String,on:Boolean){
         require(profile in setOf("E03","E06"))
         if(!on){
