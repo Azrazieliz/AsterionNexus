@@ -2174,21 +2174,21 @@ mod tests{
         let c=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
         let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
         let mut targets=Vec::new();
-        for k in 0..5{
+        for k in 0..6{
             let offset=bin.len();for value in [0f32,0.,0.,0.,0.,0.,0.05*(k+1)as f32,0.,0.]{bin.extend(value.to_le_bytes());}
             let view=rows(&j["bufferViews"])?.len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
             let acc=rows(&j["accessors"])?.len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0.05*(k+1)as f32,0,0]}));
             targets.push(json!({"POSITION":acc}));
         }
         for primitive in j["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!(targets);}
-        j["meshes"][0]["weights"]=json!([0.,0.,0.,0.,0.]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        j["meshes"][0]["weights"]=json!([0.,0.,0.,0.,0.,0.]);j["buffers"][0]["byteLength"]=json!(bin.len());
         for (i,key) in ["aa","ih","ou","ee","oh"].iter().enumerate(){j["extensions"]["VRMC_vrm"]["expressions"]["preset"][*key]=json!({"morphTargetBinds":[{"node":0,"index":i,"weight":1.}]});}
         j["extensionsUsed"]=json!(["VRMC_vrm"]);
         let mut b=Numeric::new(1<<28,1<<31);let model=crate::owned_codec::pack_glb(&j,&bin,&mut b,&c)?;
         let (doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&model,&gltf::binary::Glb::from_slice(&model)?.json,&bin,None,&mut b,&c)?;
         let rig=Rig::read(&doc,&j,&bin,&mut b,&c)?;
         let mut track=Track{node:1,path:"rotation",times:vec![],values:vec![],width:4};track.push(0,2,&[0.,0.,0.,1.],false)?;track.push(2,2,&qstep([1.,0.,0.],0.1).map(|v|v as f32),true)?;
-        let body=append_tracks(&model,&doc,&j,&bin,&rig,vec![track],&mut b,&c)?;
+        let body=append_tracks(&model,&doc,&j,&bin,&rig,vec![track.clone()],&mut b,&c)?;
         let clock=json!({"schema":avatar_speech::SCHEMA,"frames":3,"fps":2,"speaker":"retained actor","actualPronunciationSourceSha256":"a".repeat(64),"observedPhoneIntervals":1,"unmappedPhoneIntervals":0,"runs":[{"first":0,"end":1,"weights":[0.,0.,0.,0.,0.]},{"first":1,"end":2,"weights":[1.,0.,0.,0.,0.]},{"first":2,"end":3,"weights":[0.,0.,0.,0.,0.]}]});
         let (result,proof)=avatar_speech::articulate(&body,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: expected actual source-declared expression")?;
         assert_eq!(proof["serializedWeightReadback"],true);assert_eq!(proof["independentMouthLocalizationQualified"],false);
@@ -2198,17 +2198,35 @@ mod tests{
         assert_eq!(doc.animations().len(),1);assert_eq!(doc.animations().last().unwrap().channels().count(),2);
         let voice=doc.animations().last().unwrap().channels().find(|ch|ch.target().property()==gltf::animation::Property::MorphTargetWeights).unwrap();
         let reader=voice.reader(|_|Some(out_bin));let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{panic!("actual mouth weights");};
-        assert_eq!(values.into_f32().collect::<Vec<_>>(),vec![0.,0.,0.,0.,0.,1.,0.,0.,0.,0.,0.,0.,0.,0.,0.]);
+        assert_eq!(values.into_f32().collect::<Vec<_>>(),vec![0.,0.,0.,0.,0.,0.,1.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.]);
         assert_eq!(meta["meshes"],j["meshes"]);assert_eq!(meta["extensions"],j["extensions"]);
         let mut unsupported=meta.clone();unsupported.as_object_mut().unwrap().remove("extensions");unsupported.as_object_mut().unwrap().remove("extensionsUsed");
         let still=crate::owned_codec::pack_glb(&unsupported,out_bin,&mut b,&c)?;
         assert!(avatar_speech::articulate(&still,&clock,3,2,false,&mut b,&c)?.is_none());
         let body_glb=gltf::binary::Glb::from_slice(&body)?;let mut labels:Value=serde_json::from_slice(&body_glb.json)?;
         labels.as_object_mut().unwrap().remove("extensions");labels.as_object_mut().unwrap().remove("extensionsUsed");
-        labels["meshes"][0]["extras"]["targetNames"]=json!(["viseme_aa","viseme_I","viseme_U","viseme_E","viseme_O"]);
+        labels["meshes"][0]["extras"]["targetNames"]=json!(["viseme_aa","viseme_I","viseme_U","viseme_E","viseme_O","blink"]);
         let named=crate::owned_codec::pack_glb(&labels,body_glb.bin.as_deref().unwrap(),&mut b,&c)?;
         let(_,witness)=avatar_speech::articulate(&named,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: exact explicitly declared viseme roster")?;
         assert_eq!(witness["expressionAuthority"],"source-declared-viseme-target-roster");
+        let (source_doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&model,&gltf::binary::Glb::from_slice(&model)?.json,&bin,None,&mut b,&c)?;
+        let mut face=Track{node:0,path:"weights",times:vec![],values:vec![],width:6};
+        face.push(0,4,&[0.,0.,0.,0.,0.,0.],false)?;
+        face.push(1,4,&[0.,0.,0.,0.,0.,0.75],false)?;
+        face.push(4,4,&[0.,0.,0.,0.,0.,0.],true)?;
+        let simultaneous=append_tracks(&model,&source_doc,&j,&bin,&rig,vec![track,face.clone()],&mut b,&c)?;
+        let (combined,proof)=avatar_speech::articulate(&simultaneous,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: exact independent STEP expression")?;
+        assert_eq!(proof["combinedIndependentFacialTracks"],1);
+        let glb=gltf::binary::Glb::from_slice(&combined)?;let bytes=glb.bin.as_deref().unwrap();
+        let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&combined,&glb.json,bytes,None,&mut b,&c)?;
+        assert_eq!(doc.animations().last().unwrap().channels().count(),2);
+        let ch=doc.animations().last().unwrap().channels().find(|c|c.target().property()==gltf::animation::Property::MorphTargetWeights).unwrap();
+        let reader=ch.reader(|_|Some(bytes));assert_eq!(reader.read_inputs().unwrap().collect::<Vec<_>>(),[0.,0.25,0.5,1.]);
+        let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{panic!("actual combined face weights");};
+        assert_eq!(values.into_f32().collect::<Vec<_>>(),vec![0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.75,1.,0.,0.,0.,0.,0.75,0.,0.,0.,0.,0.,0.]);
+        face.values[0]=0.1;
+        let competing=append_tracks(&model,&source_doc,&j,&bin,&rig,vec![face],&mut b,&c)?;
+        assert!(avatar_speech::articulate(&competing,&clock,3,2,false,&mut b,&c)?.is_none());
         // A declared name backed by a zero or duplicate actual deformation
         // is not an independent vowel shape.
         for primitive in labels["meshes"][0]["primitives"].as_array_mut().unwrap(){

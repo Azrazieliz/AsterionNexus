@@ -93,6 +93,29 @@ fn bindings(doc:&gltf::Document,j:&Value,rig:&Rig,bin:&[u8],b:&mut Numeric,c:&At
     Ok(Some((groups,authority)))
 }
 
+/// STEP glTF channels encode a whole morph roster on one clock. Preserve
+/// independently authored non-mouth weights by joining the exact key times;
+/// refuse a competing mouth weight or an incompatible interpolation law.
+fn combine_step(other:Track,speech:&Track,mouth:&BTreeSet<usize>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Track>>{
+    if other.width!=speech.width||other.times.is_empty()||speech.times.is_empty()||other.times.windows(2).any(|w|w[0]>=w[1])||
+        other.values.len()!=other.width.checked_mul(other.times.len()).ok_or("E_LIMIT: actual facial track")?||
+        other.values.iter().any(|v|!v.is_finite())||other.times.iter().any(|v|!v.is_finite())||
+        other.values.chunks_exact(other.width).any(|v|mouth.iter().any(|i|v[*i]!=0.)){return Ok(None)}
+    if other.times.last()>speech.times.last(){return Ok(None)}
+    let count=other.times.len().checked_add(speech.times.len()).ok_or("E_LIMIT: facial speech key roster")?;
+    b.reserve((count as u64).checked_mul((speech.width as u64+1)*4).ok_or("E_LIMIT: facial speech key bytes")?)?;
+    let mut times=other.times.clone();times.extend_from_slice(&speech.times);times.sort_by(f32::total_cmp);times.dedup();
+    let mut a=0usize;let mut z=0usize;
+    let mut joint=Track{node:speech.node,path:"weights",times:Vec::new(),values:Vec::new(),width:speech.width};
+    for time in times{
+        b.charge((speech.width as u64+1)*8,c)?;
+        while a+1<other.times.len()&&other.times[a+1]<=time{a+=1}
+        while z+1<speech.times.len()&&speech.times[z+1]<=time{z+=1}
+        joint.times.push(time);
+        joint.values.extend((0..speech.width).map(|i|if mouth.contains(&i){speech.values[z*speech.width+i]}else{other.values[a*speech.width+i]}));
+    }
+    Ok(Some(joint))
+}
 /// The host supplies a compact contiguous clock derived from the exact E06
 /// sample timeline. This operation only changes one not-yet-published body
 /// derivative's existing final clip. All prior authored clips are preserved.
@@ -106,11 +129,8 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
     let rig=Rig::read(&doc,&j,bin,b,c)?;
     let Some((groups,authority))=bindings(&doc,&j,&rig,bin,b,c)?else{return Ok(None);};
     let Some(last)=doc.animations().last()else{return Ok(None);};
-    let already=last.channels().filter(|ch|ch.target().property()==gltf::animation::Property::MorphTargetWeights).map(|ch|ch.target().node().index()).collect::<BTreeSet<_>>();
     let all=groups.iter().flatten().map(|v|v.node).collect::<BTreeSet<_>>();
-    // Do not suppress a body or facial curve already supplied by a source.
-    // Its per-target expression arbitration requires separate evidence.
-    if !already.is_disjoint(&all){return Ok(None);}
+    let existing=last.channels().enumerate().filter(|(_,ch)|ch.target().property()==gltf::animation::Property::MorphTargetWeights&&all.contains(&ch.target().node().index())).collect::<Vec<_>>();
     let mut mouth_nodes=Vec::new();
     for node in all{
         let n=doc.nodes().nth(node).ok_or("E_SCOPE: actual avatar node")?;
@@ -147,6 +167,23 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
     }
     if at!=frames{return Err("E_CLOCK: missing avatar speech interval".into());}
     if !observed{return Ok(None);}
+    let mut replacements=BTreeMap::new();
+    for (channel_index,channel) in existing{
+        if channel.sampler().interpolation()!=gltf::animation::Interpolation::Step{return Ok(None)}
+        let node=channel.target().node().index();
+        let slot=tracks.iter().position(|t|t.node==node).ok_or("E_BINDING: actual facial receiver")?;
+        if replacements.insert(node,channel_index).is_some(){return Ok(None)}
+        let reader=channel.reader(|v|if v.index()==0{Some(bin)}else{None});
+        let times=reader.read_inputs().ok_or("E_INTEGRITY: original facial clock")?;
+        let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(weights))=reader.read_outputs()else{return Ok(None)};
+        let values=weights.into_f32();
+        let reserve=(channel.sampler().input().count()as u64).checked_add(channel.sampler().output().count()as u64).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: original facial curve bytes")?;
+        b.reserve(reserve)?;
+        let prior=Track{node,path:"weights",times:times.collect(),values:values.collect(),width:tracks[slot].width};
+        let mouth=groups.iter().flatten().filter(|x|x.node==node).map(|x|x.target).collect::<BTreeSet<_>>();
+        let Some(combined)=combine_step(prior,&tracks[slot],&mouth,b,c)?else{return Ok(None)};
+        tracks[slot]=combined;
+    }
     // Reuse the already validated native writer for real binary32 weight
     // accessors, then join its samplers to the previous final body clip.
     let expected=tracks.clone();let temporary=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
@@ -157,17 +194,31 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
     let main=animations.last_mut().ok_or("E_INTEGRITY: actual body derivative")?;
     let offset=rows(&main["samplers"])?.len();let old_channels=rows(&main["channels"])?.len();
     main["samplers"].as_array_mut().unwrap().extend(rows(&speech["samplers"])?.iter().cloned());
-    for channel in rows(&speech["channels"])?{let mut ch=channel.clone();ch["sampler"]=json!(index(&ch["sampler"])?.checked_add(offset).ok_or("E_LIMIT: combined avatar sampler")?);main["channels"].as_array_mut().unwrap().push(ch);}
+    let mut expected_channels=rows(&main["channels"])?.clone();
+    let mut mouth_channel_indices=Vec::new();
+    for channel in rows(&speech["channels"])?{
+        let mut ch=channel.clone();
+        let node=index(&ch["target"]["node"])?;
+        ch["sampler"]=json!(index(&ch["sampler"])?.checked_add(offset).ok_or("E_LIMIT: combined avatar sampler")?);
+        if let Some(&prior)=replacements.get(&node){
+            // Preserve all source channel metadata except its sampler, which
+            // now addresses the exact combined active non-mouth/mouth curve.
+            expected_channels[prior]["sampler"]=ch["sampler"].clone();
+            mouth_channel_indices.push(prior);
+        }else{mouth_channel_indices.push(expected_channels.len());expected_channels.push(ch);}
+    }
+    main["channels"]=json!(expected_channels);
     let output=crate::owned_codec::pack_glb(&meta,stage_bin,b,c)?;
     let actual=gltf::binary::Glb::from_slice(&output)?;let actual_bin=actual.bin.as_deref().ok_or("E_INTEGRITY: reopened avatar speech bytes")?;
     let (actual_doc,actual_j,_)=crate::scene_asset::reopen_editable_glb_document(&output,&actual.json,actual_bin,None,b,c)?;
     if !actual_bin.starts_with(bin)||actual_doc.animations().len()!=doc.animations().len(){return Err("E_INTEGRITY: preserved body derivative and clip roster".into());}
     let a=rows(&actual_j["animations"])?;let z=rows(&j["animations"])?;
-    if a[..a.len()-1]!=z[..z.len()-1]||rows(&a.last().unwrap()["channels"])?.get(..old_channels)!=Some(rows(&z.last().unwrap()["channels"])?.as_slice())||
+    if a[..a.len()-1]!=z[..z.len()-1]||rows(&a.last().unwrap()["channels"])?!=&expected_channels||
        rows(&a.last().unwrap()["samplers"])?.get(..offset)!=Some(rows(&z.last().unwrap()["samplers"])?.as_slice()){
         return Err("E_INTEGRITY: existing authored animation changed".into());
     }
-    for (channel,t) in actual_doc.animations().last().unwrap().channels().skip(old_channels).zip(&expected){
+    for (&idx,t) in mouth_channel_indices.iter().zip(&expected){
+        let channel=actual_doc.animations().last().unwrap().channels().nth(idx).ok_or("E_INTEGRITY: reopened combined facial channel")?;
         b.charge((t.values.len()as u64+t.times.len()as u64)*4,c)?;
         if channel.target().node().index()!=t.node||channel.target().property()!=gltf::animation::Property::MorphTargetWeights{return Err("E_BINDING: reopened actual mouth target".into());}
         let reader=channel.reader(|v|if v.index()==0{Some(actual_bin)}else{None});
@@ -175,9 +226,9 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
         let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{return Err("E_INTEGRITY: reopened actual weight accessors".into());};
         if times!=t.times||!values.into_f32().eq(t.values.iter().copied()){return Err("E_INTEGRITY: reopened actual articulation differs".into());}
     }
-    if actual_doc.animations().last().unwrap().channels().count()!=old_channels+expected.len(){return Err("E_INTEGRITY: complete mouth channel roster".into());}
+    if actual_doc.animations().last().unwrap().channels().count()!=old_channels+expected.len()-replacements.len(){return Err("E_INTEGRITY: complete mouth channel roster".into());}
     Ok(Some((output,json!({"schema":SCHEMA,"frames":frames,"fps":fps,"expressionAuthority":authority,
         "speaker":plan["speaker"],"sourceClockDigest":crate::operative::digest(SCHEMA,plan)?,"mouthNodes":mouth_nodes.iter().map(|(node,_)|*node).collect::<Vec<_>>(),
-        "originalBodyChannels":old_channels,"actualMorphTracks":expected.len(),"serializedWeightReadback":true,
+        "originalBodyChannels":old_channels,"actualMorphTracks":expected.len(),"combinedIndependentFacialTracks":replacements.len(),"serializedWeightReadback":true,
         "independentMouthLocalizationQualified":false,"independentPerformanceQualityQualified":false}))))
 }
