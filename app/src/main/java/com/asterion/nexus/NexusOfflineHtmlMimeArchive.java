@@ -62,51 +62,12 @@ final class NexusOfflineHtmlMimeArchive {
         String contentType=outer.get("content-type");
         if(contentType==null||!"multipart/related".equals(NexusOfflineHtmlPolicy.type(contentType)))
             throw new IOException("Saved webpage is not a multipart/related MHTML document");
-        String boundary=parameter(contentType,"boundary");
-        if(boundary==null||boundary.isEmpty()||boundary.length()>200||!boundary.chars().allMatch(c->c>=32&&c<=126))
-            throw new IOException("Invalid MHTML boundary");
-        byte[] delimiter=("--"+boundary).getBytes(StandardCharsets.US_ASCII);
-        seekFirst(input,delimiter);
         NexusOfflineHtmlMimeArchive result=new NexusOfflineHtmlMimeArchive();
-        ArrayList<Part> parts=new ArrayList<>();
         URI preliminary=location(outer.get("content-location"),null);
         if(preliminary==null)preliminary=NexusOfflineHtmlPolicy.uri("https://saved.invalid/index.html");
-        String rootId=stripId(parameter(contentType,"start"));
-        boolean terminal=false;
-        while(!terminal){
-            check();
-            Map<String,String> fields=headers(input);
-            String content=fields.get("content-type"), mime=NexusOfflineHtmlPolicy.type(content);
-            if(mime==null)mime="text/plain";
-            if(mime.startsWith("multipart/"))throw new IOException("Nested MHTML multipart body is not supported");
-            String rawLocation=fields.get("content-location");
-            // Relative locations initially resolve against the envelope; after
-            // the actual root is established, rebind all relative parts once.
-            URI address=null;
-            if(rawLocation!=null&&!rawLocation.isBlank())address=NexusOfflineHtmlPolicy.uri(rawLocation.trim());
-            String id=stripId(fields.get("content-id"));
-            BoundaryBody body=new BoundaryBody(input,delimiter);
-            File staged;
-            try(InputStream decoded=decode(body,fields.get("content-transfer-encoding"))){
-                staged=sink.store(decoded);
-                // Base64 decoders may stop immediately after padded data. Finish
-                // the underlying boundary stream before reading another header.
-                for(int tail;(tail=body.read())!=-1;){check();
-                    if("base64".equalsIgnoreCase(fields.get("content-transfer-encoding"))&&tail!=' '&&tail!='\t'&&tail!='\r'&&tail!='\n')
-                        throw new IOException("Unexpected bytes after encoded MHTML part");
-                }
-            }
-            if(body.state==0)throw new EOFException("MHTML part ended without a boundary");
-            terminal=body.state==2;
-            Part part=new Part(staged,mime,parameter(content,"charset"),address,id);
-            parts.add(part);
-            if(rootId!=null&&rootId.equals(id)){
-                if(result.entry!=null)throw new IOException("Ambiguous MHTML root");
-                result.entry=part;
-            }
-        }
-        if(result.entry==null&&rootId!=null)throw new IOException("Missing declared MHTML root");
-        if(result.entry==null)for(Part part:parts)if(NexusOfflineHtmlPolicy.html(part.mime())){result.entry=part;break;}
+        Group group=group(input,outer,sink,0);
+        List<Part> parts=group.parts();
+        result.entry=group.root();
         if(result.entry==null||!NexusOfflineHtmlPolicy.html(result.entry.mime()))throw new IOException("Saved webpage has no HTML root");
         result.base=location(result.entry.location()==null?null:result.entry.location().toString(),preliminary);
         if(result.base==null)result.base=preliminary;
@@ -133,6 +94,97 @@ final class NexusOfflineHtmlMimeArchive {
             if(part.contentId()!=null&&result.ids.putIfAbsent(part.contentId(),part)!=null)throw new IOException("Ambiguous saved content ID");
         }
         return result;
+    }
+    /** A nested entity has its own boundary and root. Alternatives are mutually
+     * exclusive representations of the same content, not conflicting resource
+     * addresses. Retain the last usable HTML alternative without admitting
+     * resources belonging only to an unselected representation. */
+    private record Entity(String id,Part root,List<Part> parts){}
+    private record Group(Part root,List<Part> parts){}
+    private static Group group(PushbackInputStream input,Map<String,String> envelope,Sink sink,int depth)throws IOException{
+        // Bound stack use for adversarial MIME nesting, not the number or size of resources.
+        if(depth>128)throw new IOException("Saved webpage nesting exceeds parser stack budget");
+        String contentType=envelope.get("content-type"), kind=NexusOfflineHtmlPolicy.type(contentType);
+        if(kind==null||!Set.of("multipart/related","multipart/alternative","multipart/mixed").contains(kind))
+            throw new IOException("Unsupported nested saved webpage MIME type "+kind);
+        String boundary=parameter(contentType,"boundary");
+        if(boundary==null||boundary.isEmpty()||boundary.length()>200||!boundary.chars().allMatch(c->c>=32&&c<=126))
+            throw new IOException("Invalid MHTML boundary");
+        byte[] delimiter=("--"+boundary).getBytes(StandardCharsets.US_ASCII);
+        seekFirst(input,delimiter);
+        ArrayList<Entity> children=new ArrayList<>();
+        boolean terminal=false;
+        while(!terminal){
+            check();Map<String,String> fields=headers(input);
+            String content=fields.get("content-type"),mime=NexusOfflineHtmlPolicy.type(content);
+            if(mime==null)mime="text/plain";
+            URI address=location(fields.get("content-location"),null);
+            String id=stripId(fields.get("content-id"));
+            BoundaryBody body=new BoundaryBody(input,delimiter);
+            Entity entity;
+            try(InputStream decoded=decode(body,fields.get("content-transfer-encoding"))){
+                if(mime.startsWith("multipart/")){
+                    PushbackInputStream nested=new PushbackInputStream(new BufferedInputStream(decoded,8192),512);
+                    Group nestedGroup=group(nested,fields,sink,depth+1);
+                    // Consume the nested epilogue and any remaining transfer bytes.
+                    byte[] discard=new byte[8192];while(nested.read(discard)!=-1)check();
+                    Part nestedRoot=nestedGroup.root();
+                    ArrayList<Part> nestedParts=new ArrayList<>(nestedGroup.parts());
+                    if(nestedRoot!=null&&id!=null&&!id.equals(nestedRoot.contentId())){
+                        // The container's CID denotes its selected representation,
+                        // not an independently executable or filesystem resource.
+                        nestedParts.add(new Part(nestedRoot.file(),nestedRoot.mime(),nestedRoot.charset(),null,id));
+                    }
+                    entity=new Entity(id,nestedRoot,nestedParts);
+                }else{
+                    File staged=sink.store(decoded);
+                    Part part=new Part(staged,mime,parameter(content,"charset"),address,id);
+                    entity=new Entity(id,part,List.of(part));
+                }
+                // Base64 decoders may stop immediately after padded data. Finish
+                // the underlying boundary stream before reading another header.
+                for(int tail;(tail=body.read())!=-1;){check();
+                    if("base64".equalsIgnoreCase(fields.get("content-transfer-encoding"))&&tail!=' '&&tail!='\t'&&tail!='\r'&&tail!='\n')
+                        throw new IOException("Unexpected bytes after encoded MHTML part");
+                }
+            }
+            if(body.state==0)throw new EOFException("MHTML part ended without a boundary");
+            terminal=body.state==2;children.add(entity);
+        }
+        Entity chosen=null;
+        String rootId=stripId(parameter(contentType,"start"));
+        if(rootId!=null){
+            for(Entity child:children)if(rootId.equals(child.id())||child.root()!=null&&rootId.equals(child.root().contentId())){
+                if(chosen!=null)throw new IOException("Ambiguous MHTML root");chosen=child;
+            }
+            if(chosen==null)throw new IOException("Missing declared MHTML root");
+        }else if("multipart/alternative".equals(kind)){
+            for(Entity child:children)if(child.root()!=null&&NexusOfflineHtmlPolicy.html(child.root().mime()))chosen=child;
+            if(chosen==null&&!children.isEmpty())chosen=children.get(children.size()-1);
+        }else{
+            for(Entity child:children)if(child.root()!=null&&NexusOfflineHtmlPolicy.html(child.root().mime())){chosen=child;break;}
+            if(chosen==null&&!children.isEmpty())chosen=children.get(0);
+        }
+        if(chosen==null||chosen.root()==null)throw new IOException("Saved webpage MIME group has no root representation");
+        Part root=chosen.root();ArrayList<Part> flattened=new ArrayList<>();
+        for(Entity child:children)if(!"multipart/alternative".equals(kind)||child==chosen)flattened.addAll(child.parts());
+        if(depth>0){
+            URI container=location(envelope.get("content-location"),null);
+            URI rootAddress=root.location()==null?container:container==null?root.location():container.resolve(root.location());
+            // Resolve relative child addresses within an absolute nested root. A
+            // relative top-level envelope must remain relative until its actual
+            // containing root is established by the enclosing archive.
+            if(rootAddress!=null&&(rootAddress.isAbsolute()||root.location()==null)){
+                ArrayList<Part> resolved=new ArrayList<>(flattened.size());
+                for(Part raw:flattened){
+                    URI addr=raw==root?rootAddress:raw.location()==null?null:rootAddress.isAbsolute()?rootAddress.resolve(raw.location()):raw.location();
+                    Part bound=new Part(raw.file(),raw.mime(),raw.charset(),addr,raw.contentId());
+                    if(raw==root)root=bound;resolved.add(bound);
+                }
+                flattened=resolved;
+            }
+        }
+        return new Group(root,flattened);
     }
     private static boolean web(URI uri){return uri.getHost()!=null&&("http".equals(uri.getScheme())||"https".equals(uri.getScheme()));}
     private static URI remapFile(URI uri)throws IOException{

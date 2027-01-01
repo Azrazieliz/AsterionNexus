@@ -108,6 +108,31 @@ public class NexusOfflineHtmlTest {
             assertTrue(csp.contains("https://assets.example"));assertFalse(csp.contains("https://example.net"));
         }
     }
+    @Test public void nestedRelatedAndAlternativeSelectOnlyActualHtmlResources()throws Exception{
+        String saved="MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=outer; start=\"<root@report>\"\r\n\r\n"
+            +"--outer\r\nContent-Type: multipart/alternative; boundary=variant\r\nContent-ID: <root@report>\r\n\r\n"
+            +"--variant\r\nContent-Type: text/plain\r\nContent-Location: https://reports.example/facts/index.html\r\n\r\nPlain alternative\r\n"
+            +"--variant\r\nContent-Type: multipart/related; boundary=resources; start=\"<page@report>\"\r\n\r\n"
+            +"--resources\r\nContent-Type: text/html; charset=UTF-8\r\nContent-ID: <page@report>\r\nContent-Location: https://reports.example/facts/index.html\r\n\r\n<h1>Nested report</h1><link rel=stylesheet href=style.css>\r\n"
+            +"--resources\r\nContent-Type: text/css\r\nContent-Location: style.css\r\n\r\nh1{color:navy}\r\n--resources--\r\nNested epilogue\r\n--variant--\r\n"
+            +"--outer\r\nContent-Type: image/png\r\nContent-Location: chart.png\r\nContent-Transfer-Encoding: base64\r\n\r\nAAECA/7/\r\n--outer--\r\n";
+        try(Scratch s=new Scratch()){
+            var a=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(saved.getBytes(StandardCharsets.UTF_8)),s::store);
+            assertEquals("https://project.invalid/facts/index.html",a.entryUrl(HOST));
+            String result=new String(Files.readAllBytes(a.entry().file().toPath()),StandardCharsets.UTF_8);
+            assertTrue(result.contains("Nested report"));assertFalse(result.contains("Plain alternative"));
+            var style=a.resolve(URI.create("https://project.invalid/facts/style.css"),HOST);
+            assertEquals("h1{color:navy}",new String(Files.readAllBytes(style.file().toPath()),StandardCharsets.UTF_8));
+            assertArrayEquals(new byte[]{0,1,2,3,(byte)254,(byte)255},Files.readAllBytes(a.resolve(URI.create("https://project.invalid/facts/chart.png"),HOST).file().toPath()));
+            assertEquals(a.entry().file(),a.resolve(URI.create("cid:root@report"),HOST).file());
+            assertEquals(a.entry().file(),a.resolve(URI.create("cid:page@report"),HOST).file());
+        }
+        // A missing inner boundary must not be rescued by the outer boundary.
+        try(Scratch s=new Scratch()){
+            try{NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(saved.replace("--resources--\r\n","").getBytes(StandardCharsets.UTF_8)),s::store);fail("Accepted unclosed nested group");}
+            catch(IOException expected){}
+        }
+    }
     @Test public void refusesIncompleteAndDuplicateMhtmlMembersRatherThanInventingBytes()throws Exception{
         for(byte[] input:new byte[][]{savedReport(true,false),savedReport(false,true)}){
             try(Scratch scratch=new Scratch()){
