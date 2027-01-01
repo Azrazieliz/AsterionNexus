@@ -237,6 +237,11 @@ jobs:
               arbitrary_continuous_expression_and_speech_clocks_remain_independent
               linear_source_hold_after_unaligned_end_is_exact
               declared_avatar_expression_emits_one_reopenable_body_and_mouth_clip
+              compound_nonlinear_paths_generalize_between_independent_source_knots
+              compound_scale_rejects_an_unobserved_singular_crossing
+              constant_discrete_pose_preserves_independent_continuous_motion
+              nonlinear_independent_glb_motion_laws_reopen_with_qualified_subframe_trajectories
+              independent_constant_discrete_motion_preserves_native_continuous_travel
             )
           fi
           for test in \

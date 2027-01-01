@@ -45,19 +45,19 @@ fn read_last(raw:&[u8],source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<
 fn inverse_quat(q:Quat)->Quat{[-q[0],-q[1],-q[2],q[3]]}
 fn sample(curve:&Curve,at:f64)->Result<Vec<f64>>{
     let t=&curve.track;
+    // The exact source-to-compound law must use the same normalized
+    // shortest-arc and binary32 linear arithmetic as actual GLB rendering.
+    if t.path!="weights"{
+        return Ok(crate::scene_asset::sample_portable_pose(&t.times,&t.values,t.width,t.path=="rotation",curve.linear,at)?
+            .into_iter().map(f64::from).collect())
+    }
     let last=t.times.partition_point(|v|f64::from(*v)<=at);
     let i=last.saturating_sub(1);let j=last.min(t.times.len()-1);
     let a=&t.values[i*t.width..(i+1)*t.width];let z=&t.values[j*t.width..(j+1)*t.width];
-    let u=if curve.linear&&i!=j&&at>=f64::from(t.times[0]){((at-f64::from(t.times[i]))/f64::from(t.times[j]-t.times[i])).clamp(0.,1.)}else{0.};
-    if t.path=="rotation"{
-        let a=qnormalize(std::array::from_fn(|i|f64::from(a[i])))?;
-        let mut z=qnormalize(std::array::from_fn(|i|f64::from(z[i])))?;
-        let mut dot=a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>();
-        if dot<0.{z=z.map(|v|-v);dot=-dot;}
-        let q=if dot>0.9995{qnormalize(std::array::from_fn(|i|a[i]*(1.-u)+z[i]*u))?}else{
-            let omega=dot.clamp(-1.,1.).acos();qnormalize(std::array::from_fn(|i|(a[i]*((1.-u)*omega).sin()+z[i]*(u*omega).sin())/omega.sin()))?};
-        Ok(q.to_vec())
-    }else{Ok(a.iter().zip(z).map(|(&a,&z)|f64::from(a)*(1.-u)+f64::from(z)*u).collect())}
+    let u=if curve.linear&&i!=j&&at>=f64::from(t.times[0]){
+        ((at-f64::from(t.times[i]))/f64::from(t.times[j]-t.times[i])).clamp(0.,1.)
+    }else{0.};
+    Ok(a.iter().zip(z).map(|(&a,&z)|f64::from(a)*(1.-u)+f64::from(z)*u).collect())
 }
 fn rest(doc:&gltf::Document,rig:&Rig,node:usize,path:&str,width:usize)->Result<Vec<f64>>{
     if node==usize::MAX&&path=="translation"&&width==3{return Ok(ZERO.to_vec());}
@@ -86,6 +86,17 @@ fn combine(path:&str,base:&[f64],additive:&[f64],rest:&[f64])->Result<Vec<f64>>{
     };
     if result.iter().any(|v|!v.is_finite())||path=="scale"&&result.contains(&0.){return Err("E_NUMERIC: incompatible actual composite pose".into());}
     Ok(result)
+}
+fn constant_hold(curve:&Curve)->bool{
+    let t=&curve.track;
+    if t.width==0||t.values.len()%t.width!=0{return false}
+    let Some(first)=t.values.get(..t.width)else{return false};
+    // An exact sign flip is the same physical orientation; do not
+    // manufacture interpolation eligibility from merely similar poses.
+    t.values.chunks_exact(t.width).all(|row|row==first||t.path=="rotation"&&row.iter().zip(first).all(|(&x,&y)|x==-y))
+}
+fn continuous_pair(a:&Curve,z:&Curve)->bool{
+    (a.linear||z.linear)&&(a.linear||constant_hold(a))&&(z.linear||constant_hold(z))
 }
 fn changed(path:&str,a:&[f64],z:&[f64])->bool{
     if path=="rotation"{
@@ -122,7 +133,124 @@ fn composite_clock<'a>(frames:usize,fps:usize,curves:impl Iterator<Item=&'a Trac
     keys.sort_unstable_by(f32::total_cmp);keys.dedup_by(|a,z|*a==*z);
     Ok(keys)
 }
-fn compose_overlap(a:&Curve,z:&Curve,reference:&[f64],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<(Track,bool)>{
+// Numeric agreement of two actual continuous local laws, not an artistic
+// quality threshold. The receiving portable sampler must stay within a
+// small multiple of binary32 precision throughout independently checked
+// subintervals. Refine only nonlinear paths, never replace either source.
+const PATH_TOL:f64=128.*f32::EPSILON as f64;
+#[derive(Default)]struct Continuity{source_events:usize,inserted:usize,qualified_probes:usize,
+    worst_baseline:f64,worst_retained:f64}
+fn composed_at(a:&Curve,z:&Curve,reference:&[f64],t:f64,b:&mut Numeric,c:&AtomicBool)->Result<Vec<f64>>{
+    let search=(usize::BITS-a.track.times.len().leading_zeros())as u64+(usize::BITS-z.track.times.len().leading_zeros())as u64;
+    b.charge((a.track.width as u64).checked_mul(96).and_then(|v|v.checked_add(search*16)).ok_or("E_LIMIT: compound local motion")?,c)?;
+    combine(a.track.path,&sample(a,t)?,&sample(z,t)?,reference)
+}
+fn portable_value(path:&str,value:&[f64])->Result<Vec<f32>>{
+    let out=value.iter().map(|&v|v as f32).collect::<Vec<_>>();
+    if out.iter().any(|v|!v.is_finite())||path=="scale"&&out.contains(&0.){
+        return Err("E_NUMERIC: composed portable local law".into())
+    }
+    Ok(out)
+}
+fn portable_interp(path:&str,a:&[f32],z:&[f32],u:f64)->Result<Vec<f64>>{
+    let values=a.iter().chain(z).copied().collect::<Vec<_>>();
+    Ok(crate::scene_asset::sample_portable_pose(&[0.,1.],&values,a.len(),path=="rotation",true,u)?
+        .into_iter().map(f64::from).collect())
+}
+fn error(path:&str,a:&[f64],z:&[f64])->Result<f64>{
+    if path=="rotation"{
+        let a=qnormalize(a.try_into()?)?;let z=qnormalize(z.try_into()?)?;
+        let direct=a.iter().zip(z).map(|(a,z)|(a-z)*(a-z)).sum::<f64>();
+        let opposite=a.iter().zip(z).map(|(a,z)|(a+z)*(a+z)).sum::<f64>();
+        // Unit-quaternion chord, sign-invariant; gives a stable rotation
+        // discrepancy even at near-exact agreement, unlike acos(dot).
+        return Ok(direct.min(opposite).sqrt())
+    }
+    Ok(a.iter().zip(z).map(|(&a,&z)|(a-z).abs()/a.abs().max(z.abs()).max(f64::MIN_POSITIVE)).fold(0.,f64::max))
+}
+fn interval_error(a:&Curve,z:&Curve,reference:&[f64],lo:f32,hi:f32,lv:&[f32],hv:&[f32],
+    probes:&[f64],b:&mut Numeric,c:&AtomicBool)->Result<f64>{
+    let mut worst=0f64;let lo=f64::from(lo);let hi=f64::from(hi);
+    for &u in probes{
+        let t=lo+(hi-lo)*u;let exact=composed_at(a,z,reference,t,b,c)?;
+        let approx=portable_interp(a.track.path,lv,hv,u)?;
+        worst=worst.max(error(a.track.path,&exact,&approx)?);
+    }Ok(worst)
+}
+/// The exact source knot union partitions linear scale and shortest-path
+/// orientation laws. Their product is generally not another linear/slerp
+/// curve. Preserve every authored event and adaptively subdivide only where
+/// the true independently composed trajectory disagrees with portable
+/// interpolation. The original source GLBs remain unchanged.
+fn refine_continuous(a:&Curve,z:&Curve,reference:&[f64],base:Track,b:&mut Numeric,c:&AtomicBool)->Result<(Track,Continuity)>{
+    let mut proof=Continuity{source_events:base.times.len(),..Continuity::default()};
+    let path=base.path;let width=base.width;
+    if !(continuous_pair(a,z)&&matches!(path,"rotation"|"scale"))||base.times.len()<2{return Ok((base,proof))}
+    let mut out=Track{node:base.node,path,times:Vec::new(),values:Vec::new(),width};
+    let mut push=|at:f32,row:&[f32],b:&mut Numeric,c:&AtomicBool|->Result<()>{
+        b.charge(width as u64+8,c)?;
+        b.reserve((width as u64+1).checked_mul(8).ok_or("E_LIMIT: adaptive actual motion keys")?)?;
+        if out.times.last().is_some_and(|&old|old>=at){return Err("E_CLOCK: adaptive compound key order".into())}
+        let mut row=row.to_vec();
+        if path=="rotation"&&out.values.chunks_exact(4).last().is_some_and(|prior|prior.iter().zip(&row).map(|(a,z)|a*z).sum::<f32>()<0.){
+            for value in &mut row{*value=-*value;}
+        }
+        out.times.push(at);out.values.extend(row);Ok(())
+    };
+    push(base.times[0],&base.values[..width],b,c)?;
+    // Work/bytes/cancellation govern the frontier. Every subdivision creates
+    // representable f32 times; no fixed recursion depth/sample ceiling.
+    for i in 0..base.times.len()-1{
+        let lo=base.times[i];let hi=base.times[i+1];
+        let lv=base.values[i*width..(i+1)*width].to_vec();let hv=base.values[(i+1)*width..(i+2)*width].to_vec();
+        if path=="scale"{
+            // A linear source component changing sign necessarily has a
+            // zero somewhere in this source-event interval, even if a
+            // coarse composed sample happens to miss the collapsed pose.
+            for source in [a,z]{
+                let x=sample(source,f64::from(lo))?;let y=sample(source,f64::from(hi))?;
+                if x.iter().zip(y).any(|(&x,y)|x==0.||y==0.||x.is_sign_negative()!=y.is_sign_negative()){
+                    return Err("E_EVIDENCE: independently observed scale path crosses a singular transform".into())
+                }
+            }
+        }
+        let baseline=interval_error(a,z,reference,lo,hi,&lv,&hv,&[0.25,0.5,0.75],b,c)?;
+        proof.worst_baseline=proof.worst_baseline.max(baseline);
+        // Iterative depth-first subdivision preserves temporal ordering.
+        let row_bytes=(width as u64).checked_mul(16).and_then(|v|v.checked_add(160)).ok_or("E_LIMIT: compound motion frontier")?;
+        b.reserve(row_bytes)?;
+        let mut stack=vec![(lo,hi,lv,hv,baseline)];
+        while let Some((lo,hi,lv,hv,measured))=stack.pop(){
+            b.charge(96,c)?;
+            if measured<=PATH_TOL/2.{
+                // Independent probe locations not used to select the
+                // subdivision; no favorable samples simply reused as proof.
+                let qualified=interval_error(a,z,reference,lo,hi,&lv,&hv,&[1./7.,3./7.,5./7.,6./7.],b,c)?;
+                if qualified<=PATH_TOL{
+                    proof.qualified_probes=proof.qualified_probes.checked_add(4).ok_or("E_LIMIT: independent trajectory probes")?;
+                    proof.worst_retained=proof.worst_retained.max(qualified);
+                    push(hi,&hv,b,c)?;b.release(row_bytes);continue
+                }
+            }
+            let middle=((f64::from(lo)+f64::from(hi))*0.5)as f32;
+            if middle<=lo||middle>=hi{return Err("E_CLOCK: exact compound motion cannot be represented within the portable clock".into())}
+            let mv=portable_value(path,&composed_at(a,z,reference,f64::from(middle),b,c)?)?;
+            let left=interval_error(a,z,reference,lo,middle,&lv,&mv,&[0.25,0.5,0.75],b,c)?;
+            let right=interval_error(a,z,reference,middle,hi,&mv,&hv,&[0.25,0.5,0.75],b,c)?;
+            // Each resident frontier row is metered; accepted keys are
+            // separately retained in the output allocation above.
+            b.reserve(row_bytes.checked_mul(2).ok_or("E_LIMIT: compound motion frontier")?)?;
+            stack.push((middle,hi,mv.clone(),hv,right));stack.push((lo,middle,lv,mv,left));b.release(row_bytes);
+            proof.inserted=proof.inserted.checked_add(1).ok_or("E_LIMIT: adaptive compound keys")?;
+        }
+    }
+    drop(push);
+    if out.times.len()!=proof.source_events.checked_add(proof.inserted).ok_or("E_LIMIT: complete compound event roster")?{
+        return Err("E_INTEGRITY: adaptive compound source event roster changed".into())
+    }
+    Ok((out,proof))
+}
+fn compose_overlap(a:&Curve,z:&Curve,reference:&[f64],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<(Track,bool,Continuity)>{
     let width=a.track.width;let path=a.track.path;
     let times=composite_clock(frames,fps,[&a.track,&z.track].into_iter(),b,c)?;
     b.reserve((times.len()as u64).checked_mul((width as u64).checked_mul(4).ok_or("E_LIMIT: composed track extent")?).ok_or("E_LIMIT: composed event extent")?)?;
@@ -141,7 +269,8 @@ fn compose_overlap(a:&Curve,z:&Curve,reference:&[f64],frames:usize,fps:usize,b:&
         }
         track.values.extend(row);
     }
-    Ok((track,contribution))
+    let (track,proof)=refine_continuous(a,z,reference,track,b,c)?;
+    Ok((track,contribution,proof))
 }
 fn exact_readback(doc:&gltf::Document,bin:&[u8],expected:&[Track],linear:&BTreeSet<(usize,&'static str)>,source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<()>{
     let actual=doc.animations().last().ok_or("E_INTEGRITY: missing composed clip")?;
@@ -168,7 +297,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     let mut original=read_last(donor,nodes,b,c)?;let mut selected=read_last(knowledge,nodes,b,c)?;
     let donor_count=original.len();let knowledge_count=selected.len();
     let keys=original.keys().chain(selected.keys()).copied().collect::<BTreeSet<_>>();
-    let mut tracks=Vec::new();let mut linear=BTreeSet::new();let mut overlap=0usize;let mut distinct=0usize;let mut contribution=false;
+    let mut tracks=Vec::new();let mut linear=BTreeSet::new();let mut overlap=0usize;let mut distinct=0usize;let mut contribution=false;let mut continuity=Vec::new();
     for key in keys{
         match (original.remove(&key),selected.remove(&key)){
             (Some(a),Some(z))=>{
@@ -176,13 +305,19 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
                 let width=a.track.width;
                 if width!=z.track.width{return Err("E_SHAPE: incompatible original and K06 receiver channels".into());}
                 let reference=rest(&doc,&rig,key.0,key.1,width)?;
-                let (track,observed)=compose_overlap(&a,&z,&reference,frames,fps,b,c)?;
+                let (track,observed,path_proof)=compose_overlap(&a,&z,&reference,frames,fps,b,c)?;
                 contribution|=observed;
-                // Two continuous source lanes stay continuous. Mixed
-                // LINEAR/STEP channels retain every discrete event and image
-                // sample using STEP because a single portable GLB sampler
-                // cannot encode both interpolation rules at once.
-                if a.linear&&z.linear{linear.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
+                if path_proof.qualified_probes>0{continuity.push(json!({"node":key.0,"path":key.1,"sourceEventKnots":path_proof.source_events,
+                    "addedSubframeKnots":path_proof.inserted,"independentTrajectoryProbes":path_proof.qualified_probes,
+                    "maximumBaselineProbeError":path_proof.worst_baseline,"maximumRetainedProbeError":path_proof.worst_retained,
+                    "errorMeasure":if key.1=="rotation"{"unit-quaternion-chord"}else{"component-relative"},
+                    "claimsAllTimeBound":false}));}
+                // Both continuous lanes (or a truly constant discrete
+                // displacement with no transition at all) remain continuous.
+                // A genuinely changing STEP lane retains its existing sampled
+                // event representation; one sampler cannot express arbitrary
+                // discontinuities and continuous motion simultaneously.
+                if continuous_pair(&a,&z){linear.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
                 if closed{
                     let a=track.values[..width].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
                     let z=track.values[track.values.len()-width..].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
@@ -258,7 +393,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     Ok((result,json!({"schema":"asterion.e04-original-k06-composition/1","frames":frames,"fps":fps,"loop":closed,
         "originalTrackCount":donor_count,"knowledgeTrackCount":knowledge_count,"overlappingTracks":overlap,"distinctTracks":distinct,
         "finalTracks":expected.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
-        "actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
+        "actualContinuousCompoundTrajectoryChecks":continuity,"actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
 }
 
 #[cfg(test)]mod tests{
@@ -272,13 +407,85 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
         assert_eq!(combine("translation",&[2.,4.,8.],&[1.,3.,5.],&[1.,2.,3.])?,vec![2.,5.,10.]);
         Ok(())
     }
+    #[test]fn compound_nonlinear_paths_generalize_between_independent_source_knots()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut maximum_before=0f64;let mut maximum_after=0f64;
+        let mut total=0usize;let mut keys=0usize;let mut cases=0usize;
+        for ordinal in 0..96{
+            let mut b=Numeric::new(1<<24,1<<30);
+            let f=ordinal as f64/97.;
+            let rest=qstep([0.,0.,1.],0.2+0.3*f);
+            let rotate=|axis:Vec3,angles:[f64;3],times:Vec<f32>|Curve{track:Track{node:3,path:"rotation",width:4,times,
+                values:angles.into_iter().flat_map(|angle|qmul(qstep(axis,angle),rest).map(|v|v as f32)).collect()},linear:true};
+            // Arbitrary orientations and unequal independently authored
+            // key clocks; noncommuting fields, not a particular named rig.
+            let a=rotate([1.,0.,0.],[0.12,0.8+0.4*f,-0.25],vec![0.,0.21+f as f32*0.13,1.]);
+            let z=rotate([0.,1.,0.],[-0.24,0.9-0.2*f,0.15],vec![0.,0.62-f as f32*0.11,1.]);
+            let linear=|axis:f32,times:Vec<f32>,values:[f32;3]|{
+                Curve{track:Track{node:3,path:"scale",width:3,times,values:values.into_iter().flat_map(|v|[v,axis+0.3*v,1.]).collect()},linear:true}
+            };
+            let x=linear(0.7,vec![0.,0.34+f as f32*0.2,1.],[0.5+f as f32*0.2,1.5,0.8]);
+            let y=linear(0.8,vec![0.,0.76-f as f32*0.2,1.],[1.3,0.61,1.1]);
+            for (a,z,r) in [(&a,&z,rest.to_vec()),(&x,&y,vec![1.;3])]{
+                let times=composite_clock(3,2,[&a.track,&z.track].into_iter(),&mut b,&cancel)?;
+                let width=a.track.width;let path=a.track.path;
+                let values=times.iter().map(|t|composed_at(a,z,&r,f64::from(*t),&mut b,&cancel)
+                    .and_then(|v|portable_value(path,&v))).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+                let baseline=Curve{track:Track{node:3,path,times:times.clone(),values,width},linear:true};
+                let (refined,observed,proof)=compose_overlap(a,z,&r,3,2,&mut b,&cancel)?;
+                assert!(observed&&proof.inserted>0&&proof.qualified_probes>0);
+                assert!(times.iter().all(|t|refined.times.contains(t)));
+                keys+=proof.inserted;
+                let audited=Curve{track:refined,linear:true};
+                for k in 0..257{
+                    // Held-out irrationally offset clock probes independent
+                    // of both the adaptive selection and local validation.
+                    let t=(k as f64+0.3819660112501051)/257.;
+                    let want=composed_at(a,z,&r,t,&mut b,&cancel)?;
+                    let before=error(path,&want,&sample(&baseline,t)?)?;
+                    let after=error(path,&want,&sample(&audited,t)?)?;
+                    maximum_before=maximum_before.max(before);maximum_after=maximum_after.max(after);
+                    assert!(after<=PATH_TOL*1.05);total+=1;
+                }
+                cases+=1;
+            }
+        }
+        assert!(maximum_before>1e-3&&maximum_after<=PATH_TOL*1.05);
+        eprintln!("compound motion: {cases} independent trajectories, {total} held-out probes, {keys} added knots, largest baseline error={maximum_before:.9}, largest retained error={maximum_after:.9}");
+        Ok(())
+    }
+    #[test]fn constant_discrete_pose_preserves_independent_continuous_motion()->Result<()>{
+        let signal=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<25);
+        let curve=|times:Vec<f32>,x:Vec<f32>,linear|Curve{track:Track{node:0,path:"translation",width:3,
+            times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear};
+        let moving=curve(vec![0.,0.27,1.],vec![0.,1.1,0.2],true);
+        let held=curve(vec![0.,0.51,1.],vec![0.4,0.4,0.4],false);
+        assert!(continuous_pair(&moving,&held));assert!(continuous_pair(&held,&moving));
+        let(merged,observed,_)=compose_overlap(&moving,&held,&[0.;3],3,2,&mut b,&signal)?;
+        assert!(observed&&merged.times.contains(&0.51));
+        let actual=Curve{track:merged,linear:true};
+        for i in 0..103{
+            let time=(i as f64+0.382)/103.;
+            assert!((sample(&actual,time)?[0]-sample(&moving,time)?[0]-0.4).abs()<2e-6);
+        }
+        let changing=curve(vec![0.,0.51,1.],vec![0.4,0.41,0.4],false);
+        assert!(!continuous_pair(&moving,&changing));
+        Ok(())
+    }
+    #[test]fn compound_scale_rejects_an_unobserved_singular_crossing()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<24);
+        let source=|x:Vec<f32>|Curve{track:Track{node:0,path:"scale",width:3,times:vec![0.,1.],
+            values:x.into_iter().flat_map(|v|[v,1.,1.]).collect()},linear:true};
+        let a=source(vec![-0.8,1.2]);let z=source(vec![1.,1.]);
+        assert!(compose_overlap(&a,&z,&[1.;3],3,2,&mut b,&c).is_err());
+        Ok(())
+    }
     #[test]fn overlapping_motion_retains_subframe_authored_and_knowledge_events()->Result<()>{
         let signal=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<28);
         let curve=|times:Vec<f32>,x:Vec<f32>,linear|Curve{track:Track{node:0,path:"translation",width:3,
             times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear};
         let original=curve(vec![0.,0.125,0.25,1.],vec![0.,2.,0.,0.],true);
         let knowledge=curve(vec![0.,0.375,0.5,1.],vec![0.,3.,0.,0.],false);
-        let (track,contribution)=compose_overlap(&original,&knowledge,&[0.;3],3,2,&mut b,&signal)?;
+        let (track,contribution,_)=compose_overlap(&original,&knowledge,&[0.;3],3,2,&mut b,&signal)?;
         assert!(contribution);
         assert_eq!(track.times,vec![0.,0.125,0.25,0.375,0.5,1.]);
         assert_eq!(track.values.chunks_exact(3).map(|row|row[0]).collect::<Vec<_>>(),vec![0.,2.,0.,3.,0.,0.]);

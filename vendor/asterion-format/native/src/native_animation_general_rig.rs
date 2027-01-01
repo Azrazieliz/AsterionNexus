@@ -1899,6 +1899,101 @@ mod tests{
         assert!((values[3][1]-both_peak[1]).abs()<1e-6);
         Ok(())
     }
+    #[test]fn independent_constant_discrete_motion_preserves_native_continuous_travel()->Result<()>{
+        let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<28,1<<32);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&signal)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&signal)?;
+        let node=doc.nodes().find(|n|n.name()==Some("root")).unwrap().index();
+        let rest=rig.animated[node].unwrap().translation.map(|v|v as f32);
+        let mut peak=rest;peak[0]+=0.31;
+        let moving=Track{node,path:"translation",width:3,times:vec![0.,0.27,1.],values:rest.into_iter().chain(peak).chain(rest).collect()};
+        let mut hold=rest;hold[1]+=0.19;
+        let held=Track{node,path:"translation",width:3,times:vec![0.,0.61,1.],values:hold.into_iter().chain(hold).chain(hold).collect()};
+        let donor=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![moving.clone()],&BTreeSet::from([(node,"translation")]),&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let knowledge=append_tracks(&raw,&doc,&j,bin,&rig,vec![held],&mut b,&signal)?;
+        let(output,proof)=motion_composition::compose(&raw,&donor,&knowledge,3,2,false,&mut b,&signal)?;
+        assert_eq!(proof["actualKnowledgeContribution"],true);
+        let glb=gltf::binary::Glb::from_slice(&output)?;let bytes=glb.bin.as_deref().unwrap();
+        let(actual,meta,_)=crate::scene_asset::reopen_editable_glb_document(&output,&glb.json,bytes,None,&mut b,&signal)?;
+        assert!(bytes.starts_with(bin));assert_eq!(meta["skins"],j["skins"]);assert_eq!(meta["meshes"],j["meshes"]);
+        let channel=actual.animations().last().unwrap().channels().next().unwrap();
+        assert_eq!(channel.sampler().interpolation(),gltf::animation::Interpolation::Linear);
+        let reader=channel.reader(|_|Some(bytes));let time=reader.read_inputs().unwrap().collect::<Vec<_>>();
+        let Some(gltf::animation::util::ReadOutputs::Translations(values))=reader.read_outputs()else{panic!("actual continuous travel")};
+        let values=values.flatten().collect::<Vec<_>>();assert!(time.contains(&0.27)&&time.contains(&0.61));
+        for n in 0..103{
+            let t=(n as f64+0.382)/103.;
+            let expected=crate::scene_asset::sample_portable_pose(&moving.times,&moving.values,3,false,true,t)?;
+            let found=crate::scene_asset::sample_portable_pose(&time,&values,3,false,true,t)?;
+            assert!((found[0]-expected[0]).abs()<2e-6&&((found[1]-expected[1])-0.19).abs()<2e-6);
+        }Ok(())
+    }
+    #[test]fn nonlinear_independent_glb_motion_laws_reopen_with_qualified_subframe_trajectories()->Result<()>{
+        let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<29,1<<34);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&signal)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&signal)?;
+        let node=doc.nodes().find(|n|n.name()==Some("root")).unwrap().index();
+        let rest=rig.animated[node].unwrap();
+        let track=|axis:Vec3,angles:[f64;3],times:Vec<f32>|Track{node,path:"rotation",width:4,times,
+            values:angles.into_iter().flat_map(|angle|qmul(qstep(axis,angle),rest.rotation).map(|v|v as f32)).collect()};
+        let scale_track=|factors:[[f64;3];3],times:Vec<f32>|Track{node,path:"scale",width:3,times,
+            values:factors.into_iter().flat_map(|v|std::array::from_fn::<f32,3,_>(|i|(v[i]*rest.scale[i])as f32)).collect()};
+        let a=vec![track([1.,0.,0.],[0.02,0.43,-0.09],vec![0.,0.23,1.]),
+            scale_track([[1.,1.,1.],[1.16,0.92,1.08],[1.,1.05,1.]],vec![0.,0.31,1.])];
+        let k=vec![track([0.,1.,0.],[-0.06,0.37,0.12],vec![0.,0.69,1.]),
+            scale_track([[1.1,1.,1.],[0.96,1.12,1.02],[1.04,1.,0.97]],vec![0.,0.57,1.])];
+        let linear=BTreeSet::from([(node,"rotation"),(node,"scale")]);
+        let donor=append_tracks_checked(&raw,&doc,&j,bin,&rig,a.clone(),&linear,&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let knowledge=append_tracks_checked(&raw,&doc,&j,bin,&rig,k.clone(),&linear,&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let (output,proof)=motion_composition::compose(&raw,&donor,&knowledge,3,2,false,&mut b,&signal)?;
+        let witness=rows(&proof["actualContinuousCompoundTrajectoryChecks"])?;
+        assert_eq!(witness.len(),2);
+        assert!(witness.iter().all(|v|v["addedSubframeKnots"].as_u64().unwrap_or(0)>0&&v["independentTrajectoryProbes"].as_u64().unwrap_or(0)>0));
+        let out=gltf::binary::Glb::from_slice(&output)?;let bytes=out.bin.as_deref().unwrap();
+        let(actual,meta,_)=crate::scene_asset::reopen_editable_glb_document(&output,&out.json,bytes,None,&mut b,&signal)?;
+        assert!(bytes.starts_with(bin));assert_eq!(meta["skins"],j["skins"]);assert_eq!(meta["meshes"],j["meshes"]);
+        assert_eq!(meta["nodes"],j["nodes"]);assert_eq!(meta["materials"],j["materials"]);assert_eq!(actual.animations().len(),1);
+        let clip=actual.animations().last().unwrap();assert_eq!(clip.channels().count(),2);
+        let mut count=0usize;
+        for channel in clip.channels(){
+            let rotation=channel.target().property()==gltf::animation::Property::Rotation;
+            let source=usize::from(!rotation);let width=a[source].width;
+            assert_eq!(channel.sampler().interpolation(),gltf::animation::Interpolation::Linear);
+            let reader=channel.reader(|_|Some(bytes));let time=reader.read_inputs().unwrap().collect::<Vec<_>>();
+            let values=match reader.read_outputs().unwrap(){
+                gltf::animation::util::ReadOutputs::Rotations(v)=>v.into_f32().flatten().collect::<Vec<_>>(),
+                gltf::animation::util::ReadOutputs::Scales(v)=>v.flatten().collect::<Vec<_>>(),
+                _=>panic!("actual composed nonlinear track")
+            };
+            assert!(a[source].times.iter().chain(&k[source].times).all(|t|time.contains(t)));
+            // Evaluate the serialized derivative with the actual retained
+            // scene sampler, comparing held-out times to independent source
+            // transformations (not just JSON keys or receipt labels).
+            for i in 0..257{
+                let t=(i as f64+0.3819660112501051)/257.;
+                let sample=|track:&Track|crate::scene_asset::sample_portable_pose(&track.times,&track.values,width,rotation,true,t);
+                let x=sample(&a[source])?;let y=sample(&k[source])?;
+                let actual=crate::scene_asset::sample_portable_pose(&time,&values,width,rotation,true,t)?;
+                if rotation{
+                    let r=rest.rotation;let inverse=[-r[0],-r[1],-r[2],r[3]];
+                    let expected=qnormalize(qmul(qmul(qnormalize(std::array::from_fn(|i|f64::from(y[i])))?,inverse),
+                        qnormalize(std::array::from_fn(|i|f64::from(x[i])))?))?;
+                    let actual=qnormalize(std::array::from_fn(|i|f64::from(actual[i])))?;
+                    let distance=expected.iter().zip(actual).map(|(x,y)|(x-y)*(x-y)).sum::<f64>()
+                        .min(expected.iter().zip(actual).map(|(x,y)|(x+y)*(x+y)).sum::<f64>()).sqrt();
+                    assert!(distance<2e-5);
+                }else{for n in 0..width{
+                    let expected=f64::from(x[n])*f64::from(y[n])/rest.scale[n];
+                    assert!((f64::from(actual[n])-expected).abs()/expected.abs()<2e-5);
+                }}
+                count+=1;
+            }
+        }
+        assert_eq!(count,514);
+        Ok(())
+    }
     #[test]fn authored_e03_local_keys_reopen_actual_skin_and_exact_samples()->Result<()>{
         let raw=original()?;let cancelled=AtomicBool::new(false);
         let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
