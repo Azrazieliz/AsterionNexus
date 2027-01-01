@@ -32,7 +32,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import com.ailm.android.runtime.NexusAutomationActivityJournal as Journal
 import com.ailm.android.runtime.NexusAutomationPolicy
 import com.ailm.android.runtime.StandaloneRuntime
@@ -94,7 +95,8 @@ internal fun NexusAutomationActivityPane(onRoute:(String)->Unit,onOpen:(Uri,Stri
     val host=LocalContext.current as Activity
     val app=host.applicationContext
     val io=rememberCoroutineScope()
-    val vm:AppViewModel=viewModel()
+    // Use the very same Activity-owned Core ViewModel as the embedded Core route.
+    val vm=remember(host){ViewModelProvider(host as ViewModelStoreOwner)[AppViewModel::class.java]}
     val viewModelState by vm.uiState.collectAsState()
     val info=viewModelState.aiOverview
     val generation=(info["automation_generation"] as? Number)?.toLong()
