@@ -2189,7 +2189,7 @@ mod tests{
         let rig=Rig::read(&doc,&j,&bin,&mut b,&c)?;
         let mut track=Track{node:1,path:"rotation",times:vec![],values:vec![],width:4};track.push(0,2,&[0.,0.,0.,1.],false)?;track.push(2,2,&qstep([1.,0.,0.],0.1).map(|v|v as f32),true)?;
         let body=append_tracks(&model,&doc,&j,&bin,&rig,vec![track],&mut b,&c)?;
-        let clock=json!({"schema":avatar_speech::SCHEMA,"frames":3,"fps":2,"speaker":"retained actor","runs":[{"first":0,"end":1,"weights":[0.,0.,0.,0.,0.]},{"first":1,"end":2,"weights":[1.,0.,0.,0.,0.]},{"first":2,"end":3,"weights":[0.,0.,0.,0.,0.]}]});
+        let clock=json!({"schema":avatar_speech::SCHEMA,"frames":3,"fps":2,"speaker":"retained actor","actualPronunciationSourceSha256":"a".repeat(64),"observedPhoneIntervals":1,"unmappedPhoneIntervals":0,"runs":[{"first":0,"end":1,"weights":[0.,0.,0.,0.,0.]},{"first":1,"end":2,"weights":[1.,0.,0.,0.,0.]},{"first":2,"end":3,"weights":[0.,0.,0.,0.,0.]}]});
         let (result,proof)=avatar_speech::articulate(&body,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: expected actual source-declared expression")?;
         assert_eq!(proof["serializedWeightReadback"],true);assert_eq!(proof["independentMouthLocalizationQualified"],false);
         let out=gltf::binary::Glb::from_slice(&result)?;let out_bin=out.bin.as_deref().unwrap();
@@ -2202,7 +2202,20 @@ mod tests{
         assert_eq!(meta["meshes"],j["meshes"]);assert_eq!(meta["extensions"],j["extensions"]);
         let mut unsupported=meta.clone();unsupported.as_object_mut().unwrap().remove("extensions");unsupported.as_object_mut().unwrap().remove("extensionsUsed");
         let still=crate::owned_codec::pack_glb(&unsupported,out_bin,&mut b,&c)?;
-        assert!(avatar_speech::articulate(&still,&clock,3,2,false,&mut b,&c)?.is_none());Ok(())
+        assert!(avatar_speech::articulate(&still,&clock,3,2,false,&mut b,&c)?.is_none());
+        let body_glb=gltf::binary::Glb::from_slice(&body)?;let mut labels:Value=serde_json::from_slice(&body_glb.json)?;
+        labels.as_object_mut().unwrap().remove("extensions");labels.as_object_mut().unwrap().remove("extensionsUsed");
+        labels["meshes"][0]["extras"]["targetNames"]=json!(["viseme_aa","viseme_I","viseme_U","viseme_E","viseme_O"]);
+        let named=crate::owned_codec::pack_glb(&labels,body_glb.bin.as_deref().unwrap(),&mut b,&c)?;
+        let(_,witness)=avatar_speech::articulate(&named,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: exact explicitly declared viseme roster")?;
+        assert_eq!(witness["expressionAuthority"],"source-declared-viseme-target-roster");
+        // A declared name backed by a zero or duplicate actual deformation
+        // is not an independent vowel shape.
+        for primitive in labels["meshes"][0]["primitives"].as_array_mut().unwrap(){
+            let original=primitive["targets"][0].clone();primitive["targets"][1]=original;
+        }
+        let duplicate=crate::owned_codec::pack_glb(&labels,body_glb.bin.as_deref().unwrap(),&mut b,&c)?;
+        assert!(avatar_speech::articulate(&duplicate,&clock,3,2,false,&mut b,&c)?.is_none());Ok(())
     }
     #[test]fn actual_portable_weight_channel_preserves_original_morph_basis_and_binary_data()->Result<()>{
         let c=AtomicBool::new(false);let source=original()?;let raw=gltf::binary::Glb::from_slice(&source)?;

@@ -8,12 +8,50 @@ pub(super) const SCHEMA: &str = "asterion.e04-avatar-speech/1";
 const KEYS: [&str; 5] = ["aa", "ih", "ou", "ee", "oh"];
 
 #[derive(Clone,Copy)] struct Binding { node: usize, target: usize, factor: f64 }
-fn bindings(doc:&gltf::Document,j:&Value,rig:&Rig,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Option<Vec<Vec<Binding>>>>{
+/// Read actual positional differences, including zero values and primitive
+/// order. Two distinct labels for the same field do not establish distinct
+/// avatar vowel shapes.
+fn positional_field(doc:&gltf::Document,node:usize,target:usize,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Option<String>>{
+    let Some(mesh)=doc.nodes().nth(node).and_then(|n|n.mesh())else{return Ok(None);};
+    let mut observed=false;let mut digest=Sha256::new();
+    for primitive in mesh.primitives(){
+        if target>=primitive.morph_targets().len(){return Ok(None);}
+        let reader=primitive.reader(|v|if v.index()==0{Some(bin)}else{None});
+        let Some((Some(positions),_,_))=reader.read_morph_targets().nth(target)else{digest.update([0]);continue};
+        digest.update([1]);
+        for delta in positions{b.charge(12,c)?;if delta.iter().any(|v|!v.is_finite()){return Ok(None)}
+            observed|=delta.iter().any(|v|*v!=0.);
+            for v in delta{digest.update(v.to_le_bytes());}
+        }
+    }
+    Ok(observed.then(||format!("{:x}",digest.finalize())))
+}
+fn bindings(doc:&gltf::Document,j:&Value,rig:&Rig,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<Vec<Binding>>,&'static str)>>{
     let mut groups=Vec::new();
     let modern=j.pointer("/extensions/VRMC_vrm/expressions/preset");
     let old=j.pointer("/extensions/VRM/blendShapeMaster/blendShapeGroups");
     if modern.is_some()&&old.is_some(){return Ok(None);}
-    for (n,name) in KEYS.iter().enumerate(){
+    let authority=if modern.is_some(){"source-declared-vrm-avatar"}else if old.is_some(){"source-declared-vrm-avatar"}else{"source-declared-viseme-target-roster"};
+    if modern.is_none()&&old.is_none(){
+        // Common explicitly exported viseme roster (Oculus convention).
+        // Accept exact declared target names on one actual active mesh-node,
+        // not arbitrary mouth keywords, mesh names, positions or colors.
+        let names=["viseme_aa","viseme_i","viseme_u","viseme_e","viseme_o"];
+        let mut candidate=None;
+        for node in doc.nodes().filter(|n|rig.order.contains(&n.index())){
+            b.charge(32,c)?;
+            let Some(mesh)=node.mesh()else{continue};
+            let Some(target_names)=j["meshes"][mesh.index()].pointer("/extras/targetNames").and_then(Value::as_array)else{continue};
+            let picked=names.iter().map(|name|{
+                let mut hits=target_names.iter().enumerate().filter(|(_,v)|v.as_str().is_some_and(|s|s.eq_ignore_ascii_case(name)));
+                let first=hits.next().map(|(i,_)|i);if hits.next().is_some(){None}else{first}
+            }).collect::<Option<Vec<_>>>();
+            let Some(picked)=picked else{continue};
+            if candidate.is_some(){return Ok(None)}
+            candidate=Some(picked.into_iter().map(|target|vec![Binding{node:node.index(),target,factor:1.}]).collect::<Vec<_>>());
+        }
+        let Some(candidate)=candidate else{return Ok(None)};groups=candidate;
+    }else{for (n,name) in KEYS.iter().enumerate(){
         let source=if let Some(preset)=modern{
             let expression=preset.get(*name);
             // Do not approximate binary expression thresholds with continuous
@@ -39,21 +77,20 @@ fn bindings(doc:&gltf::Document,j:&Value,rig:&Rig,bin:&[u8],b:&mut Numeric,c:&At
             let target=index(&row["index"])?;
             let factor=finite(&row["weight"])?/if modern.is_some(){1.}else{100.};
             if !rig.order.contains(&node)||!(0. ..=1.).contains(&factor)||factor==0.||!unique.insert((node,target)){return Ok(None)}
-            let Some(mesh)=doc.nodes().nth(node).and_then(|n|n.mesh())else{return Ok(None);};
-            let mut observed=false;
-            for primitive in mesh.primitives(){
-                if target>=primitive.morph_targets().len(){return Ok(None);}
-                let reader=primitive.reader(|v|if v.index()==0{Some(bin)}else{None});
-                let Some((Some(positions),_,_))=reader.read_morph_targets().nth(target)else{continue};
-                for delta in positions{b.charge(12,c)?;if delta.iter().any(|v|!v.is_finite()){return Ok(None)}
-                    observed|=delta.iter().any(|v|*v!=0.);}
-            }
-            if !observed{return Ok(None)}
             group.push(Binding{node,target,factor});
         }
         groups.push(group);
+    }}
+    let mut distinct=BTreeSet::new();
+    for group in &groups{
+        let mut signature=Vec::new();
+        for v in group{
+            let Some(actual)=positional_field(doc,v.node,v.target,bin,b,c)?else{return Ok(None)};
+            signature.push((v.node,actual,v.factor.to_bits()));
+        }
+        signature.sort_unstable();if !distinct.insert(signature){return Ok(None)}
     }
-    Ok(Some(groups))
+    Ok(Some((groups,authority)))
 }
 
 /// The host supplies a compact contiguous clock derived from the exact E06
@@ -61,11 +98,13 @@ fn bindings(doc:&gltf::Document,j:&Value,rig:&Rig,bin:&[u8],b:&mut Numeric,c:&At
 /// derivative's existing final clip. All prior authored clips are preserved.
 pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<u8>,Value)>>{
     if plan["schema"]!=SCHEMA||plan["frames"]!=frames as u64||plan["fps"]!=fps as u64||frames<2||fps==0||closed||
-        plan["speaker"].as_str().is_none_or(str::is_empty){return Err("E_BINDING: exact finite avatar speech clock".into());}
+        plan["speaker"].as_str().is_none_or(str::is_empty)||
+        plan["actualPronunciationSourceSha256"].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|b|b.is_ascii_hexdigit()))||
+        plan["observedPhoneIntervals"].as_u64().is_none_or(|n|n==0||plan["unmappedPhoneIntervals"].as_u64().is_none_or(|v|v>=n)){return Err("E_BINDING: exact finite avatar speech clock".into());}
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual embedded avatar GLB")?;
     let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
     let rig=Rig::read(&doc,&j,bin,b,c)?;
-    let Some(groups)=bindings(&doc,&j,&rig,bin,b,c)?else{return Ok(None);};
+    let Some((groups,authority))=bindings(&doc,&j,&rig,bin,b,c)?else{return Ok(None);};
     let Some(last)=doc.animations().last()else{return Ok(None);};
     let already=last.channels().filter(|ch|ch.target().property()==gltf::animation::Property::MorphTargetWeights).map(|ch|ch.target().node().index()).collect::<BTreeSet<_>>();
     let all=groups.iter().flatten().map(|v|v.node).collect::<BTreeSet<_>>();
@@ -88,7 +127,7 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
     let runs=rows(&plan["runs"])?;let mut at=0usize;let mut observed=false;
     let mut tracks=mouth_nodes.iter().map(|(node,defaults)|Track{node:*node,path:"weights",times:vec![],values:vec![],width:defaults.len()}).collect::<Vec<_>>();
     let per_run=mouth_nodes.iter().try_fold(0u64,|sum,(_,d)|sum.checked_add((d.len()as u64+1)*4)) .ok_or("E_LIMIT: actual avatar mouth fields")?;
-    b.reserve(per_run.checked_mul(runs.len()as u64+1).ok_or("E_LIMIT: retained avatar speech curve")?)?;
+    b.reserve(per_run.checked_mul(runs.len()as u64+1).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: retained avatar speech curve")?)?;
     for row in runs{
         let first=index(&row["first"])?;let end=index(&row["end"])?;
         let weights:[f64;5]=serde_json::from_value(row["weights"].clone())?;
@@ -137,7 +176,7 @@ pub(super) fn articulate(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:boo
         if times!=t.times||!values.into_f32().eq(t.values.iter().copied()){return Err("E_INTEGRITY: reopened actual articulation differs".into());}
     }
     if actual_doc.animations().last().unwrap().channels().count()!=old_channels+expected.len(){return Err("E_INTEGRITY: complete mouth channel roster".into());}
-    Ok(Some((output,json!({"schema":SCHEMA,"frames":frames,"fps":fps,"expressionAuthority":"source-declared-vrm-avatar",
+    Ok(Some((output,json!({"schema":SCHEMA,"frames":frames,"fps":fps,"expressionAuthority":authority,
         "speaker":plan["speaker"],"sourceClockDigest":crate::operative::digest(SCHEMA,plan)?,"mouthNodes":mouth_nodes.iter().map(|(node,_)|*node).collect::<Vec<_>>(),
         "originalBodyChannels":old_channels,"actualMorphTracks":expected.len(),"serializedWeightReadback":true,
         "independentMouthLocalizationQualified":false,"independentPerformanceQualityQualified":false}))))
