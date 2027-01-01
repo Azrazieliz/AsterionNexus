@@ -23,7 +23,7 @@ class TeraBoxResolver(private val http: HttpClient) {
         // Each request still has its ordinary finite timeout and cancellation.
         // A complete large share is not an error merely because its inventory
         // takes longer than one foreground metadata window.
-        val budget=GalleryAcquisitionBudget(durationMs=Long.MAX_VALUE)
+        val budget=GalleryAcquisitionBudget(durationMs=Long.MAX_VALUE,cancelled={!http.metadataCheckpoint()})
         val landing=openedLanding?:http.textResponse(url,referer,timeoutMs=budget.nextTimeoutMs())
         if(!http.isTeraBoxHost(runCatching{URI(landing.finalUrl).host}.getOrNull().orEmpty()) ||
             !secureFileUrl(landing.finalUrl) || (requireArchive && !http.isReal4khdBridge(landing.finalUrl)))
@@ -271,7 +271,7 @@ class TeraBoxResolver(private val http: HttpClient) {
                 if(!more)break
                 if(list.length()==0)throw AdapterException("Share announced more pages without file metadata")
                 pageNumber=Math.addExact(pageNumber,1)
-                SyncControl.updateMessage("Reading publisher share · page "+pageNumber)
+                http.metadataMessage("Reading publisher share · page "+pageNumber)
                 json=fetch(selected,pageNumber)?:throw AdapterException("Share page $pageNumber unavailable: $lastError")
             }
         }

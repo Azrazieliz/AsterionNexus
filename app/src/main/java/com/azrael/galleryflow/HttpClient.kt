@@ -54,6 +54,10 @@ internal object GalleryAccessGate {
 }
 
 open class HttpClient(private val context:android.content.Context?=null) {
+    /** Metadata ownership is overridable; the real V11 module must not
+     * depend on a legacy gallery sync pause, stop or progress notice. */
+    internal open fun metadataCheckpoint():Boolean=SyncControl.checkpoint()
+    internal open fun metadataMessage(message:String)=SyncControl.updateMessage(message)
     data class TextResponse(
         val body: String,
         val finalUrl: String,
@@ -68,7 +72,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
     ): TextResponse = fetchMetadata(url,referer,accept,timeoutMs,0)
 
     private fun fetchMetadata(url:String,referer:String?,accept:String,timeoutMs:Int,hops:Int):TextResponse{
-        if(!SyncControl.checkpoint())throw SyncCancelledException()
+        if(!metadataCheckpoint())throw SyncCancelledException()
         val bridge=SelectedAlbumScope.is4khdBridge(url)
         val article=SelectedAlbumScope.is4khdAlbum(url)
         val publicShare=isTeraBoxHost(hostOf(url))
@@ -125,9 +129,9 @@ open class HttpClient(private val context:android.content.Context?=null) {
             throw HttpStatusException(response.statusCode(), "Publisher returned HTTP " + response.statusCode())
         }
         val finalUrl = response.url().toString()
-        if(!SyncControl.checkpoint())throw SyncCancelledException()
+        if(!metadataCheckpoint())throw SyncCancelledException()
         val body=DiscoveryPageBody.checked(response,DiscoveryPageBody.PROVIDER).body()
-        if(!SyncControl.checkpoint())throw SyncCancelledException()
+        if(!metadataCheckpoint())throw SyncCancelledException()
         if(GalleryAccessGate.isMaskedForbidden(finalUrl,response.statusCode(),body)){
             throw HttpStatusException(403,
                 "The publisher returned a 403 Forbidden page despite HTTP 200; "+
@@ -163,7 +167,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
     open fun document(url: String, referer: String? = null): Document {
         var attempt=0
         while(true){
-            if (!SyncControl.checkpoint()) throw SyncCancelledException()
+            if (!metadataCheckpoint()) throw SyncCancelledException()
             try{
                 val response=textResponse(url,referer)
                 return Jsoup.parse(response.body,response.finalUrl)
@@ -234,7 +238,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
         depth: Int,
         requireArchive:Boolean=false
     ): ResolvedGalleryOriginal {
-        if (!SyncControl.checkpoint()) throw SyncCancelledException()
+        if (!metadataCheckpoint()) throw SyncCancelledException()
         if (depth > 6) {
             throw InteractiveProviderRequiredException(
                 provider ?: "Archive provider",

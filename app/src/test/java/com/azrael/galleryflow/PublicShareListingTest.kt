@@ -80,6 +80,22 @@ class PublicShareListingTest {
             TeraBoxResolver(fake(mapOf(1 to rows),mutableListOf())).resolvePublicShareTarget(share,requireArchive=true)
         }
     }
+
+    @Test fun shareTraversalUsesOwningRequestCancellationAcrossPages(){
+        var allow=true
+        var fetched=0
+        val resolver=TeraBoxResolver(object:HttpClient(){
+            override fun metadataCheckpoint()=allow
+            override fun metadataMessage(message:String)=Unit
+            override fun textResponse(url:String,referer:String?,accept:String,timeoutMs:Int):TextResponse{
+                if(url==share)return TextResponse("""<script>window.jsToken="fixture-token";</script>""",share,"text/html")
+                fetched++;allow=false
+                return TextResponse(JSONObject().put("errno",0).put("has_more",true).put("list",JSONArray().put(item(1,"not-selected.txt"))).toString(),url,"application/json")
+            }
+        })
+        assertThrows(SyncCancelledException::class.java){resolver.resolvePublicShareTarget(share,requireArchive=true)}
+        assertEquals(1,fetched)
+    }
     @Test fun authorizedEmptyListingDoesNotTryAlternateHosts(){
         val calls=mutableListOf<Int>()
         assertThrows(InteractiveProviderRequiredException::class.java){

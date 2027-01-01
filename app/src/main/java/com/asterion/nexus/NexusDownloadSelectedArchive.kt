@@ -33,6 +33,8 @@ internal class NexusDownloadSelectedArchive(
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Archive resolution paused")
         route.checkCurrent()
     }
+    override fun metadataCheckpoint():Boolean{active();return true}
+    override fun metadataMessage(message:String)=Unit
     private fun approvedRedirect(address:String,target:String):Boolean{
         return when{
             SelectedAlbumScope.is4khdBridge(address)->SelectedAlbumScope.same4khdSelection(address,target)||isReal4khdBridge(target)
