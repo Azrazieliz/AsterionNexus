@@ -1908,7 +1908,22 @@ def methodology_measurements(descriptors):
 
 def compile_methodology_population(methodology):
     """Measure every candidate pair and the complete native design population."""
-    from .knowledge_methodology_direct import direct_methodology
+    from .knowledge_methodology_direct import direct_methodology, direct_population_methodology, direct_count_constraint
+    if direct_population_methodology(methodology):
+        # Integrity-only independent outputs. The file's actual predicates,
+        # not a generic aggregate creative score, decide each construction.
+        rows=I("/candidates")
+        valid=Filter(rows,Both(Q("ne",G(V("item"),"/native",C(None)),C(None)),
+            Q("eq",G(V("item"),"/validation/valid",C(None)),C(True)),
+            Q("eq",G(V("item"),"/integrationEvidence/valid",C(None)),C(True))))
+        fixed=methodology["selectionPolicy"].get("fixedCount")
+        index=Map(rows,G(V("item"),"/index"))
+        ready=Both(Q("ge",I("/requested"),C(1)),Q("eq", Len(rows),I("/requested")),
+            Q("eq",Len(valid),Len(rows)),Q("eq",index,Range(C(0),I("/requested"))))
+        if fixed is not None: ready=Both(ready,Q("eq",I("/requested"),C(fixed)))
+        return Program(L([("ready",ready)],R(state=T(V("ready"),C("native-predicates-satisfied"),C("incomplete")),
+            pairs=C([]), dimensions=C([]), failures=T(V("ready"),C([]),List(R(code=C("authored-population-unvalidated")))),
+            accepted=C(False),artisticDifferentiation=C("independent-evaluation-required"))))
     if direct_methodology(methodology):
         # Single construction does not have a diversity cohort. Retain the
         # native validation decision, not a fictional pair comparison.
@@ -4650,8 +4665,9 @@ class KnowledgeProvider:
 
     def _methodology(self, assembly, method, descriptors, item, evidence, context, budget):
         from .knowledge_laboratory import compile_laboratory, TASK_INPUTS, TASK_OUTPUTS, REQUEST_INPUTS, ROLE_OUTPUTS
-        from .knowledge_methodology_direct import direct_methodology
+        from .knowledge_methodology_direct import direct_methodology, direct_population_methodology
         direct = direct_methodology(method)
+        direct_population = direct_population_methodology(method)
         if direct:
             method.setdefault("differentiation", {})
         profile_id = assembly.identity("asterion.profile")
@@ -4820,7 +4836,7 @@ class KnowledgeProvider:
             ordinary_contract("methodology", "produce-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile_id, *operation_ids.values()])
         stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
-        defaults = {"context": method["taskContext"], "count": 1 if direct else method["selectionPolicy"]["defaultPopulation"],
+        defaults = {"context": method["taskContext"], "count": method["selectionPolicy"].get("defaultPopulation",1) if direct else method["selectionPolicy"]["defaultPopulation"],
             "maximumRepairs": 0 if direct else method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps, "instruction": ""}
         if sources:
             defaults["selections"] = []
@@ -4834,13 +4850,14 @@ class KnowledgeProvider:
         task_action = {"operation": "methodology.produce", "taskOperation": "methodology.produce-task",
             "continuationProtocol": "asterion.continuation/1", "mode": "creative", "requestDefaults": defaults,
             "requestContract": request_contract, "destination": "laboratory"}
-        purpose = {**method["purpose"], **cooperation, "actions": {"Use methodology": deepcopy(task_action)}}
+        only_create = method.get("laboratory", {}).get("onlyCreationAction") is True
+        purpose = {**method["purpose"], **cooperation, "actions": {} if only_create else {"Use methodology": deepcopy(task_action)}}
         assembly.object("methodology/purpose", "methodology:purpose", purpose, role="methodology.purpose", binding="/purpose", preserve=["actions"])
         for identity, rule in keyed(method["rules"]).items():
             if len(rule.get("jointConcepts", ())) > 1 and not rule.get("nonfactorizationEvidence"):
                 fail("unsupported_higher_order_claim", "Joint construction must identify its actual coupled structural witness", rule=identity)
             assembly.object("methodology/rule/" + identity, "methodology:production", {**rule, **cooperation,
-                "mechanism": specialist, "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
+                "mechanism": specialist, "actions": {} if only_create else {"Construct": deepcopy(task_action)}}, role="methodology.rules",
                 binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
         if "writtenPolicy" in method:
             # The actual authored policy belongs to Purpose & rules rather
@@ -4877,7 +4894,7 @@ class KnowledgeProvider:
                 identity = assembly.object(label, "methodology:written-rule",
                     {"title": quote, "text": quote, "rule": rule, "sourceSha256": source_sha,
                      "sourceSection": {"object": section_ids[section["id"]], "title": section["title"]},
-                     "actions": {"Use in Laboratory": deepcopy(source_action)}},
+                     "actions": {} if only_create else {"Use in Laboratory": deepcopy(source_action)}},
                     evidence=evidence_roots)
                 rule_links[section["id"]].append({"object": identity,
                     "title": ("Preference" if rule["kind"] == "preference" else "Requirement") + " · " + rule["id"]})
@@ -4887,7 +4904,7 @@ class KnowledgeProvider:
                 parent = index.by_id.get(section["parent"])
                 payload = {"title": section["title"], "text": raw[span["startByte"]:span["endByte"]].decode("utf-8"),
                            "section": section, "sourceSha256": source_sha, "children": child_links[key], "rules": rule_links[key],
-                           "actions": {"Use in Laboratory": deepcopy(source_action)}}
+                           "actions": {} if only_create else {"Use in Laboratory": deepcopy(source_action)}}
                 if parent is not None:
                     payload["parentSection"] = {"object": section_ids[parent["id"]], "title": parent["title"]}
                 assembly.object("methodology/written-section/" + key, "methodology:written-section", payload,
@@ -4896,13 +4913,13 @@ class KnowledgeProvider:
                 {"title": "Authored Methodology", "text": "The original writing is retained in this signed Methodology.",
                  "sourceSha256": source_sha, "schema": policy["schema"], "ruleCount": len(policy["rules"]),
                  "sectionCount": len(index.sections), "sourceSections": [{"object": section_ids["document"], "title": "Read the Methodology"}],
-                 "actions": {"Use in Laboratory": deepcopy(source_action)}},
+                 "actions": {} if only_create else {"Use in Laboratory": deepcopy(source_action)}},
                 role="methodology.rules", evidence=evidence_roots)
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"],
             "calibrationChecks": control_calibration_rules(method["controls"]),
-            "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {"Apply controls": "methodology.controls"}},
+            "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {} if only_create else {"Apply controls": "methodology.controls"}},
             role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
-        assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], **cooperation, "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
+        assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], **cooperation, "actions": {} if only_create else {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
         # The file owns the Laboratory controls, including parameters
         # passed to the selected compatible native producer. Existing files
         # that omit a declaration retain their original two controls.
@@ -4915,6 +4932,9 @@ class KnowledgeProvider:
         parameters = {} if direct else {row["id"]: row for row in [
             {"id": "count", "label": "Candidates", "type": "integer", "minimum": 1, "default": method["selectionPolicy"]["defaultPopulation"]},
             {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0, "default": method["selectionPolicy"]["maximumRepairs"]}]}
+        if direct_population and method["selectionPolicy"].get("fixedCount") is None:
+            parameters["count"]={"id":"count","label":"Population","type":"integer","minimum":1,
+                "default":method["selectionPolicy"]["defaultPopulation"]}
         declared = laboratory.get("parameterControls", [])
         if not isinstance(declared, list):
             fail("invalid_methodology_laboratory", "Laboratory controls must be declared in order")
@@ -4923,17 +4943,23 @@ class KnowledgeProvider:
             identity = row.get("id") if isinstance(row, dict) else None
             if (not isinstance(identity, str) or not identity or identity in seen or
                     identity in {"producer", "seed", "revision", "namespace", "controls", "selections", "context", "nativeInputs"} or
-                    (direct and identity in {"count", "maximumRepairs"}) or
+                    (direct and identity == "maximumRepairs") or
+                    (direct and identity == "count" and (not direct_population or method["selectionPolicy"].get("fixedCount") is not None)) or
                     row.get("type") not in {"integer","number","choice","text","boolean"}):
                 fail("invalid_methodology_laboratory", "A Laboratory control must bind one distinct task or native producer input")
             seen.add(identity)
             parameters[identity] = deepcopy(row)
+        fixed_direct={"maximumRepairs":0} if direct else {}
+        if direct and method["selectionPolicy"].get("fixedCount") is not None:
+            fixed_direct["count"]=method["selectionPolicy"]["fixedCount"]
+        if direct and method["selectionPolicy"].get("selectionOnly") is True:
+            fixed_direct["instruction"]=""
         assembly.object("methodology/laboratory", "methodology:laboratory", {**cooperation, "title": laboratory.get("title",method["purpose"].get("title", "Construction")),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
             "producerRole": producer_role, "inputSlots": method["laboratoryInputs"],
             "hideInstruction": laboratory.get("hideInstruction", True),
             "parameterControls": list(parameters.values()),
-            "actions": {"Create" if direct else "Construct": {**task_action, "inputs": {"context": method["taskContext"], **({"count":1,"maximumRepairs":0} if direct else {})}}}}, role="methodology.laboratory")
+            "actions": {"Create" if direct else "Construct": {**task_action, "inputs": {"context": method["taskContext"], **fixed_direct}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
             assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget, retained=assembly.retained), role="methodology.experiments")
 

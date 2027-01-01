@@ -53,7 +53,7 @@ final class NativeMethodologyPane {
         JSONObject nodes=descriptor.getJSONObject("nodes"), entries=descriptor.getJSONObject("entries");
         JSONArray roots=descriptor.getJSONArray("roots");
         index(roots,nodes,entries);
-        TextView heading=new TextView(context);heading.setText(descriptor.optBoolean("singleConstruction")?"Concepts":"Concepts for this study");root.addView(heading);
+        TextView heading=new TextView(context);heading.setText(descriptor.optBoolean("directConstruction",descriptor.optBoolean("singleConstruction"))?"Concepts":"Concepts for this study");root.addView(heading);
         TextView guidance=new TextView(context);
         guidance.setText((!descriptor.optBoolean("singleConstruction")&&!descriptor.isNull("fixedCount")?descriptor.getLong("fixedCount")+" results. ":"")+
             (distinct?"Each candidate needs distinct concepts. ":"")+

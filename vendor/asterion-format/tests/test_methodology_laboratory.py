@@ -58,7 +58,8 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         profile = assembly.identity("asterion.profile")
         laboratory = assembly.identity("mechanism/methodology.produce-task")
-        concepts = [f"selected-{i}" for i in range(72)] if direct else ["A", "B"]
+        independent = direct == "population"
+        concepts = ["A","B","C"] if independent else [f"selected-{i}" for i in range(72)] if direct else ["A", "B"]
         taxonomy = {"roots": ["root"], "nodes": {"root": {"name": "Authored finite domain", "children": [], "leaves": concepts}},
             "entries": {name: {"id": name, "name": name, "fragment": {"role": name}, "constructionOperations": ["methodology.construct"]} for name in concepts}}
         validation = Q("eq", Len(Filter(G(I("/context"), "/bindings"),
@@ -76,6 +77,11 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             methodology["integration"] = {"mode": "authored-validation"}
             methodology["differentiation"] = {}
             methodology["controls"] = {"scale": {"minimum": 150, "maximum": 300, "default": 200, "autonomous": False}}
+            if independent:
+                methodology["selectionPolicy"]={"allowedKinds":["fixed","constrained"],"minimumTerms":2,
+                    "defaultPopulation":5,"maximumRepairs":0,"selectionOnly":True}
+                methodology["integration"]={"mode":"authored-validation-population"}
+                methodology["controls"]={}
         ordinal = G(I("/state"), "/seed/candidate")
         if repair:
             ordinal = T(Q("eq", G(I("/state"), "/seed/repair"), C(0)), C(0), ordinal)
@@ -84,7 +90,7 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             statistic = Fold(G(I("/state"), "/selectedBindings"), C(0.0), A("add", V("acc"), G(V("item"), "/native/fragment/materializedValue")))
         proposal = Program(R(native=R(roles=Map(G(I("/state"), "/selectedBindings"), G(V("item"), "/identity")),
             statistic=A("pow", statistic, C(2)), ordinal=ordinal,
-            **({"scale": G(I("/state"), "/controls/scale/value")} if direct else {})), receiverModified=C(False)))
+            **({"scale": G(I("/state"), "/controls/scale/value")} if direct and not independent else {})), receiverModified=C(False)))
         if role_search:
             methodology["roleFitting"] = {
                 "sourceRoles": C([{"id": "support", "index": 0}, {"id": "function", "index": 1}]),
@@ -235,6 +241,9 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         self.request = {"instruction": "Authored finite arithmetic intervention", "selections": [{"kind": "fixed", "value": name} for name in concepts],
             "controls": {"scale": 225} if direct else {}, "count": 1 if direct else 2, "context": {}, "maximumRepairs": 0 if direct else 1, "seed": "recorded-authored-seed", "maximumStageSteps": 1,
             "producer": {"namespace": self.namespace, "revision": self.revision, "operation": "realize", "constructionRole": "construction", "inputs": {}}}
+        if independent:
+            self.request.update(instruction="",controls={},count=3,selections=[{"kind":"fixed","value":"A"},
+                {"kind":"fixed","value":"A"},{"kind":"constrained","value":"root"}])
         return methodology
 
     def open(self):
@@ -297,6 +306,40 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             direct = session.request({"method": "nativeInvoke", "operation": "methodology.produce", "inputs": request})["result"]
             self.assertEqual(direct["population"][0]["native"], candidate["native"])
             self.assertEqual(len(direct["outputs"]), 1)
+
+    def test_independent_signed_population_keeps_scoped_repeated_selections_and_exact_artifacts(self):
+        self.fixture(direct="population")
+        self.submit()
+        # Setup, construct, validate, integrate and produce first index;
+        # interrupt after a real artifact has been retained, not merely queued.
+        checkpoint=None
+        for _ in range(6):
+            checkpoint=self.step()["checkpoint"]
+        self.assertEqual(len(checkpoint["artifacts"]),1)
+        self.library.task({**self.host,"operation":"pause","task":"laboratory","reason":{"owner":"population interruption"}})
+        self.assertEqual(self.library.task({**self.host,"operation":"state","task":"laboratory"})["checkpoint"],checkpoint)
+        self.library.task({**self.host,"operation":"resume","task":"laboratory"})
+        result, history=self.finish()
+        state=result["checkpoint"]["native_state"]
+        self.assertEqual(result["task"]["status"],"completed")
+        self.assertEqual(state["state"],"constructed-native-population")
+        self.assertEqual([row["index"] for row in state["outputs"]],[0,1,2])
+        self.assertEqual([row["native"]["ordinal"] for row in state["population"]],[0,1,2])
+        for row in state["population"]:
+            self.assertEqual(row["native"]["roles"][:2],["A","A"])
+            self.assertIn(row["native"]["roles"][2],["A","B","C"])
+        self.assertEqual(len(set(result["checkpoint"]["artifacts"])),3)
+        for artifact in result["checkpoint"]["artifacts"]:
+            actual=self.library.task({**self.host,"operation":"readArtifact","task":"laboratory","artifact":artifact,"start":0,"end":2})
+            self.assertEqual(actual["bytes"],[7,11])
+        with self.open() as session:
+            request={k:v for k,v in self.request.items() if k!="maximumStageSteps"}
+            direct=session.request({"method":"nativeInvoke","operation":"methodology.produce","inputs":request})["result"]
+            self.assertEqual([r["native"] for r in direct["population"]],[r["native"] for r in state["population"]])
+            request["count"]=5
+            different=session.request({"method":"nativeInvoke","operation":"methodology.produce","inputs":request})["result"]
+            self.assertEqual([r["index"] for r in different["outputs"]],list(range(5)))
+            self.assertEqual([r["native"] for r in different["population"][:3]],[r["native"] for r in state["population"]])
 
     def test_complete_native_subset_lattice_survives_each_session_restart(self):
         self.fixture()

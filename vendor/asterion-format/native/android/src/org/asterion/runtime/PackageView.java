@@ -450,7 +450,7 @@ public final class PackageView extends View implements AutoCloseable {
             NativeThemeComparisonPane themeComparison=themeVersions==null?null:new NativeThemeComparisonPane(getContext(),themeVersions);
             if(themeComparison!=null)form.addView(themeComparison.view());
             JSONObject method=descriptor.optJSONObject("methodologySelection");
-            final boolean directMethodology=method!=null&&method.optBoolean("singleConstruction");
+            final boolean directMethodology=method!=null&&method.optBoolean("directConstruction",method.optBoolean("singleConstruction"));
             final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs,fixedInputs);
             if(methodology!=null)form.addView(methodology.view());
             JSONObject originals=inputs.optJSONObject("nativeInputs")==null?new JSONObject():new JSONObject(inputs.getJSONObject("nativeInputs").toString());JSONArray slots=descriptor.optJSONArray("inputSlots");

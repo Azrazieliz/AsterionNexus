@@ -184,10 +184,11 @@ fn methodology_form(method:&Value,open:bool,b:&mut Budget<'_>)->Result<Value>{
     }
     let literal=open&&kinds.as_ref().is_none_or(|k|k.contains("literal"));
     let single=method["integration"]["mode"]=="authored-validation";
+    let independent=method["integration"]["mode"]=="authored-validation-population";
     if single&&fixed!=Some(1){return Err("E_TYPE: authored direct construction must bind one result".into())}
     let mut result=json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,"openLiteral":literal,
         "minimumTerms":minimum,"maximumTerms":maximum,"distinctWithinCandidate":policy["distinctWithinCandidate"]==true,
-        "fixedCount":fixed,"singleConstruction":single});
+        "fixedCount":fixed,"singleConstruction":single,"directConstruction":single||independent});
     if let Some(kinds)=kinds{result["allowedKinds"]=json!(kinds)}
     Ok(result)
 }
@@ -999,9 +1000,19 @@ impl NativeSession{
                 let profile=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: Methodology profile record")?;
                 let profile_bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
                 let _profile=self.reserve_external(profile_bytes)?;
-                if profile["payload"]["data"]["methodology"]["integration"]["mode"]=="authored-validation"&&
-                    (supplied.get("count").and_then(Value::as_u64)!=Some(1)||supplied.get("maximumRepairs").and_then(Value::as_u64)!=Some(0)){
-                    return Err("E_SCOPE: this Methodology authors one construction without population repair".into());
+                let method=&profile["payload"]["data"]["methodology"];
+                let policy=&method["selectionPolicy"];
+                let mode=&method["integration"]["mode"];
+                if mode=="authored-validation"||mode=="authored-validation-population"{
+                    let count=supplied.get("count").and_then(Value::as_u64).filter(|n|*n>0);
+                    if count.is_none()||policy["fixedCount"].as_u64().is_some_and(|fixed|count!=Some(fixed))||
+                        mode=="authored-validation"&&count!=Some(1)||supplied.get("maximumRepairs").and_then(Value::as_u64)!=Some(0){
+                        return Err("E_SCOPE: this Methodology authors independently validated construction without population repair".into());
+                    }
+                    if policy["selectionOnly"]==true&&(supplied.get("instruction").and_then(Value::as_str)!=Some("")||
+                        supplied.get("controls").and_then(Value::as_object).is_none_or(|m|!m.is_empty())){
+                        return Err("E_SCOPE: this signed selection-only Methodology has neither prompts nor scores".into())
+                    }
                 }
                 if profile["payload"]["data"]["methodology"]["selectionPolicy"].get("allowedKinds").is_some(){
                     crate::knowledge_native::validate_methodology_selection(
