@@ -427,8 +427,15 @@ mod native_tests{
         let visible=(0..w*h).map(|i|i%w>=5&&i%w+5<w).collect::<Vec<_>>();
         let masked=|hidden:f64|source.iter().enumerate().map(|(i,p)|if visible[i]{*p}else{[hidden,0.,1.-hidden]}).collect::<Vec<_>>();
         let a=masked(0.);let z=masked(1.);let mut x=a.clone();let mut y=z.clone();
-        render_original(&model,None,&a,&mut x,w,h,Some(&visible),1.,&mut b).unwrap();
-        render_original(&model,None,&z,&mut y,w,h,Some(&visible),1.,&mut b).unwrap();
+        // Each masked observation is a distinct invocation of the same
+        // learned law. Give both the identical actual work grant and verify
+        // that neither comparison silently deferred for lack of budget.
+        let mut bx=Budget::new(Limits{work:200_000_000,..Default::default()},&c);
+        let mut by=Budget::new(Limits{work:200_000_000,..Default::default()},&c);
+        render_original(&model,None,&a,&mut x,w,h,Some(&visible),1.,&mut bx).unwrap();
+        render_original(&model,None,&z,&mut y,w,h,Some(&visible),1.,&mut by).unwrap();
+        assert_eq!(bx.work,source.len() as u64*ORIGINAL_RENDER_WORK);
+        assert_eq!(by.work,bx.work);
         assert!(visible.iter().enumerate().all(|(i,v)|if *v{x[i]==y[i]}else{x[i]==a[i]&&y[i]==z[i]}));
     }
 }
