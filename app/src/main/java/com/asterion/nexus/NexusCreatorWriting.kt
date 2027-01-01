@@ -116,6 +116,19 @@ internal object NexusCreatorWriting {
         val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,boundaries,maximum,graph)
         return Selection(refs,boundaries,pin,NexusCorpusProtocol.copy(proof))
     }
+    /** First native Writer from an immutable neutral original-language
+     * course. Select the smallest complete owned graph admitting the lesson;
+     * later actual source acquisition remains free to grow the architecture.
+     * No personal original, existing Library source or donor is selected. */
+    internal fun inspectNeutral(c:Context,refs:List<Uri>,course:NexusNeutralWritingSource.Course,
+                                signal:CancellationSignal,maximum:Long):Selection{
+        val raw=read(c,refs,signal).map{checkNotNull(it.sample)}
+        require(raw.zip(course.texts).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
+        val graph=NexusWritingGraphProfiles.entries.first()
+        require(graph.storageEstimate<=maximum){"Not enough available storage for the initial native Writer."}
+        val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,NexusNeutralWritingSource.BOUNDARY,maximum,graph)
+        return Selection(refs,NexusNeutralWritingSource.BOUNDARY,pin)
+    }
     internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
         require(row.get("schema")==CONTINUATION_SCHEMA&&row.get("profile")=="E07")
         val values = row.getJSONArray("references")
@@ -150,11 +163,14 @@ internal object NexusCreatorWriting {
      * all remain distinct from separate first-file signing authority. */
     fun run(c: Context, selection: Selection, signal: CancellationSignal, backgroundCampaign:String?=null,
             backgroundRequest:String?=null, choice:NexusLearningExperiment.WritingChoice?=null,
-            progress: (String) -> Unit): JSONObject {
+            neutralAuthority:(()->Unit)?=null, progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
+        if(neutralAuthority!=null)require(backgroundCampaign==null&&backgroundRequest==null&&choice==null&&
+            selection.boundaries==NexusNeutralWritingSource.BOUNDARY&&selection.libraryTeacher==null)
         if(choice!=null)require(backgroundCampaign==null && choice.job==selection.job &&
             choice.binding==selection.binding && choice.maximum==selection.maximumStorageBytes)
         fun checkCampaign(){
+            neutralAuthority?.invoke()
             if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,selection.continuation(),
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
         }
@@ -163,12 +179,12 @@ internal object NexusCreatorWriting {
             NexusAuthoredWritingCourse.authorize(c,selection,signal)
             NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
             try {
-                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,backgroundRequest,choice,::checkCampaign,progress)}
+                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,backgroundRequest,choice,neutralAuthority!=null,::checkCampaign,progress)}
                 NexusAuthoredWritingCourse.terminal(c,selection,result,signal)
                 NexusIntegratedExecutables.learning(c,"E07",selection.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
-                NexusImprovementCampaign.checkpointProgress(c,"E07",result,signal)
+                if(neutralAuthority==null)NexusImprovementCampaign.checkpointProgress(c,"E07",result,signal)
                 if(result.getBoolean("complete")&&backgroundCampaign==null)NexusIntegratedLearning.completed(c,"E07",signal)
                 result
             } catch(failure:Throwable) {
@@ -183,7 +199,7 @@ internal object NexusCreatorWriting {
     }
 
     private fun advance(c: Context, selection: Selection, signal: CancellationSignal, backgroundRequest:String?,
-                        choice:NexusLearningExperiment.WritingChoice?,checkCampaign:()->Unit,progress: (String) -> Unit): JSONObject {
+                        choice:NexusLearningExperiment.WritingChoice?,independentNeutral:Boolean,checkCampaign:()->Unit,progress: (String) -> Unit): JSONObject {
         signal.throwIfCanceled()
         check(NexusCreatorTraining.fullWritingAvailable())
         val drafts = NexusCreatorDrafts(c, selection.job)
@@ -218,8 +234,8 @@ internal object NexusCreatorWriting {
                 if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
                 signal.throwIfCanceled()
             }, backgroundRequest, {approved->
-                NexusImprovementCampaign.retainTrainingSource(c,selection.continuation(),approved,signal)
-            }, choice, progress)
+                if(!independentNeutral)NexusImprovementCampaign.retainTrainingSource(c,selection.continuation(),approved,signal)
+            }, choice, progress, independentNeutral)
         }
     }
 }

@@ -1,0 +1,275 @@
+{
+  "schema": "nexus.neutral-writing-original-course/1",
+  "provenance": "Public-domain literary passages from the named original works, checked against the Project Gutenberg text references. Task directions, paraphrases, revision exercises and independent reading labels authored for this local educational course; they are not historical quotations, private evidence, or proof of general literary competence. Source references are provenance only; runtime requires no network.",
+  "construction": [
+    {
+      "family": "Carroll-Alice-1865",
+      "author": "Lewis Carroll",
+      "work": "Alice's Adventures in Wonderland",
+      "publicationYear": 1865,
+      "literal": "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do",
+      "aligned": [
+        "Retain the literal opening observation in Alice's Adventures in Wonderland.",
+        "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do",
+        "Make boredom lead into the next moment.",
+        "Describe Alice's fatigue.",
+        "Keep her sister and the bank while showing boredom.",
+        "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do",
+        "Alice is bored while sitting by her sister.",
+        "entailed",
+        "Alice feels bored far from her sister.",
+        "Alice feels bored beside her sister.",
+        "Alice feels bored beside her sister on the bank."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/11/pg11-images.html"
+    },
+    {
+      "family": "Melville-MobyDick-1851",
+      "author": "Herman Melville",
+      "work": "Moby-Dick; or, The Whale",
+      "publicationYear": 1851,
+      "literal": "Call me Ishmael.",
+      "aligned": [
+        "Retain the literal opening observation in Moby-Dick; or, The Whale.",
+        "Call me Ishmael.",
+        "Open with a first-person address.",
+        "Give the narrator a name.",
+        "Retain the requested name and leave legal identity unspecified.",
+        "Call me Ishmael.",
+        "The speaker's legal birth name is Ishmael.",
+        "unknown",
+        "The man's legal name is Ishmael.",
+        "The speaker requests the name Ishmael.",
+        "The narrator addresses the reader and asks to be called Ishmael."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/2701/pg2701-images.html"
+    },
+    {
+      "family": "Austen-Pride-1813",
+      "author": "Jane Austen",
+      "work": "Pride and Prejudice",
+      "publicationYear": 1813,
+      "literal": "It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife.",
+      "aligned": [
+        "Retain the literal opening observation in Pride and Prejudice.",
+        "It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife.",
+        "Establish a social expectation.",
+        "Announce a belief about marriage.",
+        "Present wealth and marriage as a narrated assumption, not proven universal fact.",
+        "It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife.",
+        "The passage concerns a wealthy single man and the prospect of marriage.",
+        "entailed",
+        "All wealthy men actually want spouses.",
+        "The narrator presents a social maxim about wealthy unmarried men.",
+        "The narrator presents a social expectation that wealthy single men want to marry."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/1342/pg1342-images.html"
+    },
+    {
+      "family": "Twain-HuckFinn-1884",
+      "author": "Mark Twain",
+      "work": "Adventures of Huckleberry Finn",
+      "publicationYear": 1884,
+      "literal": "You don’t know about me without you have read a book by the name of The Adventures of Tom Sawyer; but that ain’t no matter.",
+      "aligned": [
+        "Retain the literal opening observation in Adventures of Huckleberry Finn.",
+        "You don’t know about me without you have read a book by the name of The Adventures of Tom Sawyer; but that ain’t no matter.",
+        "Establish the narrator's familiarity with an earlier work.",
+        "Mention a book.",
+        "Address a reader who may not have read the earlier book, without making familiarity mandatory.",
+        "You don’t know about me without you have read a book by the name of The Adventures of Tom Sawyer; but that ain’t no matter.",
+        "The reader must have read the earlier book to continue.",
+        "contradicted",
+        "The narrator requires previous reading.",
+        "The narrator refers to another book but does not require previous reading.",
+        "The narrator names The Adventures of Tom Sawyer and reassures unfamiliar readers."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/76/pg76-images.html"
+    },
+    {
+      "family": "Wells-TimeMachine-1895",
+      "author": "H. G. Wells",
+      "work": "The Time Machine",
+      "publicationYear": 1895,
+      "literal": "The Time Traveller (for so it will be convenient to speak of him) was expounding a recondite matter to us.",
+      "aligned": [
+        "Retain the literal opening observation in The Time Machine.",
+        "The Time Traveller (for so it will be convenient to speak of him) was expounding a recondite matter to us.",
+        "Introduce the speaker and audience.",
+        "Provide a scientific setting.",
+        "Use the given appellation and his act of explanation, without inventing the topic.",
+        "The Time Traveller (for so it will be convenient to speak of him) was expounding a recondite matter to us.",
+        "He is describing a particular year in the distant future.",
+        "unknown",
+        "The Time Traveller has arrived in a specified future year.",
+        "The Time Traveller is explaining a difficult matter to the assembled listeners.",
+        "The person called the Time Traveller explains an abstruse topic; its specifics are not given here."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/35/pg35-images.html"
+    },
+    {
+      "family": "Barrie-PeterPan-1911",
+      "author": "J. M. Barrie",
+      "work": "Peter and Wendy",
+      "publicationYear": 1911,
+      "literal": "All children, except one, grow up.",
+      "aligned": [
+        "Retain the literal opening observation in Peter and Wendy.",
+        "All children, except one, grow up.",
+        "Introduce an exception to an ordinary pattern.",
+        "Describe growing up.",
+        "Mention that children grow up except for one unspecified child.",
+        "All children, except one, grow up.",
+        "The passage says there are no exceptions to growing up.",
+        "contradicted",
+        "All children grow up, with no exception.",
+        "One child is an exception to growing up.",
+        "The opening states that one child alone does not grow up."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/16/pg16-images.html"
+    },
+    {
+      "family": "Dickens-Carol-1843",
+      "author": "Charles Dickens",
+      "work": "A Christmas Carol",
+      "publicationYear": 1843,
+      "literal": "Marley was dead: to begin with.",
+      "aligned": [
+        "Retain the literal opening observation in A Christmas Carol.",
+        "Marley was dead: to begin with.",
+        "Open with a settled fact.",
+        "Mention Marley.",
+        "State Marley's death before any subsequent events, without supplying a cause.",
+        "Marley was dead: to begin with.",
+        "Marley was alive at the opening.",
+        "contradicted",
+        "Marley was alive at the start.",
+        "Marley was dead at the start.",
+        "Marley's death is established at the beginning."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/46/pg46-images.html"
+    },
+    {
+      "family": "Stevenson-Jekyll-1886",
+      "author": "Robert Louis Stevenson",
+      "work": "Strange Case of Dr Jekyll and Mr Hyde",
+      "publicationYear": 1886,
+      "literal": "Mr. Utterson the lawyer was a man of a rugged countenance that was never lighted by a smile;",
+      "aligned": [
+        "Retain the literal opening observation in Strange Case of Dr Jekyll and Mr Hyde.",
+        "Mr. Utterson the lawyer was a man of a rugged countenance that was never lighted by a smile;",
+        "Introduce a person through appearance.",
+        "Describe his bearing.",
+        "Specify his occupation and unsmiling countenance, without diagnosing his personality.",
+        "Mr. Utterson the lawyer was a man of a rugged countenance that was never lighted by a smile;",
+        "Mr. Utterson works as a lawyer.",
+        "entailed",
+        "Mr. Utterson is a smiling doctor.",
+        "Mr. Utterson is a lawyer whose countenance never smiles.",
+        "Mr. Utterson the lawyer has a rugged, unsmiling face."
+      ],
+      "sourceReference": "https://www.gutenberg.org/cache/epub/43/pg43-images.html"
+    }
+  ],
+  "heldOut": [
+    {
+      "family": "ConanDoyle-Scandal-1891",
+      "author": "Arthur Conan Doyle",
+      "work": "A Scandal in Bohemia",
+      "publicationYear": 1891,
+      "literal": "To Sherlock Holmes she is always the woman.",
+      "argument": "Literary opening; do not infer a legal relationship.",
+      "statement": "The passage identifies her as the woman in Holmes's view.",
+      "label": "entailed",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/1661/pg1661-images.html"
+    },
+    {
+      "family": "Shelley-Frankenstein-1818",
+      "author": "Mary Shelley",
+      "work": "Frankenstein; or, The Modern Prometheus",
+      "publicationYear": 1818,
+      "literal": "I am already far north of London, and as I walk in the streets of Petersburgh",
+      "argument": "A letter locates the speaker.",
+      "statement": "The speaker is currently walking in London.",
+      "label": "contradicted",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/84/pg84-images.html"
+    },
+    {
+      "family": "Stoker-Dracula-1897",
+      "author": "Bram Stoker",
+      "work": "Dracula",
+      "publicationYear": 1897,
+      "literal": "arriving at Vienna early next morning; should have arrived at 6:46, but train was an hour late.",
+      "argument": "A dated journal reports a journey.",
+      "statement": "The journal reports that the train arrived an hour late.",
+      "label": "entailed",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/345/pg345-images.html"
+    },
+    {
+      "family": "Bronte-JaneEyre-1847",
+      "author": "Charlotte Brontë",
+      "work": "Jane Eyre",
+      "publicationYear": 1847,
+      "literal": "There was no possibility of taking a walk that day.",
+      "argument": "Opening narration.",
+      "statement": "The speaker thinks a walk was possible that day.",
+      "label": "contradicted",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/1260/pg1260-images.html"
+    },
+    {
+      "family": "Alcott-LittleWomen-1868",
+      "author": "Louisa May Alcott",
+      "work": "Little Women",
+      "publicationYear": 1868,
+      "literal": "Christmas won’t be Christmas without any presents,",
+      "argument": "Opening direct speech.",
+      "statement": "The speaker's actual future gift will be a book.",
+      "label": "unknown",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/514/pg514-images.html"
+    },
+    {
+      "family": "Burnett-SecretGarden-1911",
+      "author": "Frances Hodgson Burnett",
+      "work": "The Secret Garden",
+      "publicationYear": 1911,
+      "literal": "When Mary Lennox was sent to Misselthwaite Manor to live with her uncle everybody said she was the most disagreeable-looking child ever seen.",
+      "argument": "Opening description reports what people said.",
+      "statement": "Mary was sent to live with her uncle.",
+      "label": "entailed",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/113/pg113-images.html"
+    },
+    {
+      "family": "Poe-TellTaleHeart-1843",
+      "author": "Edgar Allan Poe",
+      "work": "The Tell-Tale Heart",
+      "publicationYear": 1843,
+      "literal": "True!—nervous—very, very dreadfully nervous I had been and am; but why will you say that I am mad?",
+      "argument": "Opening narrator contrasts nervousness with alleged madness.",
+      "statement": "A qualified doctor diagnosed the speaker with a particular illness.",
+      "label": "unknown",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/2148/pg2148-images.html"
+    },
+    {
+      "family": "Hawthorne-ScarletLetter-1850",
+      "author": "Nathaniel Hawthorne",
+      "work": "The Scarlet Letter",
+      "publicationYear": 1850,
+      "literal": "A throng of bearded men, in sad-coloured garments and grey steeple-crowned hats, intermixed with women, some wearing hoods, and others bareheaded,",
+      "argument": "Opening description of a crowd.",
+      "statement": "The scene is described as an empty landscape with no people.",
+      "label": "contradicted",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/33/pg33-images.html"
+    },
+    {
+      "family": "Verne-AroundWorld-1873",
+      "author": "Jules Verne, translated by George Makepeace Towle",
+      "work": "Around the World in Eighty Days (English translation)",
+      "publicationYear": 1873,
+      "literal": "Mr. Phileas Fogg lived, in 1872, at No. 7, Saville Row, Burlington Gardens, the house in which Sheridan died in 1814.",
+      "argument": "Opening locates the protagonist in 1872.",
+      "statement": "The passage attributes an exact favorite meal to Mr. Fogg.",
+      "label": "unknown",
+      "sourceReference": "https://www.gutenberg.org/cache/epub/103/pg103-images.html"
+    }
+  ]
+}

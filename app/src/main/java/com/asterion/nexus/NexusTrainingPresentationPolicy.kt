@@ -6,7 +6,7 @@ import org.json.JSONObject
  * training authorization is implied by a displayable witness. */
 internal object NexusTrainingPresentationPolicy {
     val profiles=listOf("E01","E02","E03","E04","E05","E06","E07","E09")
-    private val localProfiles=setOf("E03","E04","E06","E09")
+    private val localProfiles=setOf("E03","E04","E06","E07","E09")
     private val originalDigest=Regex("^[0-9a-f]{64}$")
     fun hasLocal(profile:String)=profile in localProfiles
     fun hasLibrary(profile:String)=profile!="E09"&&profile in profiles

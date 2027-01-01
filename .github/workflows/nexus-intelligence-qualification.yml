@@ -95,6 +95,8 @@ jobs:
                                   includeTestsMatching '*NexusOfflineHtmlTest'
                                   includeTestsMatching '*NexusStructuredProjectionTest'
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
+                                  includeTestsMatching '*NexusNeutralWritingSourceTest'
+                                  includeTestsMatching '*NexusAstraTrainingStateTest'
                                   includeTestsMatching '*NexusLocalLearningPolicyTest'
                                   includeTestsMatching '*NexusSourceScheduleDefaultTest'
                                   includeTestsMatching '*NexusVoiceLanguageTest'
@@ -129,15 +131,19 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
           ran = set()
+          executed = 0
+          skipped = 0
           for file in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
               root = ET.parse(file).getroot()
               if int(root.get('tests', '0')) > int(root.get('skipped', '0')):
                   ran.add(root.get('name', '').split('.')[-1])
+                  executed += int(root.get('tests', '0')) - int(root.get('skipped', '0'))
+                  skipped += int(root.get('skipped', '0'))
           if names != ran:
               raise SystemExit(f'Intelligence JVM execution mismatch: missing {names-ran}, unexpected {ran-names}')
-          print(f'Executed {len(ran)} exact changed test classes.')
+          print(f'Executed {executed} tests across {len(ran)} exact changed test classes; {skipped} skipped tests not counted.')
           PYTHON
       - name: Verify actual scoped recovery and signed teaching continuation
         if: github.ref_name == 'dot/nexus-final-consolidation-20270101'

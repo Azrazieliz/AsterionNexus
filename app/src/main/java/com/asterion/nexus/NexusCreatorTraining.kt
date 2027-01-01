@@ -1197,7 +1197,7 @@ internal object NexusCreatorTraining {
     fun runFullWriting(c: Context, request: JSONObject, signal: CancellationSignal,
                        authorize: () -> Unit,backgroundRequest:String?,
                        retainAuthorization:(String)->Unit,choice:NexusLearningExperiment.WritingChoice?=null,
-                       progress: (String) -> Unit): JSONObject {
+                       progress: (String) -> Unit,independentNeutral:Boolean=false): JSONObject {
         return NexusTrainingTelemetry.attempt(c,"E07",request.getString("job"),"writing-acquisition"){
         require(backgroundRequest==null||choice==null)
         fun approve() {
@@ -1209,6 +1209,14 @@ internal object NexusCreatorTraining {
         check(fullWritingAvailable())
         val reviewed = p.copy(request)
         val id = NexusGenesisWriting.admit(reviewed, false)
+        if(independentNeutral){
+            require(backgroundRequest==null&&choice==null)
+            val root=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            require(!root.has("libraryDerivedWriting")&&root.getJSONObject("ownedAssets").getJSONObject("initialWriting")
+                .getJSONArray("declaredBoundaries").getString(0)==NexusNeutralWritingSource.BOUNDARY)
+            val current=NexusIntegratedExecutables.acquisition(c,"E07")
+            require(current==null||current.getString("job")==id){"The neutral first Writer cannot replace another acquired edition."}
+        }
         approve()
         val maximum=NexusCreatorSpans.approvedMaximum(reviewed)
         val base=c.noBackupFilesDir.canonicalFile
@@ -1237,7 +1245,7 @@ internal object NexusCreatorTraining {
         val recovered=journal.recover(c,"E07",maximum,signal)
         if(freshEnrollment)NexusCreatorSpans.admit(base,id,maximum,signal,inherited)
         approve()
-        val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
+        val campaign=if(independentNeutral)null else NexusImprovementCampaign.claim(c,reviewed,signed,signal)
         NexusLearningExperiment.bind(reviewed,signed,campaign,choice)
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
             Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
@@ -1249,10 +1257,10 @@ internal object NexusCreatorTraining {
         // real narrative/revision/entailment observations.
         val writingSource=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val explicitFoundation=signed?.getJSONObject("authority")?.has("textFoundationTransfer")==true||
-            signed==null&&previousRequest==null&&recovered==null&&!NexusArtworkPartitions.hasWritingFoundation(c)&&NexusTextFoundationEnrollment.pendingFor(c,"E07",id)!=null
+            !independentNeutral&&signed==null&&previousRequest==null&&recovered==null&&!NexusArtworkPartitions.hasWritingFoundation(c)&&NexusTextFoundationEnrollment.pendingFor(c,"E07",id)!=null
         if(signed!=null){signed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
             .optJSONObject("componentWritingInitialization")?.let{writingSource.put("componentWritingInitialization",it)}}
-        else if(previousRequest==null&&recovered==null&&!explicitFoundation){
+        else if(!independentNeutral&&previousRequest==null&&recovered==null&&!explicitFoundation){
             val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             if(scope!=null)NexusArtworkPartitions.writingHead(c,scope.account)?.let{head->
                 writingSource.optJSONObject("libraryDerivedWriting")?.let{proof->
@@ -1265,7 +1273,7 @@ internal object NexusCreatorTraining {
         }
         NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
         NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
-        bindTextFoundation(c,reviewed,signed,previousRequest==null&&recovered==null&&!NexusArtworkPartitions.hasWritingFoundation(c),signal)
+        bindTextFoundation(c,reviewed,signed,!independentNeutral&&previousRequest==null&&recovered==null&&!NexusArtworkPartitions.hasWritingFoundation(c),signal)
         NexusLearningExperiment.ensureTextCapacityWork(reviewed,signed!=null||recovered!=null||campaign!=null)
         recovered?.let{NexusLearningRecovery.restoreArchitecture(reviewed,it.json())}
         NexusGenesisWriting.admit(reviewed,false)

@@ -10,7 +10,7 @@ import android.os.CancellationSignal
  * visit. Every profile may progress independently of the others. */
 internal object NexusInitialEditionPreparation {
     private val store=NexusIntegratedExecutables
-    private val neutralLocal=setOf("E03","E04","E06","E09")
+    private val neutralLocal=setOf("E03","E04","E06","E07","E09")
     fun advance(c:Context,signal:CancellationSignal):Boolean {
         if(!NexusInitiativePower.intensiveReady(c)||!NexusGenesisInput.available())return false
         var progressed=NexusSourceTrainingRecovery.adoptApprovedDefaults(c)

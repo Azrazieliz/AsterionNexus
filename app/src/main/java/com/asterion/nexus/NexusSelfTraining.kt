@@ -20,9 +20,10 @@ import java.util.concurrent.TimeUnit
  * never become an optimizer's teaching bank. No network requirement. */
 internal object NexusSelfTraining {
     private val p=NexusCorpusProtocol
-    private val profiles=setOf("E03","E04","E06","E09")
+    private val profiles=setOf("E03","E04","E06","E07","E09")
     private val active=setOf("queued","preparing","learning","testing")
     private val deficitProfiles=setOf("E03","E04","E06")
+    private val futureProfiles=deficitProfiles+"E07"
     private fun automatic(row:JSONObject)=!row.optBoolean("ownerForegroundResume")&&(row.has("creatorAutoEvidenceSha")||row.has("failureStudy")||row.optBoolean("scheduledByOwner")||row.optBoolean("initialPreparation"))
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
@@ -96,7 +97,7 @@ internal object NexusSelfTraining {
             val foreground=!scheduled&&automatic(prior)
             if(foreground)prior.put("ownerForegroundResume",true)
             if(profile=="E09")prior.put("creatorFutureEnabled",future)
-            if(profile in deficitProfiles)prior.put("localFutureEnabled",future)
+            if(profile in futureProfiles)prior.put("localFutureEnabled",future)
             save(c,profile,prior)
             // User Train can continue an exact idle-scheduled course now;
             // cancel only its own WorkManager activation, never its journal.
@@ -108,7 +109,7 @@ internal object NexusSelfTraining {
             if(scheduled)return prior.getString("id") // never revive an owner-paused course on a timer
             prior.put("phase","queued").put("message","Resuming the exact retained laboratory.").put("ownerForegroundResume",true)
             if(profile=="E09")prior.put("creatorFutureEnabled",future)
-            if(profile in deficitProfiles)prior.put("localFutureEnabled",future)
+            if(profile in futureProfiles)prior.put("localFutureEnabled",future)
             save(c,profile,prior);schedule(c,prior,replace=true);return prior.getString("id")
         }
         if(profile=="E09"&&prior?.optString("phase")=="complete")NexusCreatorAutoStudy.noteCompletion(c,prior)
@@ -119,7 +120,7 @@ internal object NexusSelfTraining {
         if(initialPreparation)row.put("initialPreparation",true)
             .put("message","Preparing independent local baseline exercises; measured competence is not assumed")
         else if(scheduled)row.put("scheduledByOwner",true)
-        if(profile in deficitProfiles)row.put("localFutureEnabled",future)
+        if(profile in futureProfiles)row.put("localFutureEnabled",future)
         if(profile in setOf("E03","E04"))row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile))
         if(profile=="E06")row.put("voiceCampaign",id)
         if(profile=="E09"){
@@ -166,6 +167,7 @@ internal object NexusSelfTraining {
         if(!NexusLocalLearningPolicy.initialEligible(status(c,profile)!=null,prefs.contains(profile)))return false
         val before=NexusIntegratedExecutables.firstUse(c,profile)
         if(before.edition||before.trial||before.checkpoint||before.learning!=null)return false
+        if(profile=="E07"&&NexusInitialWritingCourse.sourceScheduled(c))return false
         begin(c,profile,future=NexusLocalLearningPolicy.initialContinuation,scheduled=true,initialPreparation=true)
         return true
     }
@@ -191,7 +193,7 @@ internal object NexusSelfTraining {
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",root).put("courseRoot",root).put("profile",profile)
             .put("phase","queued").put("message","Starting the exact requested independent local study")
             .put("requestedAt",at).put("ownedObjective",JSONObject().put("id",objective).put("generation",generation))
-        if(profile in deficitProfiles)row.put("localFutureEnabled",prior?.optBoolean("localFutureEnabled",true)==true)
+        if(profile in futureProfiles)row.put("localFutureEnabled",prior?.optBoolean("localFutureEnabled",true)==true)
         if(profile in setOf("E03","E04"))row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,root,profile))
         if(profile=="E06")row.put("voiceCampaign",root)
         if(profile=="E09")row.put("creatorCampaign",root).put("structureCompleted",true)
@@ -393,9 +395,9 @@ internal object NexusSelfTraining {
         WorkManager.getInstance(c).cancelUniqueWork("nexus-local-first-$profile")
         val row=status(c,profile)?:return
         if(profile=="E09")row.put("creatorFutureEnabled",false)
-        if(profile in deficitProfiles)row.put("localFutureEnabled",false)
+        if(profile in futureProfiles)row.put("localFutureEnabled",false)
         if(row.optString("phase") !in active){
-            if(profile in deficitProfiles)save(c,profile,row)
+            if(profile in futureProfiles)save(c,profile,row)
             if(profile=="E09"){
                 if(row.optString("phase")=="complete")row.put("message","Future Creator learning paused. The retained edition remains available.")
                 save(c,profile,row)
@@ -424,7 +426,7 @@ internal object NexusSelfTraining {
     @Synchronized private fun record(c:Context,row:JSONObject,phase:String,message:String,s:CancellationSignal){
         val live=current(c,row,s)
         if(row.getString("profile")=="E09")live.opt("creatorFutureEnabled")?.let{row.put("creatorFutureEnabled",it)}
-        if(row.getString("profile") in deficitProfiles)live.opt("localFutureEnabled")?.let{row.put("localFutureEnabled",it)}
+        if(row.getString("profile") in futureProfiles)live.opt("localFutureEnabled")?.let{row.put("localFutureEnabled",it)}
         row.put("phase",phase).put("message",message)
         save(c,row.getString("profile"),row)
         if(row.getString("profile")=="E09"&&phase=="complete")runCatching{NexusCreatorAutoStudy.noteCompletion(c,row)}
@@ -445,7 +447,55 @@ internal object NexusSelfTraining {
         val row=status(c,profile)?:return false
         if(row.getString("id")!=id||row.getString("phase") !in active)return false
         current(c,row,s)
-        return when(profile){"E03"->geometry(c,row,s);"E04"->animation(c,row,s);"E09"->creator(c,row,s);else->voice(c,row,s)}
+        return when(profile){"E03"->geometry(c,row,s);"E04"->animation(c,row,s);"E07"->writer(c,row,s);"E09"->creator(c,row,s);else->voice(c,row,s)}
+    }
+    /** First-use neutral writing is a complete native seven-role course,
+     * not a synthetic signed shell. It is intentionally not repeated
+     * after the finite independently authored source population is used. */
+    private fun writer(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
+        val existing=row.optJSONObject("neutralWriter")
+        if(existing==null){
+            val before=NexusIntegratedExecutables.firstUse(c,"E07")
+            if(before.edition||before.trial||before.checkpoint||before.learning!=null||NexusInitialWritingCourse.sourceScheduled(c)){
+                record(c,row,"complete","Existing acquired or approved Library Writing takes precedence. No neutral source was replayed.",s)
+                return false
+            }
+        }
+        val frozen=existing?:NexusInitialWritingCourse.freeze(c,s).also{
+            row.put("neutralWriter",it);record(c,row,"preparing","Exact public-domain source course retained; independent originals reserved for testing.",s)
+        }
+        if(!NexusInitialWritingCourse.authority(c,frozen,s)){
+            record(c,row,"complete","Another approved Writer source superseded this neutral first-use course; no replacement performed.",s)
+            return false
+        }
+        val learned=row.optJSONObject("neutralWriterLearned")?:NexusInitialWritingCourse.learn(c,frozen,s,
+            {current(c,row,s)},{message->record(c,row,"learning",message,s)}).also{
+                if(it.getBoolean("complete")){row.put("neutralWriterLearned",it);record(c,row,"testing","Native Writer acquired. Reopening its exact learned edition for independent observation.",s)}
+            }
+        if(!learned.getBoolean("complete"))return true
+        // A completed native checkpoint may survive temporary failure or
+        // process death during lowering. Reconcile only the exact retained
+        // acquisition and never repeat an optimizer step.
+        val acquisition=NexusIntegratedExecutables.acquisition(c,"E07")
+        if(acquisition?.optString("checkpointSha256")!=learned.getString("checkpointSha256")){
+            record(c,row,"complete","The exact neutral checkpoint was superseded; no unrelated edition was scored.",s)
+            return false
+        }
+        if(!NexusIntegratedExecutables.isCurrentCheckpoint(c,"E07",learned.getString("checkpointSha256"))){
+            NexusIntegratedExecutables.learningLease(c,"E07"){
+                current(c,row,s);NexusIntegratedExecutables.reconcile(c,"E07",s,allowCampaignBudget=false)
+            }
+        }
+        val observed=NexusInitialWritingCourse.observe(c,frozen,learned,s){current(c,row,s)}
+        if(observed==null){
+            record(c,row,"testing","Acquired checkpoint retained; exact signed Writer preparation remains pending.",s)
+            return true
+        }
+        row.put("neutralWriterObservation",observed)
+        record(c,row,"complete","Learned initial Writer reopened. Independent literal entailment: "+
+            observed.getInt("correct")+"/"+observed.getInt("total")+" correct, "+
+            observed.getInt("ambiguous")+" ambiguous. General comprehension and literary competence remain unqualified.",s)
+        return false
     }
     private fun animation(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E04";val id=row.getString("id")
@@ -1394,8 +1444,9 @@ class NexusLocalScheduledTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p
         catch(e:Exception){error=e.message?:"Laboratory could not start"}
     }
     if(library){when(profile){"E03"->NexusGeometryTrainAction(host,account,onClose);"E04"->NexusAnimationTrainAction(host,account,onClose)
+        "E07"->NexusWritingTrainAction(host,account,onClose)
         else->NexusVoiceTrainAction(host,account,onClose)}
-    }else AlertDialog(onDismissRequest=onClose,title={Text(when(profile){"E03"->"Train Geometry";"E04"->"Train Animation locally";"E09"->"Train File Creator";else->"Train Voice"})},
+    }else AlertDialog(onDismissRequest=onClose,title={Text(when(profile){"E03"->"Train Geometry";"E04"->"Train Animation locally";"E09"->"Train File Creator";"E07"->"Train Writing locally";else->"Train Voice"})},
         text={Text(error.ifBlank{status?.optString("message")?:"Starting local independent laboratory…"})},
         confirmButton={TextButton(onClick=onClose){Text(if(status?.optString("phase") in setOf("complete","blocked","paused"))"Close" else "Continue in background")}},
         dismissButton={
