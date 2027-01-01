@@ -36,4 +36,21 @@ class NexusE08OrdinarySemanticTest {
         assertEquals(mapOf(0 to 5,1 to 5,2 to 5,3 to 5),retry.groupingBy{it}.eachCount())
         assertTrue(NexusE08OrdinarySemantic.retryIndices(listOf(0,0,1,1,2,2,3,3)).isEmpty())
     }
+
+    @Test fun completedResourceWindowAdvancesButDoesNotExhaustTheLibrary(){
+        val initial=NexusE08OrdinarySemantic.SweepCursor()
+        val (cursor,advanced)=NexusE08OrdinarySemantic.advanceSweep(initial,NexusE08OrdinarySemantic.FitCursor(4120,2))
+        assertTrue(advanced)
+        assertEquals(4120,cursor.after)
+        assertFalse(cursor.exhausted)
+        val (unchanged,blocked)=NexusE08OrdinarySemantic.advanceSweep(cursor,NexusE08OrdinarySemantic.FitCursor(4120,2))
+        assertFalse(blocked)
+        assertEquals(cursor,unchanged)
+        val (end,exhausted)=NexusE08OrdinarySemantic.advanceSweep(cursor,NexusE08OrdinarySemantic.FitCursor(9711,1))
+        assertTrue(exhausted)
+        assertEquals(NexusE08OrdinarySemantic.SweepCursor(0,true),end)
+        val (wrapped,repeat)=NexusE08OrdinarySemantic.advanceSweep(end,NexusE08OrdinarySemantic.FitCursor(12,2))
+        assertFalse(repeat)
+        assertEquals(NexusE08OrdinarySemantic.SweepCursor(12,true),wrapped)
+    }
 }

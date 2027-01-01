@@ -47,6 +47,10 @@ internal object NexusE08OrdinarySemantic {
             budget INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort_lane(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,lane INTEGER NOT NULL,
             after_image INTEGER NOT NULL DEFAULT 0,finished INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,basis,concept,lane)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_sweep(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,lane INTEGER NOT NULL,
+            after_image INTEGER NOT NULL DEFAULT 0,exhausted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,basis,concept,lane)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_sweep_epoch(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,epoch INTEGER NOT NULL,
+            PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort_member(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,image INTEGER NOT NULL,
             digest TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept,image)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_work(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
@@ -197,6 +201,18 @@ internal object NexusE08OrdinarySemantic {
         it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope")
     }
     private data class Cohort(val epoch:Long,val members:List<Page>,val ready:Boolean)
+    // Completing a resource-sized fit is not the same as exhausting the
+    // inventory. Persist the traversal independently from each frozen fit.
+    // Small lanes may wrap to provide balancing evidence in subsequent fits;
+    // a sweep finishes only after all four lanes reach their actual end.
+    internal data class SweepCursor(val after:Int=0,val exhausted:Boolean=false)
+    internal data class FitCursor(val after:Int,val finished:Int)
+    internal fun advanceSweep(previous:SweepCursor,fit:FitCursor):Pair<SweepCursor,Boolean>{
+        val exhausted=fit.finished==1
+        val next=SweepCursor(if(exhausted)0 else fit.after,previous.exhausted||exhausted)
+        val progress=!previous.exhausted&&(exhausted||fit.after>previous.after)
+        return next to progress
+    }
     private fun cohort(c:Context,db:SQLiteDatabase,scope:String,basis:String,concept:String,epoch:Long,get:(Int)->Source?,signal:CancellationSignal,pageRoom:Long):Cohort{
         val limits=Runtime.getRuntime()
         // Only compact descriptors stay resident on Android. Source pages are
@@ -209,11 +225,16 @@ internal object NexusE08OrdinarySemantic {
         val frozen=active?.first?:epoch
         val ceiling=active?.second?.takeIf{it>0}?:budget
         require(ceiling>0&&budget>0)
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_sweep_epoch VALUES(?,?,?,?)",arrayOf(scope,basis,concept,frozen))
         if(active!=null&&active.second==0L)db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=? WHERE scope=? AND basis=? AND concept=?",arrayOf(ceiling,scope,basis,concept))
         if(active==null){
             db.beginTransactionNonExclusive();try{
                 db.execSQL("INSERT INTO nx_e08_semantic_cohort VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,frozen,ceiling))
-                repeat(4){lane->db.execSQL("INSERT INTO nx_e08_semantic_cohort_lane(scope,basis,concept,lane) VALUES(?,?,?,?)",arrayOf(scope,basis,concept,lane))}
+                repeat(4){lane->
+                    val after=db.rawQuery("SELECT after_image FROM nx_e08_semantic_sweep WHERE scope=? AND basis=? AND concept=? AND lane=?",
+                        arrayOf(scope,basis,concept,lane.toString())).use{r->if(r.moveToFirst())r.getInt(0)else 0}
+                    db.execSQL("INSERT INTO nx_e08_semantic_cohort_lane(scope,basis,concept,lane,after_image) VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,lane,after))
+                }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -250,29 +271,53 @@ internal object NexusE08OrdinarySemantic {
             val args=if(positive)arrayOf(scope,basis,concept,lane.after.toString(),partition)else arrayOf(scope,basis,lane.after.toString(),partition,concept)
             val batch=db.rawQuery(sql,args).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
             var after=lane.after
-            var end=batch.isEmpty()
+            // 1 = actual catalogue end, 2 = resource window end.
+            var end=if(batch.isEmpty())1 else 0
             for(image in batch){
-                signal.throwIfCanceled();after=image
-                val next=member(c,db,scope,basis,image,get,signal)?.page(concept)?:continue
-                if(selected.any{!independent(it.pin,next.pin)})continue
+                signal.throwIfCanceled()
+                val next=member(c,db,scope,basis,image,get,signal)?.page(concept)
+                if(next==null||selected.any{!independent(it.pin,next.pin)}){after=image;continue}
                 val extent=next.extent
                 val descriptor=descriptorExtent(next.pin)
-                if(used+extent>ceiling||descriptorUsed+descriptor>descriptorBudget){end=true;break}
+                if(used+extent>ceiling||descriptorUsed+descriptor>descriptorBudget){end=2;break}
                 require(used+extent<=budget){"The frozen semantic cohort awaits working memory"}
                 // One source group per lane turn; positivity and held
                 // representation cannot be starved by the first wide lane.
                 db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_cohort_member VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,image,next.digest,extent))
-                used+=extent;descriptorUsed+=descriptor;selected.add(next);break
+                used+=extent;descriptorUsed+=descriptor;selected.add(next);after=image;break
             }
-            if(end)finished++
+            if(end!=0)finished++
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET after_image=?,finished=? WHERE scope=? AND basis=? AND concept=? AND lane=?",
-                arrayOf(after,if(end)1 else 0,scope,basis,concept,lane.id))
+                arrayOf(after,end,scope,basis,concept,lane.id))
         }
         return Cohort(frozen,selected,finished==4||used>=ceiling)
     }
     private fun clearCohort(db:SQLiteDatabase,scope:String,basis:String,concept:String){
         for(table in listOf("nx_e08_semantic_cohort","nx_e08_semantic_cohort_lane","nx_e08_semantic_cohort_member"))
             db.execSQL("DELETE FROM $table WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+    }
+    // Called inside the model-publication transaction, only after the fit's
+    // complete evidence roster is revalidated. An interrupted or rejected
+    // fit never advances the durable inventory position.
+    private enum class SweepResult{COMPLETE,ADVANCED,WAIT_RESOURCES}
+    private fun advanceSweep(db:SQLiteDatabase,scope:String,basis:String,concept:String):SweepResult{
+        val progress=db.rawQuery("""SELECT l.lane,l.after_image,l.finished,COALESCE(s.after_image,0),COALESCE(s.exhausted,0)
+            FROM nx_e08_semantic_cohort_lane l LEFT JOIN nx_e08_semantic_sweep s
+              ON s.scope=l.scope AND s.basis=l.basis AND s.concept=l.concept AND s.lane=l.lane
+            WHERE l.scope=? AND l.basis=? AND l.concept=? ORDER BY l.lane""",arrayOf(scope,basis,concept)).use{r->
+            buildList{while(r.moveToNext())add(r.getInt(0) to advanceSweep(SweepCursor(r.getInt(3),r.getInt(4)!=0),FitCursor(r.getInt(1),r.getInt(2))))}
+        }
+        require(progress.size==4)
+        if(progress.all{it.second.first.exhausted}){
+            db.execSQL("DELETE FROM nx_e08_semantic_sweep WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+            return SweepResult.COMPLETE
+        }
+        for((lane,transition) in progress){
+            val cursor=transition.first
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_sweep VALUES(?,?,?,?,?,?)",
+                arrayOf(scope,basis,concept,lane,cursor.after,if(cursor.exhausted)1 else 0))
+        }
+        return if(progress.any{it.second.second})SweepResult.ADVANCED else SweepResult.WAIT_RESOURCES
     }
     /** A newly available or changed K07 revisits only retained compact
      * perception/source metadata, not the original media or encoder. */
@@ -405,7 +450,33 @@ internal object NexusE08OrdinarySemantic {
                             for(m in members)db.execSQL("INSERT INTO nx_e08_semantic_model_source VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,id,m.image,m.digest))
                         }
                     }
-                    db.execSQL("UPDATE nx_e08_semantic_work SET attempted=? WHERE scope=? AND basis=? AND concept=?",arrayOf(group.epoch,scope,basis,concept))
+                    // A reduced native working set may have fitted fewer
+                    // pages than the frozen cohort. Revisit the unfitted
+                    // suffix, rather than silently counting it as learned.
+                    if(members.size<group.members.size){
+                        for(lane in 0..3){
+                            val planned=group.members.filter{it.lane==lane}
+                            val fitted=members.filter{it.lane==lane}
+                            if(fitted.size<planned.size){
+                                require(fitted.isNotEmpty())
+                                db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET after_image=?,finished=2 WHERE scope=? AND basis=? AND concept=? AND lane=?",
+                                    arrayOf(fitted.maxOf{it.image},scope,basis,concept,lane))
+                            }
+                        }
+                    }
+                    when(advanceSweep(db,scope,basis,concept)){
+                        SweepResult.ADVANCED->db.execSQL("UPDATE nx_e08_semantic_work SET due=? WHERE scope=? AND basis=? AND concept=?",arrayOf(now()+1000L,scope,basis,concept))
+                        SweepResult.WAIT_RESOURCES->db.execSQL("UPDATE nx_e08_semantic_work SET due=? WHERE scope=? AND basis=? AND concept=?",arrayOf(now()+5*60_000L,scope,basis,concept))
+                        SweepResult.COMPLETE->{
+                            // Edits or new arrivals before a passed cursor
+                            // require a new sweep even when the last window
+                            // was fitted against a later work epoch.
+                            val started=db.rawQuery("SELECT epoch FROM nx_e08_semantic_sweep_epoch WHERE scope=? AND basis=? AND concept=?",
+                                arrayOf(scope,basis,concept)).use{r->check(r.moveToFirst());r.getLong(0)}
+                            db.execSQL("UPDATE nx_e08_semantic_work SET attempted=? WHERE scope=? AND basis=? AND concept=?",arrayOf(started,scope,basis,concept))
+                            db.execSQL("DELETE FROM nx_e08_semantic_sweep_epoch WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
+                        }
+                    }
                     clearCohort(db,scope,basis,concept)
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
