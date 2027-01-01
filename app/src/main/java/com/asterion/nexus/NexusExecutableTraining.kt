@@ -15,7 +15,7 @@ import androidx.compose.runtime.setValue
 /** Ordinary entry follows actual foreground native recipes, not names in the
  * pack. Creator issuance and its special acquisition path are not a Train tab. */
 internal object NexusExecutableTraining {
-    val creativeProfiles=listOf("E01","E02","E03","E04","E05","E06","E07","E09")
+    val creativeProfiles get()=NexusTrainingPresentationPolicy.profiles
     fun creative(profile:String)=profile in creativeProfiles&&supports(profile)
 
     fun supports(profile:String):Boolean=when(profile){

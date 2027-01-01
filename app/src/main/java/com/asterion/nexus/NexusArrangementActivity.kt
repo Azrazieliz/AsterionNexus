@@ -34,6 +34,15 @@ class NexusArrangementActivity:ComponentActivity(){
                     }
                 }
                 ordinary&&intent.getBooleanExtra(SIGNED_AUDIO_TASK,false)->NexusApprovedAudioScreen(this@NexusArrangementActivity,pin,intent.getStringExtra("project").orEmpty())
+                ordinary->Surface(Modifier.fillMaxSize()){
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()){
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                            NexusFloatingAction("Back","Back to Astra"){finish()}
+                            TextButton(onClick={startActivity(NexusExecutableLearningActivity.training(this@NexusArrangementActivity,pin.profile,intent.getStringExtra("project"),""))}){Text("Training")}
+                        }
+                        NexusAudioStudio(this@NexusArrangementActivity,pin.profile,intent.getStringExtra("project"),true,requiredProducer=pin)
+                    }
+                }
                 pin.profile=="E06"->NexusVoicePhraseEditor(this@NexusArrangementActivity,pin)
                 else->Arrange(pin)
             }

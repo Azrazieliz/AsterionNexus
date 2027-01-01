@@ -13,12 +13,13 @@ import java.io.File
 internal object NexusOriginalEnsemble{
     const val POLICY="asterion.sound-original-ensemble-context/1"
     private val p=NexusCorpusProtocol
-    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null,val additionalArtistShas:List<String> = emptyList(),val voiceShas:List<String> = emptyList(),val privateComponents:Boolean=false,val outputDurationUs:Long?=null){
+    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null,val additionalArtistShas:List<String> = emptyList(),val voiceShas:List<String> = emptyList(),val privateComponents:Boolean=false,val outputDurationUs:Long?=null,val vocaliseScore:String?=null){
         init{require(brief.isNotBlank()&&roles.size>=(if(lyrics==null)2 else 1)&&roles.distinct().size==roles.size&&roles.all{it.isNotBlank()}&&
             bpm in 30..300&&beats in 1..16&&bars>0&&seed.isNotBlank()&&(artistSha==null||p.sha.matches(artistSha))&&
             (lyrics==null||lyrics.isNotBlank()&&macro)&&(!vocalArtist||lyrics!=null&&artistSha!=null))
             require(additionalArtistShas.all(p.sha::matches)&&additionalArtistShas.distinct().size==additionalArtistShas.size&&(artistSha==null||artistSha !in additionalArtistShas))
             require(outputDurationUs==null||outputDurationUs>0&&authoredDuet==null)
+            require(vocaliseScore==null||lyrics!=null&&authoredDuet==null&&authoredSinger==null)
             require(voiceShas.all(p.sha::matches)&&voiceShas.distinct().size==voiceShas.size&&
                 (voiceShas.isEmpty()||lyrics!=null&&!vocalArtist&&authoredSinger==null&&authoredDuet==null))
             musicalContext?.let{NexusOriginalMusicDirection.checkContext(it);require(artistSha==null)}
@@ -27,13 +28,13 @@ internal object NexusOriginalEnsemble{
             authoredDuet?.let{NexusOriginalDuet.validate(it);val authored=checkNotNull(NexusOriginalMusicDirection.parse(it.getJSONObject("writer").getJSONObject("receipt").getString("text")))
                 require(lyrics==it.getString("lyrics")&&artistSha==null&&!vocalArtist&&authoredSinger==null&&p.uuid.matches(seed)&&roles==authored.roles&&bpm==authored.bpm&&beats==authored.beats&&bars==authored.bars)}}
         fun wire()=JSONObject().put("policy",POLICY).put("brief",brief).put("roles",JSONArray(roles)).put("bpm",bpm)
-            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)};if(additionalArtistShas.isNotEmpty())put("additionalArtistShas",JSONArray(additionalArtistShas));if(voiceShas.isNotEmpty())put("voiceShas",JSONArray(voiceShas));if(privateComponents)put("privateComponents",true);outputDurationUs?.let{put("outputDurationUs",it)}}
+            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)};if(additionalArtistShas.isNotEmpty())put("additionalArtistShas",JSONArray(additionalArtistShas));if(voiceShas.isNotEmpty())put("voiceShas",JSONArray(voiceShas));if(privateComponents)put("privateComponents",true);outputDurationUs?.let{put("outputDurationUs",it)};vocaliseScore?.let{put("vocaliseScore",JSONObject(it))}}
         companion object{
             fun read(q:JSONObject):Plan{
                 require(q.getString("policy")==POLICY&&(!q.has("macroPolicy")||q.getString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY)&&(!q.has("measuredHarmonyPolicy")||q.getString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY))
                 val roles=q.getJSONArray("roles")
                 return Plan(q.getString("brief"),List(roles.length(),roles::getString),q.getInt("bpm"),q.getInt("beats"),
-                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"),q.optJSONArray("additionalArtistShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optJSONArray("voiceShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optBoolean("privateComponents"),q.optLong("outputDurationUs").takeIf{it>0})
+                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"),q.optJSONArray("additionalArtistShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optJSONArray("voiceShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optBoolean("privateComponents"),q.optLong("outputDurationUs").takeIf{it>0},q.optJSONObject("vocaliseScore")?.toString())
             }
         }
     }
@@ -125,7 +126,7 @@ internal object NexusOriginalEnsemble{
                 val result=NexusOriginalSongClock.produce(c,voice,lyrics,row,owned,
                     p.digest(plan.seed+"/voice"+if(index==0)"" else "/$index"),project,layout.rate,plan.measuredHarmony,signal,
                     authoredSinger=plan.authoredSinger,correctOriginalPerformance=verifyOriginalMaster,authoredDuet=plan.authoredDuet,
-                    originalInitiative=plan.authoredDuet?.let{plan.seed},sharedComposition=performances.firstOrNull()?.composition,
+                    originalInitiative=plan.authoredDuet?.let{plan.seed},sharedComposition=performances.firstOrNull()?.composition?:plan.vocaliseScore,
                     privateComponent=plan.privateComponents,progress=progress)
                 performances.firstOrNull()?.let{prior->
                     require(result.clock.rate==prior.clock.rate&&result.clock.ends.contentEquals(prior.clock.ends)){

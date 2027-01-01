@@ -1724,7 +1724,7 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
                         check(c)?;let response=state.clone();work.output(&response)?;s.view_state=state;return Ok(Some(response));
                     }
                     let mut presentation=serde_json::Map::new();
-                    for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","detailPane","atlasIllustration","yaw","pitch","zoom","mode","uvSet","isolation","feature","animation","time","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
+                    for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","detailPane","atlasIllustration","yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","authoredCameraNode","authoredCameraObject","studyOwner","studyIndex","studyMode","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
                         presentation.insert(key.to_owned(),state[key].clone());
                     }
                     state["atlasVisits"][previous.as_str()]=Value::Object(presentation);
@@ -1732,21 +1732,21 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
                 let previous=state["atlasVisits"][tab].clone();
                 state["atlasTab"]=json!(tab);
                 state["section"]=json!(id);
-                for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","detailPane","atlasIllustration","yaw","pitch","zoom","mode","uvSet","isolation","feature","animation","time","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
+                for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","detailPane","atlasIllustration","yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","authoredCameraNode","authoredCameraObject","studyOwner","studyIndex","studyMode","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
                     if previous[key].is_null(){state.as_object_mut().ok_or("E_TYPE: presentation state")?.remove(key);}else{state[key]=previous[key].clone();}
                 }
             }else{
                 if let Some(previous)=state["section"].as_str().map(str::to_owned){
                     if previous==id{return Ok(Some(s.view_state.clone()));}
                     let mut presentation=serde_json::Map::new();
-                    for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
+                    for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","authoredCameraNode","authoredCameraObject","studyOwner","studyIndex","studyMode","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
                         presentation.insert(key.to_owned(),state[key].clone());
                     }
                     state["sectionVisits"][previous.as_str()]=Value::Object(presentation);
                 }
                 let previous=state["sectionVisits"][id].clone();
                 state["section"]=json!(id);
-                for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{if previous[key].is_null(){state.as_object_mut().ok_or("E_TYPE: presentation state")?.remove(key);}else{state[key]=previous[key].clone();}}
+                for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","authoredCameraNode","authoredCameraObject","studyOwner","studyIndex","studyMode","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{if previous[key].is_null(){state.as_object_mut().ok_or("E_TYPE: presentation state")?.remove(key);}else{state[key]=previous[key].clone();}}
             }},
         "viewOrbit"|"viewMode"|"viewIsolate"=>{let validated=view(s,q)?;let value=validated.value();
             for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}
@@ -1960,6 +1960,27 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             let result=selected_card(snapshot,q,grant)?;let _result=grant.hold(value_memory(&[&result])?)?;
             if identification::applicable(&result["content"]["native"]){identification::select(&result["content"]["native"],q,state,snapshot)?;}
             let mut handle=result["selection"].clone();for key in ["feature","node","frame","time","nativePath"]{if let Some(value)=q.get(key){handle[key]=value.clone();}}
+            if q["primitive"].is_u64()||q["triangle"].is_u64(){
+                let node=usize::try_from(q["node"].as_u64().ok_or("E_TYPE: restored source node")?)?;
+                let primitive=usize::try_from(q["primitive"].as_u64().ok_or("E_TYPE: restored source primitive")?)?;
+                let triangle=usize::try_from(q["triangle"].as_u64().ok_or("E_TYPE: restored source triangle")?)?;
+                let selected=&result["content"];
+                let mesh=if selected["medium"]=="independent-asset"{
+                    selected["mesh"]["id"].as_str().ok_or("E_SCOPE: retained independent mesh")?
+                }else{selected["id"].as_str().ok_or("E_TYPE: selected source mesh")?};
+                if q.get("meshObject").is_some()&&q["meshObject"]!=mesh{return Err("E_SCOPE: restored equipment mesh is not the selected native member".into());}
+                let held=held.checked_add(value_memory(&[&result])?).ok_or("E_LIMIT: restored mesh selection retention")?;
+                let(_,asset,_)=asset(s,snapshot,mesh,grant,held,c)?;
+                if !asset.contains_source_triangle(node,primitive,triangle){return Err("E_SCOPE: restored triangle is absent from the exact source".into());}
+                handle["primitive"]=json!(primitive);handle["triangle"]=json!(triangle);
+                if selected["medium"]=="independent-asset"{handle["meshObject"]=json!(mesh);}
+            }
+            if let Some(id)=q["illustrationObject"].as_str(){
+                if result["content"]["medium"]!="independent-asset"||result["content"]["illustration"]["id"]!=id{
+                    return Err("E_SCOPE: restored equipment illustration is not the selected native member".into());
+                }
+                handle["illustrationObject"]=json!(id);
+            }
             if let Some(pane)=q.get("pane"){if !matches!(pane.as_str(),Some("representation"|"knowledge")){return Err("E_TYPE: selection pane".into());}state["detailPane"]=pane.clone();}
             if result["content"]["medium"]=="independent-asset"&&state["selected"]["object"]!=handle["object"]{
                 // Mesh indices and highlighted material edges belong to the
@@ -1971,7 +1992,11 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             state["pairedParent"]=paired_parent;state["selected"]=handle;Ok(result)},
         "viewVersion"=>{let id=q["version"].as_str().ok_or("E_TYPE: Theme version")?;
             let result=grant.with_budget(|budget|crate::derivatives::resolve_theme_bounded(snapshot,id,budget))?;
-            if result["state"]!="resolved"{return Err("E_CONFLICT: Theme version resolution".into());}state["version"]=json!(id);state["selected"]=Value::Null;state["section"]=json!("overview");Ok(result)},
+            if result["state"]!="resolved"{return Err("E_CONFLICT: Theme version resolution".into());}
+            if state["version"]!=id{state["sectionVisits"]=Value::Null;state["selected"]=Value::Null;state["pairedParent"]=Value::Null;
+                state["scroll"]=json!(0);state["detailScroll"]=json!(0);state["graphFocus"]=Value::Null;
+                state["graphOffset"]=json!(0);state["section"]=json!("overview");}
+            state["version"]=json!(id);Ok(result)},
         "viewMenu"=>view_menu(s,snapshot,q,grant,held,c),
         "mediaInfo"=>media_info(s,snapshot,q["object"].as_str().ok_or("E_TYPE: media object")?,None,grant,held,c),
         "mediaWaveform"=>media::waveform_in(grant,snapshot,q,c),

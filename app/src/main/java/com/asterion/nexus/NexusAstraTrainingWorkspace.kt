@@ -36,11 +36,10 @@ import java.util.Date
 /** Presentation of the existing learning journals, never a second training
  * scheduler, fabricated progress stream, or source authority. */
 internal object NexusAstraTrainingState {
-    val profiles=NexusExecutableTraining.creativeProfiles
-    private val localProfiles=setOf("E03","E04","E06","E09")
-    fun hasLocal(profile:String)=profile in localProfiles
-    fun hasLibrary(profile:String)=profile!="E09"&&profile in profiles
-    fun localDefault(profile:String)=profile in setOf("E03","E06","E09")
+    val profiles=NexusTrainingPresentationPolicy.profiles
+    fun hasLocal(profile:String)=NexusTrainingPresentationPolicy.hasLocal(profile)
+    fun hasLibrary(profile:String)=NexusTrainingPresentationPolicy.hasLibrary(profile)
+    fun localDefault(profile:String)=NexusTrainingPresentationPolicy.localDefault(profile)
     fun account(c:Context,requested:String):String =
         NexusLibraryNativeTraining.exactSource(requested,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?.account.orEmpty()
     fun label(profile:String)=when(profile){
@@ -51,38 +50,10 @@ internal object NexusAstraTrainingState {
         "E01"->"Illustrations";"E02"->"Photographs";"E03"->"Models";"E04"->"Videos and animation"
         "E05"->"Audio recordings";"E06"->"Voice recordings";"E07"->"Written works";else->"Independent local studies"
     }
-    data class Coverage(val label:String,val processed:Long,val total:Long){
-        val percent:Float? get()=if(total>0&&processed in 0L..total)(processed.toDouble()/total).toFloat() else null
-    }
-    /** The native coverage is authenticated occurrences, not unique Gallery
-     * files. Do not combine corpus counts (shared identities may overlap). */
-    fun coverage(receipt:JSONObject?):List<Coverage>{
-        val row=receipt?.optJSONObject("progress")?.optJSONObject("coverage")?:return emptyList()
-        if(row.optString("schema")!="asterion.committed-corpus-coverage/1")return emptyList()
-        val corpora=row.optJSONObject("corpora")?:return emptyList()
-        return corpora.keys().asSequence().sorted().mapNotNull{key->
-            val value=corpora.optJSONObject(key)?:return@mapNotNull null
-            val done=value.optLong("distinctOccurrences",-1);val total=value.optLong("availableOccurrences",-1)
-            if(total<0||done !in 0L..total)null else Coverage(key,done,total)
-        }.toList()
-    }
-    data class StudyPin(val sourceRevision:String,val step:Long,val roots:List<String>)
-    data class StudyPreview(val pin:StudyPin,val sha:String,val name:String,val pixels:Bitmap)
-    /** Native corpus consumption checks terminal step and evidence against
-     * its exact consumed sample before committing. A host index or random
-     * representative original must never become the displayed study. */
-    fun studyPin(receipt:JSONObject?):StudyPin?{
-        if(receipt?.optString("protocol")!="asterion.native-corpus-acquisition/1")return null
-        val progress=receipt.optJSONObject("progress")?:return null
-        val last=progress.optJSONObject("last")?:return null
-        val step=progress.optLong("step",-1L)
-        val revision=receipt.optString("sourceRevision")
-        if(step<=0||last.optLong("step",-1L)!=step||revision.isBlank())return null
-        val evidence=last.optJSONArray("evidence")?:return null
-        val roots=(0 until evidence.length()).mapNotNull{evidence.optString(it).takeIf(NexusCorpusProtocol.sha::matches)}.distinct()
-        return if(roots.isEmpty())null else StudyPin(revision,step,roots)
-    }
-    fun preparedStudy(c:Context,pin:StudyPin):StudyPreview?{
+    data class StudyPreview(val pin:NexusTrainingPresentationPolicy.StudyPin,val sha:String,val name:String,val pixels:Bitmap)
+    fun studyPin(receipt:JSONObject?)=NexusTrainingPresentationPolicy.studyPin(receipt)
+    fun coverage(receipt:JSONObject?)=NexusTrainingPresentationPolicy.coverage(receipt)
+    fun preparedStudy(c:Context,pin:NexusTrainingPresentationPolicy.StudyPin):StudyPreview?{
         val registry=NexusRegistry(c)
         registry.retainedResultIndex().use{h->
             for(sha in pin.roots){
@@ -110,7 +81,7 @@ internal object NexusAstraTrainingState {
         val account:String="",val folder:String="",val summary:String?=null,
         val automatic:Boolean=false,val message:String="No current training",val job:JSONObject?=null,
         val local:JSONObject?=null,val preparing:Boolean=false,val revision:String?=null,
-        val receipt:JSONObject?=null,val coverage:List<Coverage> = emptyList(),val telemetry:JSONObject?=null
+        val receipt:JSONObject?=null,val coverage:List<NexusTrainingPresentationPolicy.Coverage> = emptyList(),val telemetry:JSONObject?=null
     ){
         val jobState get()=job?.optString("state").orEmpty()
         val localPhase get()=local?.optString("phase").orEmpty()

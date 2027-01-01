@@ -56,6 +56,7 @@ internal object NexusAstraWritingPlanning {
             val exact=NexusIntegratedExecutables.retainedBinding(c,"E07",owner.getString("producer"))
             require(exact.revision==owner.getString("revision")&&(selected==null||selected==exact))
             require(!NexusIntegratedExecutables.retained(c,exact).candidate)
+            require(NexusMeasuredProduction.current(c,exact,null)==null)
             NexusIntegratedExecutables.file(c,exact,signal)
             return exact
         }
@@ -114,31 +115,53 @@ internal object NexusAstraWritingPlanning {
                 request.sources==draft.sources&&request.continuity==draft.prior)
             return@exclusive request
         }
-        fun native(brief:String):JSONObject=NexusVisualKnowledge.read(c,pin,signal){engine->
+        fun native(brief:String,control:Boolean=false):JSONObject=NexusVisualKnowledge.read(c,pin,signal){engine->
             val route=NexusTextSpecialistRouting.plan(engine,pin)
+            // Numerical extent is a private execution datum, not a prose
+            // passage subject to a selected creative methodology's scores.
+            val relevant=if(control)JSONArray().apply{
+                for(i in 0 until knowledge.length()){
+                    val row=knowledge.getJSONObject(i)
+                    if(row.has("relations"))put(JSONObject(row.toString()).apply{
+                        remove("writtenPolicy");remove("writtenSourceSha256");remove("authoredProcedureIntent");remove("procedureAlternatives")
+                    })
+                }
+            }else knowledge
             val input=JSONObject().put("method","nativeWritingSection").put("expected",pin.revision).put("mode","open")
-                .put("brief",brief).put("knowledge",knowledge).put("retainNarrativeSemantic",true)
+                .put("brief",brief).put("knowledge",relevant).put("retainNarrativeSemantic",true)
+                .put("writingContext",JSONObject().put("phase",if(control)"extent" else "outline").put("kind",draft.kind.wire).put("genres",JSONArray(draft.genres)))
             route?.let{input.put("textSpecialistRoute",it)}
             val response=verified(JSONObject(engine.request(input.toString())),pin)
             NexusTextSpecialistRouting.writingReceipt(route,response)
             response
         }
-        val concept=state.optJSONObject("concept")?.let{verified(it,pin)}?:run{
+        fun preserveAttempt(key:String,previous:JSONObject){
+            val history=state.optJSONArray(key+"Attempts")?:JSONArray()
+            history.put(previous);state.put(key+"Attempts",history)
+            NexusPhoneReview.save(journal,state)
+        }
+        val previousConcept=state.optJSONObject("concept")?.let{verified(it,pin)}
+        val concept=previousConcept?.takeIf{it.getBoolean("complete")}?:run{
             progress("Developing an original "+draft.kind.title.lowercase(java.util.Locale.ROOT)+"…")
             val brief=buildString{
                 append(draft.kind.direction)
                 append(" Independently invent the work, including an original title on the first line and a coherent creative premise. Choose its language, names, culture, scope and style according to the particular work, not the interface language.")
                 if(draft.genres.isNotEmpty())append("\nSelected genres: ").append(draft.genres.joinToString(", "))
                 if(continuity!=null)append("\nContinue from this exact retained manuscript passage without changing its established events:\n").append(continuity)
+                previousConcept?.let{append("\nThe previous retained premise was unfinished. Complete its creative development without discarding the established details:\n").append(it.getString("text"))}
             }
+            previousConcept?.let{preserveAttempt("concept",it)}
             native(brief).also{state.put("concept",it);NexusPhoneReview.save(journal,state)}
         }
         require(concept.getBoolean("complete")){"Native ideation has not completed; the exact proposed premise is retained."}
         val literal=concept.getString("text")
-        val extent=state.optJSONObject("extent")?.let{verified(it,pin)}?:run{
+        val previousExtent=state.optJSONObject("extent")?.let{verified(it,pin)}
+        val extent=previousExtent?.takeIf{NexusOriginalInitiative.positiveExtent(it)!=null}?:run{
             progress("Planning the work’s complete extent…")
+            previousExtent?.let{preserveAttempt("extent",it)}
+            val repair=previousExtent?.let{"\nThe previous internal extent answer could not be verified as one positive integer. Correct this numerical datum only."}.orEmpty()
             native("Decide the useful number of ordered writing sections for this particular "+draft.kind.title+
-                ". No predetermined length. Return only the positive integer as an internal execution datum, distinct from the manuscript. Concept: "+literal)
+                ". No predetermined length. Return only the positive integer as an internal execution datum, distinct from the manuscript. Concept: "+literal+repair,control=true)
                 .also{state.put("extent",it);NexusPhoneReview.save(journal,state)}
         }
         val count=NexusOriginalInitiative.positiveExtent(extent)

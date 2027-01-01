@@ -6,11 +6,11 @@ import org.json.JSONObject
 /** Owner-selected creative dimensions. Genre is not a quality grade or a
  * methodology score. These inputs are retained with the actual manuscript. */
 internal object NexusWritingCreative {
-    enum class Kind(val wire:String,val title:String,val defaultSections:Int,val direction:String){
-        NOVEL("light-novel","Light novel",8,"Write literary prose with a coherent narrative, distinct character voices and scene development."),
-        LYRICS("lyrics","Lyrics",1,"Write original song lyrics with expressive language and coherent verse/chorus structure where appropriate; output words only."),
-        GAME("game-script","Game script",4,"Write an actionable game scene script, with distinct speakers, dialogue, scene direction and narrative consequences."),
-        DIALOGUE("dialogue","Dialogue",1,"Write original expressive dialogue with distinct speakers, continuity, intention and response; use the language appropriate to the work.");
+    enum class Kind(val wire:String,val title:String,val direction:String){
+        NOVEL("light-novel","Light novel","Write literary prose with a coherent narrative, distinct character voices and scene development."),
+        LYRICS("lyrics","Lyrics","Write original song lyrics with expressive language and coherent verse/chorus structure where appropriate; output words only."),
+        GAME("game-script","Game script","Write an actionable game scene script, with distinct speakers, dialogue, scene direction and narrative consequences."),
+        DIALOGUE("dialogue","Dialogue","Write original expressive dialogue with distinct speakers, continuity, intention and response; use the language appropriate to the work.");
         companion object { fun read(wire:String)=entries.single{it.wire==wire} }
     }
     val suggestedGenres=listOf("Fantasy","Adventure","Romance","Mystery","Comedy","Drama","Horror","Science fiction","Action","Slice of life","Tragedy","Thriller")

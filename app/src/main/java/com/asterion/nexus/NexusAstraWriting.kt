@@ -53,16 +53,15 @@ import org.json.JSONObject
 @Composable internal fun AstraExactSelector(host:Activity,profile:String,media:Boolean=false,onClose:()->Unit,onSelect:(NexusResultIndex.Item)->Unit){
     val app=host.applicationContext
     var query by rememberSaveable{mutableStateOf("")}
-    var rows by remember{mutableStateOf<List<NexusResultIndex.Item>>(emptyList())}
-    var next by remember{mutableStateOf<NexusResultIndex.Cursor?>(null)}
-    var more by remember{mutableStateOf(false)}
-    var page by remember{mutableIntStateOf(0)}
-    var loading by remember{mutableStateOf(false)}
-    var failure by remember{mutableStateOf("")}
+    var rows by remember(query,profile,media){mutableStateOf<List<NexusResultIndex.Item>>(emptyList())}
+    var next by remember(query,profile,media){mutableStateOf<NexusResultIndex.Cursor?>(null)}
+    var more by remember(query,profile,media){mutableStateOf(true)}
+    var page by remember(query,profile,media){mutableIntStateOf(0)}
+    var loading by remember(query,profile,media){mutableStateOf(false)}
+    var failure by remember(query,profile,media){mutableStateOf("")}
     val scope=rememberCoroutineScope()
     BackHandler{onClose()}
-    LaunchedEffect(query,profile){rows=emptyList();next=null;more=true;page=0;failure=""}
-    LaunchedEffect(query,profile,page){
+    LaunchedEffect(query,profile,media,page){
         loading=true
         try{
             val result=withContext(Dispatchers.IO){
@@ -321,7 +320,7 @@ internal fun NexusAstraWriting(host:Activity,project:String="",onTraining:()->Un
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically){
             if(busy)AstraPlainAction("Pause"){running?.cancel()}
-            else if(resultWire!=null&&delivered!=null)AstraPlainAction("New work",primary=true){clearDraft()}
+            else if(resultWire!=null&&(delivered!=null||!JSONObject(resultWire!!).optBoolean("complete")))AstraPlainAction("New work",primary=true){clearDraft()}
             else {
                 if(draftWire!=null)AstraPlainAction("New work"){clearDraft()}
                 AstraPlainAction(if(draftWire==null)"Write  →" else "Resume  →",primary=true,onClick=::run)

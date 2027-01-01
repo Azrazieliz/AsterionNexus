@@ -2268,6 +2268,12 @@ impl NativeAsset{
         Ok(Self{asset:Arc::new(asset),source,retained_expression:None})
     }
     pub fn describe(&self)->&Value{&self.asset.description}
+    /// A restored view may identify a source triangle only if it still
+    /// exists in this exact decoded asset. No edit or computation grant.
+    pub(crate) fn contains_source_triangle(&self,node:usize,primitive:usize,triangle:usize)->bool{
+        self.asset.instances.iter().any(|instance|instance.node==node&&instance.primitive==primitive&&
+            triangle<instance.geometry.triangles.len())
+    }
     /// Stash only exact source-derived general-rig clock metadata with the
     /// sole decoded scene before it enters the metered disposable cache.
     pub(crate) fn retain_general_rig_clock(&mut self,clock:Value)->Result<()>{
@@ -3079,6 +3085,13 @@ mod tests{
         for (face,target) in [(0u32,"outer"),(1,"lining")]{
             let pixel=frame.rendered.ids.iter().position(|&i|i==face).unwrap();
             let picked=asset.pick(&frame,(pixel%64)as u32,(pixel/64)as u32,&c).unwrap();
+            let selector=&picked["selection"];
+            let node=selector["node"].as_u64().unwrap() as usize;
+            let primitive=selector["primitive"].as_u64().unwrap() as usize;
+            let triangle=selector["triangle"].as_u64().unwrap() as usize;
+            assert!(asset.contains_source_triangle(node,primitive,triangle));
+            assert!(!asset.contains_source_triangle(node,primitive,usize::MAX));
+            assert!(!asset.contains_source_triangle(usize::MAX,primitive,triangle));
             assert_eq!(picked["selection"]["semanticBindings"].as_array().unwrap().len(),1);
             assert_eq!(picked["selection"]["semanticBindings"][0]["target"],target);
         }

@@ -101,6 +101,51 @@ internal object NexusAudioStudioJob{
         job.put("lyricReceipt",result);commit(c,job)
         return result.getString("text")
     }
+    /** Wordless singing uses only an acquired vowel inventory and the
+     * actual native original singing planner. These are phonetic vocal
+     * sounds, never fabricated language or a claim that E05 writes lyrics. */
+    private fun vocalise(c:Context,job:JSONObject,voice:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                         progress:(String)->Unit):Pair<String,String>{
+        val inventory=inspectVoice(c,voice,signal)
+        require(inventory.automaticSinging){"This Voice revision has no acquired original singing planner."}
+        val known="aeiouɑɐɒæɛɜɞəɘɚɝɪɨɯʊʉɤɔœøɵʌɶy"
+        val vowels=inventory.phones.filter{it.event==null&&it.symbol.length==1&&it.symbol.lowercase(java.util.Locale.ROOT)[0] in known}
+        val byLanguage=vowels.groupBy{it.language}.toList().sortedBy{p.digest(job.getString("id")+"/"+it.first)}
+        fun prove(material:String,score:String,allowed:Set<Int>){
+            val exact=NexusOriginalSingingPlan.read(score,material,voice.sha,voice.revision)
+            require(exact.rows.isNotEmpty()&&exact.rows.all{row->
+                val phones=row.getJSONArray("phones")
+                phones.length()>0&&(0 until phones.length()).all{phones.getInt(it) in allowed}
+            }){"The native planner did not realize the selected acquired vowel sounds."}
+        }
+        job.optJSONObject("vocalise")?.let{old->
+            val material=old.getString("material");val score=old.getJSONObject("score").toString()
+            val ids=old.getJSONArray("phones").let{a->List(a.length(),a::getInt).toSet()}
+            require(ids.isNotEmpty()&&ids.all{id->vowels.any{it.id==id}})
+            prove(material,score,ids);return material to score
+        }
+        for((_,group) in byLanguage){
+            signal.throwIfCanceled()
+            // Exact known phone symbols only. A single native form can
+            // develop the same vowel into many notes; no fixed melody or
+            // fabricated lyric text is inserted. Let the native composer
+            // determine pitch, rhythm and articulation.
+            val selected=group.distinctBy{it.symbol}.sortedBy{p.digest(job.getString("id")+"/"+it.id)}
+            if(selected.isEmpty())continue
+            val material=selected.joinToString(" "){it.symbol}
+            val allowed=selected.mapTo(hashSetOf()){it.id}
+            try{
+                progress("Composing original wordless singing…")
+                val score=NexusOriginalSingingPlan.compose(c,voice,material,signal,progress)
+                prove(material,score,allowed)
+                job.put("vocalise",JSONObject().put("material",material).put("phones",JSONArray(allowed.sorted()))
+                    .put("score",JSONObject(score)).put("semanticLyrics",false));commit(c,job)
+                return material to score
+            }catch(e:android.os.OperationCanceledException){throw e}
+             catch(_:Exception){signal.throwIfCanceled()}
+        }
+        error("The current Voice revision could not independently realize an acquired wordless singing score. Supply original lyrics or choose optional Writer cooperation.")
+    }
     fun inspectVoice(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal)=
         NexusVisualKnowledge.read(c,pin,signal){native->
             NexusVoiceInventory.read(JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase")
@@ -119,11 +164,13 @@ internal object NexusAudioStudioJob{
                 val vocal=pin(c,job,"voiceProducer","E06",signal)
                 require(NexusControlAssetWork.general(c,"E06")==vocal)
                 progress("Composing the song…")
-                val words=lyrics(c,job,signal)
+                val wordless=job.optString("lyrics").isBlank()&&!job.optBoolean("writerLyrics")
+                val planned=if(wordless)vocalise(c,job,vocal,signal,progress)else null
+                val words=planned?.first?:lyrics(c,job,signal)
                 val voices=rows(job.optJSONArray("voices")).map{exact(c,it,"E06",project)}
                 val plan=NexusOriginalEnsemble.Plan("Original song",listOf("Accompaniment"),120,4,1,seed,
                     artists.firstOrNull()?.getString("sha256"),lyrics=words,additionalArtistShas=artists.drop(1).map{it.getString("sha256")},
-                    voiceShas=voices.map{it.getString("sha256")},privateComponents=true,outputDurationUs=duration)
+                    voiceShas=voices.map{it.getString("sha256")},privateComponents=true,outputDurationUs=duration,vocaliseScore=planned?.second)
                 NexusOriginalEnsemble.run(c,producer,project,plan,signal,verifyOriginalMaster=true,progress=progress).mix.item
             }else{
                 val formGoal=when(form){
@@ -134,7 +181,7 @@ internal object NexusAudioStudioJob{
                 }
                 // Native acquired goals and continuity choose actual sound.
                 // This is a form selection, not an owner brief or a source score.
-                val micros=duration?:when(form){"Effects"->5_000_000L;"Ambience"->32_000_000L;else->32_000_000L}
+                val micros=duration?:error("Choose the duration for this native acoustic form. Its current acquired planner determines the sound, but does not choose a work extent.")
                 val space=NexusSoundEstimate.durationSpace(layout,1,micros,info.oneCopy)
                 require(space.peak<=info.spendable){"Not enough available private storage for the selected duration."}
                 val saved=NexusArrangement.run(c,producer,formGoal,listOf(formGoal),120,4,1,seed,artists.firstOrNull(),signal,
@@ -220,7 +267,8 @@ internal object NexusAudioStudioJob{
         })
 }
 
-@Composable internal fun NexusAudioStudio(activity:Activity,profile:String,project:String?,hostIdle:Boolean){
+@Composable internal fun NexusAudioStudio(activity:Activity,profile:String,project:String?,hostIdle:Boolean,
+    requiredProducer:NexusPrivateReviewSource.Binding?=null){
     require(profile=="E05"||profile=="E06")
     val c=activity.applicationContext;val owner=project.orEmpty()
     val prefs=remember(profile,owner){NexusAudioStudioJob.prefs(c,profile,owner)}
@@ -237,6 +285,8 @@ internal object NexusAudioStudioJob{
     val current=readForm()
     var choice by rememberSaveable(profile,owner){mutableStateOf(if(music)"Artists" else "Voice")}
     var surface by rememberSaveable(profile,owner){mutableStateOf("")}
+    val contextualChrome=LocalNexusContextualChrome.current
+    DisposableEffect(surface.isNotBlank()){contextualChrome(surface.isNotBlank());onDispose{contextualChrome(false)}}
     var outputDraft by rememberSaveable(profile,owner){mutableStateOf("")}
     var query by rememberSaveable(profile,owner){mutableStateOf("")}
     var pending by rememberSaveable(profile,owner){mutableStateOf(prefs.getString("job",null))}
@@ -263,7 +313,9 @@ internal object NexusAudioStudioJob{
         val signal=CancellationSignal()
         try{
             val result=runInterruptible(Dispatchers.IO){
-                val pin=NexusAudioStudioJob.producer(c,profile,signal)
+                val pin=requiredProducer?.also{require(it.profile==profile&&NexusControlAssetWork.general(c,profile)==it){
+                    "The exact opened executable revision is not the active general edition."
+                }}?:NexusAudioStudioJob.producer(c,profile,signal)
                 if(music)NexusSoundEstimate.inspect(c,pin,null,signal).layout.rate to null
                 else NexusAudioStudioJob.inspectVoice(c,pin,signal).let{it.rate to it}
             }
@@ -310,9 +362,13 @@ internal object NexusAudioStudioJob{
         if(!idle)return
         val signal=CancellationSignal();active=signal
         val job=try{
-            if(repeat)JSONObject(requireNotNull(pending))
-            else JSONObject(current.toString()).put("profile",profile).put("project",owner).put("form",form).put("id",UUID.randomUUID().toString()).also{
-                if(it.optString("timing")=="set")it.put("durationUs",NexusSoundEstimate.parseDuration(it.getString("seconds")))
+            if(repeat)JSONObject(requireNotNull(pending)).also{r->
+                requiredProducer?.let{chosen->require(r.optString("producer")==NexusPrivateReviewSource.uri(c,chosen).toString()){
+                    "The resumable request belongs to a different exact producer."
+                }}
+            } else JSONObject(current.toString()).put("profile",profile).put("project",owner).put("form",form).put("id",UUID.randomUUID().toString()).also{
+                requiredProducer?.let{chosen->it.put("producer",NexusPrivateReviewSource.uri(c,chosen).toString())}
+                if(it.optString("timing")=="set"||music&&form!="Song")it.put("durationUs",NexusSoundEstimate.parseDuration(it.optString("seconds")))
             }
         }catch(e:Exception){active=null;status=e.message?:"Check selected duration";return}
         pending=job.toString();status="Preparing exact native creation…"
@@ -360,18 +416,18 @@ internal object NexusAudioStudioJob{
                 Column{Text("SAMPLE RATE",color=NexusVisual.muted,fontSize=12.sp);Text(outputRate?.let{"$it Hz"}?:"From native edition",color=NexusVisual.text,fontSize=20.sp)}
             }
             Text("TIMING",color=NexusVisual.muted,fontSize=12.sp)
-            val timed=true
+            val requiresDuration=music&&form!="Song"
             Row(horizontalArrangement=Arrangement.spacedBy(16.dp)){
-                AudioChoice(if(music)"Automatic"else "Natural",{adjust("timing","auto")},trial.optString("timing")!="set")
-                if(timed)AudioChoice(if(music)"Set duration"else "Fit duration",{adjust("timing","set")},trial.optString("timing")=="set")
+                if(!requiresDuration)AudioChoice(if(music)"Automatic"else "Natural",{adjust("timing","auto")},trial.optString("timing")!="set")
+                AudioChoice(if(music)"Set duration"else "Fit duration",{adjust("timing","set")},requiresDuration||trial.optString("timing")=="set")
             }
-            if(trial.optString("timing")=="set"&&timed)AudioField(trial.optString("seconds"),{adjust("seconds",it)},"Duration in seconds")
+            if(requiresDuration||trial.optString("timing")=="set")AudioField(trial.optString("seconds"),{adjust("seconds",it)},"Duration in seconds")
             else Text(if(form=="Song")"Automatic follows the performed vocal clock. A specified duration fits the synchronized finished mix as one recording." else if(music)"Native acoustic development chooses the automatic extent."else "Preserve the pauses and inflection of the selected delivery.",color=NexusVisual.muted,fontSize=15.sp)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 AudioChoice("Cancel",{surface=""})
                 AudioChoice("Apply",{
                     try{
-                        if(trial.optString("timing")=="set")NexusSoundEstimate.parseDuration(trial.getString("seconds"))
+                        if(requiresDuration||trial.optString("timing")=="set")NexusSoundEstimate.parseDuration(trial.optString("seconds"))
                         val all=JSONObject(draft);all.put(form,trial);draft=all.toString();surface="";status=""
                     }catch(e:Exception){status=e.message?:"Enter a positive duration."}
                 },true)
@@ -417,7 +473,13 @@ internal object NexusAudioStudioJob{
                 }
                 AudioChoice("Choose artists",{surface="artists";query=""},enabled=idle)
             }
-            "Lyrics"->if(form=="Song")AudioField(current.optString("lyrics"),{v->edit{it.put("lyrics",v)}},"Lyrics",4,idle)
+            "Lyrics"->if(form=="Song"){
+                AudioField(current.optString("lyrics"),{v->edit{it.put("lyrics",v)}},"Lyrics",4,idle)
+                if(current.optString("lyrics").isBlank()){
+                    AudioChoice("Wordless singing",{edit{it.put("writerLyrics",false)}},!current.optBoolean("writerLyrics"),idle)
+                    AudioChoice("Original lyrics with Writer",{edit{it.put("writerLyrics",true)}},current.optBoolean("writerLyrics"),idle)
+                }
+            }
             "Voices","Voice"->{
                 for(selected in selections("voices"))Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text(label(selected,voiceRows),Modifier.weight(1f),color=NexusVisual.text)
@@ -454,7 +516,9 @@ internal object NexusAudioStudioJob{
         Text("OUTPUT",color=NexusVisual.muted,fontSize=12.sp,letterSpacing=2.sp)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             val sample=outputRate?.let{if(it%1000==0)"${it/1000} kHz"else "$it Hz"}?:"Native sample rate"
-            val timing=if(current.optString("timing")=="set")current.optString("seconds")+" s" else if(music)"Automatic"else "Natural timing"
+            val timing=if(music&&form!="Song"&&current.optString("seconds").isBlank())"Choose duration"
+                else if(current.optString("timing")=="set"||music&&form!="Song")current.optString("seconds")+" s"
+                else if(music)"Automatic"else "Natural timing"
             Text("WAV · $sample · $timing",Modifier.weight(1f).clickable(enabled=idle){outputDraft=current.toString();surface="output"},fontSize=19.sp,color=NexusVisual.accent)
             NexusFloatingAction("Settings","Adjust audio output"){if(idle){outputDraft=current.toString();surface="output"}}
         }

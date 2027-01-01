@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -23,11 +24,24 @@ class NexusWritingSequenceActivity:ComponentActivity(){
 
         internal fun revise(c:Context,item:NexusIntegratedResults.Saved,section:Int,signal:CancellationSignal):Intent{
             val project=item.project.orEmpty()
-            val pin=NexusControlAssetWork.general(c,"E07")
+            val pin=exactProducer(c,item,signal)
             checkRevision(c,item,pin,section,signal)
             return Intent(c,NexusWritingSequenceActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
                 .putExtra("project",project).putExtra(PRIOR,NexusWritingSequence.Parent.from(item).json().toString())
                 .putExtra(SECTION,section)
+        }
+
+        /** A local revision belongs to its actual historical producer,
+         * never to a different currently selected or measured-only edition. */
+        private fun exactProducer(c:Context,item:NexusIntegratedResults.Saved,signal:CancellationSignal):NexusPrivateReviewSource.Binding {
+            require(item.profile=="E07"&&NexusCorpusProtocol.sha.matches(item.producer))
+            signal.throwIfCanceled()
+            val exact=NexusIntegratedExecutables.retainedBinding(c,"E07",item.producer)
+            require(exact.sha==item.producer&&exact.revision==item.revision&&exact.namespace==item.namespace)
+            require(!NexusIntegratedExecutables.retained(c,exact).candidate)
+            require(NexusMeasuredProduction.current(c,exact,null)==null)
+            NexusIntegratedExecutables.file(c,exact,signal)
+            return exact
         }
 
         private fun checkRevision(c:Context,item:NexusIntegratedResults.Saved,pin:NexusPrivateReviewSource.Binding,
@@ -49,9 +63,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         }
         setContent{NexusSkin{
             if(ordinary){
-                var signed by remember{mutableStateOf(false)}
-                if(signed)NexusSignedWritingView(this@NexusWritingSequenceActivity,pin,project){signed=false}
-                else NexusWritingStudio(this@NexusWritingSequenceActivity,pin,project){signed=true}
+                NexusWritingStudio(this@NexusWritingSequenceActivity,pin,project){}
             }else ComposeDocument(pin,project)
         }}
     }
@@ -64,12 +76,12 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var brief by remember{mutableStateOf("")}
         var sections by remember{mutableStateOf("")}
         var revise by remember{mutableStateOf("")}
-        var correction by remember{mutableStateOf("")}
+        var correction by rememberSaveable{mutableStateOf("")}
         var through by remember{mutableStateOf("")}
         var earlier by remember{mutableStateOf("")}
         var parent by remember{mutableStateOf<NexusWritingSequence.Parent?>(null)}
         var exactPassage by remember{mutableStateOf<NexusWritingSequence.ExactPassage?>(null)}
-        var propagateCreative by remember{mutableStateOf(false)}
+        var propagateCreative by rememberSaveable{mutableStateOf(false)}
         val selectedSection=exactPassage?.section
         var allowCarry by remember{mutableStateOf(false)}
         var allowRecall by remember{mutableStateOf(false)}
@@ -96,7 +108,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     earlier=last.earlier.joinToString(", ")
                     recall=allowRecall&&NexusWritingContinuity.supports(last)
                     revise=if(base==null)last.section?.toString().orEmpty() else target?.toString().orEmpty()
-                    correction=if(base==null)last.correction else requested.orEmpty()
+                    if(base==null)correction=last.correction else if(correction.isBlank())correction=requested.orEmpty()
                     through=if(permit==null&&base==null)last.through?.toString().orEmpty() else ""
                     carryToEnd=selected==null&&allowCarry&&last.through==last.directions.size+1&&
                         last.section!=null&&last.section<last.directions.size
@@ -129,12 +141,12 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                         val stub=NexusIntegratedResults.Saved(ref.id,"E07","","text/plain",ref.file,ref.bytes,ref.sha,0L)
                         val item=NexusIntegratedResults.resolve(applicationContext,NexusIntegratedResults.uri(applicationContext,stub)).first
                         require(NexusWritingSequence.Parent.from(item)==ref&&item.project.orEmpty()==project&&item.producer==pin.sha)
-                        require(NexusControlAssetWork.general(applicationContext,"E07")==pin)
+                        require(exactProducer(applicationContext,item,checking)==pin)
                         checkRevision(applicationContext,item,pin,target,checking)
                     }
                     restore(digest,ref,target)
                 }catch(cancel:CancellationException){throw cancel}
-                catch(_:Exception){status="This document is not available for exact revision. Return to Results."}
+                catch(_:Exception){status="This exact manuscript or its producing revision is unavailable. No substitute was opened."}
                 finally{checking.cancel()}
             }else restore(null)
         }

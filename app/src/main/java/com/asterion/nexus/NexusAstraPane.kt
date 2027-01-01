@@ -282,9 +282,21 @@ internal object NexusAstraProfiles {
     val surface=remember(uri,profile,project){NexusNativeSurface(activity,Intent().setData(uri),{selection,request->
         pendingRequest=request;picker.launch(selection)
     },{close()},embedded=true,expectedProfile=profile,inspected={onInspection(it)},onInteraction={interaction()},productionProject=project)}
-    DisposableEffect(surface){
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(surface,lifecycle){
         controller=surface
-        onDispose{surface.saveState(retainedState);surface.close();if(controller===surface)controller=null}
+        // Android saves Compose state before removing the embedded view.
+        // Capture the exact native presentation while that view still exists,
+        // including a background interruption rather than only composition disposal.
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE||event==androidx.lifecycle.Lifecycle.Event.ON_STOP)
+                surface.saveState(retainedState)
+        }
+        lifecycle.addObserver(observer)
+        onDispose{
+            lifecycle.removeObserver(observer)
+            surface.saveState(retainedState);surface.close();if(controller===surface)controller=null
+        }
     }
     AndroidView(factory={
         // rememberSaveable may restore a same-URI Bundle from an older visit.
