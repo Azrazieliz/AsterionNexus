@@ -10,7 +10,7 @@ from copy import deepcopy
 from .knowledge_providers import (
     C, V, I, G, Q, R, L, T, At, List, Map, Filter, Fold, Len, Merge, Concat, Both,
     Require, Obj, Program, fail, methodology_control_entries,
-    methodology_literal_bindings, native_request_scope, owned_profile_domain,
+    methodology_literal_bindings, native_request_scope,
 )
 
 
@@ -176,7 +176,17 @@ def compile_direct_task(methodology, operation_ids, profile_id, task_operation):
     # The exact signed operative source is checked below. Digest that
     # admitted native source once alongside the captured request, rather
     # than embedding a second complete taxonomy within each pin use.
-    pin = {"op":"digest", "domain":"owned-direct-Methodology/v1", "value":R(profile=C(profile_id), methodology=V("methodology"), request=I(""))}
+    # The task already pins its exact signed revision, operation and request.
+    # Hash that authenticated source identity rather than copying and hashing
+    # the complete (potentially large) taxonomy again every processing slice.
+    pin = {"op":"digest", "domain":"owned-direct-Methodology/v2", "value":R(profile=C(profile_id),
+        revision=G(V("taskContext"), "/entry/revision"), request=I(""))}
+    profile_page={"op":"native.query", "request":R(operation=C("get"), kind=C("objects"), revision=C("self"),
+        id=C(profile_id), pointer=C("/payload/data/methodology"), limit=C(1))}
+    owned_methodology=L([("profilePage", profile_page)], Require(Both(Q("eq", Len(G(V("profilePage"), "/records")), C(1)),
+        Q("eq", G(At(G(V("profilePage"), "/records"), C(0)), "/id"), C(profile_id)),
+        Q("eq", G(At(G(V("profilePage"), "/records"), C(0)), "/present"), C(True))),
+        G(At(G(V("profilePage"), "/records"), C(0)), "/value"), "owned-profile-domain-must-resolve"))
     # The provider may bind additional assertion/relation identities after
     # lowering. Check every operative authored field, not unrelated catalogue
     # materialization metadata. The host also pins the exact package revision.
@@ -185,14 +195,17 @@ def compile_direct_task(methodology, operation_ids, profile_id, task_operation):
     exact = Both(*[Q("eq", G(V("methodology"), "/" + name, C(None)), C(methodology.get(name))) for name in source_fields])
     continuation = R(protocol=C("asterion.direct-methodology/1"), context=V("contextPin"), state=V("next"))
     body = Require(Both(Q("eq", I("/count"), C(1)), Q("eq", I("/maximumRepairs"), C(0)), Q("gt", I("/maximumStageSteps"), C(0))),
-        L([("methodology", owned_profile_domain(profile_id,"methodology")), ("contextPin", pin),
+        L([("methodology", owned_methodology), ("contextPin", pin),
             ("retained", T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), C(None), G(V("taskContext"), "/continuation"))),
             ("state", T(Q("eq", V("retained"), C(None)), initial,
                 Require(Both(Q("eq", G(V("retained"), "/protocol"), C("asterion.direct-methodology/1")), Q("eq", G(V("retained"), "/context"), V("contextPin"))),
                     G(V("retained"), "/state"), "pinned-direct-Methodology-context"))),
             ("next", Require(exact, dispatch, "exact-owned-direct-Methodology"))],
             R(protocol=C("asterion.continuation/1"), status=T(G(V("next"), "/terminal"), C("completed"), C("yielded")),
-                phase=G(V("next"), "/phase"), nativeState=_output(V("next"), task=True),
+                phase=G(V("next"), "/phase"), nativeState=T(G(V("next"), "/terminal"), _output(V("next"), task=True),
+                    R(state=C("experiment-in-progress"), phase=G(V("next"), "/phase"), population=C([]), outputs=C([]),
+                      selectedCount=Len(G(V("next"), "/selection/selections", C([]))), receiverModified=C(False),
+                      canonicalMutation=C(False), empiricalAcceptance=C("pending-independent-finished-work-evaluation"))),
                 continuation=T(G(V("next"), "/terminal"), C(None), continuation),
                 retainedArtifacts=Map(G(V("taskContext"), "/artifacts/artifacts"), G(V("item"), "/artifact")))), "direct-Methodology-work-grant")
     program = task_inputs(Program(body))

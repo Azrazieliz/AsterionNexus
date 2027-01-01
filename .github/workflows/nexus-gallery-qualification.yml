@@ -190,21 +190,54 @@ jobs:
             rm -f "$log"
           done
           exit "$status"
+      - name: Pin the precise native FFI build tree
+        id: ffi_tree
+        shell: bash
+        run: echo "tree=$(git rev-parse HEAD:vendor/asterion-format/native)" >> "$GITHUB_OUTPUT"
+      - name: Restore only the exact previously compiled host FFI library
+        id: ffi_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/nexus-native-ffi
+          key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
+      - name: Build and verify the actual native FFI library
+        working-directory: vendor/asterion-format
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/nexus-native-ffi"
+          expected="${{ steps.ffi_tree.outputs.tree }}"
+          if [[ "${{ steps.ffi_cache.outputs.cache-hit }}" == true ]]; then
+            test "$(cat "$target/native-tree.txt")" = "$expected"
+            (cd "$target"; sha256sum --check library.sha256)
+          else
+            cargo +1.101.0 build --manifest-path native/Cargo.toml --locked --lib -j1
+            library="$PWD/native/target/debug/libasterion_store.so"
+            if [ ! -f "$library" ]; then
+              mapfile -t libs < <(find "$PWD/native/target/debug" -type f -name 'libasterion_store.so')
+              [ "${#libs[@]}" = 1 ]
+              library="${libs[0]}"
+            fi
+            test -s "$library"
+            mkdir -p "$target"
+            cp "$library" "$target/libasterion_store.so"
+            printf '%s\n' "$expected" > "$target/native-tree.txt"
+            (cd "$target"; sha256sum libasterion_store.so > library.sha256; sha256sum --check library.sha256)
+          fi
+          echo "ASTERION_NATIVE_LIBRARY=$target/libasterion_store.so" >> "$GITHUB_ENV"
+      - name: Retain the exact compiled source library before exercising it
+        if: steps.ffi_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nexus-native-ffi
+          key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
       - name: Exercise authored K02 compiler and signed native task recovery with actual FFI
         working-directory: vendor/asterion-format
         shell: bash
         run: |
           set -euo pipefail
+          test -s "$ASTERION_NATIVE_LIBRARY"
           python3 -m unittest discover -s tests -p test_methodology_selection_source_policy.py -v
-          cargo +1.101.0 build --manifest-path native/Cargo.toml --locked --lib -j1
-          library="$PWD/native/target/debug/libasterion_store.so"
-          if [ ! -f "$library" ]; then
-            mapfile -t libs < <(find "$PWD/native/target/debug" -type f -name 'libasterion_store.so')
-            [ "${#libs[@]}" = 1 ]
-            library="${libs[0]}"
-          fi
-          test -s "$library"
-          export ASTERION_NATIVE_LIBRARY="$library"
           export PYTHONPATH="$PWD:$PWD/tests"
           python3 -m unittest test_knowledge_portable.PortableKnowledgeTests.test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input -v
           python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once -v

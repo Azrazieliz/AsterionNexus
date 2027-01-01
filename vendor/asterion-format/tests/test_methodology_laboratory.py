@@ -209,19 +209,29 @@ class MethodologyLaboratoryTests(unittest.TestCase):
                 return 32 + len(value.encode())
             return 32
         fixture_extent = logical_extent(native["records"])
-        construction = {**self.limits, "work": self.limits["work"] + fixture_extent * 64}
-        # The same explicitly measured author grant covers actual task
-        # source reloads, invocations and closure rechecks after interruption.
-        # No model-size or concept-count assumption controls the grant.
-        self.limits.update(work=construction["work"])
-        self.resources.update(work=construction["work"])
+        # A durable nested invocation holds the journal, continuation,
+        # authenticated source, caller and child VM projections at once. The
+        # constructor's structural grant alone does not reserve this live
+        # workspace. Use the actual conservative authored tree extent for the
+        # requested host memory (eight projection copies at up to eightfold
+        # nested attenuation, plus the native scheduler's 8 MiB reservation).
+        memory = max(self.limits["memory_bytes"], fixture_extent * 64 + (8 << 20))
+        construction = {**self.limits, "work": self.limits["work"] + fixture_extent * 64, "memory_bytes": memory}
+        # Preserve the measured grant throughout submission, every reopened
+        # exact stage and ordinary invocation. Explicit scheduler capacity
+        # agrees with the owner grant, rather than inheriting the unrelated
+        # default 256 MiB while the task itself requests more.
+        self.limits.update(work=construction["work"], memory_bytes=memory)
+        self.resources.update(work=construction["work"], memory_bytes=memory)
         self.library.construct({"construct": True, "edit": True, "path": str(self.path), "namespace": self.namespace,
             "profile": profile_code, "signingKeyFile": str(self.key), "trustedKeys": self.trust, "records": native["records"],
             "chunks": native["chunks"], "exports": exports, "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": [], "budget": construction})
         with self.open() as session:
             self.revision = session.request({"method": "capabilities"})["revision"]
         self.host = {"journal": str(self.root / "journal"), "files": [{"namespace": self.namespace, "revision": self.revision, "path": str(self.path)}],
-            "trustedKeys": self.trust, "budget": self.limits, "taskGrant": True, "executionAuthorized": True, "worker": "future-native-regression"}
+            "trustedKeys": self.trust, "budget": self.limits, "taskGrant": True, "executionAuthorized": True, "worker": "future-native-regression",
+            "schedulerPolicy": {"max_tasks": 100000, "max_running": 16, "queue_scan": 128, "max_dependencies": 4096,
+                "max_record_bytes": memory // 8, "max_store_bytes": 16 << 30, "capacity": dict(self.resources)}}
         self.request = {"instruction": "Authored finite arithmetic intervention", "selections": [{"kind": "fixed", "value": name} for name in concepts],
             "controls": {"scale": 225} if direct else {}, "count": 1 if direct else 2, "context": {}, "maximumRepairs": 0 if direct else 1, "seed": "recorded-authored-seed", "maximumStageSteps": 1,
             "producer": {"namespace": self.namespace, "revision": self.revision, "operation": "realize", "constructionRole": "construction", "inputs": {}}}
