@@ -325,18 +325,52 @@ class NexusTranslationQueue(context:Context){
         rearmLocalSources()
         if(hasPending())schedule()
     }
-    /** A pre-policy unfinished comic draft may contain translated signage.
-     * Preserve it, but never publish it as a new finished edition. Requeue
-     * only unreviewed, unreleased old drafts; prior accepted/released output
-     * and deliberate user holds remain untouched. */
+    /** Prior drafts may include environmental lettering. Resume them
+     * under the speech-only policy, including v7 rows predating readiness.
+     * A retained clean publication stays readable, and all prior corrections,
+     * acceptance decisions and original bytes remain intact. */
     private fun rearmPriorComicDrafts(){
-        DB(app).use{h->h.writableDatabase.execSQL("""UPDATE jobs SET state='queued',next=0,error=NULL,
-            updated=?,run_token=NULL WHERE state='draft_verified' AND source_location IS NOT NULL AND
-            model LIKE '%:comic-page-dialogue-v8:%' AND
-            EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model AND r.draft=jobs.output AND r.state IN ('pending','blocked')) AND
-            NOT EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model AND r.draft=jobs.output AND (r.state='ready' OR r.release_sha IS NOT NULL)) AND
-            NOT EXISTS(SELECT 1 FROM comic_review_events e WHERE e.source_sha=jobs.sha AND e.revision=jobs.model AND e.draft_sha=jobs.output) AND
-            NOT EXISTS(SELECT 1 FROM comic_acceptance a WHERE a.draft_sha=jobs.output)""",arrayOf(System.currentTimeMillis()))}
+        DB(app).use{h->
+            val db=h.writableDatabase
+            var after=""
+            while(true){
+                val rows=db.rawQuery("""SELECT sha,model,output,source_location FROM jobs
+                    WHERE sha>? AND state='draft_verified' AND source_location IS NOT NULL AND output IS NOT NULL
+                    AND (model LIKE '%:comic-page-dialogue-v7:%' OR model LIKE '%:comic-page-dialogue-v8:%')
+                    AND NOT EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model
+                        AND r.draft=jobs.output AND (r.state='ready' OR r.release_sha IS NOT NULL))
+                    ORDER BY sha LIMIT 128""",arrayOf(after)).use{r->
+                    buildList{while(r.moveToNext())add(arrayOf(r.getString(0),r.getString(1),r.getString(2),r.getLong(3).toString()))}
+                }
+                if(rows.isEmpty())break
+                for(row in rows){
+                    after=row[0]
+                    // v7 had a separate acceptance/release ledger. An
+                    // acceptance alone is not a reading file. Preserve an
+                    // existing usable release, including a verified remote
+                    // survivor; reprocess only a missing publication.
+                    val retained=registry.retainedResultIndex().use{index->
+                        index.readableDatabase.rawQuery("""SELECT l.id,l.sha256 FROM locations l
+                            JOIN content_relations x ON x.output_sha=l.sha256
+                            WHERE l.source_kind='nexus-comic-release' AND l.account_key='device'
+                            AND x.kind='translated_from' AND x.source_sha=?""",arrayOf(row[2])).use{r->
+                            var found=false
+                            while(!found&&r.moveToNext()){
+                                val item=registry.findLocation(r.getLong(0),r.getString(1))
+                                found=item!=null&&(registry.localPresent(item)||registry.recordedEvictionReadSurvivor(item)!=null)
+                            }
+                            found
+                        }
+                    }
+                    if(retained)continue
+                    db.execSQL("""UPDATE jobs SET state='queued',next=0,error=NULL,updated=?,run_token=NULL
+                        WHERE sha=? AND model=? AND output=? AND source_location=? AND state='draft_verified'
+                        AND NOT EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model
+                            AND r.draft=jobs.output AND (r.state='ready' OR r.release_sha IS NOT NULL))""",
+                        arrayOf(System.currentTimeMillis(),row[0],row[1],row[2],row[3]))
+                }
+            }
+        }
     }
     private fun supportedQueueLanguages()=if(NexusMarianEngine.chineseModelAvailable(app))"('ja','ko','zh')" else "('ja','ko')"
     /** Positive selected source authority only. Never resurrect the historical
@@ -450,7 +484,7 @@ class NexusTranslationQueue(context:Context){
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language,$REVIEW_DECISION FROM jobs j WHERE sha=?",arrayOf(sha)).use{c->
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
                 if(c.getString(0)=="cancelled")return "Translation cancelled. Your original and earlier editions are unchanged."
-            if(c.getString(0)=="wording_review")return "Your wording is needed. "+c.getString(3)
+            if(c.getString(0)=="wording_review")return "Translation wording has not passed verification. The original and completed translations are preserved."
             if(c.getString(5)=="zh"&&c.getString(0)=="deferred_language")return "Required offline Chinese translator unavailable; repair the installed translation resources.\n"+
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
             if(c.getString(0)=="draft_verified" && !c.isNull(4)){
@@ -458,7 +492,7 @@ class NexusTranslationQueue(context:Context){
                 return if(decision=="wording" || decision=="lettering")
                     reviewLabel(decision)+" of this independent edition."
                 else NexusTranslationReadingReadiness.status(app,sha)?:
-                    ("English draft saved for review. The original is unchanged."+(c.getString(3)?.let{"\n"+it}?:""))
+                    ("English processing retained; verified reading output pending. The original is unchanged."+(c.getString(3)?.let{"\n"+it}?:""))
             }
             val label=when(c.getString(0)){
                 "queued"->"Waiting to translate"
@@ -467,7 +501,7 @@ class NexusTranslationQueue(context:Context){
                 "blocked_engine"->"Translator unavailable"
                 "blocked_layout"->"Unsupported book layout"
                 "waiting_remote"->"Waiting for the original"
-                "language_review"->"Confirm source language"
+                "language_review"->"Source language not yet established"
                 "failed"->"Translation interrupted"
                 else->"Translation status unavailable"
             }

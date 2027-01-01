@@ -20,8 +20,8 @@ internal object NexusReaderBooks {
     private fun active(a:Activity)=!a.isFinishing && !a.isDestroyed
 
     internal fun editionNotice(comic:Boolean)=if(comic)
-        "Lettering drafts stay on this phone. After accepting the pages, you can choose to upload an image-only CBZ."
-    else "Drafts stay on this phone. Only accepted editions can follow your automatic TeraBox settings."
+        "Verified speech-only lettering is published automatically as an ordered English ZIP. Private drafts are never reading editions."
+    else "Verified English reading editions are published automatically; private drafts stay hidden."
 
     @JvmStatic fun open(a:Activity,uri:Uri,title:String,mime:String,device:NexusDeviceRevision?,
                         cloud:String?,gate:NexusReaderRevisionGate,worker:ExecutorService){
@@ -30,7 +30,7 @@ internal object NexusReaderBooks {
             NexusTranslationPanel(a,uri).show()
             return
         }
-        val notice="Nexus indexes the book privately and can draft English from Japanese or Korean. "+
+        val notice="Nexus indexes and automatically prepares verified English from Japanese, Korean or Chinese. "+
             editionNotice(NexusComicEdition.supports(mime))
         if(cloud!=null){
             // Carry the actual reader binding into the verification action.
@@ -78,7 +78,7 @@ internal object NexusReaderBooks {
             return
         }
         addDevice(a,uri,title,"text/plain",device,gate,worker,
-            "The private index prepares reading pages and can draft English from Japanese or Korean. "+editionNotice(false),true)
+            "The private index prepares reading pages and automatically prepares English from Japanese, Korean or Chinese. "+editionNotice(false),true)
     }
 
     private fun addDevice(a:Activity,uri:Uri,title:String,mime:String,device:NexusDeviceRevision?,

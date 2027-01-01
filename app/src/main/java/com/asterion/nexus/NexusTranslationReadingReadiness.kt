@@ -510,6 +510,21 @@ internal object NexusTranslationReadingReadiness {
         NexusTranslationSourceStage.confirmForPublication(c,registry,source)
     }
 
+    /** Only the current independently verified reading edition is exposed
+     * by ordinary status surfaces. Never return the private comic archive
+     * (which contains source dialogue and technical review records). */
+    fun existingReading(c:Context,source:String,location:Long):NexusRegistry.Item?{
+        val candidate=NexusTranslationQueue.DB(c).use{h->
+            h.readableDatabase.rawQuery("SELECT coalesce(r.release_sha,r.draft),coalesce(r.release_location,r.draft_location) $CURRENT AND r.state='ready' AND r.source=? AND r.source_location=? LIMIT 2",
+                arrayOf(source,location.toString())).use{row->
+                if(!row.moveToFirst())null else{
+                    val item=NexusRegistry(c).findLocation(row.getLong(1),row.getString(0))
+                    if(row.moveToNext())null else item
+                }
+            }
+        }?:return null
+        return candidate.takeIf{if(it.sourceKind==NexusComicRelease.KIND)readyComic(c,it)!=null else readyProse(c,it)}
+    }
     fun existingComic(c:Context,draft:String):NexusRegistry.Item?{
         val candidate=NexusTranslationQueue.DB(c).use{h->
             h.readableDatabase.rawQuery("SELECT r.release_sha,r.release_location $CURRENT AND r.state='ready' AND r.draft=? LIMIT 2",arrayOf(draft)).use{r->
@@ -528,7 +543,7 @@ internal object NexusTranslationReadingReadiness {
             val w=work(r)
             when(r.getString(9)){
                 "ready"->if(flagged(db,w)||!currentPolicy(c,w))"This edition has subsequent owner corrections or review withdrawal."
-                    else "English reading edition independently checked. Personal review remains optional."
+                    else "English reading edition independently checked."
                 "blocked"->"English reading readiness unresolved: "+r.getString(10).orEmpty()
                 "pending"->"Independent reading verification pending (${w.next}/${w.total})."
                 else->null
