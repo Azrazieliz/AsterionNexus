@@ -342,7 +342,15 @@ final class NexusOdsGrid implements NexusSpreadsheetReading {
     }
     @Override public synchronized String label(int index){try{return NexusSpreadsheetGrid.label(page(index));}catch(IOException e){return "Worksheet";}}
     @Override public synchronized String html(int index)throws IOException{return NexusSpreadsheetGrid.html(page(index),this::window);}
-    @Override public synchronized android.graphics.Bitmap firstPreview()throws IOException{return NexusSpreadsheetGrid.firstPreview(page(0),this::window);}
+    @Override public synchronized android.graphics.Bitmap firstPreview()throws IOException{
+        if(closed)throw new IOException("Spreadsheet is closed");
+        try(Cursor row=db.rawQuery("SELECT r.s,sheet.name,r.r0,r.c0,sheet.lastrow,sheet.lastcol FROM run r JOIN sheet ON sheet.s=r.s "+
+            "WHERE length(trim(r.txt,char(9)||char(10)||char(13)||' '))>0 OR length(r.f)>0 ORDER BY r.s,r.r0,r.c0 LIMIT 1",null)){
+            if(row.moveToFirst())return NexusSpreadsheetGrid.firstPreview(new NexusSpreadsheetGrid.Page(row.getInt(0),row.getString(1),
+                row.getLong(2),row.getLong(3),row.getLong(4),row.getLong(5)),this::window);
+        }
+        return NexusSpreadsheetGrid.firstPreview(page(0),this::window,true);
+    }
     @Override public synchronized void close()throws IOException{
         if(closed)return;closed=true;
         try{if(transaction){db.endTransaction();transaction=false;}db.close();}finally{scratch.close();}

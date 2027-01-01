@@ -2635,7 +2635,7 @@ internal object NexusContentThumbnail {
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
     internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
-            !NexusUgoiraDrawable.supports(item.displayName,item.mime)&&!item.mime.contains("pdf")&&!illustratedZip(context,item)&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName))return null
+            !NexusUgoiraDrawable.supports(item.displayName,item.mime)&&!item.mime.contains("pdf")&&!illustratedZip(context,item)&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName,item.mime))return null
         return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
@@ -2669,7 +2669,7 @@ internal object NexusContentThumbnail {
             }else if(com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)){
                 com.openlocal.office.core.FgEmbeddedPackagePreview.extract(context,uri,item.displayName,item.length)?:
                     NexusTextPagePreview.extract(context,uri,item.displayName,item.mime,item.length,item,remote)
-            }else if(NexusTextPagePreview.supports(item.displayName)){
+            }else if(NexusTextPagePreview.supports(item.displayName,item.mime)){
                 NexusTextPagePreview.extract(context,uri,item.displayName,item.mime,item.length,item,remote)
             }else if(item.mime.startsWith("image/")){
                 com.openlocal.office.core.FgRounderOriginalPreviews.decodeSelectedPreview(context,uri,item.displayName,item.length)

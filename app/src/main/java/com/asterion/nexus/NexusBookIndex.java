@@ -218,8 +218,8 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
-        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments(),fiction=seedFictionBooks(),mobi=seedMobi();
-        return page.more||zip||documents||grids||fiction||mobi;
+        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments(),legacyGrid=seedLegacyGridDocuments(),fiction=seedFictionBooks(),mobi=seedMobi();
+        return page.more||zip||documents||grids||legacyGrid||fiction||mobi;
     }
     private boolean seedZipBooks(){
         android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_zip_seed_v1",0);
@@ -241,6 +241,16 @@ public final class NexusBookIndex {
         for(NexusRegistry.Item item:page.items)
             if(NexusSpreadsheetTextIndex.grid(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Spreadsheet text seed cursor not saved");
+        return page.more;
+    }
+    /** Historic BIFF plaintext associations are replaced only for actual
+     * legacy worksheet locations, not by resetting the book/index frontier. */
+    private boolean seedLegacyGridDocuments(){
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_legacy_grid_text_seed_v1",0);
+        NexusRegistry.BookSeedPage page=new NexusRegistry(app).legacyGridTextCandidatesAfter(prefs.getLong("cursor",0),100);
+        for(NexusRegistry.Item item:page.items)
+            if(NexusSpreadsheetTextIndex.XLS.equals(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
+        if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Legacy worksheet index seed cursor not saved");
         return page.more;
     }
     private boolean seedFictionBooks(){
@@ -1810,7 +1820,7 @@ public final class NexusBookIndex {
             " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)"+
             " AND (c.source_method<>'native_projection_v1' OR (l.id=b.source_location AND EXISTS("+
             "SELECT 1 FROM native_document_index d WHERE d.sha=c.sha AND d.location=l.id AND d.ready=1 "+
-            "AND (d.profile NOT IN ('native_projection_v1:grid_xlsx','native_projection_v1:grid_csv') OR "+
+            "AND (d.profile NOT IN ('native_projection_v1:grid_xlsx','native_projection_v1:grid_csv','native_projection_v1:grid_xls') OR "+
             "EXISTS(SELECT 1 FROM native_grid_locations g WHERE g.sha=c.sha AND g.chapter=c.chapter)))))";
         if(!literalName.isEmpty())args.add(com.openlocal.office.core.FgFilenameSearch.fold(literalName));
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}

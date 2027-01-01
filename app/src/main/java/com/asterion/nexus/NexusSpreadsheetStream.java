@@ -162,6 +162,57 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
             try{result.begin();result.csvRows(original,expected);result.finish();ok=true;return result;}finally{if(!ok)result.close();}
         }
     }
+    /** Actual file-backed BIFF spreadsheet through the same coordinate
+     * journal as XLSX/CSV. The staged selected original is removed as soon
+     * as the complete grid projection has been verified. */
+    public static NexusSpreadsheetStream xls(Context c,StreamSource source,long expected,String sha,String md5)throws Exception{
+        NexusSpreadsheetStream result=new NexusSpreadsheetStream(c);boolean ok=false;
+        File original=new File(result.directory,"source.xls");
+        try{
+            try{
+                java.security.MessageDigest sha256=sha==null?null:java.security.MessageDigest.getInstance("SHA-256");
+                java.security.MessageDigest md=md5==null?null:java.security.MessageDigest.getInstance("MD5");
+                long received=0L,checked=0L;
+                try(InputStream input=source.open();FileOutputStream output=new FileOutputStream(original)){
+                    if(input==null)throw new FileNotFoundException("Selected legacy worksheet unavailable");
+                    byte[] data=new byte[65536];
+                    for(int n;(n=input.read(data))!=-1;){active();if(n<=0)throw new EOFException("Incomplete legacy worksheet stream");
+                        received=Math.addExact(received,n);
+                        if(expected>=0&&received>expected)throw new IOException("Selected legacy worksheet extent changed");
+                        if(received-checked>=(1L<<20)){available(result.directory);checked=received;}
+                        if(sha256!=null)sha256.update(data,0,n);if(md!=null)md.update(data,0,n);output.write(data,0,n);
+                    }
+                    if(received<=0||(expected>=0&&received!=expected))throw new EOFException("Selected legacy worksheet extent changed");
+                    if(sha256!=null&&!digestHex(sha256.digest()).equalsIgnoreCase(sha)||md!=null&&!digestHex(md.digest()).equalsIgnoreCase(md5))
+                        throw new IOException("Selected legacy worksheet checksum changed");
+                    output.getFD().sync();
+                }
+                result.projectLegacy(original);
+            }finally{if(original.exists()&&!original.delete())throw new IOException("Could not release temporary legacy worksheet original");}
+            ok=true;return result;
+        }finally{if(!ok)result.close();}
+    }
+    /** The caller already holds and independently verifies an exact local
+     * processing file; avoid staging that original again for internal index. */
+    static NexusSpreadsheetStream xlsFile(Context c,File original)throws Exception{
+        NexusSpreadsheetStream result=new NexusSpreadsheetStream(c);boolean ok=false;
+        try{result.projectLegacy(original);ok=true;return result;}finally{if(!ok)result.close();}
+    }
+    private static String digestHex(byte[] bytes){
+        StringBuilder text=new StringBuilder(bytes.length*2);
+        for(byte b:bytes){int v=b&255;text.append(Character.forDigit(v>>>4,16)).append(Character.forDigit(v&15,16));}
+        return text.toString();
+    }
+    private void projectLegacy(File original)throws Exception{
+        begin();com.openlocal.office.core.LegacyOfficeReader.projectSpreadsheet(original,new com.openlocal.office.core.LegacyOfficeReader.SpreadsheetSink(){
+            private int current;
+            @Override public void sheet(String name)throws IOException{current=NexusSpreadsheetStream.this.sheet(name);}
+            @Override public void cell(int row,int column,String value,String formula)throws IOException{
+                if(current<1)throw new IOException("Legacy worksheet cell precedes its sheet");
+                put(current,row,column,value,formula);
+            }
+        });finish();
+    }
     private void finish()throws IOException{
         active();if(sheetCount==0)throw new IOException("No supported worksheet");
         db.execSQL("INSERT OR IGNORE INTO block SELECT s,0,0,0 FROM sheet WHERE NOT EXISTS(SELECT 1 FROM block WHERE block.s=sheet.s)");
@@ -522,7 +573,18 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
     }
     @Override public synchronized String label(int index){try{return NexusSpreadsheetGrid.label(page(index));}catch(IOException e){return "Worksheet";}}
     @Override public synchronized String html(int index)throws IOException{return NexusSpreadsheetGrid.html(page(index),this::window);}
-    @Override public synchronized android.graphics.Bitmap firstPreview()throws IOException{return NexusSpreadsheetGrid.firstPreview(page(0),this::window);}
+    @Override public synchronized android.graphics.Bitmap firstPreview()throws IOException{
+        if(closed)throw new IOException("Spreadsheet is closed");
+        // Sparse workbooks may begin with empty sheets or their first
+        // authored cell may lie outside the top-left display crop. Anchor
+        // at the first stored readable cell, keeping real sheet/coordinates.
+        try(Cursor row=db.rawQuery("SELECT c.s,sheet.name,c.r,c.c,bounds.lastrow,bounds.lastcol FROM cell c JOIN sheet ON sheet.s=c.s JOIN bounds ON bounds.s=c.s "+
+            "WHERE length(trim(c.txt,char(9)||char(10)||char(13)||' '))>0 OR length(c.f)>0 ORDER BY c.s,c.r,c.c LIMIT 1",null)){
+            if(row.moveToFirst())return NexusSpreadsheetGrid.firstPreview(new NexusSpreadsheetGrid.Page(row.getInt(0),row.getString(1),
+                row.getLong(2),row.getLong(3),row.getLong(4),row.getLong(5)),this::window);
+        }
+        return NexusSpreadsheetGrid.firstPreview(page(0),this::window,true);
+    }
     @Override public synchronized void close()throws IOException{
         if(closed)return;closed=true;sharedCache.evictAll();try{if(transaction){db.endTransaction();transaction=false;}cells.close();blocks.close();strings.close();sheets.close();pages.close();db.close();}
         finally{scratch.close();}

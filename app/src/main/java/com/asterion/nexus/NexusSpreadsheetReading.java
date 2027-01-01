@@ -55,7 +55,8 @@ final class NexusSpreadsheetGrid {
     /** Raster of the actual top-left visible portion of the first ordinary
      * reading page. Fixed viewport dimensions do not restrict source rows,
      * columns, cells or projection size. No formula execution or new value. */
-    static android.graphics.Bitmap firstPreview(Page p,Source source)throws IOException{
+    static android.graphics.Bitmap firstPreview(Page p,Source source)throws IOException{return firstPreview(p,source,false);}
+    static android.graphics.Bitmap firstPreview(Page p,Source source,boolean verifiedEmpty)throws IOException{
         final int width=720,height=960,margin=28,top=88,rowHeight=43,colWidth=150,rowHead=58;
         final int rows=(height-top-margin)/rowHeight-1,cols=(width-margin*2-rowHead)/colWidth;
         long lastRow=p.firstRow+Math.min(p.lastRow-p.firstRow,rows-1L),lastCol=p.firstCol+Math.min(p.lastCol-p.firstCol,cols-1L);
@@ -84,6 +85,9 @@ final class NexusSpreadsheetGrid {
                 canvas.drawText(visible,x,y,ink);
             }
         }catch(Exception e){bitmap.recycle();throw e;}
-        if(!actual){bitmap.recycle();return null;}return bitmap;
+        // An independently parsed, genuinely empty workbook still has an
+        // actual empty sheet grid. A failed or missed nonempty viewport is
+        // not equivalent to that verified empty source.
+        if(!actual&&!verifiedEmpty){bitmap.recycle();return null;}return bitmap;
     }
 }

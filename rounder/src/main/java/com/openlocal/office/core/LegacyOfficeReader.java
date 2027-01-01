@@ -34,6 +34,38 @@ public final class LegacyOfficeReader {
             projectModel(fs,kind,sink);
         }
     }
+    /** Actual BIFF worksheet projection for the native grid. A callback
+     * receives the original stored coordinate and cached value separately
+     * from the literal formula. No formula evaluator (or external link) is
+     * invoked. Keep the existing file-backed, resource-admitted OLE model. */
+    public interface SpreadsheetSink {
+        void sheet(String name)throws IOException;
+        void cell(int row,int column,String value,String formula)throws IOException;
+    }
+    public static void projectSpreadsheet(File original,SpreadsheetSink sink)throws Exception{
+        if(original==null||!original.isFile()||original.length()==0)throw new IOException("Empty legacy spreadsheet");
+        try(POIFSFileSystem fs=new POIFSFileSystem(original,true)){
+            admit(fs.getRoot(),"xls",original.length());
+            try(HSSFWorkbook wb=new HSSFWorkbook(fs)){
+                DataFormatter formatter=new DataFormatter(Locale.ROOT);
+                formatter.setUseCachedValuesForFormulaCells(true);
+                for(int s=0;s<wb.getNumberOfSheets();s++){
+                    active();Sheet sheet=wb.getSheetAt(s);
+                    sink.sheet(sheet.getSheetName()+(wb.isSheetHidden(s)||wb.isSheetVeryHidden(s)?" (hidden)":""));
+                    for(Row row:sheet){
+                        active();
+                        // Physically stored cells only. Sparse coordinates,
+                        // multiline values and BIFF formula text remain exact.
+                        for(Cell cell:row){
+                            active();String formula=cell.getCellType()==CellType.FORMULA?cell.getCellFormula():"";
+                            String value=formatter.formatCellValue(cell);
+                            if(!value.isEmpty()||!formula.isEmpty())sink.cell(row.getRowNum()+1,cell.getColumnIndex()+1,value,formula);
+                        }
+                    }
+                }
+            }
+        }
+    }
     private static void projectModel(POIFSFileSystem fs,String kind,TextSink sink)throws Exception{
         if("doc".equals(kind)){
             // Keep exactly the established POI WordExtractor semantics,

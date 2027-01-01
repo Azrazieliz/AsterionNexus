@@ -31,12 +31,12 @@ for ordinal, mime, title in [(1,'application/zip','retained.UGOIRA.ZIP'),(2,'ima
     entries.execute('INSERT INTO inventory_entries VALUES (?,?,?,?)',('i',ordinal,mime,title))
 assert [r[0] for r in entries.execute(f'SELECT l.id FROM locations l JOIN originals o USING(sha256) WHERE {predicate} ORDER BY id')] == [1,2,3]
 # The production WHERE is compiled from two adjacent Kotlin string segments.
-query = inventory.split('internal fun previewAnimationRows(',1)[1].split('scope(c,p,get(db,id));result',1)[0]
-filtered = query.split('"(mime=',1)[1].split('"',1)[0]
+query = inventory.split('private fun previewFormatRows(',1)[1].split('scope(c,p,get(db,id));result',1)[0]
+filtered = query.split('else "(mime=',1)[1].split('"',1)[0]+' ORDER BY ordinal LIMIT ?'
 assert [r[0] for r in entries.execute('SELECT ordinal FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? AND (mime='+filtered,('i',0,4,10))] == [1,2,3]
 assert [r[0] for r in entries.execute('SELECT ordinal FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? AND (mime='+filtered,('i',2,3,10))] == [2]
 
-migrate = worker.split('private fun animationGap(',1)[1].split('private fun results(',1)[0]
+migrate = worker.split('private fun animationGap(',1)[1].split('private fun gridGap(',1)[0]
 sql = re.findall(r'db.execSQL\("(.*?)"\)',migrate)
 db=sqlite3.connect(':memory:')
 db.executescript('CREATE TABLE work(collection TEXT PRIMARY KEY,inventory TEXT,next_ordinal INTEGER,enabled INTEGER,state TEXT,next_at INTEGER);')

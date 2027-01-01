@@ -2095,7 +2095,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return result;
     }
 
-    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND (kind IN ('image','video','audio','book','comic','pdf','archive','document','art-project') OR LOWER(name) LIKE '%.odp' OR LOWER(name) LIKE '%.odg' OR LOWER(name) LIKE '%.obj' OR LOWER(name) LIKE '%.stl' OR LOWER(name) LIKE '%.glb' OR LOWER(name) LIKE '%.gltf' OR LOWER(name) LIKE '%.pmx' OR LOWER(name) LIKE '%.pmd' OR LOWER(name) LIKE '%.txt' OR LOWER(name) LIKE '%.md' OR LOWER(name) LIKE '%.docx' OR LOWER(name) LIKE '%.doc' OR LOWER(name) LIKE '%.rtf' OR LOWER(name) LIKE '%.html' OR LOWER(name) LIKE '%.htm' OR LOWER(name) LIKE '%.pptx' OR LOWER(name) LIKE '%.odt' OR LOWER(name) LIKE '%.ods' OR LOWER(name) LIKE '%.odp' OR LOWER(name) LIKE '%.sdocx' OR LOWER(name) LIKE '%.csv' OR LOWER(name) LIKE '%.xlsx')";
+    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND (kind IN ('image','video','audio','book','comic','pdf','archive','document','art-project') OR LOWER(name) LIKE '%.odp' OR LOWER(name) LIKE '%.odg' OR LOWER(name) LIKE '%.obj' OR LOWER(name) LIKE '%.stl' OR LOWER(name) LIKE '%.glb' OR LOWER(name) LIKE '%.gltf' OR LOWER(name) LIKE '%.pmx' OR LOWER(name) LIKE '%.pmd' OR LOWER(name) LIKE '%.txt' OR LOWER(name) LIKE '%.md' OR LOWER(name) LIKE '%.docx' OR LOWER(name) LIKE '%.doc' OR LOWER(name) LIKE '%.rtf' OR LOWER(name) LIKE '%.html' OR LOWER(name) LIKE '%.htm' OR LOWER(name) LIKE '%.pptx' OR LOWER(name) LIKE '%.odt' OR LOWER(name) LIKE '%.ods' OR LOWER(name) LIKE '%.odp' OR LOWER(name) LIKE '%.sdocx' OR LOWER(name) LIKE '%.csv' OR LOWER(name) LIKE '%.xls' OR LOWER(name) LIKE '%.xlsx')";
     public java.util.List<PreviewItem> previewDeltaPage(String folder,int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
@@ -2136,11 +2136,21 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * first and queues only missing previews, preserving its live frontier. */
     public java.util.List<PreviewItem> previewCoverageGapPage(String folder,int gen,long afterRevision,String afterPath,
             long throughRevision,String throughPath,int limit)throws java.io.IOException{
+        return previewCoverageGapPage(folder,gen,afterRevision,afterPath,throughRevision,throughPath,limit,false);
+    }
+    /** The new BIFF preview producer recovers only old worksheet metadata
+     * already behind the live preparation frontier. */
+    public java.util.List<PreviewItem> previewLegacyGridGapPage(String folder,int gen,long afterRevision,String afterPath,
+            long throughRevision,String throughPath,int limit)throws java.io.IOException{
+        return previewCoverageGapPage(folder,gen,afterRevision,afterPath,throughRevision,throughPath,limit,true);
+    }
+    private java.util.List<PreviewItem> previewCoverageGapPage(String folder,int gen,long afterRevision,String afterPath,
+            long throughRevision,String throughPath,int limit,boolean legacyGridOnly)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
         String prefix=folder.equals("/")?"/":folder+"/",upper=folder.equals("/")?"0":folder+"0";
         java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
-        try(Cursor rows=getReadableDatabase().rawQuery(PREVIEW_ROWS+
+        try(Cursor rows=getReadableDatabase().rawQuery(PREVIEW_ROWS+(legacyGridOnly?" AND LOWER(name) LIKE '%.xls'":"")+
             " AND (intake_revision>? OR (intake_revision=? AND path>?))"+
             " AND (intake_revision<? OR (intake_revision=? AND path<=?))"+
             " AND path>=? AND path<? ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",

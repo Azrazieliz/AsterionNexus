@@ -36,7 +36,11 @@ public final class NexusSpreadsheet {
     private NexusSpreadsheet(){}
     public static boolean supported(String mime,String name){
         String n=name==null?"":name.toLowerCase(Locale.ROOT);
-        return XLSX.equals(mime)||"text/csv".equals(mime)||n.endsWith(".xlsx")||n.endsWith(".csv")||ods(mime,name);
+        return XLSX.equals(mime)||"text/csv".equals(mime)||n.endsWith(".xlsx")||n.endsWith(".csv")||ods(mime,name)||xls(mime,name);
+    }
+    public static boolean xls(String mime,String name){
+        String n=name==null?"":name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".xls")||"application/vnd.ms-excel".equals(mime)&&!n.endsWith(".csv")&&!n.endsWith(".xlsx")&&!n.endsWith(".ods");
     }
     public static boolean ods(String mime,String name){return ODS.equals(mime)||(name!=null&&name.toLowerCase(Locale.ROOT).endsWith(".ods"));}
     public static NexusSpreadsheet open(byte[] data,boolean csv)throws Exception{

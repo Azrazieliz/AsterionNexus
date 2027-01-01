@@ -1400,11 +1400,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 String title=getIntent().getStringExtra("title");
                 boolean csv="text/csv".equals(getIntent().getType())||(title!=null&&title.toLowerCase(java.util.Locale.ROOT).endsWith(".csv"));
                 boolean ods=NexusSpreadsheet.ods(NexusFileOpen.resolveMime(getIntent().getType(),title),title);
+                boolean xls=NexusSpreadsheet.xls(NexusFileOpen.resolveMime(getIntent().getType(),title),title);
+                var xlsCloud=xls&&scopedCloud?com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(source):null;
                 long expected=selectedDocumentLength();
                 NexusSpreadsheetReading opened=null;
                 try{
                     opened=ods?NexusOdsGrid.open(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream):
                         csv?NexusSpreadsheetStream.csv(this,selectedDocumentStream(),expected):
+                        xls?NexusSpreadsheetStream.xls(this,this::selectedDocumentStream,expected,canonicalSha,xlsCloud==null?null:xlsCloud.md5):
                         NexusSpreadsheetStream.workbook(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream);
                 }catch(NexusOdsGrid.UnsupportedLayout unsupported){
                     // A specialized ODF layout not represented by the
@@ -1424,6 +1427,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     // Do not reapply old ODS text offsets to unrelated grid
                     // page coordinates or overwrite the existing text position.
                     if(ods)sourceKey=NexusOriginalStore.sourceKey("ods-grid/1:"+sourceKey);
+                    if(xls)sourceKey=NexusOriginalStore.sourceKey("xls-grid/1:"+sourceKey);
                     count=opened.count();
                     if(indexedGridMatch!=null){
                         if(!(opened instanceof NexusSpreadsheetStream exact))throw new IOException("Indexed spreadsheet grid unavailable");

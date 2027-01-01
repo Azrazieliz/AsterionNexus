@@ -9,9 +9,9 @@ import java.util.Objects;
  * memory-dependent grid viewport ordinals. Each chunk retains its own
  * coordinates, Unicode range and body witness. No formula is executed. */
 final class NexusSpreadsheetTextIndex {
-    static final String XLSX="native_projection_v1:grid_xlsx",CSV="native_projection_v1:grid_csv";
+    static final String XLSX="native_projection_v1:grid_xlsx",CSV="native_projection_v1:grid_csv",XLS="native_projection_v1:grid_xls";
     private NexusSpreadsheetTextIndex(){}
-    static boolean grid(String profile){return XLSX.equals(profile)||CSV.equals(profile);}
+    static boolean grid(String profile){return XLSX.equals(profile)||CSV.equals(profile)||XLS.equals(profile);}
     static void install(SQLiteDatabase db){
         db.execSQL("CREATE TABLE IF NOT EXISTS native_grid_locations(sha TEXT NOT NULL,chapter INTEGER NOT NULL,sheet INTEGER NOT NULL,"+
             "sheet_name TEXT NOT NULL,r INTEGER NOT NULL,c INTEGER NOT NULL,field TEXT NOT NULL,part INTEGER NOT NULL,"+

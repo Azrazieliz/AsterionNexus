@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusTextPagePreview{
     private class AbsentText:IOException()
     fun supports(name:String)=FgTextPagePreview.supported(name)
+    fun supports(name:String,mime:String)=supports(name)||NexusSpreadsheet.xls(mime,name)
     private fun indexed(c:Context,item:NexusRegistry.Item?,cloud:NexusRegistry.RemoteLocation?):String?{
         if(item==null)return null
         val registry=NexusRegistry(c)
@@ -44,9 +45,18 @@ internal object NexusTextPagePreview{
         return index.completedPlainPage(item.sha256,location,count,0)
     }
     fun extract(c:Context,uri:Uri,name:String,mime:String,length:Long,item:NexusRegistry.Item?=null,remote:NexusRegistry.RemoteLocation?=null,expectedMd5:String?=null,stream:(()->InputStream)?=null):Bitmap?{
-        if(!supports(name))return null
-        indexed(c,item,remote)?.let{return FgTextPagePreview.render(it)}
-        val kind=NexusOfficeDocuments.kind(mime,name)
+        if(!supports(name,mime))return null
+        val resolved=NexusFileOpen.resolveMime(mime,name)
+        val kind=when{
+            NexusSpreadsheet.ods(resolved,name)->"ods"
+            resolved=="text/csv"||name.endsWith(".csv",true)->"csv"
+            resolved==NexusSpreadsheet.XLSX||name.endsWith(".xlsx",true)->"xlsx"
+            NexusSpreadsheet.xls(resolved,name)->"xls"
+            else->NexusOfficeDocuments.kind(resolved,name)
+        }
+        // Stored text-index postings (including old BIFF TSV) are not
+        // spreadsheet cover art. Draw the same actual grid as the Reader.
+        if(kind !in setOf("xls","xlsx","csv","ods"))indexed(c,item,remote)?.let{return FgTextPagePreview.render(it)}
         if(length==0L)return null
         fun input():InputStream=stream?.invoke()?:c.contentResolver.openInputStream(uri)?:throw IOException("Selected document unavailable")
         fun verifyDigest(digest:ByteArray){
@@ -98,6 +108,7 @@ internal object NexusTextPagePreview{
                     return it.firstPreview()
                 }
             }
+            kind=="xls"->NexusSpreadsheetStream.xls(c,{input()},length,item?.sha256,expectedMd5).use{return it.firstPreview()}
             kind=="xlsx"->NexusSpreadsheetStream.workbook(c,c.contentResolver.openFileDescriptor(uri,"r"),length){input()}.use{return it.firstPreview()}
             kind=="ods"->{
                 try{

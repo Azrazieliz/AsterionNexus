@@ -32,6 +32,7 @@ final class NexusDocumentTextIndex {
         boolean generic=Set.of("application/octet-stream","text/plain","application/zip","application/x-zip-compressed","*/*","application/vnd.ms-excel").contains(m);
         if("text/csv".equals(m)||generic&&lower.endsWith(".csv"))return NexusSpreadsheetTextIndex.CSV;
         if(NexusSpreadsheet.XLSX.equals(m)||generic&&lower.endsWith(".xlsx"))return NexusSpreadsheetTextIndex.XLSX;
+        if(NexusSpreadsheet.xls(m,name)&&(generic||"application/vnd.ms-excel".equals(m)))return NexusSpreadsheetTextIndex.XLS;
         String kind=NexusOfficeDocuments.INSTANCE.kind(m,name);
         if(!KINDS.contains(kind))return null;
         if(m.equals("text/plain")&&Set.of("txt","md","markdown").contains(kind))return null; // existing exact TXT cursor
@@ -165,6 +166,7 @@ final class NexusDocumentTextIndex {
                 try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(app,item,stop::get);
                     NexusSpreadsheetStream grid=NexusSpreadsheetTextIndex.CSV.equals(profile)?
                         NexusSpreadsheetStream.csv(app,new FileInputStream(original.getFile()),item.length):
+                        NexusSpreadsheetTextIndex.XLS.equals(profile)?NexusSpreadsheetStream.xlsFile(app,original.getFile()):
                         NexusSpreadsheetStream.workbook(app,android.os.ParcelFileDescriptor.open(original.getFile(),
                             android.os.ParcelFileDescriptor.MODE_READ_ONLY),item.length,()->new FileInputStream(original.getFile()))){
                     active(stop);

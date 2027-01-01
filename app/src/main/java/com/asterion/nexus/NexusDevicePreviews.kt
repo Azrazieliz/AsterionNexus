@@ -29,7 +29,7 @@ internal object NexusDevicePreviews {
             name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("pdf","epub","cbz","cbr")||
             NexusFolderPolicy.visible("Books",name,mime,false)->"book"
         com.openlocal.office.core.FgEmbeddedPackagePreview.supported(name)->"embedded-package"
-        NexusTextPagePreview.supports(name)->"text-page"
+        NexusTextPagePreview.supports(name,mime)->"text-page"
         else->null
     }
     internal fun key(uri:String,identity:String,kind:String)=
@@ -37,7 +37,7 @@ internal object NexusDevicePreviews {
     private fun checkThread(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Preview interrupted")}
     fun durationKey(uri:Uri,size:Long,modified:Long):String?=
         NexusDeviceRevision.Observation(size,modified).revision(uri)?.identity()
-    private fun decodeOriginal(c:Context,uri:Uri,name:String,kind:String,size:Long,
+    private fun decodeOriginal(c:Context,uri:Uri,name:String,mime:String,kind:String,size:Long,
         measured:java.util.function.LongConsumer=java.util.function.LongConsumer{}):Bitmap?{
         checkThread()
         return when(kind){
@@ -58,11 +58,11 @@ internal object NexusDevicePreviews {
                 }?:com.openlocal.office.core.FgAudioSignalPreview.local(c,uri,size)
             }
             "self-contained-model"->NexusFilamentPreview.extract(c,uri,name)
-                ?:if(NexusMeshPreview.supports(name))NexusMeshPreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),expectedSize=size)else null
-            "mesh"->NexusMeshPreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),expectedSize=size)
+                ?:if(NexusMeshPreview.supports(name))NexusMeshPreview.extract(c,uri,name,NexusFileOpen.resolveMime(mime,name),expectedSize=size)else null
+            "mesh"->NexusMeshPreview.extract(c,uri,name,NexusFileOpen.resolveMime(mime,name),expectedSize=size)
             "embedded-package"->com.openlocal.office.core.FgEmbeddedPackagePreview.extract(c,uri,name,size)
-                ?:if(NexusTextPagePreview.supports(name))NexusTextPagePreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),size)else null
-            "text-page"->NexusTextPagePreview.extract(c,uri,name,NexusFileOpen.resolveMime("",name),size)
+                ?:if(NexusTextPagePreview.supports(name))NexusTextPagePreview.extract(c,uri,name,NexusFileOpen.resolveMime(mime,name),size)else null
+            "text-page"->NexusTextPagePreview.extract(c,uri,name,NexusFileOpen.resolveMime(mime,name),size)
             else->if(name.endsWith(".cbr",true)||name.endsWith(".rar",true))
                 NexusRarBook.scopedDocument(c,uri).use(NexusBookCovers::raster)
             else ReaderCovers.generateBitmap(c,uri,name,size)
@@ -97,7 +97,7 @@ internal object NexusDevicePreviews {
             if(durable)throw NexusCorpusProtocol.Denied("UNSUPPORTED","Provider has no retained size/time revision")
             // Unversioned originals may be decoded for display only.
             // Provider thumbnails are not authoritative original pixels.
-            val image=decodeOriginal(c,uri,name,kind,bytes)
+            val image=decodeOriginal(c,uri,name,mime,kind,bytes)
             try{observed()}catch(e:Exception){image?.recycle();throw e}
             return image
         }
@@ -110,7 +110,7 @@ internal object NexusDevicePreviews {
         var duration=-1L
         val generator=FgDerivedPreviewCache.Generator{
             confirm()
-            val image=decodeOriginal(c,uri,name,kind,initial.size()){duration=it}?:throw IOException("No original-derived preview")
+            val image=decodeOriginal(c,uri,name,mime,kind,initial.size()){duration=it}?:throw IOException("No original-derived preview")
             try{
                 if(kind=="video"&&!FgRounderVideoPreviews.usableFrame(image))throw IOException("No usable video frame")
                 confirm()

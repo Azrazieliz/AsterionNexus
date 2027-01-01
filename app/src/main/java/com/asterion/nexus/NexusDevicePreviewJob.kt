@@ -23,7 +23,7 @@ internal object NexusDevicePreviewPreparation{
     private const val NEXT_JOB=9565
     private const val WATCHDOG=9566
     private val P=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,3){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,4){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(collection TEXT PRIMARY KEY,request_key TEXT NOT NULL,inventory TEXT NOT NULL DEFAULT '',epoch TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,next_ordinal INTEGER NOT NULL DEFAULT 0,ready INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0)")
@@ -31,12 +31,20 @@ internal object NexusDevicePreviewPreparation{
             db.execSQL("CREATE INDEX retry_due ON retry(collection,next_at,ordinal)")
             results(db)
             animationGap(db,false)
+            gridGap(db,false)
         }
         private fun animationGap(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS animation_gap(collection TEXT PRIMARY KEY REFERENCES work(collection) ON DELETE CASCADE,inventory TEXT NOT NULL,cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL)")
             if(legacy){
                 db.execSQL("INSERT OR IGNORE INTO animation_gap SELECT collection,inventory,0,next_ordinal FROM work WHERE inventory<>'' AND next_ordinal>0")
                 db.execSQL("UPDATE work SET state='queued',next_at=0 WHERE enabled=1 AND state IN ('prepared','unresolved originals') AND EXISTS(SELECT 1 FROM animation_gap g WHERE g.collection=work.collection)")
+            }
+        }
+        private fun gridGap(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS legacy_grid_gap(collection TEXT PRIMARY KEY REFERENCES work(collection) ON DELETE CASCADE,inventory TEXT NOT NULL,cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL)")
+            if(legacy){
+                db.execSQL("INSERT OR IGNORE INTO legacy_grid_gap SELECT collection,inventory,0,next_ordinal FROM work WHERE inventory<>'' AND next_ordinal>0")
+                db.execSQL("UPDATE work SET state='queued',next_at=0 WHERE enabled=1 AND state IN ('prepared','unresolved originals') AND EXISTS(SELECT 1 FROM legacy_grid_gap g WHERE g.collection=work.collection)")
             }
         }
         private fun results(db:SQLiteDatabase){
@@ -51,6 +59,7 @@ internal object NexusDevicePreviewPreparation{
                 db.execSQL("UPDATE work SET next_ordinal=0,ready=0,skipped=0,next_at=0,state=CASE WHEN enabled=1 THEN 'queued' ELSE state END")
             }
             if(old<3)animationGap(db,true)
+            if(old<4)gridGap(db,true)
         }
     }
     private data class Work(val collection:String,val request:String,val inventory:String,val epoch:String,val next:Long)
@@ -92,6 +101,7 @@ internal object NexusDevicePreviewPreparation{
                             db.execSQL("DELETE FROM retry WHERE collection=?",arrayOf(id))
                             db.execSQL("DELETE FROM prepared_rows WHERE collection=?",arrayOf(id))
                             db.execSQL("DELETE FROM animation_gap WHERE collection=?",arrayOf(id))
+                            db.execSQL("DELETE FROM legacy_grid_gap WHERE collection=?",arrayOf(id))
                             db.execSQL("UPDATE work SET request_key=?,inventory=?,epoch=?,next_ordinal=0,ready=0,skipped=0,state='queued',next_at=0 WHERE collection=? AND enabled=1",
                                 arrayOf(UUID.randomUUID().toString(),latest.orEmpty(),UUID.randomUUID().toString(),id))
                             db.setTransactionSuccessful()
@@ -211,23 +221,24 @@ internal object NexusDevicePreviewPreparation{
                     if(error in setOf("UNAVAILABLE","RESOURCE"))NexusCorpusInventory.resume(c,owner,w.inventory)
                     else {state(db,w,"source changed",Long.MAX_VALUE);continue}
                 }
-                val gap=db.rawQuery("SELECT inventory,cursor,ceiling FROM animation_gap WHERE collection=?",arrayOf(w.collection)).use{r->
-                    if(r.moveToFirst())Triple(r.getString(0),r.getLong(1),r.getLong(2))else null}
-                if(gap!=null){
+                // Format migrations own independent old metadata cursors.
+                // A long producer or an interruption doesn't replay or
+                // advance the ordinary inventory continuation.
+                for(table in listOf("animation_gap","legacy_grid_gap")){
+                    if(SystemClock.elapsedRealtime()>=deadline)break
+                    val gap=db.rawQuery("SELECT inventory,cursor,ceiling FROM $table WHERE collection=?",arrayOf(w.collection)).use{r->
+                        if(r.moveToFirst())Triple(r.getString(0),r.getLong(1),r.getLong(2))else null}?:continue
                     if(gap.first!=w.inventory||gap.second>=gap.third){
-                        db.delete("animation_gap","collection=?",arrayOf(w.collection))
+                        db.delete(table,"collection=?",arrayOf(w.collection))
                     }else{
-                        val missing=NexusCorpusInventory.previewAnimationRows(c,owner,w.inventory,gap.second,gap.third,2)
-                        if(missing.isEmpty())db.delete("animation_gap","collection=?",arrayOf(w.collection))
+                        val missing=if(table=="animation_gap")NexusCorpusInventory.previewAnimationRows(c,owner,w.inventory,gap.second,gap.third,2)
+                            else NexusCorpusInventory.previewLegacyGridRows(c,owner,w.inventory,gap.second,gap.third,2)
+                        if(missing.isEmpty())db.delete(table,"collection=?",arrayOf(w.collection))
                         else for(e in missing){
                             if(SystemClock.elapsedRealtime()>=deadline)break
-                            // The old decoder failed for this ZIP-backed
-                            // animation. Its prior retry or skipped receipt
-                            // is resolved by the new producer independently
-                            // of the ordinary inventory continuation.
                             apply(c,db,w,s,e,0,false,stop)
                             active(db,w,stop)
-                            db.execSQL("UPDATE animation_gap SET cursor=? WHERE collection=? AND inventory=?",arrayOf(e.ordinal+1,w.collection,w.inventory))
+                            db.execSQL("UPDATE $table SET cursor=? WHERE collection=? AND inventory=?",arrayOf(e.ordinal+1,w.collection,w.inventory))
                         }
                     }
                 }
@@ -250,7 +261,7 @@ internal object NexusDevicePreviewPreparation{
                             arrayOf(e.ordinal+1,w.collection,w.epoch))
                     }else apply(c,db,w,s,e,0,true,stop)
                 }
-                if(entries.isNotEmpty()||db.rawQuery("SELECT 1 FROM animation_gap WHERE collection=? LIMIT 1",arrayOf(w.collection)).use{it.moveToFirst()}){
+                if(entries.isNotEmpty()||db.rawQuery("SELECT 1 FROM animation_gap WHERE collection=? UNION ALL SELECT 1 FROM legacy_grid_gap WHERE collection=? LIMIT 1",arrayOf(w.collection,w.collection)).use{it.moveToFirst()}){
                     state(db,w,"preparing",0);continue
                 }
                 val retry=db.rawQuery("SELECT COUNT(*),MIN(next_at) FROM retry WHERE collection=?",arrayOf(w.collection)).use{it.moveToFirst();it.getLong(0) to if(it.isNull(1))Long.MAX_VALUE else it.getLong(1)}

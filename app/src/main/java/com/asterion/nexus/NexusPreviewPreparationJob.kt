@@ -81,7 +81,7 @@ internal object NexusPreviewPreparation {
     private val visibleRequests=android.util.LruCache<String,Long>(512)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,17){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,18){
         init {setWriteAheadLoggingEnabled(true)}
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
@@ -94,6 +94,7 @@ internal object NexusPreviewPreparation {
             createCoverage(db,false)
             createBookCoverage(db,false)
             createAnimationCoverage(db,false)
+            createLegacyGridCoverage(db,false)
             createQualityAgenda(db,false)
             createBannerAdoption(db)
             createIntegrityFrontiers(db)
@@ -170,6 +171,16 @@ internal object NexusPreviewPreparation {
             db.execSQL(if(legacy)"INSERT OR IGNORE INTO registry_animation_preview_gap SELECT 1,0,cursor FROM registry_frontier WHERE id=1"
                 else "INSERT OR IGNORE INTO registry_animation_preview_gap VALUES(1,0,0)")
         }
+        private fun createLegacyGridCoverage(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS registry_grid_preview_gap(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL)")
+            db.execSQL(if(legacy)"INSERT OR IGNORE INTO registry_grid_preview_gap SELECT 1,0,cursor FROM registry_frontier WHERE id=1"
+                else "INSERT OR IGNORE INTO registry_grid_preview_gap VALUES(1,0,0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS preview_grid_gap(scope TEXT NOT NULL,folder TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,through_path TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
+            if(legacy){
+                db.execSQL("INSERT OR IGNORE INTO preview_grid_gap(scope,folder,generation,through_revision,through_path) SELECT scope,folder,generation,revision,path FROM jobs WHERE generation>0 AND revision>=0")
+                db.execSQL("UPDATE jobs SET next_at=0 WHERE state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry') AND EXISTS(SELECT 1 FROM preview_grid_gap g WHERE g.scope=jobs.scope AND g.folder=jobs.folder)")
+            }
+        }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
             if(old<2){
                 createRegistryTables(db)
@@ -208,6 +219,7 @@ internal object NexusPreviewPreparation {
             if(old<15)createBannerAdoption(db)
             if(old<16)createIntegrityFrontiers(db)
             if(old<17)createAnimationCoverage(db,true)
+            if(old<18)createLegacyGridCoverage(db,true)
         }
     }
     /** Only previously verified durable results participate in the ordinary
@@ -340,7 +352,7 @@ internal object NexusPreviewPreparation {
     }
     data class RegistryStatus(val ready:Long,val visited:Long,val pending:Long,val recovering:Boolean)
     fun registryStatus(c:Context)=Db(c).use{h->
-        h.readableDatabase.rawQuery("SELECT ready,visited,(SELECT COUNT(*) FROM registry_retries),((SELECT cursor<ceiling FROM registry_coverage_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_book_preview_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_animation_preview_gap WHERE id=1)) FROM registry_preview_counts WHERE id=1",null).use{
+        h.readableDatabase.rawQuery("SELECT ready,visited,(SELECT COUNT(*) FROM registry_retries),((SELECT cursor<ceiling FROM registry_coverage_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_book_preview_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_animation_preview_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_grid_preview_gap WHERE id=1)) FROM registry_preview_counts WHERE id=1",null).use{
             it.moveToFirst();RegistryStatus(it.getLong(0),it.getLong(1),it.getLong(2),it.getInt(3)!=0)
         }
     }
@@ -584,14 +596,16 @@ internal object NexusPreviewPreparation {
     /** Historical coverage repair, cache-only. Earlier false completions
      * and weak proof gaps are recovered without refetching durable originals.
      * Cursor and retry admission commit together; old backoff is preserved. */
-    private fun proofGapSlice(c:Context,db:SQLiteDatabase,index:FgTeraboxSearchIndex,j:Job,deadline:Long,stop:()->Boolean):Boolean{
-        val gap=db.rawQuery("SELECT generation,through_revision,through_path,revision,path FROM preview_proof_gap WHERE scope=? AND folder=?",
+    private fun proofGapSlice(c:Context,db:SQLiteDatabase,index:FgTeraboxSearchIndex,j:Job,deadline:Long,stop:()->Boolean,table:String="preview_proof_gap"):Boolean{
+        require(table in setOf("preview_proof_gap","preview_grid_gap"))
+        val gap=db.rawQuery("SELECT generation,through_revision,through_path,revision,path FROM $table WHERE scope=? AND folder=?",
             arrayOf(j.scope,j.folder)).use{r->if(r.moveToFirst())Gap(r.getInt(0),r.getLong(1),r.getString(2),r.getLong(3),r.getString(4))else null}?:return false
-        fun finished(){db.execSQL("DELETE FROM preview_proof_gap WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder))}
+        fun finished(){db.execSQL("DELETE FROM $table WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder))}
         // A changed generation already has its ordinary complete coverage
         // cursor. Do not replay an obsolete metadata identity.
         if(gap.generation!=j.generation){finished();return false}
-        val rows=index.previewCoverageGapPage(j.folder,j.generation,gap.revision,gap.path,gap.throughRevision,gap.throughPath,32)
+        val rows=if(table=="preview_grid_gap")index.previewLegacyGridGapPage(j.folder,j.generation,gap.revision,gap.path,gap.throughRevision,gap.throughPath,32)
+            else index.previewCoverageGapPage(j.folder,j.generation,gap.revision,gap.path,gap.throughRevision,gap.throughPath,32)
         if(rows.isEmpty()){finished();return false}
         val sliceDeadline=minOf(deadline,SystemClock.elapsedRealtime()+3_000L)
         for(item in rows){
@@ -614,7 +628,7 @@ internal object NexusPreviewPreparation {
                     val pending=db.rawQuery("SELECT 1 FROM retries WHERE scope=? AND folder=? AND path=?",arrayOf(j.scope,j.folder,item.media.path)).use{it.moveToFirst()}
                     outcome(db,j,item.media.path,item.revision,!pending)
                 }
-                db.execSQL("UPDATE preview_proof_gap SET revision=?,path=? WHERE scope=? AND folder=?",
+                db.execSQL("UPDATE $table SET revision=?,path=? WHERE scope=? AND folder=?",
                     arrayOf(item.revision,item.media.path,j.scope,j.folder))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -882,16 +896,17 @@ internal object NexusPreviewPreparation {
             catch(e:Exception){record(item,false,e,attempt)}
         }
         fun inspectHistorical(item:NexusRegistry.Item,frontier:String="registry_coverage_gap"){
-            require(frontier in setOf("registry_coverage_gap","registry_book_preview_gap","registry_animation_preview_gap"))
+            require(frontier in setOf("registry_coverage_gap","registry_book_preview_gap","registry_animation_preview_gap","registry_grid_preview_gap"))
             // No original read during the historical coverage repair.
             val available=try{ready(item)}catch(e:InterruptedIOException){throw e}catch(e:InterruptedException){throw e}catch(_:Exception){false}
             db.beginTransactionNonExclusive()
             try{
                 val pending=db.rawQuery("SELECT 1 FROM registry_retries WHERE location=? AND sha=?",arrayOf(item.locationId.toString(),item.sha256)).use{it.moveToFirst()}
                 if(!available&&!pending)db.execSQL("INSERT OR REPLACE INTO registry_retries VALUES(?,?,0,0)",arrayOf(item.locationId,item.sha256))
-                val repaired=available&&pending&&frontier=="registry_animation_preview_gap"&&item.sourceKind!="cloud-verified"
+                val revisedProducer=frontier in setOf("registry_animation_preview_gap","registry_grid_preview_gap")
+                val repaired=available&&pending&&revisedProducer&&item.sourceKind!="cloud-verified"
                 if(repaired)db.execSQL("DELETE FROM registry_retries WHERE location=? AND sha=?",arrayOf(item.locationId,item.sha256))
-                if(!available&&pending&&frontier=="registry_animation_preview_gap"&&item.sourceKind!="cloud-verified")
+                if(!available&&pending&&revisedProducer&&item.sourceKind!="cloud-verified")
                     db.execSQL("UPDATE registry_retries SET retry_at=0 WHERE location=? AND sha=?",arrayOf(item.locationId,item.sha256))
                 registryOutcome(db,item,available&&(!pending||repaired))
                 db.execSQL("UPDATE "+frontier+" SET cursor=? WHERE id=1",arrayOf(item.locationId))
@@ -937,12 +952,12 @@ internal object NexusPreviewPreparation {
         // a process/worker interruption never needs an in-memory epoch.
         val first=db.rawQuery("SELECT next_lane FROM registry_added_preview_frontier WHERE id=1",null)
             .use{it.moveToFirst();it.getInt(0)}
-        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%7))
+        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%8))
         var more=false
-        for(offset in 0..6){
+        for(offset in 0..7){
             if(stop()||Thread.currentThread().isInterrupted)return false
             if(SystemClock.elapsedRealtime()>=deadline)return true
-            when((first+offset)%7){
+            when((first+offset)%8){
                 0->{
                     val due=db.rawQuery("SELECT location,sha,attempt FROM registry_retries WHERE retry_at<=? ORDER BY retry_at,location LIMIT 4",
                         arrayOf(System.currentTimeMillis().toString())).use{rows->
@@ -1017,6 +1032,19 @@ internal object NexusPreviewPreparation {
                     db.execSQL("UPDATE registry_animation_preview_gap SET cursor=? WHERE id=1",arrayOf(page.cursor))
                     more=more||page.more
                 }
+                6->{
+                    val (cursor,ceiling)=db.rawQuery("SELECT cursor,ceiling FROM registry_grid_preview_gap WHERE id=1",null)
+                        .use{it.moveToFirst();it.getLong(0) to it.getLong(1)}
+                    if(cursor>=ceiling)continue
+                    val page=registry.previewLegacyGridCandidatesThrough(cursor,ceiling,16)
+                    for(item in page.items){
+                        if(stop()||Thread.currentThread().isInterrupted)return false
+                        if(SystemClock.elapsedRealtime()>=deadline)return true
+                        inspectHistorical(item,"registry_grid_preview_gap")
+                    }
+                    db.execSQL("UPDATE registry_grid_preview_gap SET cursor=? WHERE id=1",arrayOf(page.cursor))
+                    more=more||page.more
+                }
                 else->{
                     val cursor=db.rawQuery("SELECT cursor FROM registry_frontier WHERE id=1",null).use{it.moveToFirst();it.getLong(0)}
                     val page=registry.previewCandidatesAfter(cursor,16)
@@ -1084,6 +1112,7 @@ internal object NexusPreviewPreparation {
                         try{
                             db.execSQL("UPDATE jobs SET generation=?,catalogue=?,revision=-1,path='',ready=0,visited=0 WHERE scope=? AND folder=?",arrayOf(frontier.generation,catalogue,saved.scope,saved.folder))
                             db.execSQL("DELETE FROM preview_proof_gap WHERE scope=? AND folder=?",arrayOf(saved.scope,saved.folder))
+                            db.execSQL("DELETE FROM preview_grid_gap WHERE scope=? AND folder=?",arrayOf(saved.scope,saved.folder))
                             // Keep exact retry locations. Their current
                             // revision is rebound below rather than losing
                             // an already acknowledged linked invalidation.
@@ -1100,6 +1129,7 @@ internal object NexusPreviewPreparation {
                     state(db,j,"preparing",0)
                     val gapMore=proofGapSlice(c,db,index,j,deadline,stop)
                     if(gapMore)more=true
+                    if(SystemClock.elapsedRealtime()<deadline&&proofGapSlice(c,db,index,j,deadline,stop,table="preview_grid_gap"))more=true
                     if(removalSlice(db,index,j,stop))more=true
                     // Reserve a small local integrity slice before potentially
                     // long remote decodes. New originals still have the
