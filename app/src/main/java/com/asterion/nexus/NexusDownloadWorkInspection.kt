@@ -279,6 +279,7 @@ private suspend fun openReceipt(c:Context,r:DownloadReceipt,onOpen:(Uri,String,S
 /** Local preview transform only: prepared pixels retain their true
  * aspect ratio, and a one-finger drag at fit belongs to the member pager.
  * Pinch and zoomed panning instead take ownership locally. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable private fun DownloadZoomPreview(
     identity:String,modifier:Modifier=Modifier,onOpen:(()->Unit)?=null,
     onZoom:(Boolean)->Unit={},content:@Composable (Modifier)->Unit
