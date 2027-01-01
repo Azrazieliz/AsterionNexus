@@ -365,8 +365,8 @@ internal object NexusArtworkKnowledge {
         for(role in setOf("K02","K04"))require(selected.count{it.getString("profile")==role}<=1)
         val themeRows=selected.filter{it.optString("profile")=="K03"}
         require(plan.themeSelections.keys.all{key->themeRows.any{it.optString("namespace")==key}}){"A selected Theme version has no matching exact file"}
-        require(themeRows.size<=1||themeRows.all(::typedConstruction)&&(profile in setOf("E03","E04")||themeRows.count{it.optBoolean("visual")}<=1)) {
-            "Multiple Themes require independently executable construction files. Multiple independent legacy visual operators cannot yet share the Theme role."
+        require(themeRows.size<=1||themeRows.all(::typedConstruction)) {
+            "Multiple Themes require independently executable construction files. A legacy visual-only operator is not an independent native scene."
         }
         val sources=selected.filter{profile!="E04"||it.optString("profile")!="K06"}.map{source(c,it,signal,allowMethodology=profile in setOf("E03","E04"))}
         val evidence=JSONArray(sources.map{it.pin})
@@ -376,7 +376,8 @@ internal object NexusArtworkKnowledge {
         val themes=sources.filter{it.pin.getString("profile")=="K03"}
         val labels=mutableListOf<String>()
         val versionLabels=mutableListOf<String>()
-        val spatialCombination=themes.size>1&&profile in setOf("E03","E04")
+        val independentCombination=themes.size>1
+        val competingLegacyThemes=independentCombination&&themeRows.count{it.optBoolean("visual")}>1
         val themeSources=JSONArray()
         var scene:JSONObject?=null
         var physicalReference:JSONObject?=null
@@ -401,7 +402,7 @@ internal object NexusArtworkKnowledge {
                 // These are binding creation-time owner values. Adjustable
                 // runtime task-context controls remain independent; do not
                 // redraw the Theme or pass guessed values for omitted X.
-                if(primary&&!spatialCombination)frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
+                if(primary&&!independentCombination)frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
                 val requestContext=scoreContext(selectedVersion,selectedThemeScores,choice?.choices.orEmpty()).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
                 val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.let{it.optJSONObject("sceneRealization")!=null||it.optJSONObject("learnedSceneRealization")!=null}==true
@@ -430,36 +431,37 @@ internal object NexusArtworkKnowledge {
                 val nativeScene=if(selectedRealization!=null){
                     val witness=selectedRealization.getJSONObject("witness")
                     require(!witness.getBoolean("qualityAccepted")&&!witness.getBoolean("canonicalWrite")&&witness.getBoolean("physicalSceneUnchanged"))
-                    if(primary){verifiedEffects=witness.getJSONArray("effects");context.put("authoredSceneEffects",verifiedEffects)}
-                    else require(verifiedEffects?.let{p.canonical(it)}==p.canonical(witness.getJSONArray("effects"))){"Selected Themes disagree on verified scene effects"}
+                    if(verifiedEffects==null){verifiedEffects=witness.getJSONArray("effects");context.put("authoredSceneEffects",verifiedEffects)}
+                    else require(p.canonical(verifiedEffects)==p.canonical(witness.getJSONArray("effects"))){"Selected Themes disagree on verified scene effects"}
                     p.copy(originalScene).put("artworkObservation",witness.getJSONObject("artworkObservation"))
                 }else originalScene
-                // No fabricated merged authority: two independent signed
-                // constructions can cooperate only if both genuinely resolve
-                // to the very same complete native scene. The second proof
-                // remains separately retained. A disjoint physical merge
-                // requires authority verification over the resulting scene.
-                if(!primary&&spatialCombination){
-                    scene=NexusSpatialThemeComposition.combine(checkNotNull(scene),nativeScene)
-                }else if(!primary){
-                    require(p.canonical(checkNotNull(scene))==p.canonical(nativeScene)){
-                        "Selected Themes resolve to different physical scenes: ${theme.row.optString("title")}. Keep the selection and change the conflicting Theme/version or controls."
-                    }
-                    require((context.optJSONObject("themeCreationScores")?.let{p.canonical(it)})==frozenScores?.let{p.canonical(it)}){
-                        "Selected Themes disagree on binding creation scores"
-                    }
-                }else scene=nativeScene
-                if(primary&&profile in setOf("E01","E02")){
-                    context.put("themeAuthority",p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest))
-                    physicalReference=NexusArtworkPhysicalReference.capture(originalScene,context.getJSONObject("themeAuthority"))
-                    // Optional actual observable projection from the verified
-                    // Theme scene, frozen before Style can transform rendering.
-                    nativeScene.optJSONObject("artworkObservation")?.takeIf{it.optString("schema")=="asterion.theme-raster-observation/1"}
-                        ?.let{projection->
-                            val wire=p.canonical(projection)
-                            context.put("themeRasterSource",p.copy(projection)).put("themeRasterWire",wire)
-                            context.getJSONObject("themeAuthority").put("projectionSha256",p.digest(wire))
+                // Reconcile compatible native facts, preserving separate proofs.
+                // PhysicalScene and artworkObservation are atomic source-bound
+                // graphs: two distinct versions cannot be spliced by the host.
+                scene=if(primary)nativeScene else NexusSpatialThemeComposition.combine(checkNotNull(scene),nativeScene)
+                if(profile in setOf("E01","E02")){
+                    val authority=p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest)
+                    val candidatePhysical=NexusArtworkPhysicalReference.capture(originalScene,authority)
+                    val projection=nativeScene.optJSONObject("artworkObservation")?.takeIf{it.optString("schema")=="asterion.theme-raster-observation/1"}
+                    val priorProjection=context.optJSONObject("themeRasterSource")
+                    // The native renderer's radiometric and raster consumers
+                    // currently share a single source pin. If two independent
+                    // providers own the distinct physical/raster coordinates,
+                    // do not certify a fictitious cross-source correspondence.
+                    if(candidatePhysical!=null||projection!=null){
+                        if(physicalReference!=null&&candidatePhysical==null&&projection!=null&&priorProjection==null||
+                            priorProjection!=null&&physicalReference==null&&candidatePhysical!=null&&projection==null){
+                            error("The selected Themes' physical and image-plane projections lack one common signed source coordinate law.")
                         }
+                        if(physicalReference==null&&priorProjection==null||candidatePhysical!=null&&projection!=null&&
+                            (physicalReference==null||priorProjection==null)){
+                            context.put("themeAuthority",authority)
+                            physicalReference=candidatePhysical
+                            projection?.let{actual->val wire=p.canonical(actual)
+                                context.put("themeRasterSource",p.copy(actual)).put("themeRasterWire",wire)
+                                context.getJSONObject("themeAuthority").put("projectionSha256",p.digest(wire))}
+                        }
+                    }else if(!context.has("themeAuthority"))context.put("themeAuthority",authority)
                 }
                 evidence.put(JSONObject().put("source",theme.pin).put("version",version)
                     .put("constructionDigest",constructionDigest).put("receipt",reply.optJSONObject("receipt"))
@@ -467,8 +469,8 @@ internal object NexusArtworkKnowledge {
                         frozenScores?.let{put("themeCreationScores",p.copy(it))}
                         selectedRealization?.let{put("authoredSceneRealization",it)}
                     })
-                if(primary&&!spatialCombination)context.put("themeVersion",version)
-                if(spatialCombination)themeSources.put(JSONObject().put("authority",theme.pin)
+                if(primary&&!independentCombination)context.put("themeVersion",version)
+                if(independentCombination)themeSources.put(JSONObject().put("authority",theme.pin)
                     .put("version",version).put("constructionDigest",constructionDigest).apply{
                         frozenScores?.let{put("creationScores",p.copy(it))}
                         put("taskContext",requestContext.apply{remove("characterKnowledge")})
@@ -482,7 +484,7 @@ internal object NexusArtworkKnowledge {
                 evidence.put(JSONObject().put("source",theme.pin).put("scope","legacy-visual-study"))
             }
         }
-        if(spatialCombination){
+        if(independentCombination){
             // Each exact native source is separately verified by its own
             // signed closure. This is a structural compatible union, not
             // evidence that its combined rendering or physics is qualified.
@@ -613,7 +615,7 @@ internal object NexusArtworkKnowledge {
             // Competing single-source raster layouts cannot overwrite the
             // independently executed typed scene composition. Their exact
             // source receipts stay retained, and E03 can use original views.
-            !(spatialCombination&&it.getString("profile")=="K03")}
+            !(competingLegacyThemes&&it.getString("profile")=="K03")}
         val rules=NexusVisualKnowledge.production(c,profile,legacy,signal,pagedMotion=pagedMotion)
         for(i in 0 until rules.length()){
             val rule=rules.getJSONObject(i)

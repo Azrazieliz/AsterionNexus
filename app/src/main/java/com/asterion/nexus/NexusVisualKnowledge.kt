@@ -505,46 +505,60 @@ internal object NexusVisualKnowledge {
         val path=mutableSetOf<String>()
         val seen=mutableMapOf<String,JSONObject>()
         val byRole=mutableMapOf<String,JSONObject>()
-        fun visit(row:JSONObject):JSONObject{
+        data class Pending(val pin:NexusPrivateReviewSource.Binding,val rule:JSONObject,val parents:JSONArray,var next:Int=0)
+        val stack=java.util.ArrayDeque<Pending>()
+        fun begin(row:JSONObject){
             signal.throwIfCanceled()
             val pin=files.binding(row)
             seen[pin.namespace]?.let{
                 require(it.getString("sha256")==pin.sha&&it.getString("revision")==pin.revision){"Incompatible Knowledge revisions"}
-                return it
+                return
             }
-            require(path.size<4&&path.add(pin.namespace)){"Cyclic or excessive Knowledge closure"}
-            val current=study(c,row,signal,wires,pagedMotion)
-            val parents=current.record.getJSONArray("parents")
-            for(i in 0 until parents.length()){
-                val exact=parents.getJSONObject(i)
-                val parent=visit(files.resolve(c,exact.getString("namespace"),exact.getString("sha256")))
-                require(parent.getString("manifestChunk")==exact.getString("manifestChunk")&&
-                    parent.getString("revision")==exact.getString("revision")&&parent.getString("profile")==exact.getString("profile")&&
-                    parent.getDouble("strength")==exact.getDouble("strength")&&
-                    Json.parseToJsonElement(parent.optJSONObject("proportions")?.toString()?:"null")==
-                        Json.parseToJsonElement(exact.optJSONObject("proportions")?.toString()?:"null")&&
-                    Json.parseToJsonElement(parent.optJSONObject("relations")?.toString()?:"null")==
-                        Json.parseToJsonElement(exact.optJSONObject("relations")?.toString()?:"null")&&
-                    Json.parseToJsonElement(parent.optJSONObject("structure")?.toString()?:"null")==
-                        Json.parseToJsonElement(exact.optJSONObject("structure")?.toString()?:"null")&&
-                    Json.parseToJsonElement(parent.getJSONObject("model").toString())==Json.parseToJsonElement(exact.getJSONObject("model").toString())){
-                    "Embedded rule differs from its signed source"
-                }
-            }
-            path.remove(pin.namespace)
-            if(motionStack&&pin.profile=="K06"){
-                // Only direct, separately reopened Motion roots may share a
-                // role. They retain independent hashes in the output closure.
-                require(path.isEmpty()&&parents.length()==0){"Motion must be an independent screen study"}
-                motions[pin.namespace]=current.rule
-            }else if(characterStack&&pin.profile=="K01"){
-                require(path.isEmpty()&&parents.length()==0){"Each Character appearance source must be independently reopened"}
-                characters[pin.namespace]=current.rule
-            }else if(!writingStack)require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
-            seen[pin.namespace]=current.rule
-            return current.rule
+            // Iterative ancestry traversal has no artificial dependency-depth
+            // ceiling or recursive Java stack. Exact active cycles still fail.
+            require(path.add(pin.namespace)){"Cyclic Knowledge closure"}
+            val actual=study(c,row,signal,wires,pagedMotion)
+            stack.addLast(Pending(pin,actual.rule,actual.record.getJSONArray("parents")))
         }
-        selected.forEach{visit(it)}
+        fun verify(parent:JSONObject,exact:JSONObject){
+            require(parent.getString("sha256")==exact.getString("sha256")&&parent.getString("manifestChunk")==exact.getString("manifestChunk")&&
+                parent.getString("revision")==exact.getString("revision")&&parent.getString("profile")==exact.getString("profile")&&
+                parent.getDouble("strength")==exact.getDouble("strength")&&
+                Json.parseToJsonElement(parent.optJSONObject("proportions")?.toString()?:"null")==
+                    Json.parseToJsonElement(exact.optJSONObject("proportions")?.toString()?:"null")&&
+                Json.parseToJsonElement(parent.optJSONObject("relations")?.toString()?:"null")==
+                    Json.parseToJsonElement(exact.optJSONObject("relations")?.toString()?:"null")&&
+                Json.parseToJsonElement(parent.optJSONObject("structure")?.toString()?:"null")==
+                    Json.parseToJsonElement(exact.optJSONObject("structure")?.toString()?:"null")&&
+                Json.parseToJsonElement(parent.getJSONObject("model").toString())==Json.parseToJsonElement(exact.getJSONObject("model").toString())){
+                "Embedded rule differs from its signed source"
+            }
+        }
+        for(row in selected){
+            begin(row)
+            while(stack.isNotEmpty()){
+                signal.throwIfCanceled()
+                val current=stack.peekLast();val pin=current.pin
+                if(current.next<current.parents.length()){
+                    val exact=current.parents.getJSONObject(current.next)
+                    val parent=seen[exact.getString("namespace")]
+                    if(parent==null){
+                        begin(files.resolve(c,exact.getString("namespace"),exact.getString("sha256")))
+                        continue
+                    }
+                    verify(parent,exact);current.next++;continue
+                }
+                stack.removeLast();path.remove(pin.namespace)
+                if(motionStack&&pin.profile=="K06"){
+                    require(stack.isEmpty()&&current.parents.length()==0){"Motion must be an independent screen study"}
+                    motions[pin.namespace]=current.rule
+                }else if(characterStack&&pin.profile=="K01"){
+                    require(stack.isEmpty()&&current.parents.length()==0){"Each Character appearance source must be independently reopened"}
+                    characters[pin.namespace]=current.rule
+                }else if(!writingStack)require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
+                seen[pin.namespace]=current.rule
+            }
+        }
         if(writingStack)return JSONArray(seen.values.toList())
         return JSONArray(roles.keys.flatMap{role->
             if(motionStack&&role=="K06")motions.values.toList() else if(characterStack&&role=="K01")characters.values.toList() else listOfNotNull(byRole[role])
