@@ -54,7 +54,8 @@ internal object NexusVoicePhrases {
     fun measuredPlan(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,delivery:NexusVoiceDelivery?=null,
                      selectedVoice:JSONObject?=null,perLineVoices:List<JSONObject?>?=null,progress:(String)->Unit):String{
         require(selectedVoice==null||perLineVoices==null)
-        val count=NexusVoiceScript.rows(script,true).size
+        val authoredRows=NexusVoiceScript.rows(script,true)
+        val count=authoredRows.size
         val selected=perLineVoices?:List(count){selectedVoice}
         require(selected.size==count)
         // Exactly the same selected source pins which ordinary rendering
@@ -84,8 +85,9 @@ internal object NexusVoicePhrases {
             val fullSelected=selected[line]!=null
             val actualRoute=learnedRoute.takeUnless{fullSelected}
             progress("Planning exact vocal timing · ${++attempted} measured segments")
+            val requested=if(pronunciationChoice)NexusVoiceLanguage.requested(authoredRows[line].getString("text"),inventory.phones.map{it.language}) else ""
             val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan")
-                .put("text",text).put("language","").put("phones",JSONArray()).put("notes",JSONArray())
+                .put("text",text).put("language",requested).put("phones",JSONArray()).put("notes",JSONArray())
                 .put("seed",JSONArray(List(32){0})).apply{actualRoute?.let{put("audioSpecialistRoute",it)};if(fullSelected)put("describeSelectedVocalPlanning",true);delivery?.let{put("voiceDelivery",it.wire())}}
             if(contextual)request.put("planningPrior",JSONObject().put("policy",contextPolicy).put("ordinal",accepted).put("previousText",history))
             if(pronunciationChoice)request.put("pronunciationChoicePolicy",NexusVoicePronunciationChoice.POLICY)
@@ -94,7 +96,7 @@ internal object NexusVoicePhrases {
                 require(observed.getString("revision")==pin.revision&&observed.getBoolean("planOnly")&&
                     observed.getInt("sampleRate")==inventory.rate&&observed.getInt("frames") in 1..inventory.samples&&
                     observed.getInt("phoneCount") in 1..inventory.capacity)
-                if(pronunciationChoice)NexusVoicePronunciationChoice.verify(observed,text,"",observed.getInt("phoneCount"))
+                if(pronunciationChoice)NexusVoicePronunciationChoice.verify(observed,text,requested,observed.getInt("phoneCount"))
                 actualRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
                 if(fullSelected){
                     require(!observed.has("audioSpecialistSelection"))
@@ -148,7 +150,7 @@ internal object NexusVoicePhrases {
         val route=NexusMeasuredProduction.current(c,pin,permit)
         require(methodology==null||route==null&&approvedTask==null&&permit==null)
         val methodAuthority=methodology?.let{NexusAudioMethodology.identity(c,it,project.orEmpty())}
-        require(!ownedArtist||route==null&&approvedTask==null&&permit==null&&character?.optString("profile")=="K05")
+        require(!ownedArtist||route==null&&approvedTask==null&&permit==null&&character?.optString("profile") in setOf("K01","K05"))
         if(approvedTask!=null)require(route==null&&permit==null&&literalText&&character!=null&&!listening&&!reopenOnly)
         fun current(){
             originalInitiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
@@ -370,13 +372,28 @@ internal object NexusVoicePhrases {
             }
         if(artistEnvelope)identity.put("artistVoiceEnvelopePolicy",NexusVoiceArtistEnvelope.POLICY)
         val artistObservation=if(artistEnvelope)NexusVoiceArtistEnvelope.Summary(checkNotNull(requiredVoice),knowledge)else null
+        // Language guidance must not change the identity of an existing take.
+        // The acquired controller still resolves the actual pronunciation; an
+        // unequivocal script only constrains which signed inventory may answer.
+        val previousLanguage=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val languageRetained=previousLanguage.isDirectory&&(File(previousLanguage,"0.json").isFile||File(previousLanguage,"0.json.bak").isFile||
+            File(previousLanguage,"phrases.wav").length()>44L||File(previousLanguage,"audio-publication.signed").isFile||File(previousLanguage,"audio-publication.signed.bak").isFile)
+        val languageGuidance=route==null&&approvedTask==null&&originalSinging==null&&!languageRetained&&
+            lines.any{NexusVoicePronunciationChoice.automatic(it)&&it.getString("language").isEmpty()&&NexusVoiceLanguage.hint(it.getString("text"))!=null}
+        if(languageGuidance)identity.put("voiceScriptLanguagePolicy",NexusVoiceLanguage.POLICY)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"phrases.wav")
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
         var pagedRecovery=false
+        fun requestedLanguage(line:JSONObject,inventory:NexusVoiceInventory.Snapshot):String{
+            val explicit=line.getString("language")
+            return if(!languageGuidance||explicit.isNotEmpty()||!NexusVoicePronunciationChoice.automatic(line))explicit
+            else NexusVoiceLanguage.requested(line.getString("text"),inventory.phones.map{it.language})
+        }
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
+                if(languageGuidance)require(record.getString("voiceScriptLanguagePolicy")==NexusVoiceLanguage.POLICY)
                 pagedRecovery=record.has("phraseTimeline")
                 checkPublication(record,length,maximumWave,reference)
                 originalExpressionPhones?.let{ids->
@@ -425,7 +442,7 @@ internal object NexusVoicePhrases {
                     require(retained.size==lines.size)
                     for(i in lines.indices)if(NexusVoicePronunciationChoice.automatic(lines[i])){
                         val phrase=retained.row(i);val line=lines[i]
-                        NexusVoicePronunciationChoice.verify(phrase,line.getString("text"),phrase.getString("language"),
+                        NexusVoicePronunciationChoice.verify(phrase,line.getString("text"),line.getString("language").ifBlank{phrase.getString("language")},
                             phrase.getJSONObject("timeline").getJSONArray("segments").length())
                     }
                 }
@@ -660,7 +677,8 @@ internal object NexusVoicePhrases {
                     signal.throwIfCanceled()
                     progress("Phrase ${index+1} of ${lines.size} · $frames frames retained")
                     val checkpoint=AtomicFile(File(dir,"$index.json"))
-                    val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
+                    val locale=requestedLanguage(line,inventory)
+                    val request=p.copy(line).put("language",locale).put("mode","produce").put("knowledge",knowledge)
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
                     if(artistEnvelope)request.put("artistVoiceEnvelopePolicy",NexusVoiceArtistEnvelope.POLICY)
                     owned?.let{request.put("ownedVocalArticulation",it)}
@@ -704,7 +722,8 @@ internal object NexusVoicePhrases {
                     if(realizePitch)NexusVoicePitchRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(realizeScorePitch)NexusVoicePitchRealization.verifyScore(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(realizeSpectrum)NexusVoiceSpectralRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
-                    if(choosePronunciation)NexusVoicePronunciationChoice.verify(record,line.getString("text"),record.getString("language"),
+                    if(locale.isNotEmpty())require(record.getString("language")==locale){"The acquired Voice renderer changed the requested language."}
+                    if(choosePronunciation)NexusVoicePronunciationChoice.verify(record,line.getString("text"),locale.ifBlank{record.getString("language")},
                         record.getJSONObject("timeline").getJSONArray("segments").length())
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     owned?.let{NexusVoiceArtists.verifyOrdinary(record,it,record.getInt("sampleRate"),record.getJSONObject("timeline").getInt("end"))}
@@ -942,7 +961,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(!measured)try{
             val loaded=withContext(Dispatchers.IO){
                 val rows=NexusKnowledgeFiles.entries(c).filter{row->row.optString("project").let{it.isBlank()||it==project}&&
-                    (NexusVisualKnowledge.accepts(row,"E06")||NexusVoiceArtists.accepts(row,project))}.onEach{NexusVisualKnowledge.label(it)}
+                    (NexusVisualKnowledge.accepts(row,"E06")||NexusVoiceArtists.acceptsOrdinary(row,project))}.onEach{NexusVisualKnowledge.label(it)}
                 Triple(rows,NexusVoiceDirections.latest(c,pin,project,simpleTask),NexusAudioMethodology.choices(c,project))
             }
             characters=loaded.first;savedDirection=loaded.second;methods=loaded.third
@@ -1117,21 +1136,21 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             NexusAudioMethodologyPicker(methods,chosenMethod,missingMethod,idle){row->
                 chosenMethod=row;missingMethod=false
             }
-            chosen?.takeIf{it.optString("profile")=="K05"}?.let{row->
-                if(NexusVoiceArtists.accepts(row,project)){
+            chosen?.let{row->
+                if(NexusVoiceArtists.acceptsOrdinary(row,project)){
                     Row{
-                        Checkbox(ownedArtist,{ownedArtist=it},enabled=idle&&ownedController&&(!ownedArtist||NexusVisualKnowledge.accepts(row,"E06")))
-                        Text("Owned original vocal realization",modifier=Modifier.padding(top=10.dp))
+                        Checkbox(ownedArtist,{ownedArtist=it},enabled=idle&&(if(ownedArtist)NexusVisualKnowledge.accepts(row,"E06")else ownedController))
+                        Text("Native Knowledge vocal realization",modifier=Modifier.padding(top=10.dp))
                     }
                     if(!ownedController)Text("Owned vocal realization is inactive until a compatible Voice controller is retained. Existing envelope conditioning is separate.",style=MaterialTheme.typography.bodySmall)
                     else if(ownedArtist)Text("Uses the actual compatible acquired vocal law and existing source-owner clip. This is not an identity or listening-quality guarantee.",style=MaterialTheme.typography.bodySmall)
                     else Text("Acoustic envelope conditioning only.",style=MaterialTheme.typography.bodySmall)
-                }else Text("Artist acoustic envelope conditioning.",style=MaterialTheme.typography.bodySmall)
+                }else Text("Acoustic reference conditioning only; no acquired voice identity is claimed.",style=MaterialTheme.typography.bodySmall)
             }
             if(chooseVoice)AlertDialog(onDismissRequest={chooseVoice=false},title={Text("Choose voice")},text={
                 Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
                     TextButton(onClick={chosen=null;ownedArtist=false;missingVoice=null;chooseVoice=false}){Text("Independent voice")}
-                    for(row in characters)TextButton(onClick={chosen=row;ownedArtist=NexusVoiceArtists.accepts(row,project)&&(ownedController||!NexusVisualKnowledge.accepts(row,"E06"));missingVoice=null;chooseVoice=false}){Text(NexusVisualKnowledge.label(row))}
+                    for(row in characters)TextButton(onClick={chosen=row;ownedArtist=NexusVoiceArtists.acceptsOrdinary(row,project);missingVoice=null;chooseVoice=false}){Text(NexusVisualKnowledge.label(row)+" · "+NexusVoiceArtists.ordinaryLabel(row,project))}
                 }
             },confirmButton={TextButton(onClick={chooseVoice=false}){Text("Close")}})
         }

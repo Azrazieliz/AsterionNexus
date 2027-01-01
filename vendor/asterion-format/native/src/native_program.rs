@@ -2229,11 +2229,16 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                     .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: acquired pronunciation workspace")?;
                 self.memory.reserve(workspace)?;self.account_memory_work()?;
                 let used=std::cell::Cell::new(0u64);let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
-                let chosen=voice_pronunciation_choice::choose(&request,&|n|{
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: observed pronunciation memory")?;
+                let resources=voice_pronunciation_choice::CompositionResources{memory:available,work:remaining,
+                    cancel:self.budget.cancellation(),peak:std::cell::Cell::new(0)};
+                let chosen=voice_pronunciation_choice::choose_with_resources(&request,Some(&resources),&|n|{
                     self.budget.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: acquired pronunciation work")?;
                     if next>remaining{return Err("E_RESOURCE_EXHAUSTED: acquired pronunciation selection".into())}used.set(next);Ok(())
                 });
-                self.budget.charge(used.get(),0)?;chosen?
+                let peak=resources.peak.get();self.budget.charge(used.get(),0)?;
+                if peak>0{self.memory.reserve(peak)?;self.account_memory_work()?;}
+                chosen?
             }
             "voice.balance-delivery-clock"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;
@@ -2921,6 +2926,24 @@ mod tests{
         let out=execute(&program,&input,&mut b,&mut|_,_,_,_|Err("no effects".into()))?;
         assert_eq!(out["pronunciation"],input["decoded"]["values"][1]["value"]);
         assert_eq!(out["proof"]["frontierComplete"],false);assert_eq!(out["proof"]["phoneCount"],2);Ok(())
+    }
+    #[test]fn native_dispatch_composes_signed_observed_japanese_fragments_without_numerical_score()->Result<()>{
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+            "body":{"op":"voice.select-acquired-pronunciation","request":{"op":"input","path":""}}});
+        let inventory=json!([{"id":1,"language":"ja"},{"id":2,"language":"ja"}]);
+        let doc=json!({"component":"phonology","captured_context":{"transcript":"あい"},"value":{"language":"ja","units":[
+            {"phone":1,"start":0,"end":1,"stress":0.6,"boundary":"word"},
+            {"phone":2,"start":1,"end":2,"stress":0.3,"boundary":"word"}]}});
+        let raw=serde_json::to_string(&doc)?;let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let memory=voice_pronunciation_choice::observed_memory(&json!({(root.clone()):raw}),&inventory,4,&|_|Ok(()))?;
+        let input=json!({"policy":voice_pronunciation_choice::POLICY,"transcript":"いあい","language":"ja","capacity":4,
+            "inventory":inventory,"decoded":{"complete":true,"values":[]},"observedMemory":memory});
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let out=execute(&program,&input,&mut b,&mut|_,_,_,_|Err("no effects".into()))?;
+        assert_eq!(out["proof"]["method"],"observed-grapheme-composition");
+        assert_eq!(out["proof"]["observedEvidence"],json!([root]));assert!(out["proof"]["nativeLogProbability"].is_null());
+        assert_eq!(out["pronunciation"]["units"].as_array().unwrap().iter().map(|u|u["phone"].as_u64().unwrap()).collect::<Vec<_>>(),vec![2,1,2]);
+        Ok(())
     }
     #[test]fn cancelled_symbolic_scope_retains_admitted_copy_work(){
         let cancel=AtomicBool::new(false);

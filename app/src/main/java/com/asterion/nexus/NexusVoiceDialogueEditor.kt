@@ -29,7 +29,8 @@ internal fun NexusVoiceDialogueEditor(activity:NexusArrangementActivity,pin:Nexu
     DisposableEffect(Unit){onDispose{active?.cancel()}}
     val pref=c.getSharedPreferences("nexus-voice-dialogue-"+NexusCorpusProtocol.digest(pin.sha+"/"+project),android.content.Context.MODE_PRIVATE)
     LaunchedEffect(pin,project){
-        runCatching{withContext(Dispatchers.IO){NexusVisualKnowledge.list(c,"E06").filter{row->row.optString("project").let{it.isBlank()||it==project}}}}
+        runCatching{withContext(Dispatchers.IO){(NexusVisualKnowledge.list(c,"E06")+NexusKnowledgeFiles.entries(c,CancellationSignal()).filter{NexusVoiceArtists.acceptsOrdinary(it,project)})
+            .distinctBy{it.getString("sha256")}.filter{row->row.optString("project").let{it.isBlank()||it==project}}}}
             .onSuccess{choices=it}.onFailure{if(it is CancellationException)throw it;status="Voice Knowledge unavailable; independent speakers remain available."}
         pref.getString("draft",null)?.let{raw->
             val draft=JSONObject(raw);script=draft.getString("script");seed=draft.getString("seed");pause=draft.getString("pause");maximum=draft.getString("maximum")
@@ -56,7 +57,7 @@ internal fun NexusVoiceDialogueEditor(activity:NexusArrangementActivity,pin:Nexu
             AlertDialog(onDismissRequest={choosing=null},title={Text("Voice for $name")},text={
                 Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
                     TextButton(onClick={selected=selected+(name to null);missing=missing-name;choosing=null}){Text("Independent voice")}
-                    for(row in choices)TextButton(onClick={selected=selected+(name to row);missing=missing-name;choosing=null}){Text(NexusVisualKnowledge.label(row))}
+                    for(row in choices)TextButton(onClick={selected=selected+(name to row);missing=missing-name;choosing=null}){Text(NexusVisualKnowledge.label(row)+" · "+NexusVoiceArtists.ordinaryLabel(row,project))}
                 }
             },confirmButton={TextButton(onClick={choosing=null}){Text("Close")}})
         }

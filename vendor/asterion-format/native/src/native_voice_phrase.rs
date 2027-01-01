@@ -616,7 +616,7 @@ impl NativeSession{
                 q.get("pitchRealizationPolicy").is_some()||q.get("scorePitchRealizationPolicy").is_some()||q.get("spectralRealizationPolicy").is_some()||
                 !matches!(q["mode"].as_str(),Some("inspect"|"produce"))||
                 q["knowledge"].as_array().is_some_and(|rows|!rows.is_empty()){
-                return Err("E_SCOPE: owned original Artist articulation is independent of envelope or unrelated routes".into());
+                return Err("E_SCOPE: owned original vocal articulation is independent of envelope or unrelated routes".into());
             }
             Some(owned_articulation::select(self,config,q,b,&cancel)?)
         }else{None};
@@ -808,7 +808,12 @@ impl NativeSession{
         }
         let verify_pronunciation=|receipt:&Value,pronunciation:&Value,segments:&[Value],b:&mut Budget<'_>|->Result<()>{
             let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-            let result=pronunciation_choice::verify(receipt,pronunciation,text,locale,&config["phoneInventory"],capacity,segments,&|n|{
+            let memory=(b.limits.memory_bytes/2).min(self.available_memory()?/2);
+            let resources=pronunciation_choice::CompositionResources{memory,work:remaining,cancel:&cancel,peak:std::cell::Cell::new(0)};
+            // Recompute the same signed lattice under actual live resource
+            // authority rather than trusting source digests supplied by PCM.
+            let _reservation=if receipt["method"]=="observed-grapheme-composition"{Some(self.reserve_external(memory)?)}else{None};
+            let result=pronunciation_choice::verify_with_memory(receipt,pronunciation,text,locale,&config["phoneInventory"],capacity,segments,&config["observedPronunciationMemory"],Some(&resources),&|n|{
                 b.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: selected Voice pronunciation work")?;
                 if next>remaining{return Err("E_RESOURCE_EXHAUSTED: selected Voice pronunciation verification".into())}used.set(next);Ok(())
             });b.charge(used.get(),0)?;result
@@ -847,7 +852,7 @@ impl NativeSession{
             let mut cursor=0;
             for segment in units{
                 let next=segment["end"].as_u64().filter(|n|*n>cursor&&*n<=end).ok_or("E_INTEGRITY: acquired Voice plan timing")?;
-                if segment["start"]!=cursor||!segment["phone"].as_u64().is_some_and(|id|languages.contains_key(&id)){
+                if segment["start"]!=cursor||!segment["phone"].as_u64().is_some_and(|id|languages.get(&id).is_some_and(|language|locale.is_empty()||*language==locale)){
                     return Err("E_INTEGRITY: acquired Voice plan coverage".into())
                 }
                 cursor=next;

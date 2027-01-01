@@ -58,7 +58,13 @@ internal object NexusAudioStudioRetakeJob{
         val voice=NexusAudioStudioJob.rows(source.optJSONArray("voices")).singleOrNull()?.let{
             NexusAudioStudioJob.exact(c,it,"E06",project)
         }
-        val owned=voice?.let{NexusVoiceArtists.accepts(it,project)}==true
+        // The actual saved native result, not present-day UI availability,
+        // determines the retake's voice route.
+        val owned=exact.take.data.has("ownedVocalArticulation")
+        require(!owned||voice!=null&&NexusVoiceArtists.acceptsOrdinary(voice,project)){
+            "The exact original vocal law is unavailable; no substitute was selected."
+        }
+        if(source.has("ownedVocalRoute"))require(source.getBoolean("ownedVocalRoute")==owned)
         val row=exact.lines[index]
         val text=request.getString("text")
         require(text.isNotBlank())

@@ -416,7 +416,7 @@ internal class NexusNativeSurface(
         if(privateReview!=null&&((durable&&!savedCreativeKnowledge)||(!packedExecutable&&grant!=null)))return
         val artistDependency=if(integratedExecutable&&privateReview?.profile=="E06"&&!durable)
             (pendingArtistVoice?:dependencyUris.singleOrNull())?.takeIf{uri->
-                runCatching{NexusPrivateReviewSource.parse(applicationContext,uri).let{it.kind=="knowledge"&&it.profile=="K05"}}.getOrDefault(false)
+                runCatching{NexusPrivateReviewSource.parse(applicationContext,uri).let{it.kind=="knowledge"&&it.profile in setOf("K01","K05")}}.getOrDefault(false)
             }else null
         val dependencies=if(artistDependency!=null)listOf(artistDependency)else if(grant!=null||durable&&savedCreativeKnowledge)dependencyUris.toList()else emptyList()
         val lazyCatalog=durable&&savedCreativeKnowledge&&dependencyCatalog
@@ -538,15 +538,15 @@ internal class NexusNativeSurface(
                         pendingArtistVoice=null
                         val actual=runCatching{
                             val pin=NexusPrivateReviewSource.parse(applicationContext,chosen)
-                            require(pin.kind=="knowledge"&&pin.profile=="K05")
+                            require(pin.kind=="knowledge"&&pin.profile in setOf("K01","K05"))
                             val row=NexusKnowledgeFiles.metadata(applicationContext,pin)
-                            require(NexusVoiceArtists.accepts(row,productionProject.orEmpty())&&NexusKnowledgeFiles.requireStudySelection(applicationContext,row)==pin)
+                            require(NexusVoiceArtists.acceptsOrdinary(row,productionProject.orEmpty())&&NexusKnowledgeFiles.requireStudySelection(applicationContext,row)==pin)
                             pin
                         }.getOrNull()
                         if(actual!=null){
                             dependencyUris=(dependencyUris.filterNot{uri->runCatching{NexusPrivateReviewSource.parse(applicationContext,uri).profile in setOf("K01","K05")}.getOrDefault(false)}+chosen).distinct()
                             dependencyAction.text="Files ("+dependencyUris.size+")"
-                        }else dependencyIssue="The selected Artist voice revision changed. Select the exact Artist again."
+                        }else dependencyIssue="The selected vocal Knowledge revision changed. Select its exact source again."
                     }
                 }
                 if(savedCreativeKnowledge&&!durable&&session!=null){
@@ -866,7 +866,7 @@ internal class NexusNativeSurface(
         if(integratedExecutable&&privateReview?.profile=="E06"){
             val receiver=checkNotNull(privateReview)
             inspectionActions.addView(Button(activity).apply{
-                text="Use an Artist voice";isAllCaps=false
+                text="Use a Character or Artist voice";isAllCaps=false
                 setOnClickListener{chooseArtistVoice(surface,receiver)}
             })
         }
@@ -1157,21 +1157,21 @@ internal class NexusNativeSurface(
         val cancellation=CancellationSignal().also{selectionSignal=it}
         val project=productionProject.orEmpty()
         io.execute{
-            val choices=runCatching{NexusKnowledgeFiles.entries(applicationContext,cancellation).filter{NexusVoiceArtists.accepts(it,project)}}
+            val choices=runCatching{NexusKnowledgeFiles.entries(applicationContext,cancellation).filter{NexusVoiceArtists.acceptsOrdinary(it,project)}}
             runOnUiThread{
                 if(disposed.get()||view!==surface||cancellation.isCanceled)return@runOnUiThread
                 choices.fold(onSuccess={rows->
-                    val builder=AlertDialog.Builder(activity).setTitle("Artist voice · native Voice workspace").setNegativeButton("Cancel",null)
-                    if(rows.isEmpty())builder.setMessage("No retained Artist with an owned vocal operation is available.")
+                    val builder=AlertDialog.Builder(activity).setTitle("Knowledge voice · native Voice workspace").setNegativeButton("Cancel",null)
+                    if(rows.isEmpty())builder.setMessage("No retained Character or Artist with an owned vocal operation is available.")
                     else builder.setItems(rows.map(NexusVisualKnowledge::label).toTypedArray()){_,index->
                         val selected=rows[index]
                         selectionSignal?.cancel()
                         val access=CancellationSignal().also{selectionSignal=it}
-                        status.text="Reopening the selected Artist voice and Voice edition…"
+                        status.text="Reopening the selected native vocal source and Voice edition…"
                         io.execute{
                             val exact=runCatching{
-                                val artist=NexusVoiceArtists.exact(applicationContext,selected,project,access)
-                                require(NexusVoiceArtists.compatible(applicationContext,producer,access)){"This Voice edition does not declare the actual Artist vocal cooperation role."}
+                                val artist=NexusVoiceArtists.exactOrdinary(applicationContext,selected,project,access)
+                                require(NexusVoiceArtists.compatible(applicationContext,producer,access,artist.profile)){"This Voice edition does not declare the selected native vocal cooperation role."}
                                 Intent(activity,NexusNativeAsterionActivity::class.java)
                                     .setData(NexusPrivateReviewSource.uri(applicationContext,producer))
                                     .putExtra(NexusVoiceArtists.EXTRA,NexusPrivateReviewSource.uri(applicationContext,artist).toString())
@@ -1179,7 +1179,7 @@ internal class NexusNativeSurface(
                             }
                             runOnUiThread launch@{
                                 if(disposed.get()||view!==surface||access.isCanceled)return@launch
-                                exact.fold(onSuccess={activity.startActivity(it)},onFailure={status.text=it.message?:"Artist voice could not be reopened"})
+                                exact.fold(onSuccess={activity.startActivity(it)},onFailure={status.text=it.message?:"Native Knowledge voice could not be reopened"})
                             }
                         }
                     }

@@ -10,8 +10,16 @@ class NexusVoiceDirectMaterializationTest{
         assertFalse(NexusIntegratedLearning.requiresWriting("E09"))
         assertFalse(NexusIntegratedLearning.requiresWriting("E08"))
         assertFalse(NexusIntegratedLearning.retainsWriting("E08",org.json.JSONObject().put("directRecognitionOnly",true)))
-        for(profile in listOf("E01","E02","E03","E04","E05"))
-            assertTrue(profile,NexusIntegratedLearning.requiresWriting(profile))
+        for(profile in listOf("E01","E02","E03","E04","E05")) {
+            assertFalse(profile,NexusIntegratedLearning.requiresWriting(profile))
+            assertFalse(profile,NexusIntegratedLearning.retainsWriting(profile,null))
+            val direct=org.json.JSONObject().put("directProductionOnly",true)
+            assertFalse(profile,NexusIntegratedLearning.retainsWriting(profile,direct))
+            assertTrue(profile,NexusJointActivation.directSpecialist(profile,direct))
+            val paired=org.json.JSONObject().put("resolverCheckpoint","a".repeat(64))
+            assertTrue(profile,NexusIntegratedLearning.retainsWriting(profile,paired))
+            assertFalse(profile,NexusJointActivation.directSpecialist(profile,paired))
+        }
     }
     @Test fun directEstimateCannotBeReusedWithAnUnexpectedInterpreter(){
         val basis=NexusEditionEstimate.Basis("E06","checkpoint",null,null)

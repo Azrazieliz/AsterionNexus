@@ -1,10 +1,13 @@
 //! Select an actually emitted, structurally complete acquired pronunciation.
-//! No spelling-to-phone fabrication, source recordings, dictionary fallback,
-//! external intelligence or claim of intelligibility. The old exact-one
+//! No spelling-to-phone fabrication, external dictionary or inference from
+//! generated waveforms. The optional signed observation memory composes only
+//! actually aligned grapheme/phone fragments on novel utterances. No claim
+//! of pronunciation quality or intelligibility. The old exact-one
 //! decoder contract remains available to historical signed controllers.
 use crate::{Result,operative};
 use serde_json::{json,Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
+use sha2::{Digest,Sha256};
 pub(crate) const POLICY:&str="asterion.voice-acquired-pronunciation-choice/1";
 
 fn inventory(rows:&Value)->Result<BTreeMap<u64,&str>>{
@@ -44,7 +47,155 @@ fn validate(value:&Value,text:&str,locale:&str,phones:&BTreeMap<u64,&str>,capaci
     if chars[furthest..].iter().any(|c|!c.is_whitespace())||!chars.iter().any(|c|!c.is_whitespace()){return Ok(None)}
     Ok(Some(ids))
 }
+const MEMORY:&str="asterion.voice-observed-phonology-memory/1";
+const COMPOSITION:&str="observed-grapheme-composition";
+
+// A source fragment is the union of overlapping, positively observed
+// grapheme-phone spans. Splitting at a grapheme or inventing a phone ID is
+// prohibited. Ambiguous correspondences are removed, not silently averaged.
+fn fragments(text:&str,units:&[Value])->Vec<(String,Vec<Value>)>{
+    let chars=text.chars().collect::<Vec<_>>();
+    let mut result=Vec::new();let mut at=0;
+    while at<units.len(){
+        let Some(start)=units[at]["start"].as_u64().map(|x|x as usize)else{return vec![]};
+        let Some(mut end)=units[at]["end"].as_u64().map(|x|x as usize)else{return vec![]};
+        if end<=start||end>chars.len(){return vec![]}
+        let mut next=at+1;
+        while next<units.len(){
+            let Some(first)=units[next]["start"].as_u64().map(|x|x as usize)else{return vec![]};
+            let Some(last)=units[next]["end"].as_u64().map(|x|x as usize)else{return vec![]};
+            if last<=first||last>chars.len(){return vec![]}
+            if first>=end{break}
+            end=end.max(last);next+=1;
+        }
+        if chars[start..end].iter().any(|c|!c.is_whitespace()){
+            let group=units[at..next].iter().map(|u|{
+                let mut row=u.clone(); row["start"]=json!(u["start"].as_u64().unwrap()-start as u64);
+                row["end"]=json!(u["end"].as_u64().unwrap()-start as u64);row
+            }).collect();
+            result.push((chars[start..end].iter().collect(),group));
+        }
+        at=next;
+    }
+    result
+}
+fn signature(units:&[Value])->Vec<(u64,u64,u64)>{
+    units.iter().map(|u|(u["phone"].as_u64().unwrap_or(0),u["start"].as_u64().unwrap_or(u64::MAX),u["end"].as_u64().unwrap_or(0))).collect()
+}
+/// Lower only the actual acquired exact source observations which passed the
+/// initial dual-journal authority. This is a compact reusable orthographic
+/// memory, separate from the already trained numerical phonology decoder.
+/// No prior hypothesized or synthesized pronunciation becomes a teacher.
+pub(crate) fn observed_memory(observations:&Value,inventory_rows:&Value,capacity:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Value>{
+    let phones=inventory(inventory_rows)?;
+    let mut groups=BTreeMap::<(String,String),(Vec<Value>,BTreeSet<String>,bool)>::new();
+    for (digest,raw) in observations.as_object().into_iter().flatten(){
+        let Some(raw)=raw.as_str()else{continue};
+        if !raw.contains("\"phonology\""){continue}
+        charge(raw.len()as u64*4+64)?;
+        let doc:Value=serde_json::from_str(raw)?;
+        if doc["component"]!="phonology"{continue}
+        if format!("{:x}",Sha256::digest(raw.as_bytes()))!=*digest{return Err("E_INTEGRITY: exact acquired phonology observation changed".into())}
+        let text=doc["captured_context"]["transcript"].as_str().ok_or("E_EVIDENCE: observed phonology transcript")?;
+        let value=&doc["value"];
+        if validate(value,text,"",&phones,capacity,charge)?.is_none(){continue}
+        let language=value["language"].as_str().unwrap();
+        for (text,units) in fragments(text,value["units"].as_array().unwrap()){
+            charge(text.len()as u64+units.len()as u64*32)?;
+            let entry=groups.entry((language.to_owned(),text)).or_insert_with(||(units.clone(),BTreeSet::new(),false));
+            if signature(&entry.0)!=signature(&units){entry.2=true;}
+            entry.1.insert(digest.to_owned());
+        }
+    }
+    let rows=groups.into_iter().filter_map(|((language,text),(units,evidence,ambiguous))|
+        (!ambiguous).then(||json!({"language":language,"text":text,"units":units,"evidence":evidence}))).collect::<Vec<_>>();
+    if rows.is_empty(){Ok(Value::Null)}else{Ok(json!({"schema":MEMORY,"fragments":rows}))}
+}
+
+fn evidence_digest(value:&Value)->bool{value.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))}
+/// The established exact weighted lattice solver owns the search, capacity,
+/// ambiguity and bounded memory accounting. The E06 adapter only lowers
+/// previously acquired literal grapheme fragments; it is not a new spelling
+/// rule engine. No phone or confidence is synthesized by this adapter.
+pub(crate) struct CompositionResources<'a>{
+    pub memory:u64,pub work:u64,pub cancel:&'a std::sync::atomic::AtomicBool,pub peak:std::cell::Cell<u64>,
+}
+fn compose(memory:&Value,text:&str,language:&str,phones:&BTreeMap<u64,&str>,capacity:usize,resources:Option<&CompositionResources<'_>>,charge:&dyn Fn(u64)->Result<()>)->Result<Option<(Value,BTreeSet<String>,usize)>>{
+    if memory.is_null(){return Ok(None)}
+    let resources=resources.ok_or("E_RESOURCE_EXHAUSTED: exact observed pronunciation resource authority unavailable")?;
+    if memory["schema"]!=MEMORY{return Err("E_INTEGRITY: observed pronunciation memory schema".into())}
+    let count=text.chars().count();if count==0{return Ok(None)}
+    let scratch=crate::native_program::value_bytes(memory,resources.memory,0)?.checked_mul(4).ok_or("E_LIMIT: observed pronunciation workspace")?;
+    let remaining_memory=resources.memory.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: observed pronunciation workspace")?;
+    resources.peak.set(resources.peak.get().max(scratch));
+    let rows=memory["fragments"].as_array().ok_or("E_MODEL: observed pronunciation fragments")?;
+    let mut groups=BTreeMap::<&str,Vec<(&Value,Value)>>::new();
+    for row in rows{
+        charge(64)?;
+        let locale=operative::field(row,"language")?;
+        if !language.is_empty()&&language!=locale{continue}
+        let literal=operative::field(row,"text")?;
+        let evidence=row["evidence"].as_array().filter(|v|!v.is_empty()&&v.iter().all(evidence_digest)).ok_or("E_EVIDENCE: exact observed pronunciation roots")?;
+        charge(evidence.len()as u64*32+literal.len() as u64)?;
+        let value=json!({"language":locale,"units":row["units"]});
+        if literal.is_empty()||validate(&value,literal,locale,phones,capacity,charge)?.is_none(){return Err("E_INTEGRITY: invalid observed pronunciation fragment".into())}
+        let units=row["units"].as_array().unwrap().iter().map(|u|json!({"phone":u["phone"],"start":u["start"],"end":u["end"],
+            // Lexical ranking does not claim transferred prosody. Restore
+            // exact observed relative stress after the path is selected.
+            "stressMilli":(u["stress"].as_f64().unwrap()*1000.).round()as u64,"boundary":"none"})).collect::<Vec<_>>();
+        let edge=json!({"id":operative::digest("voice-observed-phonology-fragment",row)?,"surface":literal,"scope":"grapheme","cost":1,"units":units,"evidence":evidence});
+        groups.entry(locale).or_default().push((row,edge));
+    }
+    let mut completed=None;let mut remaining_work=resources.work;
+    for (locale,edges) in groups{
+        let model=json!({"schema":"asterion.pronunciation-lattice/1","revision":operative::digest("voice-observed-phonology-memory",memory)?,
+            "locale":locale,"phones":phones.iter().filter_map(|(id,l)|(*l==locale).then_some(*id)).collect::<Vec<_>>(),
+            "rows":edges.iter().map(|(_,edge)|edge).collect::<Vec<_>>()});
+        // One result is usable only if the existing solver proves no tied
+        // unresolved alternative. Limits derive from actual literal extent,
+        // enrolled graph, signed phone capacity and remaining work/bytes.
+        let policy=json!({"maximumAlternatives":1,"maximumTransitions":remaining_work,"maximumEdges":edges.len(),
+            "maximumScalars":count,"maximumUnits":capacity,"ambiguityCost":0});
+        let request=json!({"text":text,"locale":locale});
+        let mut budget=crate::owned_inference::Budget::new(remaining_memory,remaining_work);
+        let resolved=super::phonology::resolve(&model,&request,&policy,&mut budget,resources.cancel);
+        resources.peak.set(resources.peak.get().max(scratch.checked_add(budget.peak_bytes).ok_or("E_LIMIT: observed pronunciation peak")?));
+        charge(budget.work)?;remaining_work=remaining_work.saturating_sub(budget.work);
+        let solved=resolved?;
+        let alternatives=solved["values"].as_array().ok_or("E_MODEL: actual pronunciation lattice alternatives")?;
+        if solved["complete"]!=true{return Ok(None)}
+        if alternatives.is_empty(){continue}
+        if alternatives.len()!=1||completed.is_some(){return Ok(None)}
+        let candidate=&alternatives[0]["value"];
+        let derivation=candidate["derivation"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact observed lexical derivation")?;
+        let actual=candidate["units"].as_array().ok_or("E_INTEGRITY: exact observed lexical units")?;
+        let mut output=Vec::new();let mut evidence=BTreeSet::new();let mut cursor=0;
+        for id in derivation{
+            charge(32)?;
+            let (source,_)=edges.iter().find(|(_,edge)|edge["id"]==*id).ok_or("E_INTEGRITY: missing observed pronunciation fragment")?;
+            let source_units=source["units"].as_array().unwrap();
+            let selected=actual.get(cursor..cursor+source_units.len()).ok_or("E_INTEGRITY: observed pronunciation changed unit count")?;
+            let offset=selected[0]["start"].as_u64().unwrap().checked_sub(source_units[0]["start"].as_u64().unwrap()).ok_or("E_INTEGRITY: observed lexical span")?;
+            for (source_unit,actual_unit) in source_units.iter().zip(selected){
+                charge(24)?;
+                if source_unit["phone"]!=actual_unit["phone"]||source_unit["start"].as_u64().unwrap()+offset!=actual_unit["start"].as_u64().unwrap()||
+                    source_unit["end"].as_u64().unwrap()+offset!=actual_unit["end"].as_u64().unwrap(){return Err("E_INTEGRITY: observed pronunciation changed original phone or span".into())}
+                let mut row=actual_unit.clone();row["stress"]=source_unit["stress"].clone();output.push(row);
+            }
+            cursor+=source_units.len();evidence.extend(source["evidence"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()));
+        }
+        if cursor!=actual.len(){return Err("E_INTEGRITY: extra observed pronunciation units".into())}
+        let value=json!({"language":locale,"units":output});
+        if validate(&value,text,language,phones,capacity,charge)?.is_none(){return Ok(None)}
+        completed=Some((value,evidence,derivation.len()));
+    }
+    Ok(completed)
+}
+
 pub(crate) fn choose(request:&Value,charge:&dyn Fn(u64)->Result<()>)->Result<Value>{
+    choose_with_resources(request,None,charge)
+}
+pub(crate) fn choose_with_resources(request:&Value,resources:Option<&CompositionResources<'_>>,charge:&dyn Fn(u64)->Result<()>)->Result<Value>{
     if request["policy"]!=POLICY{return Err("E_SCOPE: exact acquired Voice pronunciation choice".into())}
     let text=request["transcript"].as_str().filter(|v|!v.trim().is_empty()).ok_or("E_TYPE: literal Voice transcript")?;
     let locale=request["language"].as_str().ok_or("E_TYPE: requested Voice language")?;
@@ -64,7 +215,19 @@ pub(crate) fn choose(request:&Value,charge:&dyn Fn(u64)->Result<()>)->Result<Val
         let better=selected.is_none_or(|(_,old,old_log,_)|nll<old||nll==old&&log>old_log);
         if better{selected=Some((index,nll,log,ids.len()));}
     }
-    let Some((index,nll,log,count))=selected else{return Err("E_INCONCLUSIVE: no fully covered acquired Voice pronunciation".into())};
+    let Some((index,nll,log,count))=selected else{
+        let memory=&request["observedMemory"];
+        let Some((value,evidence,fragments))=compose(memory,text,locale,&phones,capacity,resources,charge)?else{
+            return Err("E_INCONCLUSIVE: no fully covered acquired Voice pronunciation".into())
+        };
+        let count=value["units"].as_array().unwrap().len();
+        return Ok(json!({"pronunciation":value,"proof":{"policy":POLICY,"method":COMPOSITION,"availableCandidates":rows.len(),"validCandidates":0,
+            "selectedCandidate":null,"frontierComplete":frontier,"rankedAvailableOnly":false,"nativeMeanTokenNll":null,"nativeLogProbability":null,
+            "memoryDigest":operative::digest("voice-observed-phonology-memory",memory)?,"observedEvidence":evidence,"fragmentCount":fragments,
+            "transcriptDigest":operative::digest("voice-selected-pronunciation-transcript",&json!(text))?,
+            "pronunciationDigest":operative::digest("voice-selected-pronunciation",&value)?,"literalScalarCount":text.chars().count(),
+            "language":value["language"],"phoneCount":count,"claimsCanonicalPronunciation":false,"claimsIntelligibility":false}}))
+    };
     let value=&rows[index]["value"];
     Ok(json!({"pronunciation":value,"proof":{"policy":POLICY,"availableCandidates":rows.len(),"validCandidates":accepted,
         "selectedCandidate":index,"frontierComplete":frontier,"rankedAvailableOnly":true,"nativeMeanTokenNll":nll,"nativeLogProbability":log,
@@ -73,17 +236,30 @@ pub(crate) fn choose(request:&Value,charge:&dyn Fn(u64)->Result<()>)->Result<Val
         "language":value["language"],"phoneCount":count,"claimsCanonicalPronunciation":false,"claimsIntelligibility":false}}))
 }
 pub(crate) fn verify(receipt:&Value,pronunciation:&Value,text:&str,locale:&str,inventory_rows:&Value,capacity:usize,segments:&[Value],charge:&dyn Fn(u64)->Result<()>)->Result<()>{
+    verify_with_memory(receipt,pronunciation,text,locale,inventory_rows,capacity,segments,&Value::Null,None,charge)
+}
+pub(crate) fn verify_with_memory(receipt:&Value,pronunciation:&Value,text:&str,locale:&str,inventory_rows:&Value,capacity:usize,segments:&[Value],memory:&Value,resources:Option<&CompositionResources<'_>>,charge:&dyn Fn(u64)->Result<()>)->Result<()>{
     charge(inventory_rows.as_array().map_or(0,|v|v.len()as u64)*32)?;
     let phones=inventory(inventory_rows)?;
     let ids=validate(pronunciation,text,locale,&phones,capacity,charge)?.ok_or("E_INTEGRITY: selected acquired literal pronunciation")?;
-    if receipt["policy"]!=POLICY||receipt["rankedAvailableOnly"]!=true||receipt["claimsCanonicalPronunciation"]!=false||
+    let compositional=receipt["method"]==COMPOSITION;
+    if compositional{
+        let (actual,evidence,count)=compose(memory,text,locale,&phones,capacity,resources,charge)?.ok_or("E_INTEGRITY: no complete observed pronunciation composition")?;
+        if actual!=*pronunciation||receipt["observedEvidence"]!=json!(evidence)||receipt["fragmentCount"]!=count||
+            receipt["memoryDigest"]!=operative::digest("voice-observed-phonology-memory",memory)?||receipt["rankedAvailableOnly"]!=false||
+            !receipt["nativeMeanTokenNll"].is_null()||!receipt["nativeLogProbability"].is_null()||receipt["validCandidates"]!=0||
+            !receipt["selectedCandidate"].is_null()||receipt["availableCandidates"].as_u64().is_none(){return Err("E_INTEGRITY: actual observed pronunciation receipts".into())}
+    }else if !receipt["method"].is_null()||receipt["rankedAvailableOnly"]!=true||
+        receipt["nativeMeanTokenNll"].as_f64().is_none_or(|x|!x.is_finite()||x<0.)||
+        receipt["nativeLogProbability"].as_f64().is_none_or(|x|!x.is_finite()||x>0.)||
+        receipt["availableCandidates"].as_u64().is_none_or(|n|n==0||receipt["validCandidates"].as_u64().is_none_or(|k|k==0||k>n)||receipt["selectedCandidate"].as_u64().is_none_or(|i|i>=n)){
+        return Err("E_INTEGRITY: actual graph pronunciation selection receipt".into())
+    }
+    if receipt["policy"]!=POLICY||receipt["claimsCanonicalPronunciation"]!=false||
         receipt["claimsIntelligibility"]!=false||receipt["frontierComplete"].as_bool().is_none()||
         receipt["transcriptDigest"]!=operative::digest("voice-selected-pronunciation-transcript",&json!(text))?||
         receipt["pronunciationDigest"]!=operative::digest("voice-selected-pronunciation",pronunciation)?||
         receipt["literalScalarCount"]!=text.chars().count()||receipt["phoneCount"]!=ids.len()||receipt["language"]!=pronunciation["language"]||
-        receipt["nativeMeanTokenNll"].as_f64().is_none_or(|x|!x.is_finite()||x<0.)||
-        receipt["nativeLogProbability"].as_f64().is_none_or(|x|!x.is_finite()||x>0.)||
-        receipt["availableCandidates"].as_u64().is_none_or(|n|n==0||receipt["validCandidates"].as_u64().is_none_or(|k|k==0||k>n)||receipt["selectedCandidate"].as_u64().is_none_or(|i|i>=n))||
         ids.len()!=segments.len()||ids.iter().zip(segments).any(|(id,row)|row["phone"]!=*id){
         return Err("E_INTEGRITY: actual acquired Voice pronunciation choice or timeline".into())
     }Ok(())
@@ -99,6 +275,9 @@ pub(crate) fn proof()->Value{branch(active(),get(v("pronunciationSelection"),"/p
 /// routing binds that same invocation. Old exact deterministic choose and
 /// old strict transcript AST remain untouched when new port is absent.
 pub(crate) fn bind(program:&mut Value,inventory:&Value,capacity:u64)->Result<()>{
+    bind_with_memory(program,inventory,capacity,&Value::Null)
+}
+pub(crate) fn bind_with_memory(program:&mut Value,inventory:&Value,capacity:u64,memory:&Value)->Result<()>{
     let rows=program["body"]["value"]["bindings"].as_array_mut().ok_or("E_MODEL: actual Voice pronunciation bindings")?;
     let at=rows.iter().position(|r|r["name"]=="pronunciation").ok_or("E_MODEL: acquired pronunciation binding")?;
     let old=rows[at].pointer_mut("/value/else").ok_or("E_MODEL: old actual pronunciation route")?;
@@ -107,10 +286,11 @@ pub(crate) fn bind(program:&mut Value,inventory:&Value,capacity:u64)->Result<()>
     *old.pointer_mut("/value/args/0").unwrap()=v("phonologyDecoded");
     let prior=old.clone();
     *old=branch(active(),get(v("pronunciationSelection"),"/pronunciation"),prior);
-    let selector=json!({"op":"voice.select-acquired-pronunciation","request":{"op":"record","fields":{
+    let mut selector=json!({"op":"voice.select-acquired-pronunciation","request":{"op":"record","fields":{
         "policy":c(json!(POLICY)),"decoded":v("phonologyDecoded"),"transcript":input("/instruction",Value::Null),
         "language":input("/voicePronunciationLanguage",json!("")),"inventory":c(inventory.clone()),"capacity":c(json!(capacity))
     }}});
+    if !memory.is_null(){selector["request"]["fields"]["observedMemory"]=c(memory.clone());}
     rows.insert(at,json!({"name":"phonologyDecoded","value":branch(v("manual"),c(Value::Null),decoder)}));
     rows.insert(at+1,json!({"name":"pronunciationSelection","value":branch(active(),selector,c(Value::Null))}));
     let ids=rows.iter_mut().find(|r|r["name"]=="ids").and_then(|r|r.pointer_mut("/value/else")).ok_or("E_MODEL: exact literal Voice phone route")?;
@@ -136,6 +316,41 @@ pub(crate) fn bind(program:&mut Value,inventory:&Value,capacity:u64)->Result<()>
     assert!(verify(proof,&selected["pronunciation"],text,"en",&inventory,8,&[json!({"phone":2}),json!({"phone":1})],&|_|Ok(())).is_err());
     let mut missing=q.clone();missing["decoded"]["values"]=json!([candidate("en",vec![unit(1,0,1)],-1.)]);
     assert!(choose(&missing,&|_|Ok(())).is_err());Ok(())
+ }
+ #[test]fn novel_japanese_fragment_composition_uses_only_exact_observed_phones()->Result<()>{
+    let inventory=json!([{"id":1,"language":"ja"},{"id":2,"language":"ja"},{"id":3,"language":"ja"},{"id":4,"language":"ja"},{"id":5,"language":"en"}]);
+    let doc=json!({"component":"phonology","captured_context":{"transcript":"きゃく"},"value":{"language":"ja","units":[unit(1,0,2),unit(2,0,2),unit(3,2,3),unit(4,2,3)]}});
+    let raw=serde_json::to_string(&doc)?;let digest=format!("{:x}",Sha256::digest(raw.as_bytes()));
+    let observations=json!({(digest.clone()):raw});
+    let memory=observed_memory(&observations,&inventory,8,&|_|Ok(()))?;
+    assert_eq!(memory["fragments"].as_array().unwrap().len(),2);
+    let request=json!({"policy":POLICY,"decoded":{"complete":true,"values":[]},"transcript":"くきゃく","language":"ja","capacity":8,"inventory":inventory,"observedMemory":memory});
+    let cancel=std::sync::atomic::AtomicBool::new(false);let resources=CompositionResources{memory:16<<20,work:1_000_000,cancel:&cancel,peak:std::cell::Cell::new(0)};
+    let output=choose_with_resources(&request,Some(&resources),&|_|Ok(()))?;let proof=&output["proof"];
+    assert_eq!(proof["method"],COMPOSITION);assert_eq!(proof["fragmentCount"],3);assert_eq!(proof["observedEvidence"],json!([digest]));
+    assert!(proof["nativeLogProbability"].is_null());assert_eq!(proof["claimsCanonicalPronunciation"],false);
+    let timeline=[3,4,1,2,3,4].map(|id|json!({"phone":id}));
+    verify_with_memory(proof,&output["pronunciation"],"くきゃく","ja",&inventory,8,&timeline,&memory,Some(&resources),&|_|Ok(()))?;
+    let mut tampered=proof.clone();tampered["observedEvidence"]=json!(["0".repeat(64)]);
+    assert!(verify_with_memory(&tampered,&output["pronunciation"],"くきゃく","ja",&inventory,8,&timeline,&memory,Some(&resources),&|_|Ok(())).is_err());
+    let mut unknown=request.clone();unknown["transcript"]=json!("くか");assert!(choose_with_resources(&unknown,Some(&resources),&|_|Ok(())).is_err());
+    let mut wrong=request.clone();wrong["language"]=json!("en");assert!(choose_with_resources(&wrong,Some(&resources),&|_|Ok(())).is_err());
+    let mut smaller=request.clone();smaller["capacity"]=json!(4);assert!(choose_with_resources(&smaller,Some(&resources),&|_|Ok(())).is_err());
+    // Actual graph candidates, when complete, still take precedence over
+    // observed fragment extrapolation. Its score is not forged by memory.
+    let mut learned=request.clone();learned["decoded"]["values"]=json!([candidate("ja",vec![unit(1,0,4)],-5.)]);
+    assert!(choose(&learned,&|_|Ok(()))?["proof"]["method"].is_null());
+    Ok(())
+ }
+ #[test]fn conflicting_observed_fragment_never_manufactures_pronunciation()->Result<()>{
+    let inventory=json!([{"id":1,"language":"ja"},{"id":2,"language":"ja"}]);
+    let observed=[1,2].into_iter().map(|phone|{
+        let raw=serde_json::to_string(&json!({"component":"phonology","captured_context":{"transcript":"か"},"value":{"language":"ja","units":[unit(phone,0,1)]}})).unwrap();
+        (format!("{:x}",Sha256::digest(raw.as_bytes())),json!(raw))
+    }).collect::<serde_json::Map<String,Value>>();
+    assert!(observed_memory(&Value::Object(observed.clone()),&inventory,4,&|_|Ok(()))?.is_null());
+    let forged=Value::Object(serde_json::Map::from_iter([("0".repeat(64),observed.into_iter().next().unwrap().1)]));
+    assert!(observed_memory(&forged,&inventory,4,&|_|Ok(())).is_err());Ok(())
  }
  #[test]fn ordinary_signed_controller_retains_single_actual_decoder_and_legacy_choice()->Result<()>{
     let source:Value=serde_json::from_str(include_str!("bootstrap_voice.json"))?;

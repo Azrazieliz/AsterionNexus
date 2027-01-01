@@ -64,7 +64,7 @@ internal class NexusNativeDocumentSession private constructor(
             if(ownedArtistVoice){
                 require(!durable&&integrated?.kind=="integrated"&&integrated.profile=="E06"&&dependencies.size==1)
                 val voice=NexusPrivateReviewSource.parse(context,dependencies.single())
-                require(voice.kind=="knowledge"&&voice.profile=="K05")
+                require(voice.kind=="knowledge"&&voice.profile in setOf("K01","K05"))
             }
             val methodologyLab=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K02"
             val themeWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K03"

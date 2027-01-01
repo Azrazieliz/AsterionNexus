@@ -45,4 +45,26 @@ class NexusVoiceWorkflowTest {
         assertFalse(NexusVoiceArtists.supportsArtistVoice(card))
         assertFalse(NexusVoiceArtists.supportsArtistVoice(JSONObject()))
     }
+    @Test fun characterSourceRequiresExactPublishedCapabilityAndNativeReadback(){
+        val row=JSONObject().put("profile","K01").put("project","project").put("namespace","character")
+            .put("revision","r").put("sha256","s").put("manifestChunk","m").put("vocalEvidence",true)
+        assertFalse(NexusVoiceArtists.acceptsOrdinary(row,"project")) // recordings alone
+        val capability=JSONObject().put("schema","nexus.knowledge-capabilities/1")
+        for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))capability.put(key,row.get(key))
+        capability.put("exports",org.json.JSONArray(listOf("character.voice")))
+        row.put("signedCapabilities",capability)
+        assertTrue(NexusVoiceArtists.acceptsOrdinary(row,"project"))
+        assertFalse(NexusVoiceArtists.acceptsOrdinary(row,"other"))
+        val source=JSONObject().put("profile","K01");val exact=JSONObject().put("source",source)
+        val proof=JSONObject().put("policy",NexusVoiceArtists.OWNED_POLICY).put("source",source)
+            .put("operation","character.voice").put("mode","articulatory-source-filter").put("sampleRate",48000).put("frames",120)
+            .put("wavSha256","a").put("boundNativeInvocation",true).put("sourceWaveformReplayed",false)
+            .put("claimsIdentity",false).put("claimsIntelligibility",false).put("claimsIndependentQuality",false)
+        val output=JSONObject().put("ownedVocalArticulation",proof).put("wavSha256","a")
+        NexusVoiceArtists.verifyOrdinary(output,exact,48000,120)
+        proof.put("operation","artist.voice")
+        assertThrows(IllegalArgumentException::class.java){NexusVoiceArtists.verifyOrdinary(output,exact,48000,120)}
+        row.put("manifestChunk","stale")
+        assertFalse(NexusVoiceArtists.acceptsOrdinary(row,"project"))
+    }
 }

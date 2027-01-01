@@ -14,7 +14,7 @@ import java.io.File
 internal object NexusOriginalEnsemble{
     const val POLICY="asterion.sound-original-ensemble-context/1"
     private val p=NexusCorpusProtocol
-    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null,val additionalArtistShas:List<String> = emptyList(),val voiceShas:List<String> = emptyList(),val privateComponents:Boolean=false,val outputDurationUs:Long?=null,val vocaliseScore:String?=null,val pairedVoiceComposition:Boolean=false){
+    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null,val additionalArtistShas:List<String> = emptyList(),val voiceShas:List<String> = emptyList(),val privateComponents:Boolean=false,val outputDurationUs:Long?=null,val vocaliseScore:String?=null,val pairedVoiceComposition:Boolean=false,val nativeCharacterVoiceShas:List<String> = emptyList()){
         init{require(brief.isNotBlank()&&roles.size>=(if(lyrics==null)2 else 1)&&roles.distinct().size==roles.size&&roles.all{it.isNotBlank()}&&
             bpm>0&&beats>0&&bars>0&&seed.isNotBlank()&&(artistSha==null||p.sha.matches(artistSha))&&
             (lyrics==null||lyrics.isNotBlank()&&macro)&&(!vocalArtist||lyrics!=null&&artistSha!=null))
@@ -22,6 +22,7 @@ internal object NexusOriginalEnsemble{
             require(outputDurationUs==null||outputDurationUs>0&&authoredDuet==null)
             require(vocaliseScore==null||lyrics!=null&&authoredDuet==null&&authoredSinger==null)
             require(!pairedVoiceComposition||voiceShas.size>1&&lyrics!=null&&vocaliseScore==null)
+            require(nativeCharacterVoiceShas.distinct().size==nativeCharacterVoiceShas.size&&nativeCharacterVoiceShas.all{it in voiceShas})
             require(voiceShas.all(p.sha::matches)&&voiceShas.distinct().size==voiceShas.size&&
                 (voiceShas.isEmpty()||lyrics!=null&&!vocalArtist&&authoredSinger==null&&authoredDuet==null))
             musicalContext?.let{NexusOriginalMusicDirection.checkContext(it);require(artistSha==null)}
@@ -30,13 +31,13 @@ internal object NexusOriginalEnsemble{
             authoredDuet?.let{NexusOriginalDuet.validate(it);val authored=checkNotNull(NexusOriginalMusicDirection.parse(it.getJSONObject("writer").getJSONObject("receipt").getString("text")))
                 require(lyrics==it.getString("lyrics")&&artistSha==null&&!vocalArtist&&authoredSinger==null&&p.uuid.matches(seed)&&roles==authored.roles&&bpm==authored.bpm&&beats==authored.beats&&bars==authored.bars)}}
         fun wire()=JSONObject().put("policy",POLICY).put("brief",brief).put("roles",JSONArray(roles)).put("bpm",bpm)
-            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)};if(additionalArtistShas.isNotEmpty())put("additionalArtistShas",JSONArray(additionalArtistShas));if(voiceShas.isNotEmpty())put("voiceShas",JSONArray(voiceShas));if(privateComponents)put("privateComponents",true);outputDurationUs?.let{put("outputDurationUs",it)};vocaliseScore?.let{put("vocaliseScore",JSONObject(it))};if(pairedVoiceComposition)put("pairedVoiceComposition",true)}
+            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)};if(additionalArtistShas.isNotEmpty())put("additionalArtistShas",JSONArray(additionalArtistShas));if(voiceShas.isNotEmpty())put("voiceShas",JSONArray(voiceShas));if(privateComponents)put("privateComponents",true);outputDurationUs?.let{put("outputDurationUs",it)};vocaliseScore?.let{put("vocaliseScore",JSONObject(it))};if(pairedVoiceComposition)put("pairedVoiceComposition",true);if(nativeCharacterVoiceShas.isNotEmpty())put("nativeCharacterVoiceShas",JSONArray(nativeCharacterVoiceShas))}
         companion object{
             fun read(q:JSONObject):Plan{
                 require(q.getString("policy")==POLICY&&(!q.has("macroPolicy")||q.getString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY)&&(!q.has("measuredHarmonyPolicy")||q.getString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY))
                 val roles=q.getJSONArray("roles")
                 return Plan(q.getString("brief"),List(roles.length(),roles::getString),q.getInt("bpm"),q.getInt("beats"),
-                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"),q.optJSONArray("additionalArtistShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optJSONArray("voiceShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optBoolean("privateComponents"),q.optLong("outputDurationUs").takeIf{it>0},q.optJSONObject("vocaliseScore")?.toString(),q.optBoolean("pairedVoiceComposition"))
+                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"),q.optJSONArray("additionalArtistShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optJSONArray("voiceShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty(),q.optBoolean("privateComponents"),q.optLong("outputDurationUs").takeIf{it>0},q.optJSONObject("vocaliseScore")?.toString(),q.optBoolean("pairedVoiceComposition"),q.optJSONArray("nativeCharacterVoiceShas")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty())
             }
         }
     }
@@ -143,13 +144,17 @@ internal object NexusOriginalEnsemble{
                 val entries=NexusKnowledgeFiles.entries(c,signal)
                 plan.voiceShas.map{sha->requireNotNull(entries.singleOrNull{
                     it.optString("sha256")==sha&&it.optString("project").let{v->v.isBlank()||v==project}&&
-                        (NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.accepts(it,project))
+                        (NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.accepts(it,project)||sha in plan.nativeCharacterVoiceShas&&NexusVoiceArtists.acceptsOrdinary(it,project))
                 }){"The selected voice revision is unavailable."}.also{NexusKnowledgeFiles.requireStudySelection(c,it)}}
             }
             val performances=mutableListOf<NexusOriginalSongClock.Performance>()
             for((index,row) in selectedVoices.withIndex()){
                 current()
-                val owned=if(plan.voiceShas.isEmpty())plan.vocalArtist else row?.let{NexusVoiceArtists.accepts(it,project)}==true
+                val nativeCharacter=row?.optString("sha256")?.let{it in plan.nativeCharacterVoiceShas}==true
+                if(nativeCharacter)require(row!=null&&row.optString("profile")=="K01"&&NexusVoiceArtists.acceptsOrdinary(row,project)){
+                    "The retained Character vocal law is unavailable; no surrogate singer was selected."
+                }
+                val owned=if(plan.voiceShas.isEmpty())plan.vocalArtist else nativeCharacter||row?.let{NexusVoiceArtists.accepts(it,project)}==true
                 val seed=p.digest(plan.seed+"/voice"+if(index==0)"" else "/$index")
                 val first=performances.firstOrNull()?.composition
                 val independent=if(plan.pairedVoiceComposition&&first!=null)companionComposition(c,voice,project,seed,lyrics,first,signal,progress)else null

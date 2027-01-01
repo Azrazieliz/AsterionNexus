@@ -45,7 +45,7 @@ internal object NexusAudioStudioJob{
         NexusKnowledgeFiles.resolve(c,selection.getString("namespace"),selection.getString("sha")).also{row->
             NexusKnowledgeFiles.requireStudySelection(c,row)
             require(row.optString("project").let{it.isBlank()||it==project}&&
-                (NexusVisualKnowledge.accepts(row,profile)||profile=="E06"&&NexusVoiceArtists.accepts(row,project))){
+                (NexusVisualKnowledge.accepts(row,profile)||profile=="E06"&&NexusVoiceArtists.acceptsOrdinary(row,project))){
                 "Selected Knowledge is no longer compatible with this executable."
             }
         }
@@ -168,9 +168,15 @@ internal object NexusAudioStudioJob{
                 val planned=if(wordless)vocalise(c,job,vocal,signal,progress)else null
                 val words=planned?.first?:lyrics(c,job,signal)
                 val voices=rows(job.optJSONArray("voices")).map{exact(c,it,"E06",project)}
+                // Old song journals retain their exact prior K01 envelope
+                // work. A new request freezes only explicitly selected K01
+                // files with a real signed vocal operation.
+                val nativeCharacters=job.optJSONArray("nativeCharacterVoiceShas")?.let{a->List(a.length(),a::getString)}?:
+                    (if(job.optString("voiceRoutingVersion")=="nexus.native-knowledge-vocal/1")voices.filter{it.optString("profile")=="K01"&&NexusVoiceArtists.acceptsOrdinary(it,project)}.map{it.getString("sha256")}else emptyList())
+                        .also{job.put("nativeCharacterVoiceShas",JSONArray(it));commit(c,job)}
                 val plan=NexusOriginalEnsemble.Plan("Original song",listOf("Accompaniment"),120,4,1,seed,
                     artists.firstOrNull()?.getString("sha256"),lyrics=words,additionalArtistShas=artists.drop(1).map{it.getString("sha256")},
-                    voiceShas=voices.map{it.getString("sha256")},privateComponents=true,outputDurationUs=duration,vocaliseScore=planned?.second,pairedVoiceComposition=job.optBoolean("pairedVoiceComposition")&&voices.size>1&&planned==null)
+                    voiceShas=voices.map{it.getString("sha256")},privateComponents=true,outputDurationUs=duration,vocaliseScore=planned?.second,pairedVoiceComposition=job.optBoolean("pairedVoiceComposition")&&voices.size>1&&planned==null,nativeCharacterVoiceShas=nativeCharacters)
                 NexusOriginalEnsemble.run(c,producer,project,plan,signal,verifyOriginalMaster=true,progress=progress).mix.item
             }else{
                 val formGoal=when(form){
@@ -195,7 +201,17 @@ internal object NexusAudioStudioJob{
         }else{
             val inventory=inspectVoice(c,producer,signal)
             val chosen=rows(job.optJSONArray("voices")).map{exact(c,it,"E06",project)}.singleOrNull()
-            val owned=chosen?.let{NexusVoiceArtists.accepts(it,project)}==true
+            // Freeze the mode before the first native operation: an old K01
+            // envelope job must reopen its original route rather than silently
+            // replacing it with a newly discovered vocal operation.
+            val owned=if(job.has("ownedVocalRoute"))job.getBoolean("ownedVocalRoute") else{
+                val legacy=job.optString("voiceRoutingVersion")!="nexus.native-knowledge-vocal/1"
+                (chosen?.let{if(legacy)NexusVoiceArtists.accepts(it,project)else NexusVoiceArtists.acceptsOrdinary(it,project)}==true)
+                    .also{job.put("ownedVocalRoute",it);commit(c,job)}
+            }
+            require(!owned||chosen!=null&&NexusVoiceArtists.acceptsOrdinary(chosen,project)){
+                "The exact retained vocal law is unavailable; no substitute voice was selected."
+            }
             val pacing=job.optDouble("pace",1.0);val expression=job.optDouble("emphasis",0.0)
             val delivery=NexusVoiceDelivery(pacing,expression).takeIf{it.active()&&form!="Singing"}
             val event=form=="Nonverbal"
@@ -339,7 +355,7 @@ internal object NexusAudioStudioJob{
         try{
             val rows=runInterruptible(Dispatchers.IO){NexusKnowledgeFiles.entries(c,signal).filter{it.optString("project").let{v->v.isBlank()||v==owner}}}
             artistRows=rows.filter{NexusVisualKnowledge.accepts(it,"E05")}
-            voiceRows=rows.filter{NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.accepts(it,owner)}
+            voiceRows=rows.filter{NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.acceptsOrdinary(it,owner)}
             knowledgeError=""
         }catch(e:CancellationException){signal.cancel();throw e}catch(e:Exception){knowledgeError=e.message?:"Knowledge unavailable"}
     }
@@ -369,6 +385,7 @@ internal object NexusAudioStudioJob{
             } else JSONObject(current.toString()).put("profile",profile).put("project",owner).put("form",form).put("id",UUID.randomUUID().toString()).also{
                 requiredProducer?.let{chosen->it.put("producer",NexusPrivateReviewSource.uri(c,chosen).toString())}
                 if(music&&form=="Song")it.put("pairedVoiceComposition",true)
+                it.put("voiceRoutingVersion","nexus.native-knowledge-vocal/1")
                 if(it.optString("timing")=="set"||music&&form!="Song")it.put("durationUs",NexusSoundEstimate.parseDuration(it.optString("seconds")))
             }
         }catch(e:Exception){active=null;status=e.message?:"Check selected duration";return}
@@ -449,7 +466,7 @@ internal object NexusAudioStudioJob{
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=450.dp)){
                 items(entries.filter{NexusVisualKnowledge.label(it).contains(query,true)},key={it.getString("namespace")+":"+it.getString("sha256")}){row->
                     val selected=selections(field).any{NexusCorpusProtocol.same(it,NexusAudioStudioJob.key(row))}
-                    AudioChoice(NexusVisualKnowledge.label(row),{toggle(field,row)},selected,enabled=idle)
+                    AudioChoice(NexusVisualKnowledge.label(row)+(if(pickingArtists)"" else " · "+NexusVoiceArtists.ordinaryLabel(row,owner)),{toggle(field,row)},selected,enabled=idle)
                 }
             }
             return@Column

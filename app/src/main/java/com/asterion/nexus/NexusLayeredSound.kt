@@ -133,7 +133,7 @@ internal object NexusLayeredSound {
         // Every pinned Artist must be available before preparing any layer.
         prepared.forEach{artist(it.layer)}
         val voiceKnowledge=if(voicePin==null)emptyList()else NexusKnowledgeFiles.entries(c,signal).filter{
-            NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.accepts(it,plan.project)
+            NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.acceptsOrdinary(it,plan.project)
         }
         fun character(layer:VoiceLayer):JSONObject?{
             val sha=layer.direction.character?:return null

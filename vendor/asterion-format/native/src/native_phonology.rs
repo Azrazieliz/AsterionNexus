@@ -114,7 +114,7 @@ fn path_bytes(units: usize, silent: usize, derivation: usize) -> Result<u64> {
         .and_then(|n| n.checked_add(bytes(derivation, std::mem::size_of::<&str>()).ok()?))
         .and_then(|n| n.checked_add(256)).ok_or_else(|| "E_LIMIT: pronunciation path memory".into())
 }
-fn insert<'a>(list: &mut Vec<Path<'a>>, path: Path<'a>, maximum: usize, budget: &mut Budget, cancel: &AtomicBool) -> Result<()> {
+fn insert<'a>(list: &mut Vec<Path<'a>>, path: Path<'a>, maximum: usize, extent_bounded:bool, budget: &mut Budget, cancel: &AtomicBool) -> Result<()> {
     let mut replaced=None;
     for (i,old) in list.iter().enumerate() {
         budget.charge(path.units.len().saturating_add(path.silent.len()).saturating_add(path.derivation.len()) as u64+1,cancel)?;
@@ -133,8 +133,15 @@ fn insert<'a>(list: &mut Vec<Path<'a>>, path: Path<'a>, maximum: usize, budget: 
     budget.charge((list.len() as u64+1).saturating_mul(path_work.saturating_add(1)),cancel)?;
     let position=list.partition_point(|old| (old.cost,old.units.as_slice(),old.silent.as_slice()) <=
         (path.cost,path.units.as_slice(),path.silent.as_slice()));
-    list.insert(position,path);
-    if list.len()>maximum { if let Some(retired)=list.pop(){budget.release(retired.reservation);} }
+    let unit_count=path.units.len();list.insert(position,path);
+    // Under an actual signed phone capacity, prefixes with different phone
+    // counts cannot dominate each other: a low-cost long prefix may leave no
+    // room for the rest of the utterance. Keep the existing ambiguity
+    // frontier independently for each reachable phone extent.
+    if extent_bounded{
+        let count=list.iter().filter(|v|v.units.len()==unit_count).count();
+        if count>maximum{if let Some(at)=list.iter().rposition(|v|v.units.len()==unit_count){budget.release(list.remove(at).reservation);}}
+    }else if list.len()>maximum { if let Some(retired)=list.pop(){budget.release(retired.reservation);} }
     Ok(())
 }
 
@@ -146,6 +153,8 @@ pub fn resolve(model: &Value, request: &Value, policy: &Value, budget: &mut Budg
     let maximum=extent(&policy["maximumAlternatives"])?;
     let keep=maximum.checked_add(1).ok_or("E_LIMIT: alternative frontier")?;
     let max_transitions=extent(&policy["maximumTransitions"])?;
+    let maximum_units=policy.get("maximumUnits").map(extent).transpose()?;
+    if maximum_units==Some(0){return Err("E_RANGE: actual pronunciation phone capacity".into())}
     let ambiguity=policy["ambiguityCost"].as_u64().ok_or("E_TYPE: exact material pronunciation margin")?;
     let text_value=text(&request["text"])?;
     let extent_bytes=crate::native_program::value_bytes(model,budget.max_bytes,0)?;
@@ -243,6 +252,7 @@ pub fn resolve(model: &Value, request: &Value, policy: &Value, budget: &mut Budg
                 let more_units=candidate.map_or(0,|edge|edge.units.len());
                 let silence=candidate.and_then(|edge|edge.silent);
                 let unit_count=old.units.len().checked_add(more_units).ok_or("E_LIMIT: pronunciation units")?;
+                if maximum_units.is_some_and(|n|unit_count>n){continue}
                 let silence_count=old.silent.len().checked_add(silence.is_some() as usize).ok_or("E_LIMIT: silent alignments")?;
                 let derivation_count=old.derivation.len().checked_add(candidate.is_some() as usize).ok_or("E_LIMIT: pronunciation route")?;
                 let reservation=path_bytes(unit_count,silence_count,derivation_count)?;
@@ -256,7 +266,7 @@ pub fn resolve(model: &Value, request: &Value, policy: &Value, budget: &mut Budg
                     derivation.push(edge.id);
                 }
                 insert(&mut frontier[after],Path{units,silent,derivation,
-                    cost:old.cost.checked_add(match_cost).ok_or("E_LIMIT: exact pronunciation cost")?,reservation},keep,budget,cancel)?;
+                    cost:old.cost.checked_add(match_cost).ok_or("E_LIMIT: exact pronunciation cost")?,reservation},keep,maximum_units.is_some(),budget,cancel)?;
             }
         }
         for retired in previous{budget.release(retired.reservation);}
@@ -320,6 +330,24 @@ mod future_acceptance {
         assert_eq!(tagged["values"][0]["value"]["units"][0]["phone"],1);
         assert_eq!(tagged["values"][0]["value"]["units"][1]["start"],3); // scalar, not UTF-8 byte
         assert_eq!(tagged["values"][0]["value"]["skipped"][0]["start"],4);
+    }
+
+    #[test]
+    fn phone_capacity_keeps_viable_longer_path_without_truncating_literal(){
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(8<<20,1_000_000);
+        let mut routes=vec![lexical("a","a",1,2,"grapheme"),lexical("b","b",2,2,"grapheme"),lexical("c","c",3,1,"grapheme")];
+        for id in 4..7{
+            let mut long=lexical(&format!("cheap-{id}"),"ab",id,0,"grapheme");
+            long["units"]=json!([{"phone":id,"start":0,"end":2,"stressMilli":500,"boundary":"none"},
+                {"phone":1,"start":0,"end":2,"stressMilli":500,"boundary":"none"},{"phone":2,"start":0,"end":2,"stressMilli":500,"boundary":"none"}]);
+            routes.push(long);
+        }
+        let lattice=json!({"schema":"asterion.pronunciation-lattice/1","revision":"fixture:cap","locale":"qaa","phones":[1,2,3,4,5,6],"rows":routes});
+        let request=json!({"locale":"qaa","text":"abc"});let mut limits=policy();
+        limits["maximumAlternatives"]=json!(1);limits["maximumUnits"]=json!(3);
+        let solved=resolve(&lattice,&request,&limits,&mut budget,&cancel).unwrap();
+        assert_eq!(solved["complete"],true);assert_eq!(solved["values"].as_array().unwrap().len(),1);
+        assert_eq!(solved["values"][0]["value"]["units"].as_array().unwrap().iter().map(|r|r["phone"].as_u64().unwrap()).collect::<Vec<_>>(),vec![1,2,3]);
     }
 
     #[test]

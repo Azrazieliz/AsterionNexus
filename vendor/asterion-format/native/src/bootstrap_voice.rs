@@ -348,7 +348,14 @@ fn window(
         templates["productionContract"]["inputs"]["voiceOwnedArticulation"]=contract("e06","produce/voice",&["voiceOwnedArticulation"],&[])["inputs"]["voiceOwnedArticulation"].clone();
     }
     use crate::native_program::voice_pronunciation_choice as pronunciation_choice;
-    pronunciation_choice::bind(&mut program,inventory,cap)?;
+    let observed_pronunciation={
+        let spent=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let result=pronunciation_choice::observed_memory(&src["ownedAssets"]["initialVoice"]["observations"],inventory,usize::try_from(cap)?,&|n|{
+            b.check()?;let next=spent.get().checked_add(n).ok_or("E_LIMIT: observed Voice grapheme work")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: observed Voice grapheme memory".into())}spent.set(next);Ok(())
+        });b.charge(spent.get(),0)?;result?
+    };
+    pronunciation_choice::bind_with_memory(&mut program,inventory,cap,&observed_pronunciation)?;
     for port in ["voicePronunciationChoice","voicePronunciationLanguage"]{
         templates["productionContract"]["inputs"][port]=contract("e06","produce/voice",&[port],&[])["inputs"][port].clone();
     }
@@ -500,6 +507,7 @@ fn window(
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
     production_card["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);
+    if !observed_pronunciation.is_null(){production_card["observedPronunciationMemory"]=observed_pronunciation;}
     if delivery_control{
         production_card["deliveryControlPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::POLICY);
         production_card["balancedDeliveryClockPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::BALANCED_CLOCK_POLICY);
