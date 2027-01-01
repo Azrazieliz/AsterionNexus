@@ -287,7 +287,7 @@ internal object NexusArtworkLearning {
             OneTimeWorkRequestBuilder<NexusArtworkLearningWorker>().setInputData(workDataOf("profile" to profile)).setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true).setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build())
     }
-    private fun constraints()=Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
+    private fun constraints()=Constraints.Builder().setRequiresCharging(true).setRequiresDeviceIdle(true).setRequiresBatteryNotLow(true)
         .setRequiresStorageNotLow(true).setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()
     internal fun finishManualIfIdle(c:Context,profile:String):Boolean{
         if(automaticEnabled(c,profile)||explicitTrain(c,profile))return false
@@ -298,7 +298,7 @@ internal object NexusArtworkLearning {
         if(!automaticEnabled(c,profile)){if(allowed(c,profile))kick(c,profile);return}
         val work=PeriodicWorkRequestBuilder<NexusArtworkLearningWorker>(15,TimeUnit.MINUTES)
             .setInputData(workDataOf("profile" to profile)).setConstraints(constraints()).build()
-        WorkManager.getInstance(c).enqueueUniquePeriodicWork(key(profile),ExistingPeriodicWorkPolicy.KEEP,work)
+        WorkManager.getInstance(c).enqueueUniquePeriodicWork(key(profile),ExistingPeriodicWorkPolicy.UPDATE,work)
     }
 }
 class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){

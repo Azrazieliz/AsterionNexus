@@ -77,11 +77,13 @@ internal object NexusSelfTraining {
     private fun name(id:String)="nexus-self-training-$id"
     private fun schedule(c:Context,row:JSONObject){
         val id=row.getString("id")
-        val request=OneTimeWorkRequestBuilder<NexusSelfTrainingWorker>()
+        val background=automatic(row)
+        val builder=OneTimeWorkRequestBuilder<NexusSelfTrainingWorker>()
             .setInputData(workDataOf("profile" to row.getString("profile"),"lab" to id))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-                .setRequiresCharging(automatic(row)).build())
-            .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
+                .setRequiresCharging(background).setRequiresDeviceIdle(background).build())
+        if(!background)builder.setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS)
+        val request=builder.build()
         WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun begin(c:Context,profile:String,future:Boolean=true,scheduled:Boolean=false):String{

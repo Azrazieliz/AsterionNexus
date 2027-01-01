@@ -93,7 +93,7 @@ internal object NexusArtworkTrainingSetup {
      * acquired Library components. The E06 scope is distinct from Sound. */
     /** Scheduled work inherits only a previously signed owner Train scope. */
     internal fun hasStandingSourceConsent(c:Context,account:String,profile:String):Boolean{
-        require(profile in setOf("E03","E06"))
+        require(profile in setOf("E03","E04","E05","E06","E07"))
         return consent(c,account,profile)?.let{verified(it).optBoolean("standingLibraryLearning")}==true
     }
     internal fun voiceAcousticConsent(c:Context,account:String):JSONObject?=consent(c,account,"E06")

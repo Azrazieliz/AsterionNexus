@@ -33,12 +33,21 @@ internal object NexusScheduledSourceTraining{
         // Explicit UI enable has the same narrow authority as manual Train.
         NexusArtworkTrainingSetup.request(c,account,profile)
         check(prefs(c).edit().putBoolean(key(profile,account),true).remove("settled:${key(profile,account)}").commit())
+        schedule(c,profile,account)
+    }
+    private fun schedule(c:Context,profile:String,account:String){
         val request=PeriodicWorkRequestBuilder<NexusScheduledSourceTrainingWorker>(15,TimeUnit.MINUTES)
             .setInputData(workDataOf("profile" to profile,"account" to account))
             .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresDeviceIdle(true)
                 .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
                 .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(c).enqueueUniquePeriodicWork(work(profile,account),ExistingPeriodicWorkPolicy.KEEP,request)
+        WorkManager.getInstance(c).enqueueUniquePeriodicWork(work(profile,account),ExistingPeriodicWorkPolicy.UPDATE,request)
+            .result.get(30,TimeUnit.SECONDS)
+    }
+    @Synchronized fun recover(c:Context,profile:String,account:String){
+        if(!enabled(c,profile,account)||source(c,account)==null||
+            !NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,profile))return
+        schedule(c,profile,account)
     }
     // A changed capture, not a timer, opens a new course. Active work is
     // owned by its unique existing WorkManager id and can resume after death.

@@ -31,14 +31,31 @@ internal object NexusSoundTraining {
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e05-training-$account-$epoch",ExistingWorkPolicy.KEEP,work).result.get(30,TimeUnit.SECONDS)
         }
-        if(automatic){
+        if(automatic)scheduleAutomatic(c,account,epoch)
+        else WorkManager.getInstance(c).cancelUniqueWork("nexus-e05-overnight-$account-$epoch")
+        return account
+    }
+    private fun scheduleAutomatic(c:Context,account:String,epoch:String){
         val overnight=PeriodicWorkRequestBuilder<NexusSoundTrainingWorker>(15,TimeUnit.MINUTES)
             .setInputData(workDataOf("account" to account,"epoch" to epoch,"automatic" to true))
-            .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
+            .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresDeviceIdle(true).setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(c).enqueueUniquePeriodicWork("nexus-e05-overnight-$account-$epoch",ExistingPeriodicWorkPolicy.KEEP,overnight)
-        }else WorkManager.getInstance(c).cancelUniqueWork("nexus-e05-overnight-$account-$epoch")
-        return account
+        WorkManager.getInstance(c).enqueueUniquePeriodicWork("nexus-e05-overnight-$account-$epoch",ExistingPeriodicWorkPolicy.UPDATE,overnight).result.get(30,TimeUnit.SECONDS)
+    }
+    /** The standing grant survives connection interruption, but a new
+     * account is never substituted. The old native course remains pinned
+     * to its own capture and can be reopened separately. */
+    @Synchronized fun recoverAutomatic(c:Context,account:String){
+        val exact=source(c,account)?:return
+        if(!automatic(c,account)||!NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,"E05"))return
+        val epoch=exact.connectionEpoch.toString()
+        val previous=prefs(c).getString(key(account,"epoch"),null)
+        if(previous!=epoch){
+            check(prefs(c).edit().putString(key(account,"epoch"),epoch).putBoolean(key(account,"pending"),false)
+                .putString(key(account,"message"),"Reconnected Library; checking exact retained learning.").commit())
+            previous?.let{WorkManager.getInstance(c).cancelUniqueWork("nexus-e05-overnight-$account-$it")}
+        }
+        scheduleAutomatic(c,account,epoch)
     }
     fun automatic(c:Context,account:String)=prefs(c).getBoolean(key(account,"automatic"),false)
     @Synchronized fun stopFuture(c:Context,account:String){
