@@ -25,6 +25,16 @@ class ModelPromotionTest(unittest.TestCase):
             self.assertEqual((out/'encoder.onnx').read_bytes(),data)
             self.assertEqual(list(out.glob('.model-*')),[])
 
+    def test_windows_checkout_license_reproduces_exact_upstream_bytes(self):
+        exact=Path(ovest.__file__).with_name('LICENSE-OVEST-Whisper.txt').read_bytes().replace(b'\r\n',b'\n')
+        with tempfile.TemporaryDirectory() as work:
+            license=Path(work)/'LICENSE'
+            license.write_bytes(exact.replace(b'\n',b'\r\n'))
+            self.assertEqual(ovest.verified_license(license),exact)
+            license.write_bytes(exact+b'changed')
+            with self.assertRaises(ValueError):
+                ovest.verified_license(license)
+
     def test_only_exact_retained_bytes_can_be_reused(self):
         with tempfile.TemporaryDirectory() as work:
             out=Path(work)

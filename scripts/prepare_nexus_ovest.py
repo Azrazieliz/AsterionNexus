@@ -62,6 +62,15 @@ def stage_model(destination, name, source, size, sha, local_source=None):
             tmp.unlink(missing_ok=True)
 
 
+def verified_license(source):
+    # Git's Windows checkout can insert CRLF in an ordinary text file. Only
+    # the exact upstream LF byte identity may enter the licensed APK asset.
+    raw = source.read_bytes().replace(b"\r\n", b"\n")
+    if len(raw) != 11358 or hashlib.sha256(raw).hexdigest() != "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30":
+        raise ValueError("Upstream Apache-2.0 license text is missing or altered")
+    return raw
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--destination", type=Path, default=Path("app/src/main/assets/ovest-models/whisper-small-int8"))
@@ -76,9 +85,7 @@ def main():
         if stale.is_file() and not stale.is_symlink():
             stale.unlink()
     license_source = Path(__file__).with_name("LICENSE-OVEST-Whisper.txt")
-    if not matches(license_source, 11358, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"):
-        raise ValueError("Upstream Apache-2.0 license text is missing")
-    shutil.copyfile(license_source, args.destination / "LICENSE-OVEST-Whisper.txt")
+    (args.destination / "LICENSE-OVEST-Whisper.txt").write_bytes(verified_license(license_source))
     manifest = {"schema": "nexus.ovest-local-model/1", "repository": REPO, "revision": REV,
                 "upstream": UPSTREAM, "upstream_revision": UPSTREAM_REVISION,
                 "upstream_license": "Apache-2.0", "precision": "int8",
