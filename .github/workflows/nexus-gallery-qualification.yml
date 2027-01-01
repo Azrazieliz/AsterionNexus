@@ -92,6 +92,10 @@ jobs:
           python3 scripts/test_nexus_comic_revision_recovery.py
           python3 scripts/test_nexus_semantic_inference_recovery.py
           python3 scripts/test_nexus_regional_research_scan.py
+          python3 scripts/test_nexus_two_primary_destinations_source.py
+          python3 scripts/test_nexus_animation_preview_recovery.py
+          python3 scripts/test_nexus_legacy_grid_preview_recovery.py
+          python3 scripts/check_owner_k02_bundles.py
           python3 app/src/test/python/test_automation_activity_projection.py -v
       - name: Keep source and physical qualification distinct
         if: always()
@@ -181,7 +185,11 @@ jobs:
             nonexclusive_heavy_groups_preserve_large_and_shared_rosters_and_atomic_relations \
             exact_variant_and_scoped_view_keep_fixed_identity_out_of_delegated_population \
             declared_avatar_expression_emits_one_reopenable_body_and_mouth_clip \
-            exact_scoped_relation_index_retains_independent_proofs_and_dependency_tiers
+            exact_scoped_relation_index_retains_independent_proofs_and_dependency_tiers \
+            ordinary_semantic_learns_contextual_discrimination_from_arrangement \
+            ordinary_semantic_late_duplicate_bridge_merges_votes_and_retains_all_custody \
+            automatic_theme_draw_owns_variable_extent_and_ignores_external_direction \
+            conditioned_shared_lyrics_require_independent_overlapping_pitch
           do
             log="$(mktemp)"
             if cargo +1.101.0 test --locked --lib -j1 "$test" -- --test-threads=1 | tee "$log" &&
@@ -248,6 +256,7 @@ jobs:
           python3 -m unittest test_knowledge_portable.PortableKnowledgeTests.test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input -v
           python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once -v
           python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_independent_signed_population_keeps_scoped_repeated_selections_and_exact_artifacts -v
+          python3 ../../scripts/check_owner_k02_bundles.py --native-library "$ASTERION_NATIVE_LIBRARY"
           echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve failed host FFI binary in bounded diagnostic pieces
         id: ffi_parts
