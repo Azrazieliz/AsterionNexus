@@ -170,7 +170,7 @@ internal object NexusAudioStudioJob{
                 val voices=rows(job.optJSONArray("voices")).map{exact(c,it,"E06",project)}
                 val plan=NexusOriginalEnsemble.Plan("Original song",listOf("Accompaniment"),120,4,1,seed,
                     artists.firstOrNull()?.getString("sha256"),lyrics=words,additionalArtistShas=artists.drop(1).map{it.getString("sha256")},
-                    voiceShas=voices.map{it.getString("sha256")},privateComponents=true,outputDurationUs=duration,vocaliseScore=planned?.second)
+                    voiceShas=voices.map{it.getString("sha256")},privateComponents=true,outputDurationUs=duration,vocaliseScore=planned?.second,pairedVoiceComposition=job.optBoolean("pairedVoiceComposition")&&voices.size>1&&planned==null)
                 NexusOriginalEnsemble.run(c,producer,project,plan,signal,verifyOriginalMaster=true,progress=progress).mix.item
             }else{
                 val formGoal=when(form){
@@ -368,6 +368,7 @@ internal object NexusAudioStudioJob{
                 }}
             } else JSONObject(current.toString()).put("profile",profile).put("project",owner).put("form",form).put("id",UUID.randomUUID().toString()).also{
                 requiredProducer?.let{chosen->it.put("producer",NexusPrivateReviewSource.uri(c,chosen).toString())}
+                if(music&&form=="Song")it.put("pairedVoiceComposition",true)
                 if(it.optString("timing")=="set"||music&&form!="Song")it.put("durationUs",NexusSoundEstimate.parseDuration(it.optString("seconds")))
             }
         }catch(e:Exception){active=null;status=e.message?:"Check selected duration";return}
@@ -486,7 +487,7 @@ internal object NexusAudioStudioJob{
                     AudioChoice("Remove",{edit{it.put("voices",JSONArray(selections("voices").filterNot{r->NexusCorpusProtocol.same(r,selected)}))}},enabled=idle)
                 }
                 if(selections("voices").isEmpty())Text("Independent voice",color=NexusVisual.text,fontSize=18.sp)
-                if(music&&selections("voices").size>1)Text("Simultaneous singing · shared score",color=NexusVisual.muted,fontSize=13.sp)
+                if(music&&selections("voices").size>1)Text("Simultaneous singing · shared timing",color=NexusVisual.muted,fontSize=13.sp)
                 AudioChoice(if(music)"Choose voices"else "Choose voice",{surface="voices";query=""},enabled=idle)
             }
             "Delivery"->{

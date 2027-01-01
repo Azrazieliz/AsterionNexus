@@ -50,7 +50,7 @@ internal object NexusOriginalParallelSong {
         return JSONObject().put("sampleRate",entry.getInt("sampleRate")).put("frames",notes.last().end)
             .put("tracks",JSONArray(listOf(JSONObject().put("role","vocal").put("events",events))))
     }
-    private fun validatePair(a:JSONObject,b:JSONObject,proof:JSONObject){
+    internal fun validatePair(a:JSONObject,b:JSONObject,proof:JSONObject){
         val conditioned=proof.getString("policy")==ACQUIRED_POLICY
         if(conditioned){
             val q=b.getJSONObject("originalEnsembleContext")

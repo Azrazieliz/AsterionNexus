@@ -58,7 +58,7 @@ pub(crate) fn conditioned_pair(first:&Value,first_text:&str,second:&Value,second
 }
 fn pair(first:&Value,first_text:&str,second:&Value,second_text:&str,rate:usize,capacity:usize,maximum:usize,conditioned:bool)->Result<Value>{
     let a=notes(first,first_text,rate,capacity,maximum)?;let z=notes(second,second_text,rate,capacity,maximum)?;
-    if first_text==second_text{return Err("E_EVIDENCE: paired original roles need distinct lyrics".into())}
+    if !conditioned&&first_text==second_text{return Err("E_EVIDENCE: legacy paired original roles need distinct lyrics".into())}
     let extent=a.last().unwrap().start+a.last().unwrap().frames;
     if z.last().unwrap().start+z.last().unwrap().frames!=extent{return Err("E_CLOCK: paired original voices lack a shared extent".into())}
     if conditioned{
@@ -132,6 +132,15 @@ pub(crate) fn lower(pronunciation:&Value,score:&Value,alignment:&Value,transcrip
     assert_eq!(pair["distinctFrames"],80);assert_eq!(pair["intervals"][0]["pitchClass"],7);
     assert!(paired_score(&a,"a",&a,"b",1000,8,100).is_err());
     assert!(paired_score(&a,"a",&score(300.,70),"b",1000,8,100).is_err());
+    assert!(paired_score(&a,"a",&b,"a",1000,8,100).is_err());Ok(())
+ }
+ #[test]fn conditioned_shared_lyrics_require_independent_overlapping_pitch()->Result<()>{
+    let score=|hz:f64,n:usize|json!({"kind":"singing","notes":[{"id":"n","start":{"numerator":0,"denominator":1000},"duration":{"numerator":n,"denominator":1000},"frequency_hz":hz,"text_start":0,"text_end":1,"register":"generic","effort":0.5,"dynamics":0.5}]});
+    let a=score(200.,80);let b=score(271.19,80);let pair=conditioned_pair(&a,"a",&b,"a",1000,8,100)?;
+    assert_eq!(pair["policy"],crate::voice_ensemble_context::POLICY);
+    assert_eq!(pair["distinctFrames"],80);assert_eq!(pair["frames"],80);
+    assert!(conditioned_pair(&a,"a",&a,"a",1000,8,100).is_err());
+    assert!(conditioned_pair(&a,"a",&score(271.19,70),"a",1000,8,100).is_err());
     assert!(paired_score(&a,"a",&b,"a",1000,8,100).is_err());Ok(())
  }
  #[test]fn exact_weighted_alignment_retains_all_clock_and_refuses_omissions()->Result<()>{

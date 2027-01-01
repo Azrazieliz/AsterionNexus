@@ -215,6 +215,43 @@ internal object NexusOriginalSingingPlan{
         NexusOriginalDuet.validate(duet)
         return composeInternal(c,pin,duet.getString("lyrics"),signal,duet,progress)
     }
+    /** The same words can have an independent, learned simultaneous score.
+     * The old unconditioned interval search is not used as a composer. */
+    fun composeCompanion(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,first:String,signal:CancellationSignal,progress:(String)->Unit):String? {
+        read(first,script,pin.sha,pin.revision)
+        return NexusVisualKnowledge.read(c,pin,signal) paired@{native->
+            val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
+            val acquired=info.optJSONObject("originalEnsembleContext")
+            val form=info.optString("originalFormPolicy")
+            if(acquired?.optString("policy")!=NexusOriginalParallelSong.ACQUIRED_POLICY||form !in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY))return@paired null
+            val annotation=checkNotNull(acquired).getString("enrolledAnnotation")
+            require(p.sha.matches(annotation)&&!acquired.getBoolean("independentMusicalQualityAccepted"))
+            val original=JSONObject(first).getJSONArray("phrases")
+            val accepted=ArrayList<JSONObject>()
+            for(i in 0 until original.length()){
+                signal.throwIfCanceled();progress("Composing independent simultaneous voice · phrase ${i+1}")
+                val peer=original.getJSONObject(i);val literal=peer.getString("text")
+                val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan-singing").put("text",literal)
+                    .put("instruction","Compose an independent simultaneous vocal part on the same lyric and clock")
+                    .put("originalForm",JSONObject().put("policy",form).put("ordinal",i).put("previous",accepted.lastOrNull()?.getJSONObject("originalForm")?.getJSONObject("next")?:JSONObject.NULL))
+                    .put("originalPairedScore",p.copy(peer).put("policy",NexusOriginalParallelSong.ACQUIRED_POLICY))
+                val next=try{JSONObject(native.request(request.toString())).put("text",literal)}catch(e:Exception){
+                    signal.throwIfCanceled()
+                    if(e.message.orEmpty().contains("E_INCONCLUSIVE: acquired original singing"))return@paired null
+                    throw e
+                }
+                require(next.getString("revision")==pin.revision&&next.getString("policy")==POLICY&&
+                    next.getString("scoreConditioningPolicy")=="asterion.voice-source-score-conditioned-performance/1"&&next.getInt("sampleRate")==peer.getInt("sampleRate")&&next.getLong("frames")==peer.getLong("frames"))
+                val proof=next.getJSONObject("originalPairedScore")
+                require(proof.getString("policy")==NexusOriginalParallelSong.ACQUIRED_POLICY&&next.getJSONObject("originalEnsembleContext").getString("enrolledAnnotation")==annotation)
+                NexusOriginalParallelSong.validatePair(peer,next,proof)
+                accepted+=next
+            }
+            val result=p.canonical(JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("producer",pin.sha).put("revision",pin.revision)
+                .put("scriptDigest",p.digest(script)).put("phrases",JSONArray(accepted)).put("originalFormPolicy",form))
+            read(result,script,pin.sha,pin.revision);result
+        }
+    }
     private fun composeInternal(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,duet:JSONObject?,progress:(String)->Unit):String = NexusVisualKnowledge.read(c,pin,signal){native->
         val inspect=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
         val inventory=NexusVoiceInventory.read(inspect,pin.revision);require(inventory.automaticSinging){"The current Voice edition has no acquired original singing planner."}
