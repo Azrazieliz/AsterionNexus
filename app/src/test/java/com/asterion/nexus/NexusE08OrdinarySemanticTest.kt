@@ -53,4 +53,26 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(repeat)
         assertEquals(NexusE08OrdinarySemantic.SweepCursor(12,true),wrapped)
     }
+    private fun model(direction:String,cutoff:Double,lift:Double,groups:Int=8)=JSONObject()
+        .put("concept","concept-local").put("direction",direction).put("dimension",3).put("cutoff",cutoff)
+        .put("producerRevision",sha(777)).put("producerNamespace",sha(778))
+        .put("qualification",JSONObject().put("admitted",true).put("heldAdjustedConservativeLift",lift)
+            .put("study",JSONObject().put("positiveGroups",groups).put("unlabeledGroups",groups).put("conservativeLift90",lift))
+            .put("held",JSONObject().put("positiveGroups",groups).put("unlabeledGroups",groups).put("conservativeLift90",lift)))
+
+    @Test fun strongerNewWindowCannotDiscardAnIndependentRareMode(){
+        val common=model("7f0000",0.8,0.2)
+        val rare=model("007f00",0.7,0.15)
+        val stronger=model("7f0000",0.8,0.3)
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common,rare),listOf(stronger)))
+        val distinct=model("00007f",0.8,0.8)
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(distinct)))
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.79,0.9))))
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.8,0.9,4))))
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.8,0.1))))
+        assertTrue(NexusE08OrdinarySemantic.replacesBank(listOf(common,rare),listOf(stronger,rare,distinct)))
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),emptyList()))
+        assertTrue(NexusE08OrdinarySemantic.replacesBank(emptyList(),listOf(distinct)))
+    }
+
 }
