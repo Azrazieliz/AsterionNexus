@@ -7,6 +7,16 @@ import org.junit.Test
 class NexusAnimationStudioPlanTest {
     private fun original(id:Char)=E04Original(id.toString().repeat(64),100,512,512,"image/png")
     private fun knowledge(id:Char,role:String,title:String)=JSONObject().put("namespace",java.util.UUID.randomUUID().toString()).put("sha256",id.toString().repeat(64)).put("profile",role).put("title",title)
+    @Test fun independentThemeVersionsAndControlsSurviveExactTakeReopening(){
+        val first=knowledge('a',"K03","City")
+        val second=knowledge('b',"K03","Weather")
+        val selected=mapOf(first.getString("namespace") to NexusArtworkPlan.ThemeSelection("night",mapOf("/light" to 17.0)),
+            second.getString("namespace") to NexusArtworkPlan.ThemeSelection("rain",choices=mapOf("/fog" to "true")))
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"",listOf(first,second),emptyList(),4,24,false,themeSelections=selected)
+        assertEquals(selected,take.themeSelections);assertEquals(take,E04Take.read(take.json()))
+        assertEquals(2,take.knowledge.size)
+        assertThrows(IllegalArgumentException::class.java){NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"",listOf(first),emptyList(),4,24,false,themeSelections=selected)}
+    }
     @Test fun ordinaryFractionalDurationAndUnconditionedCreationKeepTheirExactFrameCount(){
         val clock=NexusSpatialOutput.timing("8.5","24")
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"",emptyList(),emptyList(),

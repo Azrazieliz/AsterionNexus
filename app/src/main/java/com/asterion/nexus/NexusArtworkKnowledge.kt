@@ -365,7 +365,7 @@ internal object NexusArtworkKnowledge {
         for(role in setOf("K02","K04"))require(selected.count{it.getString("profile")==role}<=1)
         val themeRows=selected.filter{it.optString("profile")=="K03"}
         require(plan.themeSelections.keys.all{key->themeRows.any{it.optString("namespace")==key}}){"A selected Theme version has no matching exact file"}
-        require(themeRows.size<=1||themeRows.all(::typedConstruction)&&themeRows.count{it.optBoolean("visual")}<=1) {
+        require(themeRows.size<=1||themeRows.all(::typedConstruction)&&(profile in setOf("E03","E04")||themeRows.count{it.optBoolean("visual")}<=1)) {
             "Multiple Themes require independently executable construction files. Multiple independent legacy visual operators cannot yet share the Theme role."
         }
         val sources=selected.filter{profile!="E04"||it.optString("profile")!="K06"}.map{source(c,it,signal,allowMethodology=profile in setOf("E03","E04"))}
@@ -609,7 +609,11 @@ internal object NexusArtworkKnowledge {
         // An old single-frame appearance operator cannot bind two Characters
         // independently. Use the actual signed per-subject typed data above
         // for multiple subjects; never apply one subject's palette globally.
-        val legacy=selected.filter{it.optBoolean("visual")&&(it.getString("profile")!="K01"||characters.length()==1)}
+        val legacy=selected.filter{it.optBoolean("visual")&&(it.getString("profile")!="K01"||characters.length()==1)&&
+            // Competing single-source raster layouts cannot overwrite the
+            // independently executed typed scene composition. Their exact
+            // source receipts stay retained, and E03 can use original views.
+            !(spatialCombination&&it.getString("profile")=="K03")}
         val rules=NexusVisualKnowledge.production(c,profile,legacy,signal,pagedMotion=pagedMotion)
         for(i in 0 until rules.length()){
             val rule=rules.getJSONObject(i)

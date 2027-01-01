@@ -818,8 +818,10 @@ internal object NexusVisualKnowledge {
             return JSONArray(rules.values.toList())
         }
         if(consumer=="E05")return resolve(c,selected.filterNot{NexusArtistReferenceDynamics.accepts(it)&&!it.optBoolean("visual")},signal)
+        val spatialThemes=selected.filter{it.optString("profile")=="K03"}
+        val typedThemeComposition=consumer=="E04"&&spatialThemes.size>1&&spatialThemes.all(NexusArtworkKnowledge::typedConstruction)
         if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")||
-            NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04",pagedMotion=pagedMotion&&consumer=="E04")
+            NexusArtworkKnowledge.typedConstruction(it)&&(!it.optBoolean("visual")||typedThemeComposition&&it.optString("profile")=="K03")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04",pagedMotion=pagedMotion&&consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character or Artist voice")
         val pin=files.binding(row)
         require(pin.profile in setOf("K01","K05")&&accepts(row,"E06"))

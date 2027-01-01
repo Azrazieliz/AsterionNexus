@@ -36,6 +36,24 @@ class NexusSpeechShapeTest{
         assertEquals(next,NexusSpeechShape.applyRetained(study,carried,next,"A",mapping,2,2,4,4,48000) {})
         assertThrows(IllegalStateException::class.java){NexusSpeechShape.carryRetained(take.copy(cues=emptyList()),1,previous,{}){study}}
     }
+    @Test fun avatarVowelClockRetainsSilenceUnknownPhonesAndExactCuePlacement(){
+        val n=8000
+        val sound=E04Sound("E06","00000000-0000-0000-0000-000000000001","output-0.wav","a".repeat(64),44+3L*n,
+            "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),8000,1,n)
+        val cue=E04Cue(sound,1,gain=1.0)
+        val wave=folder.newFile().also{it.writeBytes(NexusArrangement.header(n,8000,1)+ByteArray(n*3){i->if(i/3<4000&&i%3==2)32 else 0})}
+        val inventory=listOf(E04PhoneWeight(1,"x","ɑ",0.0),E04PhoneWeight(2,"x","unsupported",0.0),E04PhoneWeight(3,"x","u",0.0))
+        val study=NexusSpeechShape.Study(cue,wave,"d".repeat(64),inventory,listOf(NexusSpeechShape.Span("Actor",1,0,2000),
+            NexusSpeechShape.Span("Actor",2,2000,4000),NexusSpeechShape.Span("Actor",3,4000,8000)))
+        val clock=checkNotNull(NexusAvatarSpeechClock.clock(study,"Actor",6,4,8000){})
+        val runs=clock.getJSONArray("runs");assertEquals(3,runs.length());assertEquals(1,clock.getInt("unmappedPhoneIntervals"))
+        assertEquals(0,runs.getJSONObject(0).getInt("first"));assertEquals(1,runs.getJSONObject(1).getInt("first"))
+        assertEquals(1.0,runs.getJSONObject(1).getJSONArray("weights").getDouble(0),0.0)
+        assertEquals(2,runs.getJSONObject(2).getInt("first"));assertEquals(6,runs.getJSONObject(2).getInt("end"))
+        assertEquals(0.0,runs.getJSONObject(2).getJSONArray("weights").getDouble(2),0.0)
+        val retry=study.copy(cue=cue.copy(id=java.util.UUID.randomUUID().toString()))
+        assertEquals(NexusCorpusProtocol.digest(clock),NexusCorpusProtocol.digest(checkNotNull(NexusAvatarSpeechClock.clock(retry,"Actor",6,4,8000){})))
+    }
     @Test fun exactPhoneWeightsFollowSamplesAndActorRatherThanLoudness(){
         val sound=E04Sound("E06","00000000-0000-0000-0000-000000000001","output-0.wav","a".repeat(64),44+3L*8000,
             "00000000-0000-0000-0000-000000000002","b".repeat(64),"c".repeat(64),8000,1,8000)

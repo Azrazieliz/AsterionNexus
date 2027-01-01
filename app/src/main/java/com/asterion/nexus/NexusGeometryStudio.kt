@@ -119,7 +119,7 @@ internal object NexusGeometryProduction {
     }
     fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
             pin:NexusPrivateReviewSource.Binding,outputId:String,requestDigest:String,
-            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList(),authoredReferenceSource:String?=null,observeReferenceFit:Boolean=false,referenceRefit:JSONObject?=null):NexusIntegratedResults.Saved{
+            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList(),authoredReferenceSource:String?=null,observeReferenceFit:Boolean=false,referenceRefit:JSONObject?=null,themeSelections:Map<String,NexusArtworkPlan.ThemeSelection> = emptyMap()):NexusIntegratedResults.Saved{
         require(pin.profile=="E03"&&pin.kind=="integrated"&&p.uuid.matches(outputId)&&p.sha.matches(requestDigest))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originals.size==1)
         if(referenceRefit!=null)require(observeReferenceFit&&originals.isEmpty()&&authoredReferenceSource==null)
@@ -133,7 +133,7 @@ internal object NexusGeometryProduction {
             }
             current()
             progress("Resolving selected Character, Methodology, Theme and Style")
-            val prepared=if(rows.isEmpty())null else NexusArtworkKnowledge.prepare(c,rows,seed,NexusArtworkPlan(),signal,"E03")
+            val prepared=if(rows.isEmpty())null else NexusArtworkKnowledge.prepare(c,rows,seed,NexusArtworkPlan(themeSelections=themeSelections),signal,"E03")
             // The direction is composed from the actual selected source names;
             // structured construction and real acquired rules accompany it.
             // No technical prompt or authored mesh is required from the user.
@@ -405,7 +405,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         // instruction editor or fixed model prompt is required.
         val purpose=if(form=="Scene")"Construct a new original editable three-dimensional environment with coherent objects, geometry and materials." else ""
         scope.launch{try{
-            val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,instruction=purpose,originals=references)}
+            val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,instruction=purpose,originals=references,themeSelections=draft.themeSelections(exact))}
             job=id;draft.put("job",id);state="queued";status="Model production queued";refresh++
         }catch(cancel:CancellationException){signal.cancel();throw cancel}
         catch(e:Exception){status=e.message?:"Model unavailable"}
@@ -476,6 +476,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
                 for((role,title) in labels){
                     val chosen=selected.filter{it.optString("profile")==role}
                     NexusSpatialAction(title,chosen.joinToString(" · "){it.optString("title")}.ifBlank{"Choose"},idle){picker=role}
+                    if(role=="K03")chosen.forEach{theme->NexusSpatialThemeControls(app,draft,theme,idle)}
                     if(role=="K01")chosen.forEach{character->NexusSpatialAction(character.optString("title").ifBlank{"Selected Character"},"Inspect model"){
                         runCatching{activity.startActivity(NexusKnowledgeFiles.opening(activity,character))}
                             .onFailure{status=it.message?:"Exact Character file unavailable"}

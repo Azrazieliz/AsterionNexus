@@ -289,6 +289,56 @@ internal object NexusAnimationGeneralRig {
         }
         }
     }
+    /** Add actual source-declared avatar articulation to the retained body
+     * derivative, without re-running or overwriting its motion. A missing
+     * expression declaration remains explicit and the body clip stays usable. */
+    fun articulate(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal):E04Take{
+        if(take.studioLoop||take.shots.any{it.surface?.generalRigClip==null})return take
+        val source=checkNotNull(take.shots.first().surface)
+        val parent=checkNotNull(source.generalRigClip)
+        if(take.shots.any{it.surface?.generalRigClip!=parent||it.surface?.sha!=source.sha})return take
+        val original=if(source.ownerOriginal)E04OriginalModel(source.sha,source.size)else null
+        val clock=try{NexusAvatarSpeechClock.prepare(c,take,signal)}catch(e:android.os.OperationCanceledException){throw e}
+        catch(_:Exception){signal.throwIfCanceled();null}?:return take
+        val prior=open(c,pin,parent,source.sha,signal,original)
+        require(!prior.receipt.has("avatarSpeech"))
+        val parentRow=JSONObject(File(prior.file.parentFile,"receipt.json").readText())
+        val request=p.copy(parentRow.getJSONObject("request")).put("parentBodyClip",parent)
+            .put("speechClockDigest",p.digest(clock))
+        val key=p.digest(request);val dir=store.directory(folder(c,pin),key)
+        val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb");val unresolved=File(dir,"unresolved.json")
+        if(unresolved.isFile){
+            val row=JSONObject(unresolved.readText());require(row.getString("requestDigest")==key&&row.getString("bodySha256")==prior.sha)
+            return take
+        }
+        if(!record.exists()){
+            val stage=File(dir,"temporary.glb");require(stage.canonicalFile==stage)
+            if(stage.exists())require(stage.delete());require(stage.createNewFile())
+            try{
+                val body=invoke(c,pin,signal,prior.file,prior.sha,prior.bytes,JSONObject().put("mode","general-rig-speech")
+                    .put("frames",take.check()).put("fps",take.fps).put("loop",false).put("speechClock",clock),stage)
+                require(body.getString("schema")==NexusAvatarSpeechClock.SCHEMA)
+                if(body.getString("state")=="source-mouth-unresolved"){
+                    require(stage.length()==0L);store.write(unresolved,p.utf8(p.canonical(JSONObject()
+                        .put("requestDigest",key).put("bodySha256",prior.sha))))
+                    return take
+                }
+                require(body.getString("state")=="articulated")
+                val proof=body.getJSONObject("proof")
+                require(proof.getBoolean("serializedWeightReadback")&&proof.getInt("actualMorphTracks")>0&&
+                    proof.getInt("frames")==take.check()&&proof.getInt("fps")==take.fps&&proof.getString("speaker")==clock.getString("speaker"))
+                verifyBytes(stage,body.getLong("bytes"),body.getString("sha256"),signal)
+                verifyBytes(prior.file,prior.bytes,prior.sha,signal)
+                if(clip.exists())verifyBytes(clip,body.getLong("bytes"),body.getString("sha256"),signal)else require(stage.renameTo(clip))
+                val result=p.copy(prior.receipt).put("bytes",body.getLong("bytes")).put("sha256",body.getString("sha256"))
+                    .put("avatarSpeech",proof.put("bodySha256",prior.sha).put("hostSpeechClockDigest",p.digest(clock)))
+                val row=JSONObject().put("request",request).put("native",result)
+                row.put("receipt",p.digest(row));store.write(record,p.utf8(p.canonical(row)))
+            }finally{if(stage.exists())stage.delete()}
+        }
+        open(c,pin,key,source.sha,signal,original)
+        return take.copy(shots=take.shots.map{shot->shot.copy(surface=checkNotNull(shot.surface).copy(generalRigClip=key))})
+    }
     private fun verifyMotion(body:JSONObject,donor:E04OriginalModel,ordinal:Int,targetSha:String,composition:String=""){
         val motion=body.getJSONObject("witness").getJSONObject("motion")
         require(motion.getString("schema")=="asterion.e04-authored-structural-retarget/1"&&motion.getString("donorSha256")==donor.sha&&
@@ -339,6 +389,17 @@ internal object NexusAnimationGeneralRig {
                 motion.getString("schema")=="asterion.e03-authored-editable-keys/1"&&motion.getBoolean("explicitKeyframes")&&
                 motion.getString("sourceSha256")==sourceSha&&motion.getString("rigDigest")==request.getString("authoredRigDigest")&&
                 motion.getInt("actualCheckedSkinSamples")==request.getInt("frames"))
+        }
+        request.optString("parentBodyClip").takeIf{it.isNotBlank()}?.let{parent->
+            require(parent!=key&&p.sha.matches(parent))
+            val parentRecord=JSONObject(File(store.directory(folder(c,pin),parent),"receipt.json").readText())
+            require(!parentRecord.getJSONObject("request").has("parentBodyClip"))
+            val retained=open(c,pin,parent,sourceSha,signal,original)
+            val articulation=native.getJSONObject("avatarSpeech")
+            require(articulation.getString("bodySha256")==retained.sha&&
+                articulation.getString("hostSpeechClockDigest")==request.getString("speechClockDigest")&&
+                p.sha.matches(request.getString("speechClockDigest"))&&articulation.getBoolean("serializedWeightReadback")&&
+                articulation.getInt("actualMorphTracks")>0)
         }
         val file=File(dir,"animated.glb");val bytes=native.getLong("bytes");val sha=native.getString("sha256");verifyBytes(file,bytes,sha,signal)
         if(pin.profile=="E03"){

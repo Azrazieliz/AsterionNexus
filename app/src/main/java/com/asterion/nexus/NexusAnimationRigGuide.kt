@@ -21,7 +21,7 @@ internal object NexusAnimationRigGuide {
     }
     fun create(c:Context,pin:NexusPrivateReviewSource.Binding,layout:JSONObject,item:E04ModelSource,project:String,plan:String,
                selected:List<JSONObject>,refs:List<E04Original>,fps:Int,loop:Boolean,steps:Int?,targetFrames:Int,signal:CancellationSignal,
-               modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,authoredClock:Boolean=false,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
+               modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,authoredClock:Boolean=false,report:(String)->Unit={},themeSelections:Map<String,NexusArtworkPlan.ThemeSelection> = emptyMap()):Guide=NexusPhoneBudget.exclusive(c,signal){
         val cap=layout.getInt("contextCapacity");val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")
         val stride=Math.multiplyExact(Math.multiplyExact(w,h),4)
         val characterAnchors=NexusAnimationSequence.characterAnchorRoster(c,selected,w,h,stride,layout,signal,true)
@@ -39,6 +39,7 @@ internal object NexusAnimationRigGuide {
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
             .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it.rgba));put("actualModelOpeningRegistration",p.digest(it.registration))}}
+        if(themeSelections.isNotEmpty())identity.put("themeSelections",NexusSpatialThemeComposition.selectionWire(themeSelections))
         if(authoredClock)identity.put("targetDirectionClock",clockWire(checkNotNull(targetDirections))).put("sampledDirectionClock",clockWire(directions))
             .put("contextCapacity",cap).put("fullAuthoredLoop",loop).put("visibilityGuidance",visibilityGuidance)
         if(phaseSources.isNotEmpty())identity.put("phaseSourceContext",p.digest(p.canonical(NexusMotionPhaseCooperation.context(phaseSources))))
@@ -54,7 +55,7 @@ internal object NexusAnimationRigGuide {
         var firstGuideDigest:String?=null
         if(anchor==null)selected.singleOrNull{it.optString("profile")=="K01"}?.let{character->val original=NexusVisualKnowledge.animationAnchor(c,character,w,h,signal);anchor=NexusAnimationSequence.unpack(original.getString("rgba"),stride)}
         val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal);val tracks=JSONArray();val source=JSONArray();val observedAnchors=JSONArray();val phase=JSONArray();phase.put(0.0)
-        val scene=if(selected.isEmpty())null else NexusArtworkKnowledge.prepare(c,selected,p.digest(id+"/scene-construction"),NexusArtworkPlan(),signal,"E04").construction
+        val scene=if(selected.isEmpty())null else NexusArtworkKnowledge.prepare(c,selected,p.digest(id+"/scene-construction"),NexusArtworkPlan(themeSelections=themeSelections),signal,"E04").construction
         if(phaseSources.isNotEmpty())checkNotNull(scene).put("authoredMotionPhaseIntent",NexusMotionPhaseCooperation.context(phaseSources))
         var total=0.0;var supported=false;var prior:ByteArray?=null;var offset=0
         val visibility=if(visibilityGuidance)NexusAnimationVisibilityBank.Writer(folder,id,w,h,guideFrames,signal)else null

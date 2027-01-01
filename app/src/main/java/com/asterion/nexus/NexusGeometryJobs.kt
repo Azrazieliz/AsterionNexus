@@ -51,8 +51,9 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,referenceRefit:JSONObject?=null):String{
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,referenceRefit:JSONObject?=null,themeSelections:Map<String,NexusArtworkPlan.ThemeSelection> = emptyMap()):String{
         require((reviewJob==null||rows.isNotEmpty())&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+        require(themeSelections.keys.all{key->rows.any{it.optString("profile")=="K03"&&it.getString("namespace")==key}}&&(reviewJob==null||themeSelections.isEmpty()))
         require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
         require((originalInitiative==null)==(originalProducer==null))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&originals.size==1)
@@ -77,6 +78,7 @@ internal object NexusGeometryJobs {
             read(c,id)?.let{row->val q=row.getJSONObject("request")
                 val retainedRefit=q.optJSONObject("referenceRefit")
                 require(if(referenceRefit==null)retainedRefit==null else retainedRefit!=null&&p.same(retainedRefit,referenceRefit))
+                require(NexusSpatialThemeComposition.selections(q.optJSONObject("themeSelections"))==themeSelections)
                 require(q.optString("originalInitiative")==initiative&&q.optString("instruction")==instruction&&q.getString("project")==project.orEmpty()&&
                     q.optString("originalRepairOf")==originalRepairOf.orEmpty()&&q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 return id
@@ -93,6 +95,7 @@ internal object NexusGeometryJobs {
         if(referenceRefit!=null)require(p.canonical(knowledge)==p.canonical(checkNotNull(repair).getJSONArray("knowledge")))
         val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",repair?.getString("seed")?:originalInitiative?:UUID.randomUUID().toString())
+        if(themeSelections.isNotEmpty())request.put("themeSelections",NexusSpatialThemeComposition.selectionWire(themeSelections))
         originalInitiative?.let{request.put("originalInitiative",it)}
         originalRepairOf?.let{request.put("originalRepairOf",it)}
         reviewJob?.let{request.put("privateReviewJob",it)}
@@ -229,7 +232,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                     val originals=q.optJSONArray("originalReferences")?.let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}?:emptyList()
                     val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
                         pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"),originals,
-                        q.optString("authoredReferenceSource").takeIf{it.isNotBlank()},q.has("originalInitiative"),q.optJSONObject("referenceRefit"))
+                        q.optString("authoredReferenceSource").takeIf{it.isNotBlank()},q.has("originalInitiative"),q.optJSONObject("referenceRefit"),NexusSpatialThemeComposition.selections(q.optJSONObject("themeSelections")))
                     require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)
                     produced
                 }

@@ -46,8 +46,9 @@ internal object NexusAnimationStudioJobs {
         return frames
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null,authoredRigDonor:JSONObject?=null,authoredFiniteRigMotion:JSONObject?=null,ordinaryFrames:Int?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null,authoredRigDonor:JSONObject?=null,authoredFiniteRigMotion:JSONObject?=null,ordinaryFrames:Int?=null,themeSelections:Map<String,NexusArtworkPlan.ThemeSelection> = emptyMap()):String{
         require((originalInitiative==null)==(originalProducer==null))
+        require(themeSelections.keys.all{key->knowledge.any{it.optString("profile")=="K03"&&it.getString("namespace")==key}})
         if(ordinaryFrames!=null){
             require(originalInitiative==null&&authoredDialogueClock==null&&authoredFiniteRigMotion==null)
             NexusSpatialOutput.checkedFrames(seconds,fps,ordinaryFrames)
@@ -87,6 +88,7 @@ internal object NexusAnimationStudioJobs {
         originalInitiative?.let{id->
             require(p.uuid.matches(id)&&(mode==NexusAnimationStudioPlan.Mode.PLANNED||authoredRigSource!=null||authoredScreenSource!=null)&&plan.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
+                require(NexusSpatialThemeComposition.selections(q.optJSONObject("themeSelections"))==themeSelections)
                 require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty()&&
                     q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.optString("authoredRigSource")==authoredRigSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 require(q.optJSONObject("authoredScreenSource")?.let(p::digest)==authoredScreenSource?.let(p::digest)&&
@@ -131,6 +133,7 @@ internal object NexusAnimationStudioJobs {
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("manifest",row.getString("manifestChunk"))})
         val id=originalInitiative?:UUID.randomUUID().toString();val q=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("project",project.orEmpty()).put("knowledge",chosen).put("format",format.name)
+        if(themeSelections.isNotEmpty())q.put("themeSelections",NexusSpatialThemeComposition.selectionWire(themeSelections))
         originalInitiative?.let{q.put("originalInitiative",it).put("originalBrief",plan)}
         authoredReferenceSource?.let{q.put("authoredReferenceSource",it)}
         authoredRigSource?.let{q.put("authoredRigSource",it)}
@@ -158,7 +161,7 @@ internal object NexusAnimationStudioJobs {
             q.put("pendingRig",pending)
         }else{
             val take=NexusAnimationStudioPlan.build(project,mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
-                automaticTransport=layout.optBoolean("automaticDrawingTransport"),authoredDialogueClock=authoredDialogueClock,ordinaryFrames=ordinaryFrames)
+                automaticTransport=layout.optBoolean("automaticDrawingTransport"),authoredDialogueClock=authoredDialogueClock,ordinaryFrames=ordinaryFrames,themeSelections=themeSelections)
             q.put("take",NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take))
         }
         val row=JSONObject().put("schema","nexus.animation-studio-job/1").put("id",id).put("request",q).put("requestDigest",p.digest(q))
@@ -310,7 +313,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         }
                     }
                 }else if(!legacy&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"}&&
-                    layout.optString("directSpatialMotion")=="actual-authored-local-quaternion-motion/2"){
+                    selected.none{it.optString("profile")=="K03"}&&layout.optString("directSpatialMotion")=="actual-authored-local-quaternion-motion/2"){
                     try{
                         progress("Constructing direct learned local 3D motion")
                         val directions=if(request.optString("directLearnedActionClock")==NexusAnimationGeneralRig.ACTION_CLOCK)
@@ -321,13 +324,15 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 }else null
                 val surface=directSurface?:run{
                     val anchor=if(!legacy&&refs.isEmpty()&&selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
-                    guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress)else null
+                    guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress,NexusSpatialThemeComposition.selections(q.optJSONObject("themeSelections")))else null
                     progress("Solving the actual model's rig over the selected duration")
                     if(legacy&&selected.none(NexusSignedRigMotion::accepts))NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 }
-                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null||plan.isNotBlank())plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null,ordinaryFrames=if(request.has("ownerFrames"))total else null)
-                val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
+                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null||plan.isNotBlank())plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null,ordinaryFrames=if(request.has("ownerFrames"))total else null,themeSelections=NexusSpatialThemeComposition.selections(q.optJSONObject("themeSelections")))
+                progress("Binding source-declared mouth shapes to actual retained pronunciation")
+                val articulated=NexusAnimationGeneralRig.articulate(c,pin,prepared,signal)
+                val result=NexusAnimationTakes.save(base,articulated);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
                 }finally{model.close()}
             }
@@ -337,7 +342,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val frames=NexusAnimationStudioJobs.finiteRigFrames(proof,pending.getInt("seconds"),pending.getInt("fps"))
                 require(take.check()==frames&&take.fps==proof.getInt("sourceFps")&&!take.studioLoop&&pending.getInt("exactFrames")==frames)
             }
-            fun exact(){require(exactKnowledge().map{it.getString("sha256")}==take.knowledge)}
+            fun exact(){require(exactKnowledge().map{it.getString("sha256")}==take.knowledge&&take.themeSelections==NexusSpatialThemeComposition.selections(q.optJSONObject("themeSelections")))}
             progress("Opening exact Animation take and Knowledge")
             if(!NexusAnimationTakes.published(base,key)){
                 exact();val completed=NexusAnimationSequence.run(c,pin,take,signal,consent=NexusDirectorReview.gate(pin,take),ordinaryCurrent=::exact,report=::progress)

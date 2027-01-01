@@ -161,7 +161,7 @@ internal object NexusAnimationStudioPlan {
         return minOf(desired,frames-1,Math.toIntExact(minOf(frames.toLong()-1,Math.multiplyExact(room,fps.toLong())/rate)))
     }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null,exactFiniteRigFrames:Int?=null,ordinaryFrames:Int?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null,exactFiniteRigFrames:Int?=null,ordinaryFrames:Int?=null,themeSelections:Map<String,NexusArtworkPlan.ThemeSelection> = emptyMap()):E04Take{
         require(seconds>0&&fps in 1..65535)
         require(ordinaryFrames==null||exactFiniteRigFrames==null&&authoredDialogueClock==null)
         val total=if(exactFiniteRigFrames!=null){
@@ -177,6 +177,7 @@ internal object NexusAnimationStudioPlan {
         }
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
+        require(themeSelections.keys.all{key->knowledge.any{it.optString("profile")=="K03"&&it.getString("namespace")==key}})
         require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
         val authoredMotion=directScreen(mode,plan,knowledge,references,steps)
         // This motion already supplies every actual pose. The owner's full
@@ -235,7 +236,7 @@ internal object NexusAnimationStudioPlan {
             studioPlateContinuations=if(!authoredMotion&&mode!=Mode.RIG)plateContinuations(shots)else emptyList(),
             studioAppearanceHistory=!authoredMotion&&mode!=Mode.RIG,studioDetailContinuity=!authoredMotion&&resolution!=null,
             studioGeneratedClosure=loop&&!authoredMotion&&mode!=Mode.RIG&&references.isEmpty()&&total>=3,
-            studioScreenComposition=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusResponsiveMotion::accepts))
+            studioScreenComposition=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusResponsiveMotion::accepts),themeSelections=themeSelections)
         require(take.check()==total);return take
     }
 }

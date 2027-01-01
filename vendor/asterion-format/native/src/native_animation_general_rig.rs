@@ -26,6 +26,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_observed_cycle.rs"]mod observed_cycle;
 #[path="native_animation_surface_rig.rs"]mod surface_rig;
 #[path="native_animation_morph_transfer.rs"]mod morph_transfer;
+#[path="native_animation_avatar_speech.rs"]mod avatar_speech;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -1655,6 +1656,21 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
     numeric.max_work=b.limits.work.saturating_sub(b.work);
     let mode=crate::operative::field(q,"mode")?;
     let result=(||->Result<Value>{
+        if mode=="general-rig-speech"{
+            let frames=index(&q["frames"])?;let fps=index(&q["fps"])?;let closed=q["loop"].as_bool().ok_or("E_CLOCK: actual avatar speech loop choice")?;
+            let Some((bytes,proof))=avatar_speech::articulate(&raw,&q["speechClock"],frames,fps,closed,&mut numeric,c)?else{
+                return Ok(json!({"schema":avatar_speech::SCHEMA,"state":"source-mouth-unresolved"}));
+            };
+            let length=bytes.len()as u64;
+            if b.output_bytes.checked_add(length).is_none_or(|v|v>b.limits.output_bytes){return Err("E_RESOURCE_EXHAUSTED: actual avatar speech derivative output grant".into());}
+            let mut out=descriptor(q,"destinationFd",true)?;
+            if out.metadata()?.len()!=0{return Err("E_AUTHORITY: write only a new empty voice derivative stage".into());}
+            #[cfg(unix)]{use std::os::unix::fs::MetadataExt;let a=source.metadata()?;let z=out.metadata()?;if a.dev()==z.dev()&&a.ino()==z.ino(){return Err("E_AUTHORITY: never overwrite retained body animation".into());}}
+            let mut hash=Sha256::new();for chunk in bytes.chunks(65536){numeric.charge(chunk.len()as u64*4,c)?;out.write_all(chunk)?;hash.update(chunk);}out.sync_all()?;
+            if out.metadata()?.len()!=length{return Err("E_INTEGRITY: incomplete native voice derivative".into());}
+            b.output_bytes+=length;
+            return Ok(json!({"schema":avatar_speech::SCHEMA,"state":"articulated","sha256":format!("{:x}",hash.finalize()),"bytes":length,"proof":proof}));
+        }
         if mode=="general-rig-build"{
             let frames=index(&q["frames"])?;let fps=index(&q["fps"])?;let closed=q["loop"].as_bool().ok_or("E_CLOCK: actual general rig loop choice")?;
             let visibility=q.get("visibilityFd").map(|_|descriptor(q,"visibilityFd",false)).transpose()?;
@@ -2153,6 +2169,40 @@ mod tests{
         assert_eq!(j["skins"],serde_json::from_slice::<Value>(&glb.json)?["skins"]);
         assert_eq!(j["animations"][0]["channels"][0]["target"]["node"],1);
         Ok(())
+    }
+    #[test]fn declared_avatar_expression_emits_one_reopenable_body_and_mouth_clip()->Result<()>{
+        let c=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        let mut targets=Vec::new();
+        for k in 0..5{
+            let offset=bin.len();for value in [0f32,0.,0.,0.,0.,0.,0.05*(k+1)as f32,0.,0.]{bin.extend(value.to_le_bytes());}
+            let view=rows(&j["bufferViews"])?.len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+            let acc=rows(&j["accessors"])?.len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0.05*(k+1)as f32,0,0]}));
+            targets.push(json!({"POSITION":acc}));
+        }
+        for primitive in j["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!(targets);}
+        j["meshes"][0]["weights"]=json!([0.,0.,0.,0.,0.]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        for (i,key) in ["aa","ih","ou","ee","oh"].iter().enumerate(){j["extensions"]["VRMC_vrm"]["expressions"]["preset"][*key]=json!({"morphTargetBinds":[{"node":0,"index":i,"weight":1.}]});}
+        j["extensionsUsed"]=json!(["VRMC_vrm"]);
+        let mut b=Numeric::new(1<<28,1<<31);let model=crate::owned_codec::pack_glb(&j,&bin,&mut b,&c)?;
+        let (doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&model,&gltf::binary::Glb::from_slice(&model)?.json,&bin,None,&mut b,&c)?;
+        let rig=Rig::read(&doc,&j,&bin,&mut b,&c)?;
+        let mut track=Track{node:1,path:"rotation",times:vec![],values:vec![],width:4};track.push(0,2,&[0.,0.,0.,1.],false)?;track.push(2,2,&qstep([1.,0.,0.],0.1).map(|v|v as f32),true)?;
+        let body=append_tracks(&model,&doc,&j,&bin,&rig,vec![track],&mut b,&c)?;
+        let clock=json!({"schema":avatar_speech::SCHEMA,"frames":3,"fps":2,"speaker":"retained actor","runs":[{"first":0,"end":1,"weights":[0.,0.,0.,0.,0.]},{"first":1,"end":2,"weights":[1.,0.,0.,0.,0.]},{"first":2,"end":3,"weights":[0.,0.,0.,0.,0.]}]});
+        let (result,proof)=avatar_speech::articulate(&body,&clock,3,2,false,&mut b,&c)?.ok_or("E_TEST: expected actual source-declared expression")?;
+        assert_eq!(proof["serializedWeightReadback"],true);assert_eq!(proof["independentMouthLocalizationQualified"],false);
+        let out=gltf::binary::Glb::from_slice(&result)?;let out_bin=out.bin.as_deref().unwrap();
+        assert!(out_bin.starts_with(gltf::binary::Glb::from_slice(&body)?.bin.as_deref().unwrap()));
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&result,&out.json,out_bin,None,&mut b,&c)?;
+        assert_eq!(doc.animations().len(),1);assert_eq!(doc.animations().last().unwrap().channels().count(),2);
+        let voice=doc.animations().last().unwrap().channels().find(|ch|ch.target().property()==gltf::animation::Property::MorphTargetWeights).unwrap();
+        let reader=voice.reader(|_|Some(out_bin));let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(values))=reader.read_outputs()else{panic!("actual mouth weights");};
+        assert_eq!(values.into_f32().collect::<Vec<_>>(),vec![0.,0.,0.,0.,0.,1.,0.,0.,0.,0.,0.,0.,0.,0.,0.]);
+        assert_eq!(meta["meshes"],j["meshes"]);assert_eq!(meta["extensions"],j["extensions"]);
+        let mut unsupported=meta.clone();unsupported.as_object_mut().unwrap().remove("extensions");unsupported.as_object_mut().unwrap().remove("extensionsUsed");
+        let still=crate::owned_codec::pack_glb(&unsupported,out_bin,&mut b,&c)?;
+        assert!(avatar_speech::articulate(&still,&clock,3,2,false,&mut b,&c)?.is_none());Ok(())
     }
     #[test]fn actual_portable_weight_channel_preserves_original_morph_basis_and_binary_data()->Result<()>{
         let c=AtomicBool::new(false);let source=original()?;let raw=gltf::binary::Glb::from_slice(&source)?;

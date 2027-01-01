@@ -82,5 +82,11 @@ internal object NexusSpatialThemeComposition {
             else -> fail(at)
         }
     }
+    fun selectionWire(selections:Map<String,NexusArtworkPlan.ThemeSelection>)=JSONObject().apply{
+        selections.toSortedMap().forEach{(key,value)->put(key,value.wire())}
+    }
+    fun selections(raw:JSONObject?):Map<String,NexusArtworkPlan.ThemeSelection> = raw?.let{wire->
+        wire.keys().asSequence().associateWith{NexusArtworkPlan.ThemeSelection.fromWire(wire.getJSONObject(it))}
+    }.orEmpty()
     fun combine(a: JSONObject,b: JSONObject): JSONObject = join(a,b,"scene","") as JSONObject
 }

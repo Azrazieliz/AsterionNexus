@@ -44,6 +44,18 @@ internal class NexusSpatialDraft(context:Context,profile:String,project:String?)
         values.forEach{(key,value)->if(value==null)next.remove(key) else next.put(key,value)}
         row=next;prefs.edit().putString(slot,next.toString()).apply()
     }
+    fun themeControl(source:JSONObject)=objectValue("themeControls")?.optJSONObject(source.getString("sha256"))?:JSONObject()
+    fun changeTheme(source:JSONObject,change:(JSONObject)->Unit){
+        val all=JSONObject(objectValue("themeControls")?.toString()?:"{}")
+        val key=source.getString("sha256");val owned=all.optJSONObject(key)?:JSONObject()
+        change(owned);all.put(key,owned);put("themeControls",all)
+    }
+    fun themeSelections(sources:List<JSONObject>):Map<String,NexusArtworkPlan.ThemeSelection> = sources.filter{it.optString("profile")=="K03"}.associate{row->
+        val own=themeControl(row);val scores=own.optJSONObject("scores")?:JSONObject();val choices=own.optJSONObject("choices")?:JSONObject()
+        row.getString("namespace") to NexusArtworkPlan.ThemeSelection(own.optString("version").takeIf{it.isNotBlank()},
+            scores.keys().asSequence().filter{scores.optString(it).isNotBlank()}.associateWith{key->scores.getString(key).toDoubleOrNull()?:error("Invalid Theme score: $key")},
+            choices.keys().asSequence().associateWith{choices.getString(it)})
+    }
     fun choices()=array("knowledge").let{a->List(a.length()){a.getJSONObject(it)}}
     fun choose(rows:List<JSONObject>){
         put("knowledge",JSONArray(rows.map{source->
@@ -140,6 +152,42 @@ internal fun NexusSpatialDraft.restoreKnowledge(c:Context,signal:CancellationSig
             }
         }
         NexusSpatialPrimary("Done",action=close)
+    }
+}
+
+/** Native, file-specific controls. Draft edits are keyed by exact file hash,
+ * and admitted requests retain the resolved choices even after later edits. */
+@Composable internal fun NexusSpatialThemeControls(app:Context,draft:NexusSpatialDraft,theme:JSONObject,enabled:Boolean){
+    val source=theme.getString("sha256")
+    var versions by remember(source){mutableStateOf<List<NexusArtworkKnowledge.Version>>(emptyList())}
+    var issue by remember(source){mutableStateOf("")}
+    var retry by remember(source){mutableIntStateOf(0)}
+    val signal=remember(source,retry){CancellationSignal()}
+    DisposableEffect(signal){onDispose{signal.cancel()}}
+    LaunchedEffect(signal){
+        try{versions=withContext(Dispatchers.IO){NexusArtworkKnowledge.versions(app,theme,signal)};issue=""}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){issue=e.message?:"Exact Theme controls are unavailable"}
+    }
+    if(issue.isNotBlank())NexusSpatialAction(issue,"Retry",enabled){retry++}
+    if(versions.isEmpty())return
+    val current=draft.themeControl(theme)
+    val exact=current.optString("version").ifBlank{versions.firstOrNull{it.default}?.id?:versions.first().id}
+    Text(theme.optString("title").ifBlank{"Theme"},fontSize=12.sp,color=NexusVisual.muted)
+    versions.forEach{version->NexusSpatialAction(version.title,if(version.id==exact)"Selected" else "",enabled){
+        draft.changeTheme(theme){it.put("version",version.id).put("scores",JSONObject()).put("choices",JSONObject())}
+    }}
+    val version=versions.firstOrNull{it.id==exact}?:return
+    val values=current.optJSONObject("scores")?:JSONObject()
+    version.scores.forEach{control->NexusSpatialField(control.label+" (default ${control.default})",values.optString(control.path),{value->
+        if(enabled)draft.changeTheme(theme){own->own.put("version",version.id).put("scores",(own.optJSONObject("scores")?:JSONObject()).put(control.path,value))}
+    })}
+    val choices=current.optJSONObject("choices")?:JSONObject()
+    version.choices.forEach{control->
+        Text(control.label,fontSize=12.sp,color=NexusVisual.muted)
+        control.values.forEach{option->NexusSpatialAction(option.label,if(choices.optString(control.path,control.default)==option.literal)"Selected" else "",enabled){
+            draft.changeTheme(theme){own->own.put("version",version.id).put("choices",(own.optJSONObject("choices")?:JSONObject()).put(control.path,option.literal))}
+        }}
     }
 }
 

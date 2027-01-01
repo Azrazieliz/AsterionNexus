@@ -924,7 +924,7 @@ impl NativeSession{
             }else{out["tracks"]=json!(all_tracks.remove(0));}
             b.output(&out)?;return Ok(out);
         }
-        if matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render")){
+        if matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render"|"general-rig-speech")){
             // File capabilities come from the trusted owner embedding and
             // use the actual pinned E03 source bytes. No external path is
             // resolved by a file program; no unrelated E04 weights loaded.

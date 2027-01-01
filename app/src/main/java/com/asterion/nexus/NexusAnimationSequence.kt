@@ -354,7 +354,8 @@ internal object NexusAnimationSequence {
                 closure.put(JSONObject().apply{for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))put(key,source.get(key))})
             }
         }
-        for(row in selected.filter{NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}){
+        for(row in selected.filter{NexusArtworkKnowledge.typedConstruction(it)&&(!it.optBoolean("visual")||
+            it.optString("profile")=="K03"&&selected.count{source->source.optString("profile")=="K03"}>1)}){
             require(take.studioBrief!=null&&!authoredMotion&&route==null){
                 "Use the ordinary Animation construction studio for this typed Theme or Art Style."
             }
@@ -542,12 +543,13 @@ internal object NexusAnimationSequence {
             // resampling its thematic/material identity on every cut. A cut
             // changes direction and camera, not the underlying selected file.
             val stablePrepared=if(!authoredMotion&&layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&sceneKnowledge.isNotEmpty()){
-                NexusArtworkKnowledge.prepare(c,sceneKnowledge,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
+                NexusArtworkKnowledge.prepare(c,sceneKnowledge,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(themeSelections=take.themeSelections),signal,"E04",pagedMotion=pagedMotion)
             }else null
             var methodology:NexusMethodologyProduction.VisualExecution?=null
             fun methodPlan(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
                 .put("expected",pin.revision).toString()))
 
+            val exactAvatarSpeechClock by lazy { NexusAvatarSpeechClock.prepare(c,take,signal)?.let(p::digest) }
             var unseen=0L;var opaque=true
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
                 codec.write(animation,::pictureRoom){sink->
@@ -653,7 +655,7 @@ internal object NexusAnimationSequence {
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
                     val semantic=if(take.studioBrief!=null&&sceneKnowledge.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
-                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,sceneKnowledge,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
+                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,sceneKnowledge,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(themeSelections=take.themeSelections),signal,"E04",pagedMotion=pagedMotion)
                         val construction=JSONObject(prepared.construction.toString())
                         if(methodology==null&&route==null&&approvedTask==null&&draft==null&&prior==null){
                             prepared.methodologySource?.let{source->
@@ -749,7 +751,12 @@ internal object NexusAnimationSequence {
                         val surface=checkNotNull(shot.surface)
                         require(take.studioBrief!=null&&shot.layers.isEmpty()&&shot.focus==null){"The current general rig stage uses the actual model and declared backdrop, not unknown foreground layer depths."}
                         if(!surface.generalRigStage)require(shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral){"This retained general rig uses its original fixed model camera."}
-                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,surface.sha,signal,if(surface.ownerOriginal)E04OriginalModel(surface.sha,surface.size) else null).also{if(take.studioRigTimeline)require(it.receipt.getInt("frames")==total)},signal,shot,if(take.studioRigTimeline)first else 0,take.studioRigTimeline)
+                        NexusAnimationGeneralRig.Reader(NexusAnimationGeneralRig.open(c,pin,clip,surface.sha,signal,if(surface.ownerOriginal)E04OriginalModel(surface.sha,surface.size) else null).also{
+                            if(take.studioRigTimeline)require(it.receipt.getInt("frames")==total)
+                            it.receipt.optJSONObject("avatarSpeech")?.let{proof->require(proof.getString("hostSpeechClockDigest")==exactAvatarSpeechClock){
+                                "The retained avatar pronunciation changed; regenerate this exact take before rendering."
+                            }}
+                        },signal,shot,if(take.studioRigTimeline)first else 0,take.studioRigTimeline)
                     }
                     if(!openingOnly)NexusSpeechShape.verify(c,take,shot,first,total,signal)
                     val mesh=if(openingOnly||general!=null)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,

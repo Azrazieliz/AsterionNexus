@@ -197,7 +197,7 @@ import org.json.JSONObject
             val signal=CancellationSignal();busy=signal;published=null;status="Preparing E04"
             scope.launch{try{
                 val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,mode,"",exact,refs,clock.secondsCeiling,clock.fps,loop,format,
-                    audio,signal,chosenModel,null,chosenResolution,chosenOriginal,donor,clip,ordinaryFrames=clock.frames)}
+                    audio,signal,chosenModel,null,chosenResolution,chosenOriginal,donor,clip,ordinaryFrames=clock.frames,themeSelections=draft.themeSelections(exact))}
                 job=id;draft.put("job",id);state="queued";status="Animation queued";refresh++
             }catch(e:CancellationException){signal.cancel();throw e}
             catch(e:Exception){status=e.message?:"Animation unavailable"}
@@ -293,6 +293,7 @@ import org.json.JSONObject
         for((role,title) in labels){
             val chosen=selected.filter{it.optString("profile")==role}
             NexusSpatialAction(title,chosen.joinToString(" · "){it.optString("title")}.ifBlank{if(role=="K06")"Automatic" else "Choose"},idle){picker=role}
+            if(role=="K03")chosen.forEach{theme->NexusSpatialThemeControls(app,draft,theme,idle)}
         }
         NexusSpatialAction("Audio",if(sounds.isEmpty())"Choose" else "${sounds.size} selected",idle){detail="audio"}
         NexusSpatialAction("Model",rigModel?.name?:if(originalModel!=null)"GLB selected" else "Optional",idle){detail="model"}
