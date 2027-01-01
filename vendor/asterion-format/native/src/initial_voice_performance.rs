@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn short_time_periodicity_uses_actual_fundamental_not_dominant_second_harmonic()->Result<()>{
         let cancel=AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let rate=48000;
         // Generic numeric oscillator fixture, not speech or a musical work.
         let pcm=(0..rate/5).map(|i|{

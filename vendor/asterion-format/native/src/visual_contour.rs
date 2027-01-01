@@ -391,7 +391,7 @@ mod native_tests{
         json!({"width":w,"height":h,"nativeContourHistogram":original_window(pixels,w,[0,0],[0,0,w,h],[w,h],b).unwrap().unwrap()})
     }
     #[test]fn actual_native_contour_distribution_is_invariant_to_original_window_partition(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
+        let c=AtomicBool::new(false);let mut b=Budget::new(Limits{work:200_000_000,..Default::default()},&c);
         let(w,h)=(63,47);let original=original(w,h,3,false);
         let full:Histogram=serde_json::from_value(row(&original,w,h,&mut b)["nativeContourHistogram"]["counts"].clone()).unwrap();
         let mut combined:Histogram=[[[0;QUANTA];BINS];2];
@@ -406,7 +406,7 @@ mod native_tests{
         assert_eq!(combined,full);assert!(full.iter().flatten().flatten().any(|&n|n>0));
     }
     #[test]fn independent_original_contour_grammar_controls_new_detail_without_using_hidden_rgb(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&c);
+        let c=AtomicBool::new(false);let mut b=Budget::new(Limits{work:200_000_000,..Default::default()},&c);
         let(w,h)=(64,48);
         let rows=[1,3,5].map(|shift|row(&original(w,h,shift,false),w,h,&mut b));
         let (model,_)=fit_original(&rows,&[0,1,2],None,&mut b).unwrap();

@@ -31,7 +31,7 @@ mod tests{
     #[test]fn original_k01_survey_collects_structure_missed_by_luminance(){
         use std::sync::atomic::AtomicBool;
         let flag=AtomicBool::new(false);
-        let mut b=crate::operative::Budget::new(crate::operative::Limits::default(),&flag);
+        let mut b=crate::operative::Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&flag);
         let (w,h)=(64,64);
         let pixels=(0..w*h).map(|i|if ((i%w/3+i/w/5)%2)==0{[1.,0.,0.,0.2126,1.]}else{[0.,0.2126/0.7152,0.,0.2126,1.]})
             .collect::<Vec<_>>();

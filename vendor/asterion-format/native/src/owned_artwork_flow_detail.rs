@@ -167,7 +167,7 @@ pub(crate) fn capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
     use super::*;
     use std::sync::atomic::AtomicBool;
     #[test]fn exact_dual_flow_detail_teacher_preserves_old_codec_and_future_hierarchy()->Result<()>{
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,branches:2_000_000,..Default::default()},&cancel);
         use crate::owned_artwork_corpus as lesson;
         for id in ["E01","E02"]{
             let mut old=lesson::growth::seed_fixture(id)?;

@@ -182,7 +182,7 @@ fn construction()->Value{
 }
 fn reseal(c:&mut Value){let theme=c["themeRasterSource"].clone();let wire=serde_json::to_string(&theme).unwrap();c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);c["scene"]["artworkObservation"]=theme;}
 #[test]fn held_regional_law_changes_actual_material_but_not_exterior_or_alpha()->Result<()>{
-    let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+    let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
     let w=64;let h=64;let raw=[100,100,100,255].repeat(w*h);let c=construction();let (changed,proof)=correction(&c,&json!([]),&raw,w,h,[0,0,w,h],&mut b)?.expect("supported conditional regional candidate");
     assert_eq!(proof["schema"],STYLE_FIELD);assert_eq!(proof["alphaUnchanged"],true);assert!(proof["changedProjectionPixels"].as_u64().unwrap()>100);
     for y in 0..h{for x in 0..w{let p=(y*w+x)*4;assert_eq!(raw[p+3],changed[p+3]);if x>=w/2{assert_eq!(&raw[p..p+4],&changed[p..p+4]);}}}

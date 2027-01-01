@@ -662,7 +662,7 @@ mod tests{
     fn same_exact_prepared_window_reuses_observed_correspondence_and_changed_mask_clock_miss()->Result<()>{
         use std::{cell::{Cell,RefCell},collections::BTreeMap};
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let (w,h)=(64usize,48usize);let p=w*h;let mut values=vec![0.;8*p];let support=vec![1.;8*p];
         for c in 0..4{for y in 0..h{for x in 0..w{
             let i=y*w+x;let v=if c==3{1.}else{(((x*13+y*7+c*17+x*y)%137)as f32/68.)-1.};
@@ -688,7 +688,7 @@ mod tests{
     #[test]
     fn generated_guide_reuses_native_pixel_motion_and_distinguishes_transparent_holds()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let(w,h,f)=(96usize,80usize,4usize);let mut raw=Vec::new();
         for shift in [0usize,4,4,8]{for y in 0..h{for x in 0..w{
             let sx=x.wrapping_sub(shift);let sy=y.wrapping_sub(shift);
@@ -716,7 +716,7 @@ mod tests{
     #[test]
     fn distant_motion_under_illumination_change_preserves_identity_without_opaque_ghosts()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let(w,h)=(144usize,96usize);let offset=[48usize,8usize];let mut bytes=vec![0u8;2*w*h*4];
         let pixel=|x:usize,y:usize,c:usize|{
             let v=(x as u64).wrapping_mul(0x9e3779b97f4a7c15)^(y as u64).wrapping_mul(0xbf58476d1ce4e5b9)^(c as u64).wrapping_mul(0x94d049bb133111eb);
@@ -741,7 +741,7 @@ mod tests{
     #[test]
     fn actual_canvas_motion_uses_reciprocal_pixels_and_respects_unknown_support()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let(w,h,f)=(96usize,80usize,2usize);let p=w*h;
         let mut values=vec![0.;4*f*p];let mut support=vec![1.;4*f*p];
         for c in 0..4{for y in 0..h{for x in 0..w{

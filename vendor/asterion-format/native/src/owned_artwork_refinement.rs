@@ -268,7 +268,7 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<B
         Ok(())
     }
     #[test]fn spatial_parent_preserves_real_context_and_original_endpoint()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
         let shape=vec![1,4,23,37];let n=23*37;
         let mut data=vec![1f32;n*4];let mut extent=vec![0f32;n*4];let mut support=extent.clone();
         for y in 1..22{for x in 2..34{

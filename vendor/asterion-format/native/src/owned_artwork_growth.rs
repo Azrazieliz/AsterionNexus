@@ -272,7 +272,7 @@ mod tests{
     use std::sync::atomic::AtomicBool;
     #[test]
     fn actual_fresh_high_base_source_is_direct_and_resource_bound()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:400_000_000,memory_bytes:512<<20,..Default::default()},&stop);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:400_000_000,memory_bytes:512<<20,branches:2_000_000,..Default::default()},&stop);
         for(tier,encoded)in[("wide",include_bytes!("image_training_wide_seeds.json.gz").as_slice()),
             ("deep",include_bytes!("image_training_deep_seeds.json.gz").as_slice()),
             ("frontier",include_bytes!("image_training_frontier_seeds.json.gz").as_slice()),

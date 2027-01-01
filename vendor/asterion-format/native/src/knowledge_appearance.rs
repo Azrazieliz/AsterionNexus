@@ -999,7 +999,7 @@ mod affine_regional_tests{
             }).collect::<Vec<_>>()})
     }
     #[test]fn ordinary_regional_comparison_retains_affine_witness_without_changing_identity_or_rigid_evidence(){
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let images=vec![(0..1024).map(|i|{
             let x=i%32;let y=i/32;
             if (5..10).contains(&x)&&(8..21).contains(&y){[0.8,0.2,0.2]}

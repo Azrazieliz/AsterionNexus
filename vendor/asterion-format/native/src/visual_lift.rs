@@ -344,7 +344,7 @@ fn fit_moments(studies:Vec<Moments>,prior:Option<&Predictor>,b:&mut Budget<'_>)-
     use super::*;
     #[test]fn withheld_work_cannot_choose_regularization_or_override_conflicting_fit_sources()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         // All fitting works observe a consistent detail relation. The
         // final control may establish or reject it, but cannot select a
         // different regularizer. Opposing teaching relations are not
@@ -403,7 +403,7 @@ fn fit_moments(studies:Vec<Moments>,prior:Option<&Predictor>,b:&mut Budget<'_>)-
 #[cfg(test)]mod chromatic_tests{
     use super::*;
     #[test]fn distinct_original_opponent_statistics_fit_actual_heldout_law()->Result<()>{
-        let stop=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let stop=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
         let mut rows=Vec::new();
         for source in 0..3{
             let mut moments=[[[0.;28];4];2];

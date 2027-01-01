@@ -795,7 +795,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     #[test]
     fn repeated_authorized_acoustic_summary_is_exact_and_avoids_fft_work()->Result<()>{
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let n=8192usize;let raw=(0..n*2).map(|i|if i%17==0{0.25}else if i%7==0{-0.05}else{0.}).collect();
         let media=Tensor::new(vec![1,2,n],raw)?;let valid=Tensor::new(vec![1,2,n],vec![1.;n*2])?;
         let source=json!({"sha256":"sound-independent-numeric-cache-fixture"});

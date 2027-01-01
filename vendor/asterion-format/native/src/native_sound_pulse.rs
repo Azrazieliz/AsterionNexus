@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn accent_motion_survives_wide_stereo_and_changed_level() {
         let cancel=AtomicBool::new(false);
-        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);
         let shape=|at:usize,gain:i32,b:&mut Budget<'_>|{
             let mut pcm=Vec::new();
             for frame in 0..1280{

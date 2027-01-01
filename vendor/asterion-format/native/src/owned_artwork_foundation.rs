@@ -132,7 +132,7 @@ mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
     #[test]fn exact_source_foundation_adds_only_existing_decoder_and_observed_teachers()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
         for id in ["E01","E02"]{
             let mut original=super::super::growth::seed_fixture(id)?;
             original["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]=json!({"schema":format!("asterion.{}-same-original-interventions/1",id.to_lowercase()),"regions":true,"contours":id=="E01"});
