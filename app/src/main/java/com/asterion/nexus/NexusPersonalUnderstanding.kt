@@ -21,7 +21,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v4"
+    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v5"
     const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
@@ -34,7 +34,7 @@ internal object NexusPersonalUnderstanding {
         val familiarSubject:Boolean?=null,val familiarCreator:Boolean?=null,val familiarSeries:Boolean?=null,val family:String?=null)
     data class Familiarity(val subject:Boolean?,val creator:Boolean?,val series:Boolean?)
     internal data class Example(val work:Work,val score:Int,val event:String,val observedAt:Long=0L)
-    internal data class OrdinalExample(val preferred:Work,val other:Work,val event:String,val context:Map<String,String> = emptyMap())
+    internal data class OrdinalExample(val preferred:Work,val other:Work,val event:String,val context:Map<String,String> = emptyMap(),val equal:Boolean=false)
     internal data class FeatureConstraint(val facet:Facet,val score:Int,val event:String,
         val context:Map<String,String> = emptyMap(),val cohort:String?=null,val identity:String?=null,val observedAt:Long=0,
         val exactCount:Long=1,val scoreTotal:Long=score.toLong())
@@ -144,7 +144,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,10) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,11) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -165,6 +165,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE INDEX event_domain ON events(domain,kind,active,revision)")
             db.execSQL("CREATE INDEX active_owner_ratings ON events(work,score,stamp) WHERE kind='rating' AND active=1 AND score IS NOT NULL")
             db.execSQL("CREATE INDEX active_owner_comparisons ON events(id) WHERE kind='comparison' AND active=1")
+            db.execSQL("CREATE INDEX active_owner_comparison_relations ON events(id) WHERE kind IN ('comparison','comparison-equal') AND active=1")
             db.execSQL("CREATE INDEX active_owner_features ON events(id) WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL")
             db.execSQL("CREATE TABLE event_facts(term TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(term,event))")
             db.execSQL("CREATE TABLE comparison_works(work TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(work,event))")
@@ -209,8 +210,9 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..9&&newVersion==10){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..10&&newVersion==11){"Unsupported preference evidence migration"}
             if(oldVersion<8)upgradeEvidenceV8(db,oldVersion)
+            db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_comparison_relations ON events(id) WHERE kind IN ('comparison','comparison-equal') AND active=1")
             NexusPreferenceTiers.install(db)
         }
         private fun upgradeEvidenceV8(db:SQLiteDatabase,oldVersion:Int) {
@@ -322,7 +324,7 @@ internal object NexusPersonalUnderstanding {
         private data class LegacyPair(val id:String,val oldSlot:String,val slot:String,val a:String,val b:String,
             val revision:Long,val stamp:Long,val active:Boolean)
         private fun rebuildLegacyComparisons(db:SQLiteDatabase){
-            val pairs=db.rawQuery("SELECT id,slot,payload,revision,stamp,active FROM events WHERE kind='comparison'",null).use{q->
+            val pairs=db.rawQuery("SELECT id,slot,payload,revision,stamp,active FROM events WHERE kind IN ('comparison','comparison-equal')",null).use{q->
                 buildList{while(q.moveToNext()){
                     val p=JSONObject(q.getString(2));val a=workKey(work(p.getJSONObject("preferred")))
                     val b=workKey(work(p.getJSONObject("other")))
@@ -1060,7 +1062,7 @@ internal object NexusPersonalUnderstanding {
      * scope and identity are revalidated in the same authority transaction.
      * The choice is ordinal: neither work receives a synthetic 0–100 label. */
     fun recordEvidenceComparison(c:Context,domain:String,context:Map<String,String>,
-        preferredEventId:String,otherEventId:String,eventId:String,observedAt:Long,expectedRevision:Long,expectedAuthority:String?=null):Long {
+        preferredEventId:String,otherEventId:String,eventId:String,observedAt:Long,expectedRevision:Long,expectedAuthority:String?=null,equal:Boolean=false):Long {
         require(eventId.startsWith("control:")&&preferredEventId!=otherEventId&&
             listOf(preferredEventId,otherEventId).all{it.isNotBlank()&&it.length<=256})
         val d=norm(domain);val ctx=canonicalContext(context)
@@ -1069,7 +1071,7 @@ internal object NexusPersonalUnderstanding {
             db.rawQuery("SELECT revision,stamp,kind,domain,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
                 if(q.moveToFirst()){
                     val p=JSONObject(q.getString(4))
-                    require(q.getLong(1)==observedAt&&q.getString(2)=="comparison"&&q.getString(3)==d&&
+                    require(q.getLong(1)==observedAt&&q.getString(2)==(if(equal)"comparison-equal"else "comparison")&&q.getString(3)==d&&
                         p.optString("preferredEvidence")==preferredEventId&&p.optString("otherEvidence")==otherEventId&&
                         p.getJSONObject("context").toString()==JSONObject(ctx).toString()){"Preference event ID collision"}
                     return q.getLong(0)
@@ -1078,7 +1080,7 @@ internal object NexusPersonalUnderstanding {
             evidenceWork(db,d,ctx,preferredEventId) to evidenceWork(db,d,ctx,otherEventId)
         }
         return submitComparison(c,pair.first,pair.second,eventId,observedAt,expectedRevision,ctx,
-            preferredEventId to otherEventId,expectedAuthority)
+            preferredEventId to otherEventId,expectedAuthority,equal=equal)
     }
     /** Direct exact-source comparisons need not be bootstrapped by prior
      * owner ratings. The signed peer resolves only existing independently
@@ -1525,7 +1527,7 @@ internal object NexusPersonalUnderstanding {
         val current=canonical(candidate);val id=workKey(current)
         if(!id.startsWith("sha:")||!rawSha.matches(id.substring(4)))return@read false
         db.rawQuery("""SELECT e.payload FROM comparison_works cw JOIN events e ON e.id=cw.event
-            WHERE cw.work=? AND e.domain=? AND e.kind='comparison' AND e.active=1""",arrayOf(id,current.domain)).use{q->
+            WHERE cw.work=? AND e.domain=? AND e.kind IN ('comparison','comparison-equal') AND e.active=1""",arrayOf(id,current.domain)).use{q->
             while(q.moveToNext()){
                 val pair=JSONObject(q.getString(0));val scope=pair.getJSONObject("context").let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}
                 val members=listOf("preferred","other").map{workKey(work(pair.getJSONObject(it)))}
@@ -1884,7 +1886,10 @@ internal object NexusPersonalUnderstanding {
             for((p,a,b) in candidates){
                 if(p.preferred.cohort in used||p.other.cohort in used)continue
                 used.add(p.preferred.cohort);used.add(p.other.cohort)
-                signed+=a-b;total+=a+b;refs+=p.event
+                // Equal appreciation constrains directional difference
+                // toward zero, without manufacturing an absolute rating.
+                if(!p.equal)signed+=a-b
+                total+=a+b;refs+=p.event
             }
             return if(refs.size<2||total<=0.05)null else OrdinalSignal((signed/total).coerceIn(-1.0,1.0),refs.size,refs.take(12))
         }
@@ -1895,7 +1900,7 @@ internal object NexusPersonalUnderstanding {
         private fun fitOrdinal(rows:List<Example>,pairs:List<OrdinalExample>,q:Qualification):OrdinalFit? {
             if(pairs.size<3)return null
             val key=sha("ordinal:"+q.mode.toString()+rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score}
-                +pairs.joinToString("\u001e"){it.event+":"+sha(workJson(it.preferred).toString())+":"+sha(workJson(it.other).toString())+JSONObject(it.context)})
+                +pairs.joinToString("\u001e"){it.event+":"+sha(workJson(it.preferred).toString())+":"+sha(workJson(it.other).toString())+JSONObject(it.context)+":"+it.equal})
             return fitResidual(rows,q,key){work,metric,excluded->ordinalSignal(work,pairs,q.mode,metric,excluded)}
         }
         /** Feature/statement scores express a facet, never the whole work.
@@ -2386,7 +2391,7 @@ internal object NexusPersonalUnderstanding {
                 for((scope,target)in own.filter{representation(it.work,key)!=null}.groupBy{it.work.context}){
                     if(target.map{it.work.cohort}.distinct().size<3)continue
                     val choices=pairs.mapNotNull{p->
-                        if(p.preferred.domain!=query.domain||p.other.domain!=query.domain||
+                        if(p.equal||p.preferred.domain!=query.domain||p.other.domain!=query.domain||
                             p.preferred.cohort in excluded||p.other.cohort in excluded||
                             p.preferred.identity in identities||p.other.identity in identities||
                             !contextApplies(p.context,scope)||!contextApplies(p.preferred.context,scope)||
@@ -2623,15 +2628,16 @@ internal object NexusPersonalUnderstanding {
     }
     private data class ComparisonCursor(val term:String,var stamp:Long=Long.MAX_VALUE,var id:String="",var exhausted:Boolean=false)
     private fun comparisonCandidates(db:SQLiteDatabase,domain:String,context:Map<String,String>,terms:List<String>,budget:Int,
-                                     admit:(OrdinalExample)->Boolean={true}):List<OrdinalExample>{
+                                     relationKind:String,admit:(OrdinalExample)->Boolean={true}):List<OrdinalExample>{
+        require(relationKind in setOf("comparison","comparison-equal"))
         val cursors=terms.distinct().map{ComparisonCursor(it)};val accepted=linkedMapOf<String,OrdinalExample>()
         while(accepted.size<budget&&cursors.any{!it.exhausted}){
             for(cursor in cursors){
                 if(cursor.exhausted||accepted.size>=budget)continue
                 val page=db.rawQuery("""SELECT DISTINCT e.id,e.payload,e.stamp FROM facts f JOIN comparison_works cw ON cw.work=f.work
-                    JOIN events e ON e.id=cw.event AND e.kind='comparison' AND e.active=1
+                    JOIN events e ON e.id=cw.event AND e.kind=? AND e.active=1
                     WHERE f.domain=? AND f.term=? AND (e.stamp<? OR (e.stamp=? AND e.id>?))
-                    ORDER BY e.stamp DESC,e.id LIMIT 16""",arrayOf(domain,cursor.term,cursor.stamp.toString(),cursor.stamp.toString(),cursor.id)).use{q->
+                    ORDER BY e.stamp DESC,e.id LIMIT 16""",arrayOf(relationKind,domain,cursor.term,cursor.stamp.toString(),cursor.stamp.toString(),cursor.id)).use{q->
                     buildList{while(q.moveToNext())add(Triple(q.getString(0),q.getString(1),q.getLong(2)))}}
                 for((id,raw,stamp) in page){
                     cursor.id=id;cursor.stamp=stamp
@@ -2641,7 +2647,7 @@ internal object NexusPersonalUnderstanding {
                     val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
                     val scope=p.optJSONObject("context")?.let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}.orEmpty()
                     if(a.domain!=domain||b.domain!=domain||!contextApplies(scope,context)||!contextApplies(a.context,context)||!contextApplies(b.context,context)||a.cohort==b.cohort)continue
-                    val row=OrdinalExample(a,b,id,scope)
+                    val row=OrdinalExample(a,b,id,scope,relationKind=="comparison-equal")
                     if(admit(row))accepted[id]=row
                     // Interleave actual eligible comparisons, not an arbitrary
                     // raw prefix of one facet that may be out of context.
@@ -2653,8 +2659,12 @@ internal object NexusPersonalUnderstanding {
         return accepted.values.toList()
     }
     private fun ordinalExamples(db:SQLiteDatabase,w:Work):List<OrdinalExample> {
-        if(!db.rawQuery("SELECT 1 FROM events WHERE kind='comparison' AND active=1 LIMIT 1",null).use{it.moveToFirst()})return emptyList()
-        return comparisonCandidates(db,w.domain,w.context,keys(w).distinct(),64).sortedBy{it.event}
+        if(!db.rawQuery("SELECT 1 FROM events WHERE kind IN ('comparison','comparison-equal') AND active=1 LIMIT 1",null).use{it.moveToFirst()})return emptyList()
+        val terms=keys(w).distinct()
+        // Independent bounded sampling windows: recent confirmations of
+        // equal appreciation must not erase the existing directional bank.
+        return (comparisonCandidates(db,w.domain,w.context,terms,64,"comparison")+
+            comparisonCandidates(db,w.domain,w.context,terms,64,"comparison-equal")).sortedBy{it.event}
     }
     /** A common query population for genuine ordinal-only inference. Unlike
      * absolute-rating residual fitting, this never needs numeric owner
@@ -2677,12 +2687,14 @@ internal object NexusPersonalUnderstanding {
             val sourceCohorts=mutableSetOf<String>()
             val candidateCohorts=group.map{it.value.cohort}.toSet()
             val candidateIdentities=group.map{it.value.identity}.toSet()
-            val choices=comparisonCandidates(db,domain,context,terms,64){row->
+            val admit:(OrdinalExample)->Boolean={row->
                 val a=row.preferred;val b=row.other
                 if(a.cohort in sourceCohorts||b.cohort in sourceCohorts||a.cohort in candidateCohorts||b.cohort in candidateCohorts||
                     a.identity in candidateIdentities||b.identity in candidateIdentities)false
                 else{sourceCohorts+=a.cohort;sourceCohorts+=b.cohort;true}
-            }.map{row->NexusOrdinalPreferenceRanker.Choice(row.event,point(row.preferred.identity,row.preferred),point(row.other.identity,row.other))}
+            }
+            val choices=(comparisonCandidates(db,domain,context,terms,64,"comparison",admit)+
+                comparisonCandidates(db,domain,context,terms,64,"comparison-equal",admit)).map{row->NexusOrdinalPreferenceRanker.Choice(row.event,point(row.preferred.identity,row.preferred),point(row.other.identity,row.other),row.equal)}
             Population(group.map{it.key},group.map{(id,w)->point(id,w)},choices)
         }}
         // Fit and sealed evaluation outside SQLite transactions. The caller
@@ -3593,7 +3605,7 @@ internal object NexusPersonalUnderstanding {
             FROM affected a JOIN events e ON e.id=a.id LEFT JOIN works w ON e.work=w.id
             WHERE e.active=1 AND COALESCE(w.domain,e.domain)=?
                 AND (CAST(? AS INTEGER)=0 OR e.kind='rating')
-                AND (e.kind IN ('comparison','proposition') OR
+                AND (e.kind IN ('comparison','comparison-equal','proposition') OR
                 (e.kind IN ('rating','feature','statement') AND e.score IS NOT NULL))
             )
             SELECT effective,kind,payload,descriptor,id FROM current
@@ -3615,7 +3627,7 @@ internal object NexusPersonalUnderstanding {
                     return canonicalContext(merged)
                 }
                 val scope=when(q.getString(1)){
-                    "comparison"->{
+                    "comparison","comparison-equal"->{
                         val a=last(db,workKey(work(p.getJSONObject("preferred"))))
                         val b=last(db,workKey(work(p.getJSONObject("other"))))
                         if(a!=null&&b!=null&&a.domain==d&&b.domain==d)mergeScopes(listOf(a.context,b.context,explicit))else null

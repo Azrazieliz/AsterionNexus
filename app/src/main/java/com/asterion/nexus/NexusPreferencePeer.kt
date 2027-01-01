@@ -200,8 +200,8 @@ internal object NexusPreferencePeer {
             p.COMPARISON->{
                 val command=p.comparison(request,System.currentTimeMillis())
                 val revision=model.recordEvidenceComparison(c,command.scope.domain,command.scope.context,command.preferred,command.other,
-                    "control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
-                JSONObject().put("revision",revision).put("eventId",command.eventId)
+                    "control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority,command.equal)
+                JSONObject().put("revision",revision).put("eventId",command.eventId).put("equal",command.equal)
             }
             p.WORK_ASSESSMENT->p.workAssessment(request).let{query->
                 current(c,query.scope,NexusPreferenceConsultation.assess(c,query))
@@ -209,7 +209,7 @@ internal object NexusPreferencePeer {
             p.WORK_COMPARISON->{
                 val command=p.workComparison(request,System.currentTimeMillis())
                 val revision=model.recordExactLibraryComparison(c,command.scope.domain,command.scope.context,
-                    command.preferredSha,command.otherSha,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority){sha->
+                    command.preferredSha,command.otherSha,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority,equal=command.equal){sha->
                     NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)
                 }
                 // Submitted ordinal choice is genuine owner evidence. Study
@@ -218,7 +218,7 @@ internal object NexusPreferencePeer {
                     val w=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
                     if(w!=null&&model.hasActiveExactComparison(c,w))NexusPreferenceEvidence.markLibraryChanged(c,sha)
                 }
-                JSONObject().put("revision",revision).put("eventId",command.eventId).put("kind","ordinal-work-comparison")
+                JSONObject().put("revision",revision).put("eventId",command.eventId).put("kind",if(command.equal)"ordinal-work-equality" else "ordinal-work-comparison").put("equal",command.equal)
             }
             p.WORK_FEATURE_RATING->{
                 val command=p.workFeatureRating(request,System.currentTimeMillis())

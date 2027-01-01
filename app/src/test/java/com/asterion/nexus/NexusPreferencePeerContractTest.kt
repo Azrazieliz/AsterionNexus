@@ -37,6 +37,8 @@ class NexusPreferencePeerContractTest{
             .put("ownerConfirmed",true).put("preferredEventId","source-A").put("otherEventId","source-B")
             .put("observedAt",200L).put("expectedRevision",7L)
         assertEquals("source-A",p.comparison(row,300L).preferred)
+        assertTrue(p.comparison(JSONObject(row.toString()).put("equal",true),300L).equal)
+        assertTrue(runCatching{p.comparison(JSONObject(row.toString()).put("equal","true"),300L)}.isFailure)
         assertTrue(runCatching{p.comparison(row.put("score",100),300L)}.isFailure)
         row.remove("score");assertTrue(runCatching{p.comparison(row.put("otherEventId","source-A"),300L)}.isFailure)
     }
@@ -46,6 +48,8 @@ class NexusPreferencePeerContractTest{
             .put("ownerConfirmed",true).put("judgement","personal-appreciation").put("preferredSha256","a".repeat(64))
             .put("otherSha256","b".repeat(64)).put("observedAt",200L).put("expectedRevision",7L).put("expectedAuthority",authority)
         val result=p.workComparison(row,300L);assertEquals("a".repeat(64),result.preferredSha);assertEquals(authority,result.expectedAuthority)
+        assertTrue(p.workComparison(JSONObject(row.toString()).put("equal",true),300L).equal)
+        assertTrue(runCatching{p.workComparison(JSONObject(row.toString()).put("equal",1),300L)}.isFailure)
         val invalid=listOf(JSONObject(row.toString()).put("score",100),JSONObject(row.toString()).put("ownerConfirmed",false),
             JSONObject(row.toString()).put("judgement","technical-suitability"),JSONObject(row.toString()).put("otherSha256","a".repeat(64)),
             JSONObject(row.toString()).apply{remove("expectedAuthority")},JSONObject(row.toString()).put("preferredSha256","/private"))

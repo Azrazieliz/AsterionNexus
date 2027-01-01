@@ -73,9 +73,9 @@ internal object NexusPreferencePeerContract {
     data class Consumption(val eventId:String,val scope:Scope,val sha:String,val action:String,val purpose:String,val reason:String?,val observedAt:Long,val expected:Long,val authority:String)
     data class CreativeAmbition(val eventId:String,val occasion:String,val spec:NexusAmbitionInterests.Spec,val affirmed:Boolean,val observedAt:Long,val expected:Long,val authority:String)
     data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
-    data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
+    data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null,val equal:Boolean=false)
     data class WorkAssessment(val scope:Scope,val shas:List<String>)
-    data class WorkComparison(val eventId:String,val scope:Scope,val preferredSha:String,val otherSha:String,val observedAt:Long,val expected:Long,val expectedAuthority:String)
+    data class WorkComparison(val eventId:String,val scope:Scope,val preferredSha:String,val otherSha:String,val observedAt:Long,val expected:Long,val expectedAuthority:String,val equal:Boolean=false)
     data class WorkFeatureRating(val eventId:String,val scope:Scope,val sha:String,val role:String,val key:String,val value:String,
         val featureSource:String,val score:Int?,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
@@ -213,21 +213,21 @@ internal object NexusPreferencePeerContract {
         return Retraction(id(row),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
     fun comparison(row:JSONObject,now:Long):Comparison{
-        expect(row,setOf("schema","domain","eventId","ownerConfirmed","preferredEventId","otherEventId","observedAt","expectedRevision"),setOf("context","expectedAuthority"))
-        owner(row)
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","preferredEventId","otherEventId","observedAt","expectedRevision"),setOf("context","expectedAuthority","equal"))
+        owner(row);if(row.has("equal"))require(row.get("equal") is Boolean)
         val first=text(row,"preferredEventId",256);val second=text(row,"otherEventId",256);require(first!=second)
-        return Comparison(id(row),scope(row,false),first,second,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
+        return Comparison(id(row),scope(row,false),first,second,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row),row.optBoolean("equal"))
     }
     /** Exact, deliberate personal comparison of two already-owned originals.
      * Technical suitability, automatic selections and mere viewing do not
      * qualify. Neither original requires a prior numeric rating. */
     fun workComparison(row:JSONObject,now:Long):WorkComparison{
-        expect(row,setOf("schema","domain","eventId","ownerConfirmed","judgement","preferredSha256","otherSha256","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
-        owner(row);require(row.getString("judgement")=="personal-appreciation")
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","judgement","preferredSha256","otherSha256","observedAt","expectedRevision","expectedAuthority"),setOf("context","equal"))
+        owner(row);require(row.getString("judgement")=="personal-appreciation");if(row.has("equal"))require(row.get("equal") is Boolean)
         fun exact(key:String)=text(row,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
         val first=exact("preferredSha256");val other=exact("otherSha256");require(first!=other)
         return WorkComparison(id(row),scope(row,false),first,other,
-            integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
+            integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)),row.optBoolean("equal"))
     }
     /** Exact subjective feature response, not a whole-work rating. The
      * companion confirms the owner's actual judgement, including whether

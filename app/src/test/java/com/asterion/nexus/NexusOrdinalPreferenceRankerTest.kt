@@ -30,6 +30,18 @@ class NexusOrdinalPreferenceRankerTest {
         assertEquals(listOf(other.id,preferred.id),rank.order(listOf(other.id,preferred.id),null))
     }
 
+    @Test fun explicitEqualAppreciationLearnsRelativeConstraintWithoutReversingEstablishedOrder(){
+        val ties=(1..30).map{i->NexusOrdinalPreferenceRanker.Choice("tie-$i",work("tie-a-$i",true),work("tie-b-$i",false),equal=true)}
+        val baseline=rank.rank(listOf(other,preferred),examples)!!
+        val revised=rank.rank(listOf(other,preferred),examples+ties)!!
+        assertEquals(30,revised.equalityPairs)
+        assertEquals(10,revised.heldEqualityPairs)
+        assertTrue(revised.heldEqualityDifference!!<revised.heldEqualityPriorDifference!!)
+        assertEquals(baseline.heldOutCorrect,revised.heldOutCorrect)
+        assertEquals(listOf(preferred.id,other.id),rank.order(listOf(other.id,preferred.id),revised))
+        assertTrue(revised.evidenceReferences.any{it.startsWith("tie-")})
+        assertNull(rank.rank(listOf(other,preferred),ties))
+    }
     @Test fun measuredNativeRepresentationTransfersButIncompatibleSpaceDoesNot(){
         fun vector(id:String,high:Boolean,space:String="exact-model-revision")=NexusOrdinalPreferenceRanker.Point(id,id,emptySet(),
             mapOf(space to if(high)listOf(1.0,0.0,0.4)else listOf(0.0,1.0,0.4)))
