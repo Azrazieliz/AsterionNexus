@@ -33,7 +33,7 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
         check(Looper.myLooper()!=Looper.getMainLooper())
         val result=AtomicReference<Result<T>>()
         val latch=CountDownLatch(1)
-        handler.post{result.set(runCatching(block));latch.countDown()}
+        handler.post{result.set(runCatching{webGuard.check();block()});latch.countDown()}
         while(!latch.await(250,TimeUnit.MILLISECONDS))active()
         active();return result.get().getOrThrow()
     }
@@ -59,7 +59,7 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
                 WebViewCompat.addDocumentStartJavaScript(web,script,origins)
             }
         }
-        try{webGuard.watch{handler.post{view?.let{it.stopLoading();it.destroy()};view=null}}}
+        try{webGuard.watch{handler.post{view?.let{it.settings.blockNetworkLoads=true;it.stopLoading();it.destroy()};view=null}}}
         catch(failure:Throwable){close();throw failure}
     }
     private fun load(url:String){require(allowed(url));main{checkNotNull(view).loadUrl(url)}}

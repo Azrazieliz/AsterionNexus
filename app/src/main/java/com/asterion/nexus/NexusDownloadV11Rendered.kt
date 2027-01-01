@@ -172,7 +172,7 @@ internal object NexusDownloadV11Rendered {
                 'SPAN','P','FIGURE','FIGCAPTION','IMG','VIDEO','AUDIO','SOURCE','TRACK','BUTTON','META','TIME',
                 'TABLE','THEAD','TBODY','TR','TH','TD','DL','DT','DD']);
             const keys=['id','class','rel','href','src','type','itemprop','content','name','title','alt','download',
-                'aria-label','aria-current','aria-disabled','role','lang','hreflang','srclang','kind','poster','width','height','itemtype','itemscope','datetime',
+                 'aria-label','aria-current','aria-disabled','role','lang','hreflang','srclang','kind','poster','width','height','itemtype','itemscope','datetime','http-equiv','data-href','data-url',
                 'data-width','data-height','data-bitrate','data-kind','data-role','data-duration','data-bytes',
                 'data-sha256','data-original-id','data-original-url','data-download-url','data-file-url',
                 'data-relative-path','data-required-relative-path','data-resource-identity','data-version','data-volume-number','data-position','data-work-kind','data-video-count','data-photo-count',

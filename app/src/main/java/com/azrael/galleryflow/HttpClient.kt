@@ -141,6 +141,11 @@ open class HttpClient(private val context:android.content.Context?=null) {
         )
     }
 
+    /** Override only with an explicitly protected renderer. The Download
+     * archive bridge never uses the unbound legacy WebView fallback. */
+    internal open fun renderedMetadata(app:android.content.Context,url:String,referer:String?):String =
+        com.azrael.pixivdumpsync.BrowserPageFetch.html(app,url,referer)
+
     /** First successful fetch is unchanged. One bounded retry is allowed
      * ONLY for timed-out Kyora publisher HTML pages whose failures were
      * recorded on the owner's phone. Media bytes, uploads, authenticated
@@ -173,8 +178,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
                     host in setOf("4kgirl.com","4khd.com") &&
                     (com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(url) ||
                      SiteSession.bound(context,url))){
-                    val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(
-                        context,url,referer)
+                    val html=renderedMetadata(context,url,referer)
                     if(GalleryAccessGate.isMaskedForbidden(url,200,html))
                         throw HttpStatusException(403,
                             "Publisher browser still returned 403 Forbidden; "+
@@ -198,7 +202,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
     internal open fun selected4KhdArticleHtml(selected:String):String? {
         val app=context?:return null
         if(!SelectedAlbumScope.is4khdAlbum(selected))return null
-        return com.azrael.pixivdumpsync.BrowserPageFetch.html(app,selected)
+        return renderedMetadata(app,selected,null)
     }
 
     /** Read a selected publisher iframe through the application's existing
@@ -213,8 +217,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
         if(!com.asterion.videoflow.SiteSpecificOriginalSources
                 .selectedExtractorFrame(selectedArticle,frame))
             return null
-        return com.azrael.pixivdumpsync.BrowserPageFetch.html(
-            app,frame,selectedArticle)
+        return renderedMetadata(app,frame,selectedArticle)
     }
 
     fun resolveDownloadUrl(url: String, referer: String? = null, provider: String? = null): String =
@@ -277,8 +280,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
                 if (blocked.code != 403 || context == null ||
                     !com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(url))
                     throw blocked
-                val rendered = com.azrael.pixivdumpsync.BrowserPageFetch.html(
-                    context,url,referer)
+                val rendered = renderedMetadata(context,url,referer)
                 if (GalleryAccessGate.isMaskedForbidden(url,200,rendered))
                     throw blocked
                 TextResponse(rendered,url,"text/html")
@@ -296,7 +298,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
             val browserContext=context
             val resolved=publisher?:if(SelectedAlbumScope.is4khdBridge(url) && browserContext!=null &&
                 com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(url)){
-                val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(browserContext,url,referer)
+                val html=renderedMetadata(browserContext,url,referer)
                 selectedBridgeTarget(html,url)
             }else null
             if(resolved!=null&&resolved!=url){

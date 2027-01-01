@@ -39,7 +39,7 @@ internal class NexusDownloadV11PixivFollowSession(
     private fun <T> main(action:()->T):T{
         check(Looper.myLooper()!=Looper.getMainLooper())
         val result=AtomicReference<Result<T>>();val done=CountDownLatch(1)
-        handler.post{result.set(runCatching(action));done.countDown()}
+        handler.post{result.set(runCatching{webGuard.check();action()});done.countDown()}
         while(!done.await(250,TimeUnit.MILLISECONDS))active()
         active();return result.get().getOrThrow()
     }
@@ -78,11 +78,11 @@ internal class NexusDownloadV11PixivFollowSession(
                     if(webGuard.current())null else NexusDownloadLockedWebGuard.blocked()
                 override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest)=request.isForMainFrame&&!allowed(request.url.toString())
             }
-            webGuard.check()
-            view.loadUrl(address)
+            view.settings.blockNetworkLoads=true
         }
-        try{webGuard.watch{handler.post{web?.let{it.stopLoading();it.destroy()};web=null}}}
+        try{webGuard.watch{handler.post{web?.let{it.settings.blockNetworkLoads=true;it.stopLoading();it.destroy()};web=null}}}
         catch(failure:Throwable){close();throw failure}
+        main{checkNotNull(web).apply{webGuard.check();settings.blockNetworkLoads=false;loadUrl(address)}}
         // Require the exact profile route and an unambiguous currently
         // offered relationship control before clicking; avoid artwork rows,
         // recommendations and other people's controls. Unknown layouts
@@ -122,5 +122,5 @@ internal class NexusDownloadV11PixivFollowSession(
             Thread.sleep(1000)
         }
     }
-    override fun close(){webGuard.close();handler.post{web?.let{it.stopLoading();it.destroy()};web=null}}
+    override fun close(){webGuard.close();handler.post{web?.let{it.settings.blockNetworkLoads=true;it.stopLoading();it.destroy()};web=null}}
 }

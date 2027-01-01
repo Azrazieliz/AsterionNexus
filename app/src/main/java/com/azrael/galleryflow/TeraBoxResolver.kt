@@ -140,7 +140,8 @@ class TeraBoxResolver(private val http: HttpClient) {
                     "application/json,text/plain,*/*",timeoutMs=budget.nextTimeoutMs())
             }catch(t:Exception){
                 if(t is SyncCancelledException||t is InterruptedException||
-                    t is GalleryMetadataTimeoutException||Thread.currentThread().isInterrupted)throw t
+                    t is GalleryMetadataTimeoutException||Thread.currentThread().isInterrupted||
+                    com.asterion.nexus.NexusDownloadRecovery.requirement(t)!=null)throw t
                 if(t is HttpStatusException&&t.code in setOf(401,403,429))throw t
                 lastError="Share-list request failed: "+t.javaClass.simpleName
                 return null

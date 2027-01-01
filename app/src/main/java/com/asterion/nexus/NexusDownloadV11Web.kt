@@ -2014,7 +2014,7 @@ internal object NexusDownloadV11Web : Adapter {
             // operation only resolves a file the publisher already links;
             // it does not start gallery synchronization or publication.
             active(stop)
-            HttpClient(context).resolveOriginalTarget(landing,publisherReferer,provider).also{
+            NexusDownloadSelectedArchive(context,publisherReferer,landing,stop).resolveOriginalTarget(landing,publisherReferer,provider).also{
                 active(stop)
                 require(AdaptiveProviderUrl.parse(it.url)!=null){"Archive publisher did not expose a public HTTPS original"}
             }
