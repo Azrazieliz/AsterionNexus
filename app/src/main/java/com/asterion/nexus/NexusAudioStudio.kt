@@ -39,9 +39,9 @@ internal object NexusAudioStudioJob{
     private val p=NexusCorpusProtocol
     fun prefs(c:Context,profile:String,project:String)=c.getSharedPreferences(
         "nexus-audio-studio-"+p.digest("$profile/$project"),Context.MODE_PRIVATE)
-    private fun rows(array:JSONArray?)=if(array==null)emptyList()else List(array.length(),array::getJSONObject)
+    internal fun rows(array:JSONArray?)=if(array==null)emptyList()else List(array.length(),array::getJSONObject)
     fun key(row:JSONObject)=JSONObject().put("namespace",row.getString("namespace")).put("sha",row.getString("sha256"))
-    private fun exact(c:Context,selection:JSONObject,profile:String,project:String):JSONObject=
+    internal fun exact(c:Context,selection:JSONObject,profile:String,project:String):JSONObject=
         NexusKnowledgeFiles.resolve(c,selection.getString("namespace"),selection.getString("sha")).also{row->
             NexusKnowledgeFiles.requireStudySelection(c,row)
             require(row.optString("project").let{it.isBlank()||it==project}&&
@@ -172,9 +172,11 @@ internal object NexusAudioStudioJob{
                 val exact=NexusVoicePhrases.measuredPlan(c,producer,script,signal,delivery,selectedVoice=chosen,progress=progress)
                 job.put("preparedMaterial",exact);commit(c,job);exact
             }
+            job.put("preparedMaterial",prepared);commit(c,job)
             val saved=NexusVoicePhrases.produce(c,producer,prepared,seed,0,chosen,false,signal,project=project,literalText=!event,
                 singingPlan=singing,delivery=delivery,originalSpeechScript=script.takeIf{!event&&singing==null},
                 ownedArtist=owned,privateComponent=duration!=null,progress=progress)
+            job.put("nativeVoice",NexusIntegratedResults.uri(c,saved).toString());commit(c,job)
             val actual=E04Sound.approve(c,saved,signal,project)
             require(actual.rate==inventory.rate){"The Voice sample rate changed."}
             if(duration==null)NexusSoundLibrary.publish(c,saved,signal).item else{
@@ -320,7 +322,9 @@ internal object NexusAudioStudioJob{
                     NexusAudioStudioJob.commit(c,job)
                     val item=NexusAudioStudioJob.run(c,job,signal){message->scope.launch{if(active===signal&&!signal.isCanceled)status=message}}
                     val facts=NexusAudioStudioJob.facts(c,item)
-                    JSONObject().put("location",item.locationId).put("sha",item.sha256).put("facts",facts)
+                    JSONObject().put("location",item.locationId).put("sha",item.sha256).put("facts",facts).apply{
+                        if(profile=="E06"&&job.has("nativeVoice"))put("voiceSource",JSONObject(job.toString()))
+                    }
                 }
                 signal.throwIfCanceled()
                 completed=result.toString()
@@ -335,6 +339,17 @@ internal object NexusAudioStudioJob{
     BackHandler(enabled=surface.isNotBlank()){surface=""}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=22.dp,end=22.dp,top=12.dp,bottom=95.dp),
         verticalArrangement=Arrangement.spacedBy(14.dp)){
+        if(surface=="retake"){
+            val result=completed?.let(::JSONObject)
+            val source=result?.optJSONObject("voiceSource")
+            if(source==null){Text("The exact native phrase source is no longer available.",color=NexusVisual.muted);AudioChoice("Back",{surface=""})}
+            else NexusAudioStudioRetake(activity,source,hostIdle,onClose={surface=""},onSaved={replacement->
+                completed=replacement.toString()
+                check(prefs.edit().putString("result",completed).commit())
+                surface="";status="Selective retake complete. Previous recording preserved."
+            })
+            return@Column
+        }
         if(surface=="output"){
             Text(if(music)"Music output" else "Voice output",color=NexusVisual.text,fontSize=31.sp,fontWeight=FontWeight.SemiBold)
             val trial=JSONObject(outputDraft)
@@ -463,6 +478,8 @@ internal object NexusAudioStudioJob{
         completed?.let{raw->
             val result=remember(raw){JSONObject(raw)}
             Text(result.getString("facts"),color=NexusVisual.accent,fontSize=13.sp)
+            if(!music&&result.has("voiceSource"))
+                AudioChoice(if(prefs.contains("retake"))"Resume selective retake"else "Retake a phrase",{surface="retake"},enabled=idle)
             AudioChoice("Open recording",{
                 scope.launch{
                     try{

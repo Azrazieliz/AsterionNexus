@@ -513,7 +513,7 @@ internal object NexusOriginalInitiative {
             "Independently invent an original character whose identity, personality and appearance are coherent. The name is not yet assigned."
         }
         exactRequest?.let{id->load(c,id)?.let{existing->
-            require(existing.getString("requestedProject")==project.orEmpty()&&
+            require(existing.optString("requestedAstraProject")==project.orEmpty()&&
                 existing.getJSONObject("authoredCharacter").getString("briefSha")==p.digest(suppliedDefinition))
             NexusInitiativeWorker.nudge(c,"creative");return id
         }}
@@ -544,7 +544,8 @@ internal object NexusOriginalInitiative {
         val native=admitted?:producer(c,"E01",signal)
         val intent=JSONObject().put("kind","explicit-character-creation").put("name",identity).put("scope",scope)
             .put("briefSha",p.digest(definition)).put("unnamedOriginal",unnamed)
-        val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",if(requestId!=null)project.orEmpty() else selectedProject)
+        val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",selectedProject)
+            .apply{if(requestId!=null)put("requestedAstraProject",project.orEmpty())}
             .put("explicitBrief",definition).put("authoredCharacter",intent).put("title",displayTitle)
             .put("workspaceName",if(unnamed)displayTitle+" · "+id.take(8) else identity).put("phase","workspace").put("due",0L)
             .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
@@ -558,7 +559,7 @@ internal object NexusOriginalInitiative {
     internal fun authoredCharacterStatus(c:Context,id:String):JSONObject?=load(c,id)?.takeIf{it.has("authoredCharacter")}?.let{row->
         JSONObject().put("phase",row.optString("phase")).put("project",row.optString("project"))
             .put("identityKey",row.optJSONObject("characterDesign")?.optString("identityKey"))
-            .put("detail",row.optString("detail").ifBlank{row.optString("status")})
+            .put("detail",row.optString("note").ifBlank{row.optString("detail").ifBlank{row.optString("status")}})
     }
 
     private fun authoredDesign(work:JSONObject,project:String):JSONObject{

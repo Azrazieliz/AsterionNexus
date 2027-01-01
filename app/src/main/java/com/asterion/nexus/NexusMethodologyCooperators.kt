@@ -35,13 +35,17 @@ internal object NexusMethodologyCooperators {
     }
     fun choices(c:Context,receiver:NexusPrivateReviewSource.Binding,signal:CancellationSignal):List<Choice>{
         require(receiver.kind=="knowledge"&&receiver.profile in setOf("K02","K03","K04","K05","K06"))
-        val results=executableChoices(c,signal).toMutableList()
+        // This is only the ordinary human chooser. The actual automatic
+        // catalogue and already retained native cooperation pins remain
+        // complete, including machine-only sources needed by a procedure.
+        val results=executableChoices(c,signal).filter{choice->
+            NexusPrivateReviewSource.parse(c,choice.uri).profile!="E08"
+        }.toMutableList()
         for(row in NexusKnowledgeFiles.entries(c,signal)){
             val pin=NexusKnowledgeFiles.binding(row)
-            if(pin.namespace==receiver.namespace)continue
-            // K07 can expose a genuine read/cooperation contract. Let the
-            // selected file's native grant determine applicability; its
-            // catalogue presence never confers canonical write authority.
+            if(pin.namespace==receiver.namespace||pin.profile=="K07")continue
+            // K07 stays available to explicitly bound native machinery.
+            // It is not a creative Knowledge selection surface.
             results+=Choice(NexusPrivateReviewSource.uri(c,pin),NexusVisualKnowledge.label(row))
         }
         return results.distinctBy{it.uri}

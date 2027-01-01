@@ -8,7 +8,7 @@ import org.junit.Test
 class NexusArtworkFramingTest {
     @Test fun exactThemeSelectionsDoNotOverwriteDifferentFilesOrVersions(){
         val selections=linkedMapOf(
-            "theme-a" to NexusArtworkPlan.ThemeSelection("v2",mapOf("/shared/control" to 0.25)),
+            "theme-a" to NexusArtworkPlan.ThemeSelection("v2",mapOf("/shared/control" to 0.25),mapOf("/shared/option" to JSONObject.quote("actual"))),
             "theme-b" to NexusArtworkPlan.ThemeSelection("v1",mapOf("/shared/control" to -0.75))
         )
         val original=NexusArtworkPlan(themeSelections=selections)
@@ -17,6 +17,24 @@ class NexusArtworkFramingTest {
         assertEquals(selections,reopened.themeSelections)
         assertEquals(NexusCorpusProtocol.canonical(wire),NexusCorpusProtocol.canonical(reopened.continuousWire()))
         assertFalse(NexusArtworkPlan().continuousWire().has("themeSelections"))
+    }
+    @Test fun fileDefinedThemeChoicesAndNumericControlsKeepExactTypes(){
+        val version=JSONObject("""{
+          "taskContext":{"mode":"near","lighting":true,"amount":2},
+          "contextControls":[
+             {"path":"/mode","options":[{"value":"near","label":"Near"},{"value":"far","label":"Far"}]},
+             {"path":"/lighting"},
+             {"path":"/amount","minimum":1,"maximum":4}
+          ]
+        }""")
+        val actual=NexusArtworkKnowledge.scoreContext(version,mapOf("/amount" to 3.0),
+            mapOf("/mode" to JSONObject.quote("far"),"/lighting" to "false"))
+        assertEquals("far",actual.getString("mode"))
+        assertFalse(actual.getBoolean("lighting"))
+        assertEquals(3L,actual.getLong("amount"))
+        assertEquals("near",version.getJSONObject("taskContext").getString("mode"))
+        assertTrue(runCatching{NexusArtworkKnowledge.scoreContext(version,emptyMap(),mapOf("/mode" to JSONObject.quote("other")))}.isFailure)
+        assertTrue(runCatching{NexusArtworkKnowledge.scoreContext(version,mapOf("/amount" to 7.0))}.isFailure)
     }
     @Test fun portraitAndWideLayoutsKeepOriginalPixelProportion(){
         val portrait=NexusArtworkFraming.candidates(512,512,1536,2048,true)

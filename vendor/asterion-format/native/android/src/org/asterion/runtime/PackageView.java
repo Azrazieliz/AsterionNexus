@@ -42,6 +42,20 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private volatile ContextSourceResolver contextSourceResolver;
     public void setContextSourceResolver(ContextSourceResolver resolver){contextSourceResolver=resolver;}
+    /** Presentation only. Never remove a retained machine dependency or
+     * rewrite a signed operation's fixed input. */
+    private boolean creativeContextOnly;
+    public void setCreativeContextOnly(boolean enabled){creativeContextOnly=enabled;}
+    private JSONArray visibleContextSources(JSONArray sources)throws org.json.JSONException{
+        if(!creativeContextOnly||sources==null)return sources;
+        JSONArray visible=new JSONArray();
+        for(int i=0;i<sources.length();i++){
+            JSONObject source=sources.getJSONObject(i);
+            String profile=source.optString("profile");
+            if(!"E08".equals(profile)&&!"K07".equals(profile))visible.put(source);
+        }
+        return visible;
+    }
 
     public interface VisualKnowledge {
         void select(android.widget.Button summary);
@@ -552,7 +566,7 @@ public final class PackageView extends View implements AutoCloseable {
                     }
                 }
             }
-            JSONArray offers=descriptor.optJSONArray("producers");android.widget.Spinner producers=new android.widget.Spinner(getContext());
+            JSONArray offers=visibleContextSources(descriptor.optJSONArray("producers"));android.widget.Spinner producers=new android.widget.Spinner(getContext());
             if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                 java.util.ArrayList<String> labels=new java.util.ArrayList<>();if(offers!=null)for(int i=0;i<offers.length();i++){JSONObject offer=offers.getJSONObject(i);labels.add(offer.optString("profile","Executable")+" · "+offer.getString("operation"));}
                 if(labels.isEmpty())labels.add("Attach a compatible executable to this file");
@@ -587,7 +601,7 @@ public final class PackageView extends View implements AutoCloseable {
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> featuresByOffer=new java.util.ArrayList<>();featureControls.put(id,featuresByOffer);
                 java.util.ArrayList<android.widget.Spinner> themesByOffer=new java.util.ArrayList<>();themeControls.put(id,themesByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
-                JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
+                JSONArray compatible=visibleContextSources(slot.getJSONArray("offers"));java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 java.util.ArrayList<android.widget.Spinner[]> drawingChoices=new java.util.ArrayList<>();
                 if(slot.optBoolean("nativeVectorResultChoice")||slot.optBoolean("nativeRetainedSceneChoice"))drawingControls.put(id,drawingChoices);
                 for(int j=0;j<compatible.length();j++){
@@ -802,7 +816,7 @@ public final class PackageView extends View implements AutoCloseable {
                     producer.put("inputs",values);inputs.put("producer",producer);
                 }
                 if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
-                    JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");JSONArray selected=new JSONArray(),compatible=slot.getJSONArray("offers");
+                    JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");JSONArray selected=new JSONArray(),compatible=visibleContextSources(slot.getJSONArray("offers"));
                     java.util.ArrayList<android.widget.CheckBox> choices=cooperationControls.get(id);
                     if(choices==null)continue; // signed fixed input
                     JSONArray selectedFeatures=new JSONArray();JSONObject selectedTheme=null,selectedStyle=null;
@@ -925,7 +939,7 @@ public final class PackageView extends View implements AutoCloseable {
                 android.widget.TextView intro=new android.widget.TextView(getContext());
                 intro.setText("Select an independently authorized Knowledge or Executable source. Changing context refreshes this production form; unsaved form controls will reset.");content.addView(intro);
                 AlertDialog choices=new AlertDialog.Builder(getContext()).setTitle("Contextual Knowledge").setView(scroll).setNegativeButton("Close",null).create();
-                JSONArray entries=page.getJSONArray("entries");
+                JSONArray entries=visibleContextSources(page.getJSONArray("entries"));
                 if(inputPicker!=null&&page.optBoolean("attachmentAvailable")&&page.optLong("maximumAttachmentBytes")>0){
                     android.widget.Button attach=new android.widget.Button(getContext());attach.setAllCaps(false);attach.setText("Attach independent Asterion file");content.addView(attach);
                     attach.setOnClickListener(v->inputPicker.choose(new String[]{"*/*"},false,originals->{
@@ -940,7 +954,7 @@ public final class PackageView extends View implements AutoCloseable {
                     }));
                 }
                 if(entries.length()==0){android.widget.TextView empty=new android.widget.TextView(getContext());
-                    empty.setText("No source grants on this page. The opening host must first supply a pinned source and its signed authority.");content.addView(empty);}
+                    empty.setText("No user-selectable source on this page. Existing signed machine context is retained.");content.addView(empty);}
                 for(int i=0;i<entries.length();i++){
                     final JSONObject entry=entries.getJSONObject(i);
                     android.widget.TextView info=new android.widget.TextView(getContext());

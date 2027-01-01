@@ -117,7 +117,7 @@ internal object NexusArtworkJobs {
         NexusCanvasCapacity.pixels(w,h)
         if(selected.count{it.optString("profile")=="K03"}>1){
             NexusArtworkKnowledge.validateThemeCombination(c,selected,seed,plan,signal,pin.profile)
-        }
+        }else if(unconditionedCreation)NexusArtworkKnowledge.validateThemeControls(c,selected,plan,signal)
         val knowledge=JSONArray(selected.map{row->
             val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,exact).toString()).put("manifest",row.getString("manifestChunk"))

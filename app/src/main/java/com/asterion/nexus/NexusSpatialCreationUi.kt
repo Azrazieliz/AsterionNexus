@@ -38,9 +38,10 @@ internal class NexusSpatialDraft(context:Context,profile:String,project:String?)
     fun bool(key:String)=row.optBoolean(key)
     fun array(key:String)=row.optJSONArray(key)?:JSONArray()
     fun objectValue(key:String)=row.optJSONObject(key)
-    fun put(key:String,value:Any?){
+    fun put(key:String,value:Any?)=putAll(key to value)
+    fun putAll(vararg values:Pair<String,Any?>){
         val next=JSONObject(row.toString())
-        if(value==null)next.remove(key) else next.put(key,value)
+        values.forEach{(key,value)->if(value==null)next.remove(key) else next.put(key,value)}
         row=next;prefs.edit().putString(slot,next.toString()).apply()
     }
     fun choices()=array("knowledge").let{a->List(a.length()){a.getJSONObject(it)}}
@@ -143,7 +144,10 @@ internal fun NexusSpatialDraft.restoreKnowledge(c:Context,signal:CancellationSig
 }
 
 @Composable internal fun NexusSpatialOriginalPreview(app:Context,original:E04Original?,modifier:Modifier=Modifier){
-    val bitmap by produceState<Bitmap?>(null,original?.sha){
+    var issue by remember(original?.sha){mutableStateOf("")}
+    var retry by remember(original?.sha){mutableIntStateOf(0)}
+    val bitmap by produceState<Bitmap?>(null,original?.sha,retry){
+        value=null;issue=""
         val source=original?:return@produceState
         val signal=CancellationSignal()
         try{
@@ -154,10 +158,16 @@ internal fun NexusSpatialDraft.restoreKnowledge(c:Context,signal:CancellationSig
                     inSampleSize=1
                     while(maxOf(source.width,source.height)/inSampleSize>1200)inSampleSize*=2
                 }
-                BitmapFactory.decodeFile(file.path,opt)
+                BitmapFactory.decodeFile(file.path,opt)?:error("The exact illustration cannot be decoded")
             }
             awaitDispose{signal.cancel()}
-        }finally{signal.cancel()}
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){issue=e.message?:"Retained illustration unavailable"}
+        finally{signal.cancel()}
+    }
+    if(issue.isNotBlank()){
+        Text(issue,fontSize=12.sp,color=NexusVisual.muted)
+        NexusSpatialAction("Retry exact illustration"){retry++}
     }
     val activity=androidx.compose.ui.platform.LocalContext.current as? Activity
     val scope=rememberCoroutineScope()

@@ -158,6 +158,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             delay(700)
         }
     }
+    val contextual=LocalNexusContextualChrome.current
+    LaunchedEffect(adjusting,picker){contextual(adjusting||picker!=null)}
+    DisposableEffect(Unit){onDispose{contextual(false)}}
     BackHandler(enabled=adjusting||picker!=null){if(adjusting)adjusting=false else picker=null}
     fun begin(){
         if(!idle)return
@@ -174,10 +177,11 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                         val own=configured.optJSONObject(row.getString("sha256"))?:JSONObject()
                         val scores=own.optJSONObject("scores")?:JSONObject()
                         val version=own.optString("version").takeIf{it.isNotBlank()}
+                        val options=own.optJSONObject("choices")?:JSONObject()
                         row.getString("namespace") to NexusArtworkPlan.ThemeSelection(version,
                             scores.keys().asSequence().filter{scores.optString(it).isNotBlank()}.associateWith{
                                 scores.getString(it).toDoubleOrNull()?:error("Invalid Theme control for ${artworkTitle(row)}: $it")
-                            })
+                            },options.keys().asSequence().associateWith{options.getString(it)})
                     }
                     val plan=NexusArtworkPlan(themeSelections=choices,outputFormat=out,analyticFoundation=profile!="E02")
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
@@ -266,7 +270,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                         Text(artworkTitle(theme),color=artworkSecondary,style=MaterialTheme.typography.labelMedium)
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(16.dp)){
                             available.forEach{version->Text(version.title,Modifier.clickable(enabled=idle){
-                                updateTheme(theme){it.put("version",version.id).put("scores",JSONObject())}
+                                updateTheme(theme){it.put("version",version.id).put("scores",JSONObject()).put("choices",JSONObject())}
                             }.padding(vertical=10.dp),color=if(chosenVersion==version.id)artworkAccent else artworkSecondary)}
                         }
                         for(score in available.firstOrNull{it.id==chosenVersion}?.scores.orEmpty()){
@@ -280,6 +284,17 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                                     decorationBox={inner->Box{if(values.optString(score.path).isEmpty())Text(score.default.toString(),color=artworkSecondary);inner()}})
                             }
                         }
+                        val configuredChoices=own.optJSONObject("choices")?:JSONObject()
+                        for(control in available.firstOrNull{it.id==chosenVersion}?.choices.orEmpty()){
+                            Text(control.label,color=artworkSecondary)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                                control.values.forEach{option->
+                                    Text(option.label,Modifier.clickable(enabled=idle){
+                                        updateTheme(theme){config->config.put("choices",(config.optJSONObject("choices")?:JSONObject()).put(control.path,option.literal))}
+                                    }.padding(vertical=10.dp),color=if(configuredChoices.optString(control.path,control.default)==option.literal)artworkAccent else artworkSecondary)
+                                }
+                            }
+                        }
                     }
                 }
                 if(choices.size>1)Text("Each Theme is retained. Their actual constructions are checked together before creation.",color=artworkSecondary)
@@ -290,7 +305,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             val output=NexusArtworkOutputControls(width,height,linked)
             Text("${output.orientation} · $width × $height · ${NexusArtworkPlan.Format.fromWire(format).title}",
                 Modifier.weight(1f),color=artworkAccent,style=MaterialTheme.typography.titleMedium)
-            Text("≡",color=artworkAccent)
+            NexusActionMark("Filter",artworkAccent,24,"Adjust image output")
         }
         if(running||busy!=null){
             LinearProgressIndicator(Modifier.fillMaxWidth(),color=artworkAccent)

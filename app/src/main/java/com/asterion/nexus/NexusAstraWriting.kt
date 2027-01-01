@@ -178,10 +178,7 @@ internal fun NexusAstraWriting(host:Activity,project:String="",onTraining:()->Un
         scope.launch{
             try{
                 val outcome=withContext(Dispatchers.IO){
-                    val pin=selectedPin?.also{exact->
-                        require(exact.profile=="E07"&&exact.kind=="integrated")
-                        NexusIntegratedExecutables.ordinaryOpening(app,exact,signal)
-                    }?:NexusAstraWritingPlanning.pin(app,"E07",signal)
+                    val pin=NexusAstraWritingPlanning.pinForDraft(app,draft,project,selectedPin,signal)
                     val request=NexusAstraWritingPlanning.request(app,pin,project,draft,signal){step->scope.launch{if(running===signal)status=step}}
                     val plan=NexusWritingCreativePlanning.prepare(app,pin,project,request,signal){step->scope.launch{if(running===signal)status=step}}
                     val receipt=NexusWritingSequence.runOriginal(app,pin,project,plan,signal){step->scope.launch{if(running===signal)status=step}}

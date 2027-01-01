@@ -44,6 +44,26 @@ internal object NexusAstraWritingPlanning {
         NexusIntegratedExecutables.ordinaryOpening(c,current.binding,signal)
         return current.binding
     }
+    /** An interrupted ordinary intent keeps its actual approved producer.
+     * A later training promotion must not replace the retained manuscript's
+     * exact revision. New intents use the current general edition. */
+    fun pinForDraft(c:Context,draft:Draft,project:String,selected:NexusPrivateReviewSource.Binding?,
+                    signal:CancellationSignal):NexusPrivateReviewSource.Binding{
+        signal.throwIfCanceled()
+        val owner=NexusPhoneReview.load(file(c,draft.id))?.optJSONObject("owner")
+        if(owner!=null){
+            require(p.same(owner.getJSONObject("draft"),draft.wire())&&owner.getString("project")==project)
+            val exact=NexusIntegratedExecutables.retainedBinding(c,"E07",owner.getString("producer"))
+            require(exact.revision==owner.getString("revision")&&(selected==null||selected==exact))
+            require(!NexusIntegratedExecutables.retained(c,exact).candidate)
+            NexusIntegratedExecutables.file(c,exact,signal)
+            return exact
+        }
+        return selected?.also{exact->
+            require(exact.profile=="E07"&&exact.kind=="integrated")
+            NexusIntegratedExecutables.ordinaryOpening(c,exact,signal)
+        }?:pin(c,"E07",signal)
+    }
     private fun prior(c:Context,ref:NexusWritingSequence.Parent,signal:CancellationSignal):Pair<NexusIntegratedResults.Saved,File>{
         val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
             .appendPath("E07").appendPath(ref.id).appendPath(ref.file).build()
@@ -84,6 +104,7 @@ internal object NexusAstraWritingPlanning {
         val retained=NexusPhoneReview.load(journal)
         val state=retained?:JSONObject().put("owner",owner)
         require(p.same(state.getJSONObject("owner"),owner)){"The saved intent belongs to another exact edition or selection."}
+        if(retained==null)NexusPhoneReview.save(journal,state)
         val selected=rows(c,draft,project,true)
         val knowledge=NexusVisualKnowledge.production(c,"E07",selected,signal)
         val continuity=draft.prior?.let{passage(c,it,signal)}
@@ -132,7 +153,7 @@ internal object NexusAstraWritingPlanning {
         val row=NexusKnowledgeFiles.resolve(c,source.namespace,source.sha)
         require(NexusWritingCreative.Source.read(row)==source&&NexusVisualKnowledge.accepts(row,"E07")&&
             row.optString("project").let{it.isBlank()||project.isBlank()||it==project})
-        if(current)NexusKnowledgeFiles.requireStudySelection(c,row)
+        if(current)NexusKnowledgeFiles.file(c,NexusKnowledgeFiles.binding(row))
         row
     }
     fun saved(c:Context,pin:NexusPrivateReviewSource.Binding,native:JSONObject,signal:CancellationSignal):

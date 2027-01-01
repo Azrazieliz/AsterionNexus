@@ -28,10 +28,25 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
     val projectKey=project.orEmpty()
     val slot="latest:"+NexusCorpusProtocol.digest(projectKey)
     val pendingSlot="pending:"+NexusCorpusProtocol.digest(projectKey)
-    var source by remember(project,initial?.sha){mutableStateOf<E04ModelSource?>(initial?.let{E04ModelSource.Retained(it)})}
-    var authoredMode by remember(project){mutableStateOf(false)}
+    val draft=remember(app,project){NexusSpatialDraft(app,"E03-motion",project)}
+    var source by remember(project,initial?.sha){mutableStateOf<E04ModelSource?>(initial?.let{E04ModelSource.Retained(it)}
+        ?:draft.objectValue("modelOriginal")?.let{E04ModelSource.Original(E04OriginalModel.read(it))})}
+    var authoredMode by remember(project){mutableStateOf(draft.bool("authoredMode"))}
     var rigInspection by remember(project){mutableStateOf<JSONObject?>(null)}
-    var authoredKeys by remember(project){mutableStateOf<Map<Pair<Int,Int>,List<Double>>>(emptyMap())}
+    fun retainedKeys(sha:String?):Map<Pair<Int,Int>,List<Double>>{
+        if(sha==null||draft.text("keysSource")!=sha)return emptyMap()
+        val rows=draft.array("keys")
+        return (0 until rows.length()).associate{i->rows.getJSONObject(i).let{row->
+            val value=row.getJSONArray("rotation")
+            (row.getInt("node") to row.getInt("frame")) to List(value.length()){value.getDouble(it)}
+        }}
+    }
+    var authoredKeys by remember(project){mutableStateOf(retainedKeys(source?.sha))}
+    fun persistKeys(){
+        draft.putAll("keysSource" to source?.sha,"keys" to org.json.JSONArray(authoredKeys.map{(key,value)->
+            JSONObject().put("node",key.first).put("frame",key.second).put("rotation",org.json.JSONArray(value))
+        }))
+    }
     var selectedJoint by remember(project){mutableStateOf<Int?>(null)}
     var jointFilter by remember(project){mutableStateOf("")}
     var keyFrame by remember(project){mutableStateOf("0")}
@@ -41,17 +56,27 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
     fun selectModel(model:E04ModelSource?){
         if(source?.sha!=model?.sha){
             rigInspection=null;authoredKeys=emptyMap();selectedJoint=null;jointFilter=""
+            draft.putAll("keysSource" to null,"keys" to null)
         }
         source?.close();source=model
+        when(model){
+            is E04ModelSource.Original->draft.putAll("modelOriginal" to model.item.json(),"modelUri" to null)
+            is E04ModelSource.Retained->draft.putAll("modelOriginal" to null,"modelUri" to NexusIntegratedResults.uri(app,model.item).toString())
+            null->draft.putAll("modelOriginal" to null,"modelUri" to null)
+        }
     }
-    var donor by remember(project){mutableStateOf<E04OriginalModel?>(null)}
-    var donorClips by remember(project){mutableStateOf<List<Pair<Int,String>>>(emptyList())}
-    var donorClip by remember(project){mutableStateOf<Int?>(null)}
+    var donor by remember(project){mutableStateOf(draft.objectValue("donor")?.let(E04OriginalModel::read))}
+    var donorClips by remember(project){mutableStateOf(draft.array("clips").let{a->List(a.length()){i->
+        a.getJSONObject(i).let{it.getInt("ordinal") to it.getString("name")}
+    }})}
+    var donorClip by remember(project){mutableStateOf(draft.text("clip").toIntOrNull())}
     var motions by remember(project){mutableStateOf<List<JSONObject>>(emptyList())}
     var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
-    var seconds by remember(project){mutableStateOf("4")}
-    var fps by remember(project){mutableStateOf("24")}
-    var loop by remember(project){mutableStateOf(false)}
+    var missingMotions by remember(project){mutableStateOf<List<Pair<JSONObject,String>>>(emptyList())}
+    var selectionRestoring by remember(project){mutableStateOf(draft.choices().isNotEmpty())}
+    var seconds by remember(project){mutableStateOf(draft.text("seconds","4"))}
+    var fps by remember(project){mutableStateOf(draft.text("fps","24"))}
+    var loop by remember(project){mutableStateOf(draft.bool("loop"))}
     var status by remember(project){mutableStateOf("")}
     var busy by remember(project){mutableStateOf<CancellationSignal?>(null)}
     var latest by remember(project){mutableStateOf<JSONObject?>(null)}
@@ -120,6 +145,23 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
     LaunchedEffect(project){
         val signal=CancellationSignal()
         try{
+            // Recover the explicit exact source and Motion choices before
+            // admitting a fresh request. A retained current model is an
+            // intentional contextual selection, not an arbitrary previous file.
+            if(initial!=null)draft.putAll("modelOriginal" to null,"modelUri" to NexusIntegratedResults.uri(app,initial).toString())
+            if(initial==null&&source==null)draft.text("modelUri").takeIf{it.isNotBlank()}?.let{uri->
+                try{
+                    source=withContext(Dispatchers.IO){
+                        val item=NexusGeneratedCloudResult.metadata(app,Uri.parse(uri))
+                        require(item.profile=="E03"&&item.project.orEmpty()==projectKey)
+                        E04ModelSource.Retained(item)
+                    }
+                }catch(e:Exception){status=e.message?:"Exact model unavailable"}
+            }
+            authoredKeys=retainedKeys(source?.sha)
+            val restored=withContext(Dispatchers.IO){draft.restoreKnowledge(app,signal)}
+            selected=restored.available.associateBy{it.getString("namespace")};missingMotions=restored.missing
+            selectionRestoring=false
             // A temporarily unavailable Knowledge catalogue cannot prevent
             // reopening an independently retained editable clip.
             motions=try{withContext(Dispatchers.IO){
@@ -152,6 +194,8 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             }
             require(clips.isNotEmpty()){"The supplied GLB contains no authored motion"}
             donor=actual;donorClips=clips;donorClip=clips.singleOrNull()?.first
+            draft.putAll("donor" to actual.json(),"clips" to org.json.JSONArray(clips.map{(id,name)->JSONObject().put("ordinal",id).put("name",name)}),
+                "clip" to donorClip?.toString())
             status="Choose an authored clip"
         }
     }
@@ -182,8 +226,8 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose existing model")}
         source?.let{Text("Model · "+it.sha.take(12));TextButton(enabled=idle,onClick={selectModel(null)}){Text("Remove model")}}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            FilterChip(!authoredMode,{authoredMode=false},enabled=idle,label={Text("Motion source")})
-            FilterChip(authoredMode,{authoredMode=true},enabled=idle,label={Text("Edit keyframes")})
+            FilterChip(!authoredMode,{authoredMode=false;draft.put("authoredMode",false)},enabled=idle,label={Text("Motion source")})
+            FilterChip(authoredMode,{authoredMode=true;draft.put("authoredMode",true)},enabled=idle,label={Text("Edit keyframes")})
         }
         if(authoredMode){
             OutlinedButton(enabled=idle&&source!=null,onClick={
@@ -229,7 +273,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                             require(frame>=0)
                             val rotation=NexusGeometryAuthoredKeys.rotation(checkNotNull(xAngle.toDoubleOrNull()),
                                 checkNotNull(yAngle.toDoubleOrNull()),checkNotNull(zAngle.toDoubleOrNull()))
-                            authoredKeys=authoredKeys+((node to frame) to rotation)
+                            authoredKeys=authoredKeys+((node to frame) to rotation);persistKeys()
                             status="Saved local rotation at frame "+frame
                         }catch(e:Exception){status="Enter a nonnegative frame and finite local rotation angles"}
                     }){Text("Set local rotation key")}
@@ -237,27 +281,37 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                 for((id,_) in authoredKeys.entries.sortedWith(compareBy({it.key.first},{it.key.second}))){
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         Text((labels[id.first].orEmpty().ifBlank{"Joint "+id.first})+" · frame "+id.second)
-                        TextButton(enabled=idle,onClick={authoredKeys=authoredKeys-id}){Text("Remove")}
+                        TextButton(enabled=idle,onClick={authoredKeys=authoredKeys-id;persistKeys()}){Text("Remove")}
                     }
                 }
             }
         }else{
         OutlinedButton(enabled=idle,onClick={motionFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose authored GLB motion")}
         donor?.let{
-            for((ordinal,name) in donorClips)FilterChip(donorClip==ordinal,{donorClip=ordinal},enabled=idle,label={Text(name)})
-            TextButton(enabled=idle,onClick={donor=null;donorClips=emptyList();donorClip=null}){Text("Remove authored motion")}
+            for((ordinal,name) in donorClips)FilterChip(donorClip==ordinal,{donorClip=ordinal;draft.put("clip",ordinal.toString())},enabled=idle,label={Text(name)})
+            TextButton(enabled=idle,onClick={donor=null;donorClips=emptyList();donorClip=null;draft.putAll("donor" to null,"clips" to null,"clip" to null)}){Text("Remove authored motion")}
         }
-        for(row in motions){
+        for(row in (motions+selected.values).distinctBy{it.getString("sha256")}){
             val id=row.getString("namespace")
-            FilterChip(id in selected,{selected=if(id in selected)selected-id else selected+(id to row)},enabled=idle,label={Text(row.optString("title").ifBlank{"Motion"})})
+            val exact=selected[id]?.optString("sha256")==row.optString("sha256")
+            FilterChip(exact,{
+                selected=if(exact)selected-id else selected+(id to row)
+                missingMotions=missingMotions.filterNot{it.first.optString("namespace")==id}
+                draft.choose(selected.values.toList()+missingMotions.map{it.first})
+            },enabled=idle&&!selectionRestoring,label={Text(row.optString("title").ifBlank{"Motion"})})
         }
+        missingMotions.forEach{(pin,reason)->NexusSpatialAction(pin.optString("title").ifBlank{"Unavailable Motion"},"Remove",idle){
+            missingMotions=missingMotions.filterNot{it.first.optString("sha256")==pin.optString("sha256")}
+            draft.choose(selected.values.toList()+missingMotions.map{it.first})
+            status=reason
+        }}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f))
-            OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))
+            OutlinedTextField(seconds,{seconds=it;draft.put("seconds",it)},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f))
+            OutlinedTextField(fps,{fps=it;draft.put("fps",it)},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))
         }
-        Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
-        Button(enabled=idle&&pending==null&&source!=null&&(if(authoredMode)rigInspection!=null&&authoredKeys.isNotEmpty() else (selected.isNotEmpty()||donor!=null)&& (donor==null||donorClip!=null)),onClick={
+        Row{Checkbox(loop,{loop=it;draft.put("loop",it)},enabled=idle);Text("Loop")}
+        Button(enabled=idle&&!selectionRestoring&&missingMotions.isEmpty()&&pending==null&&source!=null&&(if(authoredMode)rigInspection!=null&&authoredKeys.isNotEmpty() else (selected.isNotEmpty()||donor!=null)&& (donor==null||donorClip!=null)),onClick={
             val clock=try{NexusSpatialOutput.timing(seconds,fps)}catch(e:Exception){status=e.message?:"Check duration";return@Button}
             val rate=clock.fps
             val target=checkNotNull(source)

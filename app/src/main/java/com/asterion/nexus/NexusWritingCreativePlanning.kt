@@ -15,7 +15,10 @@ internal object NexusWritingCreativePlanning {
     fun rows(c:Context,request:NexusWritingCreative.Request,project:String,current:Boolean):List<JSONObject> = request.sources.map{source->
         val row=NexusKnowledgeFiles.resolve(c,source.namespace,source.sha)
         require(NexusWritingCreative.Source.read(row)==source&&row.optString("project").let{it.isBlank()||it==project||request.creation!=null&&project.isBlank()}&&NexusVisualKnowledge.accepts(row,"E07"))
-        if(current)NexusKnowledgeFiles.requireStudySelection(c,row)
+        if(current){
+            if(request.creation==null)NexusKnowledgeFiles.requireStudySelection(c,row)
+            else NexusKnowledgeFiles.file(c,NexusKnowledgeFiles.binding(row))
+        }
         row
     }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,request:NexusWritingCreative.Request,

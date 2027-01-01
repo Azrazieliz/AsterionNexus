@@ -157,12 +157,14 @@ internal object NexusAstraProfiles {
         catch(problem:Exception){failure=problem.message?:"Training is unavailable for this executable."}
     }
     val setContextual=LocalNexusContextualChrome.current
-    DisposableEffect(nativeState!=null||chooser){setContextual(nativeState!=null||chooser);onDispose{setContextual(false)}}
+    var creationContextual by remember(profile){mutableStateOf(false)}
+    val contextual=creationContextual||nativeState!=null||chooser
+    DisposableEffect(contextual){setContextual(contextual);onDispose{setContextual(false)}}
     BackHandler(enabled=chooser||nativeState!=null){if(chooser)chooser=false else closeNative()}
     val currentChoose by rememberUpdatedState<(Int)->Unit>({direction->
         creative.getOrNull(creative.indexOf(profile)+direction)?.let(::choose)
     })
-    val gestures=if(nativeState!=null||chooser)Modifier else Modifier.pointerInput(profile){
+    val gestures=if(contextual)Modifier else Modifier.pointerInput(profile){
         awaitEachGesture{
             val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
             val recognition=NexusAutomationNavigation.Swipe(maxOf(52.dp.toPx(),size.width*.15f),viewConfiguration.longPressTimeoutMillis)
@@ -220,7 +222,9 @@ internal object NexusAstraProfiles {
             if(checking)LinearProgressIndicator(Modifier.fillMaxWidth().height(1.dp))
             Box(Modifier.weight(1f).fillMaxWidth()){
                 states.SaveableStateProvider("astra:"+profile){
-                    NexusAstraCreation(activity,profile,retainedProject,hostIdle,::training)
+                    CompositionLocalProvider(LocalNexusContextualChrome provides { active -> creationContextual=active }) {
+                        NexusAstraCreation(activity,profile,retainedProject,hostIdle,::training)
+                    }
                 }
             }
         }

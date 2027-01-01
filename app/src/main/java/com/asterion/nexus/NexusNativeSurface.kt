@@ -624,6 +624,8 @@ internal class NexusNativeSurface(
 
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
+        surface.setCreativeContextOnly(session.inspection.optString("profile") in
+            setOf("K01","K02","K03","K04","K05","K06","E01","E02","E03","E04","E05","E06","E07","E09"))
         if(session.hasLazyCatalog)surface.setContextSourceResolver(object:PackageView.ContextSourceResolver{
             override fun prepare(namespace:String,revision:String){
                 session.prepareCatalogSource(applicationContext,namespace,revision)

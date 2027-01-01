@@ -35,6 +35,18 @@ import org.json.JSONObject
     var missingSelections by remember(project){mutableStateOf<List<Pair<JSONObject,String>>>(emptyList())}
     var references by remember(project){mutableStateOf(draft.array("originals").let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}})}
     var sounds by remember(project){mutableStateOf(draft.array("sounds").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}})}
+    fun saveAudio(value:List<E04Sound>){
+        sounds=value
+        if(draft.bool("editingOutput"))draft.put("outputAudioDraft",JSONArray(value.map{it.json()}))
+        else draft.put("sounds",JSONArray(value.map{it.json()}))
+    }
+    fun beginOutput(){
+        draft.putAll("editingOutput" to true,"outputAudioDraft" to JSONArray(sounds.map{it.json()}))
+    }
+    fun cancelOutput(){
+        sounds=draft.array("sounds").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}}
+        draft.putAll("editingOutput" to null,"outputAudioDraft" to null)
+    }
     var rigModel by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var originalModel by remember(project){mutableStateOf(draft.objectValue("model")?.let(E04OriginalModel::read))}
     var motionSource by remember(project){mutableStateOf(draft.objectValue("donor")?.let(E04OriginalModel::read))}
@@ -43,6 +55,13 @@ import org.json.JSONObject
     var picker by rememberSaveable(project){mutableStateOf<String?>(null)}
     var detail by rememberSaveable(project){mutableStateOf("")}
     var audioFromOutput by rememberSaveable(project){mutableStateOf(false)}
+    LaunchedEffect(Unit){
+        if(draft.bool("editingOutput")){
+            if(detail=="output"||detail=="audio"&&audioFromOutput)
+                sounds=draft.array("outputAudioDraft").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}}
+            else cancelOutput()
+        }
+    }
     val adjustmentState=rememberSaveableStateHolder()
     fun closeDetail(){
         detail=if(detail=="audio"&&audioFromOutput)"output" else ""
@@ -79,7 +98,7 @@ import org.json.JSONObject
             val retained=withContext(Dispatchers.IO){draft.restoreKnowledge(app,read)}
             selected=retained.available;missingSelections=retained.missing
             rigModel=draft.text("retainedModel").takeIf{it.isNotBlank()}?.let{uri->withContext(Dispatchers.IO){
-                NexusIntegratedResults.resolve(app,Uri.parse(uri)).first.also{require(it.profile=="E03")}
+                NexusGeneratedCloudResult.metadata(app,Uri.parse(uri)).also{require(it.profile=="E03"&&it.project.orEmpty()==project.orEmpty())}
             }}
             selectionUnavailable=missingSelections.isNotEmpty()
             all=withContext(Dispatchers.IO){NexusVisualKnowledge.list(app,"E04",read,responsiveRig=true,typedConstruction=true)
@@ -138,7 +157,8 @@ import org.json.JSONObject
     val modelFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)capture{signal->
             val model=withContext(Dispatchers.IO){E04OriginalModel.capture(app,uri,signal)}
-            originalModel=model;rigModel=null;draft.put("model",model.json());draft.put("retainedModel",null)
+            originalModel=model;rigModel=null;draft.putAll("model" to model.json(),"retainedModel" to null)
+            selectionUnavailable=missingSelections.isNotEmpty()
             status="Original model retained"
         }
     }
@@ -159,7 +179,7 @@ import org.json.JSONObject
     val soundFiles=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
         if(uris.isNotEmpty())capture{signal->
             val actual=withContext(Dispatchers.IO){uris.map{NexusAnimationOriginalAudio.capture(app,it,signal)}}
-            sounds=(sounds+actual).distinctBy{it.sha};draft.put("sounds",JSONArray(sounds.map{it.json()}))
+            saveAudio((sounds+actual).distinctBy{it.sha})
             status="Selected audio retained"
         }
     }
@@ -201,17 +221,18 @@ import org.json.JSONObject
         },{picker=null});return
     }
     BackHandler(enabled=detail.isNotEmpty()){
-        if(detail=="output")adjustmentState.removeState("animation-output")
+        if(detail=="output"){cancelOutput();adjustmentState.removeState("animation-output")}
         closeDetail()
     }
     if(detail=="output"){
         adjustmentState.SaveableStateProvider("animation-output"){
             NexusAnimationOutputEditor(format,shownSize,actualDefault,width.isNotBlank(),seconds,fps,loop,sounds.size,
                 draft.text("linked","true").toBoolean(),
-                onClose={adjustmentState.removeState("animation-output");detail=""},
+                onClose={cancelOutput();adjustmentState.removeState("animation-output");detail=""},
                 onAudio={audioFromOutput=true;detail="audio"},apply={newFormat,w,h,n,rate,repeat,linked->
-                    draft.put("format",newFormat.name);draft.put("width",w);draft.put("height",h)
-                    draft.put("seconds",n);draft.put("fps",rate);draft.put("loop",repeat);draft.put("linked",linked.toString())
+                    draft.putAll("format" to newFormat.name,"width" to w,"height" to h,"seconds" to n,"fps" to rate,
+                        "loop" to repeat,"linked" to linked.toString(),"sounds" to JSONArray(sounds.map{it.json()}),
+                        "editingOutput" to null,"outputAudioDraft" to null)
                     adjustmentState.removeState("animation-output");detail=""
                 })
         }
@@ -225,19 +246,28 @@ import org.json.JSONObject
                 NexusSpatialAction("Existing audio","Choose",idle){soundFiles.launch(arrayOf("audio/*"))}
                 CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle,project,personalRelevance=true){saved->
                     capture{signal->val cue=withContext(Dispatchers.IO){E04Sound.forAssembly(app,saved,signal,project)}
-                        sounds=(sounds+cue).distinctBy{it.sha};draft.put("sounds",JSONArray(sounds.map{it.json()}))}
+                        saveAudio((sounds+cue).distinctBy{it.sha})}
                 }
                 sounds.forEach{sound->NexusSpatialAction(sound.label?:sound.profile,"${"%.1f".format(java.util.Locale.ROOT,sound.samples.toDouble()/sound.rate)} s · Remove",idle){
-                    sounds=sounds.filterNot{it.sha==sound.sha};draft.put("sounds",JSONArray(sounds.map{it.json()}))
+                    saveAudio(sounds.filterNot{it.sha==sound.sha})
                 }}
                 if(format==NexusAnimationStudioPlan.Format.APNG)Text("APNG is silent. Return to Video to include these audio sources.",color=NexusVisual.muted)
             }else{
                 CreativeResultPicker(listOf("E03"),NexusGeometryRetained.MIME,idle,project,personalRelevance=true){saved->
-                    rigModel=saved;originalModel=null;draft.put("retainedModel",NexusIntegratedResults.uri(app,saved).toString());draft.put("model",null)
+                    rigModel=saved;originalModel=null;draft.putAll("retainedModel" to NexusIntegratedResults.uri(app,saved).toString(),"model" to null)
+                    selectionUnavailable=missingSelections.isNotEmpty()
                 }
                 NexusSpatialAction("Existing GLB","Choose",idle){modelFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}
+                rigModel?.let{saved->NexusSpatialAction("Inspect selected model","GLB",idle){
+                    runCatching{check(NexusFileOpen.openForReview(activity,NexusIntegratedResults.uri(app,saved),saved.mime,saved.name+".glb",-1L))}
+                        .onFailure{status=it.message?:"Retained model unavailable"}
+                }}
+                originalModel?.let{model->NexusSpatialAction("Inspect selected model","GLB",idle){capture{signal->
+                    val file=withContext(Dispatchers.IO){model.open(app,signal)}
+                    check(NexusFileOpen.openForReview(activity,Uri.fromFile(file),NexusGeometryRetained.MIME,"Selected model.glb",-1L))
+                }}}
                 (rigModel?.name?:originalModel?.let{"Selected GLB"})?.let{label->NexusSpatialAction(label,"Remove",idle){
-                    rigModel=null;originalModel=null;draft.put("model",null);draft.put("retainedModel",null)
+                    rigModel=null;originalModel=null;draft.putAll("model" to null,"retainedModel" to null);selectionUnavailable=missingSelections.isNotEmpty()
                 }}
                 NexusSpatialAction("Original motion clip","Choose GLB",idle){motionFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}
                 if(motionSource!=null){
@@ -284,7 +314,7 @@ import org.json.JSONObject
         Spacer(Modifier.height(20.dp))
         Text("OUTPUT",color=NexusVisual.muted,fontSize=11.sp,letterSpacing=1.sp)
         NexusSpatialAction("${format.label} · ${shownSize?.let{"${it.first} × ${it.second}"}?:"Automatic"} · $fps fps · $seconds s",
-            "",idle){detail="output"}
+            "",idle){beginOutput();detail="output"}
         if(editionIssue&&shownSize==null)Text("Native edition dimensions unavailable until the retained edition can be opened.",color=NexusVisual.muted,fontSize=13.sp)
         if(format==NexusAnimationStudioPlan.Format.APNG&&sounds.isNotEmpty())Text("Silent APNG · audio retained for Video",color=NexusVisual.muted,fontSize=13.sp)
         if(running)NexusSpatialPrimary("Pause"){job?.let{id->scope.launch{withContext(Dispatchers.IO){NexusAnimationStudioJobs.pause(app,id)};refresh++}}}
@@ -352,13 +382,14 @@ import org.json.JSONObject
                 val a=parts.getOrNull(0)?.trim()?.toLongOrNull()?.takeIf{it in 1..Int.MAX_VALUE}
                 val b=parts.getOrNull(1)?.trim()?.toLongOrNull()?.takeIf{it in 1..Int.MAX_VALUE}
                 val currentWidth=w.toLongOrNull()?.takeIf{it in 1..Int.MAX_VALUE}
+                error="Enter a positive aspect ratio, such as 16:9, with an exact width"
                 if(parts.size==2&&a!=null&&b!=null&&currentWidth!=null){
                     val candidate=(currentWidth*b+a/2)/a
                     if(candidate in 1..Int.MAX_VALUE){h=candidate.toString();automatic=false;linked=true;error=""}
                     else error="The ratio exceeds a representable pixel dimension"
                 }
             })
-            NexusSpatialAction("Done"){editingRatio=false}
+            NexusSpatialAction("Done"){if(error.isBlank())editingRatio=false}
         }
         NexusSpatialAction("Swap orientation"){val first=w;w=h;h=first;automatic=false}
         NexusSpatialAction("Automatic dimensions",if(automatic)"Selected" else ""){
@@ -375,7 +406,10 @@ import org.json.JSONObject
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
             Text("Cancel",Modifier.clickable(onClick=onClose).padding(12.dp),color=NexusVisual.muted,fontSize=15.sp)
             Text("Apply",Modifier.clickable{
-                try{if(!automatic)NexusSpatialOutput.dimensions(w,h);NexusSpatialOutput.timing(seconds,fps)
+                try{
+                    require(!editingRatio||error.isBlank()){"Apply a valid aspect ratio first"}
+                    if(!automatic)require(NexusSpatialOutput.dimensions(w,h)!=null){"Enter the exact width and height, or choose Automatic dimensions"}
+                    NexusSpatialOutput.timing(seconds,fps)
                     apply(format,if(automatic)"" else w,if(automatic)"" else h,seconds,fps,loop,linked)}
                 catch(e:Exception){error=e.message?:"Check output values"}
             }.padding(12.dp),color=NexusVisual.accent,fontSize=16.sp)

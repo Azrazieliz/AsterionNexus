@@ -248,7 +248,10 @@ internal object NexusArtworkKnowledge {
         return result
     }
     data class Score(val path:String,val label:String,val default:Double,val integer:Boolean,val minimum:Double?,val maximum:Double?)
-    data class Version(val id:String,val title:String,val scores:List<Score>,val default:Boolean)
+    data class ChoiceValue(val label:String,val literal:String)
+    data class ChoiceControl(val path:String,val label:String,val default:String,val values:List<ChoiceValue>)
+    data class Version(val id:String,val title:String,val scores:List<Score>,val default:Boolean,
+                       val choices:List<ChoiceControl> = emptyList())
     private fun parts(path:String):List<String>{require(path.startsWith("/"));return path.substring(1).split('/').map{it.replace("~1","/").replace("~0","~")}}
     private fun child(parent:Any,key:String):Any=when(parent){
         is JSONObject->parent.get(key)
@@ -268,15 +271,42 @@ internal object NexusArtworkKnowledge {
                 (row.opt("minimum") as? Number)?.toDouble(),(row.opt("maximum") as? Number)?.toDouble())
         }.distinctBy{it.path}
     }
+    private fun choices(version:JSONObject):List<ChoiceControl>{
+        val root=context(version)
+        val declarations=version.optJSONArray("contextControls")?:JSONArray()
+        fun compatible(value:Any,current:Any)=when(current){
+            is Boolean->value is Boolean
+            is String->value is String
+            is Number->value is Number&&value.toDouble().isFinite()&&(current !is Int&&current !is Long||value.toDouble()%1.0==0.0)
+            else->false
+        }
+        return (0 until declarations.length()).mapNotNull decl@{index->
+            val row=declarations.optJSONObject(index)?:return@decl null
+            if(row.opt("editable")==false)return@decl null
+            val path=row.optString("path")
+            if(!path.startsWith('/'))return@decl null
+            val current=runCatching{parts(path).fold(root as Any){parent,key->child(parent,key)}}.getOrNull()?:return@decl null
+            val options=row.optJSONArray("options")
+            val values=if(options!=null)(0 until options.length()).mapNotNull option@{i->
+                val option=options.get(i)
+                val value=if(option is JSONObject)option.opt("value")?:return@option null else option
+                if(!compatible(value,current))return@option null
+                ChoiceValue(if(option is JSONObject)option.optString("label").ifBlank{value.toString()}else value.toString(),p.canonical(value))
+            } else if(current is Boolean)listOf(ChoiceValue("Off","false"),ChoiceValue("On","true"))else emptyList()
+            val exact=values.distinctBy{it.literal}
+            if(exact.isEmpty()||exact.none{it.literal==p.canonical(current)})return@decl null
+            ChoiceControl(path,row.optString("label").ifBlank{parts(path).last()},p.canonical(current),exact)
+        }.distinctBy{it.path}
+    }
     fun versions(c:Context,row:JSONObject,signal:CancellationSignal):List<Version>{
         val source=source(c,row,signal)
         if("theme.construct" !in source.exports)return emptyList()
         val theme=source.data.getJSONObject("theme");val versions=theme.getJSONObject("versions")
         val default=theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
         return versions.keys().asSequence().map{id->val version=versions.getJSONObject(id)
-            Version(id,version.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}?:id,scores(version),id==default)}.toList()
+            Version(id,version.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}?:id,scores(version),id==default,choices(version))}.toList()
     }
-    private fun scoreContext(version:JSONObject,overrides:Map<String,Double>):JSONObject{
+    internal fun scoreContext(version:JSONObject,overrides:Map<String,Double>,selectedChoices:Map<String,String> = emptyMap()):JSONObject{
         val target=p.copy(context(version));val allowed=scores(version).associateBy{it.path}
         for((path,value) in overrides){
             val score=allowed[path]?:error("This Theme version does not contain that adjustable score")
@@ -285,6 +315,15 @@ internal object NexusArtworkKnowledge {
             val keys=parts(path);val parent=keys.dropLast(1).fold(target as Any){node,key->child(node,key)}
             val typed:Any=if(score.integer)value.toLong()else value
             when(parent){is JSONObject->parent.put(keys.last(),typed);is JSONArray->parent.put(keys.last().toInt(),typed);else->error("Theme score context changed")}
+        }
+        val allowedChoices=choices(version).associateBy{it.path}
+        for((path,literal) in selectedChoices){
+            val control=allowedChoices[path]?:error("This Theme version does not contain that adjustable choice")
+            require(control.values.any{it.literal==literal}){"${control.label} is not a declared Theme option"}
+            val keys=parts(path);val parent=keys.dropLast(1).fold(target as Any){node,key->child(node,key)}
+            val value=org.json.JSONTokener(literal).nextValue()
+            require(value!=null)
+            when(parent){is JSONObject->parent.put(keys.last(),value);is JSONArray->parent.put(keys.last().toInt(),value);else->error("Theme choice context changed")}
         }
         return target
     }
@@ -299,6 +338,20 @@ internal object NexusArtworkKnowledge {
         if(characters.length()>0)context.put("characters",characters)
         val rules=NexusVisualKnowledge.production(c,profile,selected.filter{it.optString("profile") in setOf("K02","K04")&&it.optBoolean("visual")},signal)
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
+    }
+    fun validateThemeControls(c:Context,selected:List<JSONObject>,plan:NexusArtworkPlan,signal:CancellationSignal){
+        val row=selected.singleOrNull{it.optString("profile")=="K03"}?:return
+        val choice=plan.themeSelections[row.getString("namespace")]?:return
+        val actual=source(c,row,signal)
+        if("theme.construct" !in actual.exports){
+            require(choice.version==null&&choice.scores.isEmpty()&&choice.choices.isEmpty()){"This Theme has no editable native construction controls"}
+            return
+        }
+        val theme=actual.data.getJSONObject("theme")
+        val versions=theme.getJSONObject("versions")
+        val version=choice.version?:theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
+        require(versions.has(version)){"The selected Theme version is no longer available"}
+        scoreContext(versions.getJSONObject(version),choice.scores,choice.choices)
     }
     fun validateThemeCombination(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String){
         if(selected.count{it.optString("profile")=="K03"}<2)return
@@ -347,7 +400,7 @@ internal object NexusArtworkKnowledge {
                 // runtime task-context controls remain independent; do not
                 // redraw the Theme or pass guessed values for omitted X.
                 if(primary)frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
-                val requestContext=scoreContext(selectedVersion,selectedThemeScores).put("characterKnowledge",characters)
+                val requestContext=scoreContext(selectedVersion,selectedThemeScores,choice?.choices.orEmpty()).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
                 val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.let{it.optJSONObject("sceneRealization")!=null||it.optJSONObject("learnedSceneRealization")!=null}==true
                 val reply=invoke(c,theme,"theme.construct",JSONObject().put("version",version)
