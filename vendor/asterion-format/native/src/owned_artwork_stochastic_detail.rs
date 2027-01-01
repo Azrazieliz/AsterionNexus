@@ -918,7 +918,9 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
         Ok(())
     }
     #[test]fn native_independent_detail_field_is_exactly_new_and_recoverable()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
+        // Both complete E01/E02 successor graphs, alternate construction
+        // order and negative tamper replays share this one fixture grant.
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,branches:2_000_000,..Default::default()},&stop);
         use crate::owned_artwork_corpus as lesson;
         for id in ["E01","E02"]{
             let mut old=lesson::growth::seed_fixture(id)?;

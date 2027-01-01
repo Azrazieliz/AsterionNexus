@@ -510,7 +510,9 @@ mod tests{
         Ok(())
     }
     #[test]fn ordinary_reference_plan_produces_local_direction_for_curved_cross_source_pose()->Result<()>{
-        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
+        // Two full 33×33 reference searches plus the independent affine,
+        // projective and curved chart fits have a >300M work preflight.
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:1_000_000_000,..Default::default()},&stop);
         let w=33usize;let center=16i32;let target=(center as usize)*w+center as usize;
         let mut p=vec![10.;w*w];let mut z=vec![0.;w*w];let mut a=vec![0.;w*w];
         let mut v=1.;
