@@ -28,6 +28,40 @@ def matches(path, size, sha):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest() == sha
 
+def stage_model(destination, name, source, size, sha, local_source=None):
+    dest = destination / name
+    if matches(dest, size, sha):
+        return
+    # A previous interrupted Windows promotion can have fully downloaded
+    # and verified bytes. Recover them rather than downloading them again.
+    for retained in destination.glob(".model-*"):
+        if matches(retained, size, sha):
+            os.replace(retained, dest)
+            return
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination, prefix=".model-", delete=False) as handle:
+            tmp = Path(handle.name)
+            if local_source:
+                with (local_source / Path(source).name).open("rb") as original:
+                    shutil.copyfileobj(original, handle, 1024 * 1024)
+            else:
+                url = f"https://huggingface.co/{REPO}/resolve/{REV}/{source}"
+                with urllib.request.urlopen(url, timeout=90) as original:
+                    shutil.copyfileobj(original, handle, 1024 * 1024)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Windows does not permit replacing or unlinking this open file.
+        # Close the write handle before independent readback and promotion.
+        if not matches(tmp, size, sha):
+            raise ValueError(f"OVEST model artifact differs: {name}")
+        os.replace(tmp, dest)
+        tmp = None
+    finally:
+        if tmp is not None and not matches(tmp, size, sha):
+            tmp.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--destination", type=Path, default=Path("app/src/main/assets/ovest-models/whisper-small-int8"))
@@ -35,26 +69,12 @@ def main():
     args = parser.parse_args()
     args.destination.mkdir(parents=True, exist_ok=True)
     for name, (source, size, sha) in FILES.items():
-        dest = args.destination / name
-        if matches(dest, size, sha):
-            continue
-        with tempfile.NamedTemporaryFile(dir=args.destination, prefix=".model-", delete=False) as handle:
-            tmp = Path(handle.name)
-            try:
-                if args.local_source:
-                    with (args.local_source / Path(source).name).open("rb") as original:
-                        shutil.copyfileobj(original, handle, 1024 * 1024)
-                else:
-                    url = f"https://huggingface.co/{REPO}/resolve/{REV}/{source}"
-                    with urllib.request.urlopen(url, timeout=90) as original:
-                        shutil.copyfileobj(original, handle, 1024 * 1024)
-                handle.flush()
-                os.fsync(handle.fileno())
-                if not matches(tmp, size, sha):
-                    raise ValueError(f"OVEST model artifact differs: {name}")
-                os.replace(tmp, dest)
-            finally:
-                tmp.unlink(missing_ok=True)
+        stage_model(args.destination, name, source, size, sha, args.local_source)
+    # Only preparation's disposable temporaries remain here. Successful
+    # full admission leaves no unverified input inside the APK asset tree.
+    for stale in args.destination.glob(".model-*"):
+        if stale.is_file() and not stale.is_symlink():
+            stale.unlink()
     license_source = Path(__file__).with_name("LICENSE-OVEST-Whisper.txt")
     if not matches(license_source, 11358, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"):
         raise ValueError("Upstream Apache-2.0 license text is missing")

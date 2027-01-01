@@ -181,10 +181,22 @@ def source_assets(fusion=FUSION, app=APP):
         source = fusion / TAXONOMY / name
         assert file_hash(source) == metadata["sha256"], name
         entries[f"assets/{TAXONOMY}/{name}"] = source
-    for language in ("ja", "ko", "zh"):
+    translations = {"ja":("Xenova/opus-mt-ja-en","1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16"),
+        "ko":("Xenova/opus-mt-ko-en","d9fa1ac6008242100fecb4fff9b0a5917a1be81f"),
+        "zh":("Xenova/m2m100_418M","9c374f0b7aca709787cea97b047bfbbd1559d177")}
+    for language, (repo, revision) in translations.items():
+        model = app / "translation-models" / language
+        admitted = runtime.read_meta(model / "manifest.json")
+        runtime.require(admitted.get("language") == language and admitted.get("repo") == repo
+                        and admitted.get("revision") == revision and admitted.get("reference_smoke_passed") is True
+                        and set(admitted.get("sha256", {})) == set(TRANSLATION_FILES) - {"manifest.json"},
+                        "Translation model lacks exact pinned reference admission: " + language)
         for name in TRANSLATION_FILES:
             relative = f"translation-models/{language}/{name}"
-            entries[f"assets/{relative}"] = app / relative
+            source = app / relative
+            if name != "manifest.json":
+                runtime.require(file_hash(source) == admitted["sha256"][name], "Translation model bytes differ: " + relative)
+            entries[f"assets/{relative}"] = source
     ovest_root = app / "ovest-models/whisper-small-int8"
     ovest_manifest = json.loads((ovest_root / "manifest.json").read_text(encoding="utf-8"))
     assert ovest_manifest["revision"] == ovest.REV
@@ -193,6 +205,8 @@ def source_assets(fusion=FUSION, app=APP):
         entries[f"assets/ovest-models/whisper-small-int8/{name}"] = ovest_root / name
     for name in ("manifest.json", "LICENSE-OVEST-Whisper.txt"):
         entries[f"assets/ovest-models/whisper-small-int8/{name}"] = ovest_root / name
+    runtime.require({p.name for p in ovest_root.iterdir() if p.is_file()} == set(ovest.FILES) | {"manifest.json", "LICENSE-OVEST-Whisper.txt"},
+                    "Unexpected or partial OVEST assets in release source")
     for name in ("transnetv2.onnx", "transnetv2.json", "LICENSE-TransNetV2.txt"):
         entries[f"assets/video-models/{name}"] = app / "video-models" / name
     wheel = "yt_dlp-2026.10.26-py3-none-any.whl"
@@ -315,6 +329,9 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
         runtime.require(len(names) == len(set(names)), "Duplicate APK ZIP entries")
         verify_asterion_assets(apk, sources, expected_runtime)
         verify_methodology_assets(apk, sources)
+        prefix = "assets/ovest-models/whisper-small-int8/"
+        runtime.require({name for name in names if name.startswith(prefix) and not name.endswith("/")} ==
+                        {name for name in sources if name.startswith(prefix)}, "Unverified OVEST package entries")
         runtime_members = {name for name in names if not name.endswith("/") and (
             name.startswith("assets/asterion/qairt/") or name == runtime.RECEIPT_ASSET
             or (name.startswith("lib/") and name.rsplit("/", 1)[-1] in runtime.RUNTIME | runtime.QNN))}
