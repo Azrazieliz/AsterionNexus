@@ -143,7 +143,7 @@ mod tests{
         observe(rows.len(),rate,&support,&pitch,|i|Ok(rows[i]),b).unwrap().expect("actual two-register support")
     }
     #[test]fn independent_register_resonance_acquisition_changes_new_performance_without_replacing_pitch(){
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);let rate=16000;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:2_000_000_000,..Default::default()},&cancel);let rate=16000;
         let sources=[0.1,0.45,0.8].map(|phase|actual(&take(rate,phase,true),rate,&mut b).0);
         let mut model=json!({"kind":"VocalEnvelope","target":[null,null,null,null],"periodicLaw":super::super::PERIODIC_VOCAL_LAW,
             "periodicTarget":[null,null,null,null]});

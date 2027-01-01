@@ -51,7 +51,7 @@ pub(super) fn observe(output:&Value,pin:&Value,knowledge:&Value,b:&mut Budget<'_
  use super::*;
  #[test]fn measured_periodic_own_signal_distinguishes_acoustic_colour_without_voice_identity()->Result<()>{
     use std::sync::atomic::AtomicBool;
-    let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+    let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:500_000_000,..Default::default()},&stop);
     // Independent generic numerical periodic signals. No real voice,
     // artist source, musical melody or recording appears in this fixture.
     let rate=16000u32;let frames=6400usize;

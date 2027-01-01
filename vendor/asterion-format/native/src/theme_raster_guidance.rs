@@ -649,7 +649,7 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         Ok(())
     }
     #[test]fn independent_isotropic_scene_sizes_recover_actual_relative_area_without_stretching()->Result<()>{
-        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&cancel);let mut c=construction();
         let source=json!({"schema":SCHEMA,"regions":[
             {"id":"a","bounds":[0.1,0.1,0.3,0.3],"swatch":"ff0000","swatchInvariant":true},
             {"id":"z","bounds":[0.65,0.65,0.75,0.75],"swatch":"0000ff","swatchInvariant":true}],

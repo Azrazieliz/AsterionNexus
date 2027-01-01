@@ -241,7 +241,7 @@ pub(crate) fn exact_subject_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->
         let mut enc=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());enc.write_all(raw).unwrap();let compressed=enc.finish().unwrap();
         let hex=compressed.iter().map(|v|format!("{v:02x}")).collect::<String>();
         json!({"scope":"reviewed-region","sourceTable":"fusion_e08_region_teaching","record":{"scope":"subject","positive":1,"term":id,
-            "source_sha":original(),"authority":1,"edition":"aa".repeat(64),"proof":"cd".repeat(64),"event":"review","aperture":aperture,
+            "source_sha":original(),"authority":1,"edition":"aa".repeat(32),"proof":"cd".repeat(32),"event":"review","aperture":aperture,
             "source_support_json":{"schema":"nexus.reviewed-source-region/1","encoding":"zlib-delta-varint-half-open-runs/1","sourceSha256":original(),
                 "sourceExtent":[4,8],"sourcePixelCount":4,"runCount":2,"runDigest":format!("{:x}",Sha256::digest(raw)),"runsZlibHex":hex,
                 "aperture":aperture,"actualOriginalSupport":true,"claimsCanonicalTruth":false}}})

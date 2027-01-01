@@ -180,7 +180,10 @@ mod tests{
         let actual=observe(Some(&flow),&request,samples,[4,1,1,1],[1,0,1,2],&mut b)?;
         assert_eq!(actual["observedPaintProbes"],1);
         assert_eq!(actual["grantsUnseenAppearanceAuthority"],false);
-        assert!(actual["verified"][0]["independentVisibleRgba"].is_null());
+        // Even a non-temporal-rest probe verifies independently reopened
+        // visible pigment. It has no evidence of an original rest pixel.
+        assert_eq!(actual["verified"][0]["independentVisibleRgba"],json!([0,255,0,255]));
+        assert!(actual["verified"][0]["actualRestPixel"].is_null());
         request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["temporalRestMaterial"]=json!(true);
         request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["sourceCoordinate"]=json!([0.,0.]);
         let observed=observe(Some(&flow),&request,samples,[4,1,1,1],[1,0,1,2],&mut b)?;

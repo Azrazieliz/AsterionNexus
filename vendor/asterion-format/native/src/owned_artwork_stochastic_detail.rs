@@ -985,7 +985,8 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
             assert!(crate::native_session::verify_artwork_corpus_heads(&corrupt["architecture"],&mut b).is_err());
 
             let mut tamper=next.clone();
-            tamper["architecture"]["programs"]["codec"]["nodes"][cut.0+2]["inputs"][1]=json!("texture_source");
+            let next_cut=serving_cut(&next["architecture"]["programs"]["codec"])?;
+            tamper["architecture"]["programs"]["codec"]["nodes"][next_cut.0+2]["inputs"][1]=json!("texture_source");
             assert!(crate::native_session::verify_artwork_corpus_heads(&tamper["architecture"],&mut b).is_err());
         }Ok(())
     }

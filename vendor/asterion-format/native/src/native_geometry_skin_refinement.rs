@@ -367,7 +367,7 @@ pub(crate) fn refine(mut asset:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>
     #[test]fn actual_generated_articulation_repairs_local_skin_strain_without_changing_bind_shape()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
         let root=json!({"id":"root","parent":null,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],"axis":[0.,0.,1.],"limits":[0.,0.]});
-        let tip=json!({"id":"hinge","parent":0,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],"axis":[0.,0.,1.],"limits":[0.,0.5]});
+        let tip=json!({"id":"hinge","parent":0,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],"axis":[0.,0.,1.],"limits":[0.,0.15]});
         let asset=json!({"componentCoordinates":"bind-world","skinConvention":"world-joint-times-inverse-bind","matrixConvention":"row-major",
             "joints":[root,tip],"inverse_bind_matrices":[identity(),identity()],
             "components":[{"id":"panel","vertices":[[1.,-0.2,0.],[2.,-0.2,0.],[2.,0.2,0.],[1.,0.2,0.]],"triangles":[[0,1,2],[0,2,3]],
@@ -380,6 +380,12 @@ pub(crate) fn refine(mut asset:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>
         assert_eq!(out["asset"]["components"][0]["joint_indices"],asset["components"][0]["joint_indices"]);
         assert_eq!(out["asset"]["joints"],asset["joints"]);assert_eq!(receipt["independentMotionCapture"],false);
         println!("actual local skin rows {} heldout generated strain {} -> {}",receipt["actualCorrectedRows"],receipt["heldoutStrainBefore"],receipt["heldoutStrainAfter"]);
+        // The formerly used endpoint folds the actual adjacent faces,
+        // creating overlap. Do not remove that established contact
+        // merely to improve strain metrics.
+        let mut folded=asset;folded["joints"][1]["limits"]=json!([0.,0.5]);
+        let rejected=refine(folded.clone(),&mut b,&c)?;
+        assert_eq!(rejected["asset"],folded);assert!(rejected["receipt"].is_null());
         Ok(())
     }
 }

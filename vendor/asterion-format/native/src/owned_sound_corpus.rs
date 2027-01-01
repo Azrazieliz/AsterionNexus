@@ -892,7 +892,7 @@ mod tests {
     #[test]
     fn observed_descriptor_retains_exact_original_subwindow_clock()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
-        let source=json!({"clock":{"sampleRate":48000},"window":{"sourceShape":[1,2,100],"start":[0,32]}});
+        let source=json!({"sha256":"a".repeat(64),"clock":{"sampleRate":48000},"window":{"sourceShape":[1,2,100],"start":[0,32]}});
         let raw=Tensor::new(vec![1,2,8],vec![0.;16])?;
         let mask=Tensor::new(vec![1,2,8],vec![1.;16])?;
         let (_,_,obs)=observed_terms(&json!({"fields":{}}),&source,&json!({"sourceStart":3}),&raw,&mask,48000,&mut b)?;
