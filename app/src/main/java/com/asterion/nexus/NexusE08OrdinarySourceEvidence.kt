@@ -71,14 +71,23 @@ internal object NexusE08OrdinarySourceEvidence {
         }?:NexusDownloadPeopleIdentity.identities(facts.optString("e08ReceivingModule","Artworks"),publication.source,facts.toString())
             .singleOrNull()?.let{p.digest(it.key)}
     }
+    /** Exact content can appear under multiple publisher accounts. Until
+     * cross-source identity corroborates them, never let the first mirror
+     * manufacture an artist-independent validation partition. Keep all
+     * witnessed account groups and only one unambiguous artist group. */
+    internal fun artistCohort(artists:Collection<String?>):JSONObject{
+        val distinct=artists.filterNotNull().filter(p.sha::matches).distinct().sorted()
+        return JSONObject().apply{
+            distinct.singleOrNull()?.let{put("artistGroup",it)}
+            if(distinct.size>1)put("unresolvedArtistGroups",JSONArray(distinct))
+        }
+    }
     fun trainingPartitionPin(c:Context,sha:String,bytes:Long,signal:CancellationSignal):JSONObject{
         require(p.sha.matches(sha)&&bytes>0);signal.throwIfCanceled()
         val family=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(sha)
-        val publication=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(sha,bytes)}.firstOrNull()
+        val publications=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(sha,bytes)}
         signal.throwIfCanceled()
-        return JSONObject().put("group",publication?.publication?:family).put("duplicateGroup",family).apply{
-            publication?.let{row->artistGroup(row)?.let{artist->put("artistGroup",artist)}}
-        }
+        return artistCohort(publications.map(::artistGroup)).put("group",publications.firstOrNull()?.publication?:family).put("duplicateGroup",family)
     }
     fun forOriginal(c:Context,sha:String,bytes:Long,signal:CancellationSignal):JSONObject?{
         if(!p.sha.matches(sha)||bytes<=0)return null
@@ -119,8 +128,8 @@ internal object NexusE08OrdinarySourceEvidence {
         // of held-out separation. Exactly identical bytes share a second
         // group across independent publisher pages and renamed locations.
         val first=publications.first()
-        val firstSupport=support.getJSONObject(0)
-        val witness=JSONObject().put("schema","nexus.e08-ordinary-publisher-evidence/1").put("sourceSha",sha).put("sourceBytes",bytes)
+        val artistCohort=artistCohort((0 until support.length()).map{support.getJSONObject(it).optString("artist").takeIf(p.sha::matches)})
+        val witness=artistCohort.put("schema","nexus.e08-ordinary-publisher-evidence/1").put("sourceSha",sha).put("sourceBytes",bytes)
             .put("taxonomy",canonical.getJSONObject("taxonomy")).put("support",support)
             .put("topics",JSONArray(topics.sorted())).put("characters",JSONArray(characters.sorted())).put("series",JSONArray(series.sorted()))
             .put("group",first.publication)
@@ -130,8 +139,12 @@ internal object NexusE08OrdinarySourceEvidence {
         // every work. Use the actual publishing account as the group;
         // retaining the host separately prevents collapsing all artists
         // from one hosting platform into a single validation population.
-        firstSupport.optString("artist").takeIf{p.sha.matches(it)}?.let{
-            witness.put("artistGroup",it).put("publisherGroup",p.digest("publisher-account:"+first.publisher+":"+it))
+        witness.optString("artistGroup").takeIf(p.sha::matches)?.let{artist->
+            // A canonical same creator may have several distinct publisher
+            // accounts; that is one artist, not independent publisher proof.
+            (0 until support.length()).mapNotNull{i->
+                if(support.getJSONObject(i).optString("artist")==artist)p.digest("publisher-account:"+publications[i].publisher+":"+artist)else null
+            }.distinct().singleOrNull()?.let{witness.put("publisherGroup",it)}
         }
         witness.put("evidenceDigest",p.digest(witness))
         return witness

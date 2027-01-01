@@ -373,19 +373,24 @@ internal object NexusRawOrdinaryE08Motifs {
         // autonomous fitting, not a separate user-labelled curriculum.
         // Retain the old appearance-only productive path when the additional
         // representation exceeds an actual current device grant.
-        fun fit(context:Boolean,discriminative:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context).put("allowDiscriminativeFit",discriminative),signal,pages=pages,preparePage=prepare).also{
+        fun fit(context:Boolean,discriminative:Boolean,relative:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context).put("allowDiscriminativeFit",discriminative).put("allowRegionalContrast",relative),signal,pages=pages,preparePage=prepare).also{
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
         }.getJSONObject("ordinarySemantic")
-        // The extra fit uses actual measured interaction features. Preserve
-        // the previously admitted contextual path on a genuine device grant
-        // refusal, without shrinking or restreaming the original source.
-        return try{fit(true,true)}catch(cancel:OperationCanceledException){throw cancel}catch(failure:Exception){
+        // The newest fit adds measured region-relative features and
+        // separately balanced/residual study. On a real grant refusal try
+        // the previous full discriminative fit, then contextual and finally
+        // original directions, without shrinking/restreaming the source.
+        return try{fit(true,true,true)}catch(cancel:OperationCanceledException){throw cancel}catch(failure:Exception){
             signal.throwIfCanceled()
             if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(failure))throw failure
-            try{fit(true,false)}catch(cancel:OperationCanceledException){throw cancel}catch(fallback:Exception){
+            try{fit(true,true,false)}catch(cancel:OperationCanceledException){throw cancel}catch(noRelative:Exception){
                 signal.throwIfCanceled()
-                if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(fallback))throw fallback
-                fit(false,false)
+                if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(noRelative))throw noRelative
+                try{fit(true,false,false)}catch(cancel:OperationCanceledException){throw cancel}catch(fallback:Exception){
+                    signal.throwIfCanceled()
+                    if(!NexusE08OrdinarySemantic.actualFitWindowRefusal(fallback))throw fallback
+                    fit(false,false,false)
+                }
             }
         }
     }

@@ -35,4 +35,22 @@ class NexusE08OrdinarySourceEvidenceTest {
             listOf(listOf("足","foot"),listOf("foot"),listOf("曖昧","other"),listOf("unrecognized")),mapped)
         assertEquals(listOf("FT001"),resolved.map{it.getString("id")})
     }
+    @Test fun mirroredAccountsCannotFabricateAUniqueArtistCohort(){
+        val a="a".repeat(64);val z="b".repeat(64)
+        val shared=NexusE08OrdinarySourceEvidence.artistCohort(listOf(a,a,null))
+        assertEquals(a,shared.getString("artistGroup"));assertFalse(shared.has("unresolvedArtistGroups"))
+        val unresolved=NexusE08OrdinarySourceEvidence.artistCohort(listOf(z,a,z))
+        assertFalse(unresolved.has("artistGroup"));assertEquals(a,unresolved.getJSONArray("unresolvedArtistGroups").getString(0))
+        assertEquals(z,unresolved.getJSONArray("unresolvedArtistGroups").getString(1))
+        assertEquals(unresolved.toString(),NexusE08OrdinarySourceEvidence.artistCohort(listOf(a,z)).toString())
+    }
+    @Test fun unresolvedArtistMayReserveHeldAndCannotBeTreatedAsIndependentStudyArtist(){
+        val candidates=(0..100).map{NexusCorpusProtocol.digest("account-$it")}
+        val knownStudy=candidates.first{NexusE08OrdinarySemantic.partition(JSONObject().put("artistGroup",it))=="study"}
+        val knownHeld=candidates.first{NexusE08OrdinarySemantic.partition(JSONObject().put("artistGroup",it))=="held"}
+        val possible=NexusE08OrdinarySourceEvidence.artistCohort(listOf(knownStudy,knownHeld)).put("partition","held")
+        assertEquals("held",NexusE08OrdinarySemantic.partition(possible))
+        assertEquals(setOf(knownStudy,knownHeld),NexusE08OrdinarySemantic.artists(possible))
+        assertFalse(NexusE08OrdinarySemantic.independent(JSONObject().put("artistGroup",knownStudy).put("partition","study"),possible))
+    }
 }

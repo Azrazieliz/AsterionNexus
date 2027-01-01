@@ -84,6 +84,15 @@ pub(super) fn read_semantic_page(root:&std::path::Path,descriptor:&Value,b:&mut 
     for key in ["source","group","partition","projectionDigest"]{
         if value[key]!=descriptor[key]{return Err("E_INTEGRITY: enrolled semantic page scope changed".into())}
     }
+    // Existing interrupted v1 jobs retain the original signed page digest
+    // and may reopen. Every newly admitted v2 manifest additionally pins
+    // the complete provenance descriptor rather than trusting a separate
+    // compact subset; unknown versions fail closed.
+    let version=if descriptor["custodyVersion"].is_null(){1}else{descriptor["custodyVersion"].as_u64().ok_or("E_SCOPE: semantic page custody version")?};
+    if !(1..=2).contains(&version){return Err("E_SCOPE: semantic page custody version".into())}
+    for key in ["raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash"]{
+        if (version==2||descriptor.get(key).is_some())&&value[key]!=descriptor[key]{return Err("E_INTEGRITY: enrolled semantic page provenance changed".into())}
+    }
     if value.get("projection").is_none()||value.get("cachedField").is_some()||value.get("recognition").is_some(){
         return Err("E_SCOPE: exact weak-semantic projection page".into())
     }
@@ -112,7 +121,9 @@ mod tests{
     #[test]fn signed_semantic_page_reopens_exact_projection_and_group()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let folder=tempfile::tempdir()?;
-        let page=json!({"source":"a".repeat(64),"group":"b".repeat(64),"partition":"study","projectionDigest":"c".repeat(64),"projection":{"regions":[]}});
+        let page=json!({"source":"a".repeat(64),"group":"b".repeat(64),"partition":"study","projectionDigest":"c".repeat(64),
+            "raster":"d".repeat(64),"location":"e".repeat(64),"duplicateGroup":"f".repeat(64),
+            "unresolvedArtistGroups":["1".repeat(64),"2".repeat(64)],"perceptualHash":"abcd","projection":{"regions":[]}});
         let raw=serde_json::to_vec(&page)?;let sha=hash(&raw);
         let path=folder.path().join(format!("e08-raw-fit-{sha}.json"));std::fs::write(&path,&raw)?;
         let mut descriptor=json!({"source":page["source"],"group":page["group"],"partition":page["partition"],"projectionDigest":page["projectionDigest"],"pageSha256":sha,"pageBytes":raw.len()});
@@ -120,6 +131,15 @@ mod tests{
         descriptor["group"]=json!("d".repeat(64));
         assert!(read_semantic_page(folder.path(),&descriptor,&mut b).is_err());
         descriptor["group"]=page["group"].clone();
+        descriptor["custodyVersion"]=json!(2);
+        // Missing optional provenance in a new v2 manifest is not a
+        // license to fall back to the older page admission contract.
+        assert!(read_semantic_page(folder.path(),&descriptor,&mut b).is_err());
+        for key in ["raster","location","duplicateGroup","unresolvedArtistGroups","perceptualHash"]{descriptor[key]=page[key].clone();}
+        assert_eq!(read_semantic_page(folder.path(),&descriptor,&mut b)?,page);
+        descriptor["unresolvedArtistGroups"].as_array_mut().unwrap().reverse();
+        assert!(read_semantic_page(folder.path(),&descriptor,&mut b).is_err());
+        descriptor["unresolvedArtistGroups"]=page["unresolvedArtistGroups"].clone();
         let mut changed=raw.clone();changed[0]=b'[';std::fs::write(path,&changed)?;
         assert!(read_semantic_page(folder.path(),&descriptor,&mut b).is_err());
         Ok(())

@@ -20,7 +20,7 @@ import tempfile
 import shutil
 import importlib.util
 import numpy as np
-from scipy.spatial.distance import pdist, squareform
+from scipy.spatial.distance import cdist
 from PIL import Image
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -64,14 +64,23 @@ def main():
     features-=features.mean(axis=1,keepdims=True)
     valid=np.linalg.norm(features,axis=1)>0
     normalized=features/np.maximum(np.linalg.norm(features,axis=1,keepdims=True),1e-12)
-    similarity=1-squareform(pdist(normalized,"cosine"))
     parent=list(range(len(pixels)))
     def root(i):
         while parent[i]!=i:parent[i]=parent[parent[i]];i=parent[i]
         return i
-    for i,j in zip(*np.where(np.triu(similarity>=.99,1))):
-        a,b=root(int(i)),root(int(j))
-        if a!=b:parent[max(a,b)]=min(a,b)
+    # All source pairs remain covered, including earlier forbidden rows.
+    # Use bounded temporary distance pages rather than allocating and
+    # retaining the full quadratic matrix beside the exact native learner.
+    # The threshold and deterministic representative are unchanged.
+    block=max(1,min(len(normalized),(8<<20)//(8*max(1,len(normalized)))))
+    for first in range(0,len(normalized),block):
+        page=1-cdist(normalized[first:first+block],normalized,"cosine")
+        for local,j in zip(*np.where(page>=.99)):
+            i=first+int(local);j=int(j)
+            if j<=i:continue
+            a,b=root(i),root(j)
+            if a!=b:parent[max(a,b)]=min(a,b)
+        del page
     groups={}
     for i in range(len(pixels)):
         if valid[i]:groups.setdefault(root(i),[]).append(i)

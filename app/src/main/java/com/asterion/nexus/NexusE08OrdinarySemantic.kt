@@ -93,16 +93,40 @@ internal object NexusE08OrdinarySemantic {
     /** A stable source/artist grouping chooses one partition; a missing
      * publisher/artist never becomes a fabricated group. Native additionally
      * refuses all colliding source, raster, location or known group pins. */
+    internal fun artists(pin:JSONObject):Set<String>{
+        val multiple=pin.optJSONArray("unresolvedArtistGroups")
+        if(multiple!=null){
+            val values=List(multiple.length(),multiple::getString)
+            require(!pin.has("artistGroup")&&!pin.has("publisherGroup")&&values.size>=2&&values==values.distinct().sorted()&&values.all(p.sha::matches))
+            return values.toSet()
+        }
+        return setOfNotNull(pin.optString("artistGroup").takeIf(p.sha::matches))
+    }
     internal fun partition(pin:JSONObject):String{
-        val group=listOf("artistGroup","duplicateGroup","group").firstNotNullOfOrNull{k->pin.optString(k).takeIf(p.sha::matches)}
+        fun held(group:String)=p.digest("e08-weak-held/1:$group").substring(0,8).toLong(16)%4==0L
+        // A disputed mirror may match several independently known
+        // artists. Reserve it if ANY possible account belongs to the held
+        // cohort. Native additionally excludes that held source when a
+        // possible account overlaps the actual study population.
+        val possible=artists(pin)
+        if(possible.isNotEmpty())return if(possible.any(::held))"held" else "study"
+        val group=listOf("duplicateGroup","group").firstNotNullOfOrNull{k->pin.optString(k).takeIf(p.sha::matches)}
             ?:error("Unknown source group")
-        return if(p.digest("e08-weak-held/1:$group").substring(0,8).toLong(16)%4==0L)"held" else "study"
+        return if(held(group))"held" else "study"
     }
     private fun evidence(c:Context,source:Source,signal:CancellationSignal):JSONObject=
         NexusE08OrdinarySourceEvidence.forOriginal(c,source.sha,source.bytes,signal)?:JSONObject()
     private fun pin(source:Source,evidence:JSONObject):JSONObject=p.copy(source.pin).apply{
         // Retain original verified-family group; publication/artist/duplicate
         // groups can only narrow the cohort's independence.
+        // Later mirror evidence can expose a previously unresolved account
+        // discrepancy. Do not retain the inherited first-artist identity
+        // as if independent artist custody were still established.
+        if((evidence.optJSONArray("unresolvedArtistGroups")?.length()?:0)>1){
+            remove("artistGroup");remove("publisherGroup");put("unresolvedArtistGroups",evidence.getJSONArray("unresolvedArtistGroups"))
+        }else if(evidence.has("artistGroup")){
+            remove("unresolvedArtistGroups");if(!evidence.has("publisherGroup"))remove("publisherGroup")
+        }
         for(key in listOf("artistGroup","publisherGroup","duplicateGroup"))
             evidence.optString(key).takeIf(p.sha::matches)?.let{put(key,it)}
         evidence.optString("group").takeIf(p.sha::matches)?.let{publication->
@@ -191,7 +215,7 @@ internal object NexusE08OrdinarySemantic {
     internal fun independent(a:JSONObject,b:JSONObject):Boolean=listOf("source","group","raster","location","projectionDigest","duplicateGroup").all{k->
         val x=a.optString(k);val y=b.optString(k);x.isBlank()||y.isBlank()||x!=y
     }&&(a.optString("partition")==b.optString("partition")||
-        a.optString("artistGroup").let{x->x.isBlank()||b.optString("artistGroup").isBlank()||x!=b.optString("artistGroup")})
+        artists(a).intersect(artists(b)).isEmpty())
 
     /** Preserve actual exact/near-original aliases in the native fit
      * manifest. A late bridge can merge two previously admitted components;
@@ -429,15 +453,19 @@ internal object NexusE08OrdinarySemantic {
      * erasing qualified historical models or the saved source frontier.
      * Version 2 also reconsiders the existing stored projection cohorts for
      * the contextual descriptor family. Version 3 admits the separate
-     * learned discriminative local candidate on existing stored projections;
-     * neither transition invalidates old qualified banks or restreams originals. */
+     * learned discriminative local candidate on existing stored projections.
+     * Version 4 schedules the new region-relative and disputed-provenance
+     * fit exactly once, including previously swept cached cohorts. No
+     * transition invalidates a current qualified bank merely for its age,
+     * changes encoder weights or restreams originals. */
     private fun pagedTransport(db:SQLiteDatabase,scope:String,basis:String){
-        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=3",arrayOf(scope,basis)).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=4",arrayOf(scope,basis)).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
             db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET finished=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
-            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,3)",arrayOf(scope,basis))
+            db.execSQL("DELETE FROM nx_e08_semantic_sweep WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,4)",arrayOf(scope,basis))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

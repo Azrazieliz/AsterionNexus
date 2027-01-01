@@ -2296,8 +2296,17 @@ internal object NexusCreatorTraining {
                         occupied=Math.addExact(occupied,size)
                         val entry=JSONObject().put("source",metadata.getString("source"))
                             .put("partition",metadata.getString("partition")).put("pageSha256",digest).put("pageBytes",size)
-                        if(semanticPaged)entry.put("group",metadata.getString("group")).put("projectionDigest",metadata.getString("projectionDigest"))
-                        else entry.put("qualificationGroup",metadata.getString("qualificationGroup"))
+                        if(semanticPaged){
+                            entry.put("group",metadata.getString("group")).put("projectionDigest",metadata.getString("projectionDigest")).put("custodyVersion",2)
+                            // The exact staged page and its signed inventory
+                            // must agree on every source/provenance pin. A
+                            // disputed mirrored artist roster cannot be
+                            // stripped from its held qualification boundary.
+                            for(key in listOf("raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash")){
+                                require(p.canonical(page.opt(key))==p.canonical(metadata.opt(key))){"The exact semantic page provenance changed"}
+                                if(metadata.has(key))entry.put(key,metadata.get(key))
+                            }
+                        }else entry.put("qualificationGroup",metadata.getString("qualificationGroup"))
                         manifest.put(entry)
                     }
                     require(manifest.length()>0)

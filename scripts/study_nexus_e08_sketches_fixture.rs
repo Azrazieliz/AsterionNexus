@@ -84,7 +84,9 @@ fn actual_human_sketch_region_association()->Result<()>{
 #[test]
 fn exact_human_sketch_baseline_and_discriminative_comparison()->Result<()>{
     use crate::baseline_ordinary as baseline;
-    let old=actual_study(baseline::project,baseline::semantic_fit,baseline::semantic_observe,false)?;
+    // Give both exact revisions the same available fitting request; do
+    // not artificially disable a baseline revision's existing learner.
+    let old=actual_study(baseline::project,baseline::semantic_fit,baseline::semantic_observe,true)?;
     let new=actual_study(project,semantic_fit,semantic_observe,true)?;
     assert_eq!(old["class_role_counts"],new["class_role_counts"]);
     assert_eq!(old["external_pairs"],new["external_pairs"]);
