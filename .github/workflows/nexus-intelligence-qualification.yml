@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   source-verification:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-jvm-qualify]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-jvm-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -180,7 +180,7 @@ jobs:
           retention-days: 7
   native-source-verification:
     needs: source-verification
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -345,7 +345,7 @@ jobs:
           path: ${{ runner.temp }}/nexus-native-ffi
           key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
       - name: Exercise authored K02 compiler and signed native task recovery with actual FFI
-        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
         id: ffi_execution
         working-directory: vendor/asterion-format
         shell: bash
