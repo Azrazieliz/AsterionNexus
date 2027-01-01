@@ -15,7 +15,7 @@ import java.io.InterruptedIOException
  * consumes current published evidence only and uses the existing checked
  * cloud move/recovery contract. It does not discover or acquire media. */
 internal object NexusAcquiredOrganization {
-    data class Outcome(val state:String,val reason:String="",val destination:String="")
+    data class Outcome(val state:String,val reason:String="",val destination:String="",val delegatedToVisual:Boolean=false)
     private fun rows(c:Context,account:String,pin:FgCloudRevision.Selection):List<NexusDownloadV11Store.AcquiredNamingBinding> =
         NexusDownloadV11Store(c).use{it.acquiredNamingBindings(account,pin.objectId,pin.path,pin.size,pin.md5.orEmpty().lowercase(Locale.ROOT))}.sortedWith(compareBy({it.work},{it.member},{it.sha}))
     /** Revision of naming authority, independent of path/preview
@@ -65,12 +65,29 @@ internal object NexusAcquiredOrganization {
         val names=actual.map{agreeing(it,NexusAcquiredNaming::performer)}
         return names.firstOrNull()?.takeIf{names.all{other->other==it}}
     }
+    /** Reuse the actual selected Download work and exact binding for
+     * owner identity corrections. No new character or reference is created. */
+    internal data class ReviewNaming(val kind:String,val album:String,val performer:String)
+    fun reviewNaming(c:Context,uri:android.net.Uri):ReviewNaming?{
+        val selection=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return null
+        val account=FgTeraboxDocumentsProvider.scopedFile(uri).scope
+        val binding=rows(c,account,selection)
+        val first=binding.firstOrNull()?:return null
+        if(binding.any{it.module!=first.module||it.sha!=first.sha})return null
+        return when(first.module){
+            "Cosplays"->ReviewNaming("cosplay",binding.map{it.work}.distinct().singleOrNull()?:return null,
+                cosplayer(c,account,selection).orEmpty())
+            "3D Assets"->ReviewNaming("character_model","","")
+            else->null
+        }
+    }
+
     private fun canonicalCharacter(c:Context,value:String):CoreOwnerArtworkAnalysis.CanonicalIdentity?{
         val native=NexusCoreRecognitionNative(c)
         val selection=native.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return null
         return native.reviewedIdentities(selection.ref,listOf(value))?.singleOrNull()
     }
-    fun organize(c:Context,account:String,pin:FgCloudRevision.Selection,stop:()->Boolean):Outcome{
+    fun organize(c:Context,account:String,pin:FgCloudRevision.Selection,stop:()->Boolean,activity:com.ailm.android.runtime.NexusAutomationActivityJournal.Handle?=null):Outcome{
         fun retry(reason:String)=Outcome("RETRY",reason)
         fun deferred(reason:String)=Outcome("DEFERRED",reason)
         fun review(reason:String)=Outcome("REVIEW",reason)
@@ -96,7 +113,7 @@ internal object NexusAcquiredOrganization {
         val module=first.module
         val hash=first.sha
         val kind=com.openlocal.office.core.FgRounderSources.classify(name)
-        if(module=="Artworks"||module=="Cosplays"&&kind=="image")return Outcome("COMPLETE") // Core artwork route
+        if(module=="Artworks"||module=="Cosplays"&&kind=="image")return Outcome("COMPLETE",delegatedToVisual=true) // Core artwork route
         if(module !in setOf("Books","Cosplays","3D Assets","Hentai","Porn"))return Outcome("COMPLETE")
         val registry=NexusRegistry(c);val original=registry.remote(account,pin.objectId)
         if(original==null||original.path!=pin.path||original.length!=pin.size||original.sha256!=hash||
@@ -150,12 +167,15 @@ internal object NexusAcquiredOrganization {
                 stem=NexusAcquiredNaming.displayNames(roster).joinToString(" - ");"videos"
             }
             "Cosplays"->{
-                val performer=cosplayer(c,account,pin)?:return review("Cosplayer identity is unresolved")
-                val characters=binding.map{agreeing(it,NexusAcquiredNaming::character)}
-                val character=characters.firstOrNull()?.takeIf{characters.all{other->other==it}}
-                    ?:return review("Cosplay character is unresolved")
-                val canonical=canonicalCharacter(c,character)?:return retry("Current K07 Character identity unavailable")
-                identity=NexusCanonicalNaming.Identity("cosplay",canonical.id,canonical.name,canonical.seriesName,cosplayer=performer,album=first.work)
+                val accepted=NexusCanonicalNaming.known(c,hash)?.takeIf{it.kind=="cosplay"&&binding.all{row->row.work==it.album}}
+                if(accepted!=null)identity=accepted else {
+                    val performer=cosplayer(c,account,pin)?:return review("Cosplayer identity is unresolved")
+                    val characters=binding.map{agreeing(it,NexusAcquiredNaming::character)}
+                    val character=characters.firstOrNull()?.takeIf{characters.all{other->other==it}}
+                        ?:return review("Cosplay character is unresolved")
+                    val canonical=canonicalCharacter(c,character)?:return retry("Current K07 Character identity unavailable")
+                    identity=NexusCanonicalNaming.Identity("cosplay",canonical.id,canonical.name,canonical.seriesName,cosplayer=performer,album=first.work)
+                }
                 "kyora"
             }
             else->{
@@ -176,6 +196,9 @@ internal object NexusAcquiredOrganization {
             }
         }
         active()
+        val identified=identity?.let{listOf(it.character,it.series,it.cosplayer,it.objectName,it.transformation)
+            .filter(String::isNotBlank).joinToString(" · ")}?:stem
+        activity?.stage("Preparing verified filing",com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(identity=identified))
         val root=if(category=="kyora")NexusPublicationFolders.organizationRoot(c,cloud,account,category)
             else NduSettings.uploadAccount(c,account)?.let{NexusPublicationFolders.verifiedV11Root(c,it,category)}
         if(root==null)return retry("Established category destination is temporarily unavailable")
@@ -218,7 +241,7 @@ internal object NexusAcquiredOrganization {
             it.path==pin.path&&it.length==pin.size&&it.md5.equals(pin.md5,true)
         }
         val model=registered?.let{NexusCanonicalNaming.known(c,it.sha256)}?.takeIf{it.kind in setOf("character_model","object_model")}
-        if(kind=="image"&&model==null)return Outcome("COMPLETE") // E08 owns the ordinary image
+        if(kind=="image"&&model==null)return Outcome("COMPLETE",delegatedToVisual=true) // E08 owns the ordinary image
         if(ext!="epub"&&kind!="audio"&&model==null)return Outcome("DEFERRED","No verified source or canonical identity")
         val md5=pin.md5.orEmpty()
         if(!md5.matches(Regex("[a-f0-9]{32}")))return Outcome("RETRY","Exact original revision unavailable")

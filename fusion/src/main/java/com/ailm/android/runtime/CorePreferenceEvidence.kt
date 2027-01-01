@@ -6,7 +6,11 @@ import android.database.sqlite.SQLiteDatabase
  * score from an Analysis quality estimate, a favourite, or an automation result. */
 object CorePreferenceEvidence {
     data class Facet(val role:String,val key:String,val value:String)
-    data class Work(val sha:String,val facets:List<Facet>,val category:String?=null,val identitiesReviewed:Boolean=false)
+    /** Optional exact canonical presentation metadata. These are descriptive
+     * source facts only; they never become model features or owner votes. */
+    data class TierIdentity(val category:String,val id:String,val name:String,val aliases:List<String> = emptyList())
+    data class Work(val sha:String,val facets:List<Facet>,val category:String?=null,val identitiesReviewed:Boolean=false,
+                   val tierIdentities:List<TierIdentity> = emptyList(),val tierClassifications:Set<String> = emptySet())
     data class OwnerEvent(val work:Work,val score:Int?,val time:Long,val dimension:String?=null)
     interface Port {
         fun prediction(work:Work):Prediction?

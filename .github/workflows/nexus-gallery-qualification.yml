@@ -68,10 +68,11 @@ jobs:
           python3 scripts/test_character_control_wake.py
           python3 scripts/test_creator_teaching_intake.py
           python3 scripts/test_gallery_visual_identity.py
+          python3 app/src/test/python/test_automation_activity_projection.py -v
       - name: Keep source and physical qualification distinct
         if: always()
         run: |
-          echo 'This job compiles Android source and runs JVM regressions. It cannot certify native QAIRT packaging, an installable APK, actual TeraBox account operations, offline device previews, or physical media playback.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This job compiles Android production source and runs JVM plus host SQLite regressions. It does not compile or execute phone-only instrumentation or certify native QAIRT packaging, an installable APK, actual TeraBox account operations, offline device previews, or physical media playback.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

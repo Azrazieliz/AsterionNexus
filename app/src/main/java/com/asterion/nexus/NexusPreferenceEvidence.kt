@@ -34,7 +34,8 @@ internal object NexusPreferenceEvidence {
         else->null
     }
     private data class DescriptorObservation(val work:NexusPersonalUnderstanding.Work,val authorityWork:NexusPersonalUnderstanding.Work,
-        val fields:Set<Pair<String,String>>,val authority:String?,val verifiedPublication:Boolean)
+        val fields:Set<Pair<String,String>>,val authority:String?,val verifiedPublication:Boolean,
+        val publisherMetadata:List<String>)
     private fun descriptorObservation(c:Context,sha:String,source:CorePreferenceEvidence.Work?=null):DescriptorObservation{
         // For exact retained originals use the intersection of live Core
         // aliases, not whichever individual image supplied this callback.
@@ -112,7 +113,7 @@ internal object NexusPreferenceEvidence {
             "$sourceName:"+hash(listOf(identity,proved.domain,proved.cohort,proved.facets.sortedBy{it.toString()}.toString(),
                 fields.sortedBy{it.toString()}.toString(),folderDomains.sorted().toString(),facts).joinToString("\u001e"))
         }
-        return DescriptorObservation(work,proved,fields,receipt,contexts.isNotEmpty())
+        return DescriptorObservation(work,proved,fields,receipt,contexts.isNotEmpty(),selected?.value.orEmpty().map{it.metadata})
     }
     private fun descriptor(c:Context,sha:String,source:CorePreferenceEvidence.Work?=null)=descriptorObservation(c,sha,source).work
     private fun registeredLibraryOriginal(c:Context,sha:String)=NexusRegistry(c).retainedResultIndex().use{h->
@@ -135,9 +136,121 @@ internal object NexusPreferenceEvidence {
             val actual=NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,current)
                 ?:observation.authorityWork
             NexusPersonalUnderstanding.reconcileReviewedSubject(c,observation.authorityWork,observation.fields,current)
+            // Source-specific tier metadata is a projection of this exact
+            // authority work, not an additional model feature or score.
+            if(NexusPreferenceTiers.eligible(c,actual.identity.removePrefix("sha:")))
+                updateTierSource(c,actual.identity.removePrefix("sha:"),actual.domain,observation.publisherMetadata)
             return actual
         }
         return NexusPersonalUnderstanding.retainedDescriptorView(c,observation.work,emptySet(),false).work
+    }
+    /** Exact canonical K07 labels and verified catalogue metadata, with
+     * embedded media attribution kept descriptive. The existing learning
+     * descriptor remains unchanged; only the Tier presentation consumes
+     * these precise identities and classifications. */
+    private fun updateTierSource(c:Context,sha:String,domain:String,publisher:List<String>){
+        val core=StandaloneRuntime.retainedPreferenceWork(c,sha,includeTierFacts=true)
+        val rows=publisher.mapNotNull{runCatching{JSONObject(it)}.getOrNull()}
+        val identities=core?.tierIdentities.orEmpty().toMutableList()
+        val fields=linkedSetOf<String>()
+        if(core?.identitiesReviewed==true)fields.addAll(listOf("characters","series","tags","classification"))
+        // A missing unreviewed alias is not authority to erase an earlier
+        // accepted fact. An actual manual tag may still be admitted later.
+        if(core?.tierIdentities.orEmpty().any{it.category=="tags"})fields+="tags"
+        if(core?.tierClassifications.orEmpty().isNotEmpty())fields+="classification"
+        fun names(m:JSONObject,vararg keys:String):List<String> = keys.flatMap{key->when(val value=m.opt(key)){
+            is String->listOf(value)
+            is org.json.JSONArray->List(value.length()){value.optString(it)}
+            else->emptyList()
+        }}.map(String::trim).filter{it.isNotBlank()&&!it.contains("://")&&it.none(Char::isISOControl)}.distinct()
+        val d=domain.lowercase(java.util.Locale.ROOT)
+        fun fallback(category:String,label:String){
+            identities+=CorePreferenceEvidence.TierIdentity(category,"",label)
+        }
+        // Direct publisher identifiers are scoped; only independently verified
+        // reciprocal Pixiv/X links merge same-person accounts cross-site.
+        if(d=="artworks"&&rows.isNotEmpty()){
+            fields+="illustration-artists"
+            NexusDownloadV11ArtCatalogue(c).use{catalog->for(m in rows.sortedBy{if(it.optString("site").equals("Pixiv",true))0 else 1}){
+                val site=m.optString("site").lowercase(java.util.Locale.ROOT)
+                val id=m.optString("artistId").takeIf{it.matches(Regex("[1-9][0-9]*"))}
+                val names=names(m,"artistName","creator","artist","artists")
+                val label=names.firstOrNull{!it.all(Char::isDigit)}?:names.firstOrNull()?:continue
+                if(site !in setOf("pixiv","x")||id==null){fallback("illustration-artists",label);continue}
+                val canonical=if(site=="pixiv")"pixiv:$id"else{
+                    val peers=catalog.reciprocalLinks(false,id).map{it.optString("artistId")}.distinct()
+                    val peer=peers.singleOrNull()
+                    if(peer!=null&&catalog.reciprocalLinks(true,peer).map{it.optString("artistId")}.distinct()==listOf(id))"pixiv:$peer"else "x:$id"
+                }
+                identities+=CorePreferenceEvidence.TierIdentity("illustration-artists",canonical,label,names)
+            }}
+        }
+        if(d=="cosplays"&&rows.isNotEmpty()){
+            fields+="cosplayers"
+            rows.flatMap{names(it,"cosplayer","artist","creator","performer")}.distinct().forEach{fallback("cosplayers",it)}
+        }
+        if(d in setOf("porn","photographs","photography","models")&&rows.isNotEmpty()){
+            fields+="models"
+            rows.flatMap{names(it,"model","actress","actor","performer","creditedNames")}.distinct().forEach{fallback("models",it)}
+        }
+        val embedded=if(d=="audio"||d=="music")NexusNonvisualMediaObservation.tierEmbedded(c,sha)else null
+        val music=if(d=="audio"||d=="music"){
+            rows.mapNotNull{m->when(m.optString("audioFormat").ifBlank{m.optString("audioKind")}.lowercase(java.util.Locale.ROOT)){
+                "music","song","soundtrack","recording"->true
+                "sound","voice","asmr","audio-drama","speech","sound-effect"->false
+                else->null
+            }}.distinct().singleOrNull()?:embedded?.music?:if(d=="music")true else null
+        }else null
+        val artists=rows.flatMap{names(it,"artist","artists")}.distinct()
+        if(music!=false&&(d=="audio"||d=="music")&&(artists.isNotEmpty()||music==true&&embedded?.artist!=null)){
+            fields+="music-artists"
+            // Prefer exact per-recording publisher artist attribution. A
+            // scoped explicit artist ID is not a composer, producer or
+            // unrelated release credit. Embedded-only Artist is included
+            // only in genuinely established Music, not unknown spoken audio.
+            fun canonicalCredit(m:JSONObject,id:String):String?{
+                if(id.isBlank()||id.any(Char::isISOControl))return null
+                val explicit=runCatching{java.net.URI(id)}.getOrNull()
+                if(explicit?.scheme in setOf("https","http")&&explicit?.host!=null&&explicit.rawUserInfo==null){
+                    // Ignore request/query tokens; the declared public
+                    // entity's host/path identifies that provider's artist.
+                    val host=explicit.host.lowercase(java.util.Locale.ROOT)
+                    val path=explicit.path?.trimEnd('/')?.takeIf{it.isNotBlank()}?:return null
+                    return "audio-credit:"+hash(host+":"+path)
+                }
+                val source=runCatching{java.net.URI(m.optString("workUrl").ifBlank{m.optString("url")}).host}.getOrNull()?.lowercase(java.util.Locale.ROOT)
+                    ?:return null
+                return "audio-credit:"+hash(source+":"+id)
+            }
+            for(label in artists.ifEmpty{listOfNotNull(embedded?.artist)}){
+                val ids=rows.filter{it.optString("audioCreditScope")=="recording"}.flatMap{m->
+                    val credits=m.optJSONArray("credits")?:return@flatMap emptyList<String>()
+                    List(credits.length()){credits.optJSONObject(it)}.filterNotNull().mapNotNull{credit->
+                        if(!credit.optString("name").equals(label,true))null
+                        else canonicalCredit(m,credit.optString("artistId"))
+                    }
+                }.distinct()
+                val id=ids.singleOrNull()
+                if(id==null)fallback("music-artists",label)
+                else identities+=CorePreferenceEvidence.TierIdentity("music-artists",id,label)
+            }
+        }
+        if(rows.isNotEmpty()||embedded?.genre!=null){
+            fields+="genres"
+            rows.flatMap{names(it,"genre","genres")}.ifEmpty{listOfNotNull(embedded?.genre)}.distinct().forEach{fallback("genres",it)}
+        }
+        NexusPreferenceTiers.sourceFacts(c,sha,identities,core?.tierClassifications.orEmpty(),fields,music)
+    }
+
+    /** Existing owner-event worker uses this exact local metadata route for
+     * preexisting evaluated originals and later observed embedded metadata. */
+    internal fun refreshTierSource(c:Context,sha:String){
+        if(!NexusPreferenceTiers.eligible(c,sha))return
+        val observation=descriptorObservation(c,sha)
+        val resolved=reconcile(c,observation)
+        // When prior retained authority survives an unavailable publisher,
+        // the embedded/Core source may still have newly measured facts.
+        updateTierSource(c,sha,resolved.domain,observation.publisherMetadata)
     }
     /** The ordinary dirty-index projection uses a fresh source observation.
      * Never import a stale candidate's retained metadata as a new authority. */
@@ -648,6 +761,7 @@ internal object NexusPreferenceEvidence {
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLiteraryStudy.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPreferenceCalibrationAgenda.advance(c,stop)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusUsageEvidence.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Local engagement preparation deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusPreferenceTiers.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Tier presentation projection deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPersonalUnderstanding.materializePending(c,8)}.onFailure{Log.w("NexusPreferenceEvidence","Preference Knowledge projection deferred",it)}.getOrDefault(false)||progressed
         progressed
     }

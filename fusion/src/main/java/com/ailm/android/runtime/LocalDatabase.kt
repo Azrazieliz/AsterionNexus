@@ -277,6 +277,7 @@ class LocalDatabase @JvmOverloads constructor(
         LocalAiSchema.ensureArtifacts(db)
         if(!db.isReadOnly)db.transaction {
             FusionCollectionRevision.install(this)
+            if(!isReadOnly)NexusAutomationProgressDirty.install(this)
             FusionSubjectTraits.install(this)
             FusionDuplicateConsolidation.install(this)
         }

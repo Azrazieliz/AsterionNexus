@@ -503,6 +503,46 @@ object NexusCloudOperations {
     }
     private fun deleteAutomatic(context:Context,uri:Uri,expected:Remote,ratingProof:String,
         stop:()->Boolean,cleanup:Cleanup?,current:()->Boolean):Move{
+        val operation=when(cleanup?.reason){
+            "junk"->"Junk"
+            "duplicate","visual-duplicate","media-duplicate"->"Duplicates"
+            else->"Low rating"
+        }
+        val selection=runCatching{FgTeraboxDocumentsProvider.revisionForUri(uri)}.getOrNull()
+        val handle=com.ailm.android.runtime.NexusAutomationActivityJournal.begin(context,
+            com.ailm.android.runtime.NexusAutomationActivityJournal.Source(uri.toString(),expected.path,
+                com.openlocal.office.core.FgRounderSources.classify(expected.path.substringAfterLast('/')),
+                expected.account,expected.fsId,expected.bytes,selection?.modified?:0L,expected.md5),operation,
+            "Verifying removal and retained original",
+            com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=cleanup?.survivor?.let{"Retain "+it.path}))
+        try{
+            val result=deleteAutomaticWork(context,uri,expected,ratingProof,stop,cleanup,current)
+            val state=when(result.state){
+                "DELETED"->"removed"
+                "RESTORED"->"complete"
+                "UNKNOWN","ABSENT_UNCONFIRMED"->"unresolved"
+                "CANCELLED"->"interrupted"
+                else->"unresolved"
+            }
+            handle?.finish(when(state){
+                "removed"->if(cleanup?.reason=="junk")"Junk removed and verified"
+                    else if(cleanup!=null)"Duplicate removed; survivor preserved" else "Low rating removal verified"
+                "complete"->"Original retained or restored"
+                "interrupted"->"Removal cancelled"
+                else->"Removal verification pending"
+            },state,com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=
+                listOfNotNull(cleanup?.survivor?.let{"Retain "+it.path},result.error.takeIf(String::isNotBlank)).joinToString(" · ")))
+            return result
+        }catch(failure:Exception){
+            val interrupted=stop()||Thread.currentThread().isInterrupted
+            handle?.finish(if(interrupted)"Removal interrupted" else "Removal failed; original retained for retry",
+                if(interrupted)"interrupted" else "failed",
+                com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=failure.javaClass.simpleName))
+            throw failure
+        }finally{handle?.close()}
+    }
+    private fun deleteAutomaticWork(context:Context,uri:Uri,expected:Remote,ratingProof:String,
+        stop:()->Boolean,cleanup:Cleanup?,current:()->Boolean):Move{
         require(ratingProof.matches(Regex("[0-9a-f]{64}")))
         val selection=FgTeraboxDocumentsProvider.revisionForUri(uri)?:error("Exact selected cloud revision required")
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)

@@ -216,7 +216,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
             Toast.makeText(this,"Playback queue metadata is unavailable. Return to its folder and retry.",Toast.LENGTH_LONG).show();
             finish();return;
         }
-        if(item.mime().startsWith("audio/")){
+        if(item.mime().startsWith("audio/")&&!NexusFileOpen.reviewInspection(this)){
             final int request=++openingGeneration;
             final String prior=queueToken;
             final int selected=index;
@@ -503,11 +503,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
     }
 
     private void observeVideo(String action,Uri uri,long position,long duration,boolean playing){
-        if(!usageDeliberate||openedBinding==null||openedBinding.sessionOnly()||uri==null)return;
+        if(NexusFileOpen.reviewInspection(this)||!usageDeliberate||openedBinding==null||openedBinding.sessionOnly()||uri==null)return;
         NexusUsageEvidence.observe(getApplicationContext(),uri,null,"video",action,usageSession,position,duration,playing);
     }
     private void saveProgress() {
-        if(player==null||queue.isEmpty()||openedBinding==null||openedBinding.sessionOnly()||progressIO.isShutdown())return;
+        if(NexusFileOpen.reviewInspection(this)||player==null||queue.isEmpty()||openedBinding==null||openedBinding.sessionOnly()||progressIO.isShutdown())return;
         long duration=player.durationMs(),position=player.checkpointPositionMs();
         if(duration<=0||position<0||position>duration)return;
         if(resumed&&usageDeliberate){

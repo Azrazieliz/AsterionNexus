@@ -14,6 +14,10 @@ internal data class NexusNavigationFrame(
         if(retiredGalleryRoute(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
         else if(retiredDownloadRoute(section))
             copy(section=NexusDownloadRoutes.active(section),query="",search=false,focus=null)
+        else if(NexusAutomationNavigation.migrated(section)!=section)
+            copy(section=NexusAutomationNavigation.migrated(section),query="",search=false,focus=null)
+        else if(section in NexusAutomationNavigation.sections && (query.isNotEmpty()||search||focus!=null))
+            copy(query="",search=false,focus=null)
         else this
     fun encode():String=JSONObject().put("section",section).put("category",category)
         .put("query",query).put("cloud",cloud).put("account",account).put("search",search)
@@ -108,7 +112,7 @@ internal data class NexusNavigationFrame(
         fun activeSection(section:String)=when{
             retiredGalleryRoute(section)->"Library"
             retiredDownloadRoute(section)->NexusDownloadRoutes.active(section)
-            else->section
+            else->NexusAutomationNavigation.migrated(section)
         }
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
             (saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested).withoutRetiredCollection()
@@ -152,14 +156,13 @@ internal data class NexusNavigationFrame(
             // The Modules section is the actual directory, not every
             // nested module/website or retired transfer history. Do not
             // attach a checkmark to a different currently open inner screen.
-            section in setOf("Activity","Taxonomy","Review","Asterion Bridges",
-                "Modules","Suggestions","Search")->section
+            section in NexusAutomationNavigation.sections || section in setOf("Modules","Suggestions","Search")->section
             else->null
         }
 
         fun destination(section:String):String=when{
             section.startsWith("Astra:")->"Astra"
-            section in setOf("Activity","Organize","Intelligence","Taxonomy","Review","Review:files","Asterion Bridges")->"Organising"
+            section in NexusAutomationNavigation.sections || section in setOf("Organize","Intelligence","Taxonomy","Review:files","Review:details","Review:rating","EpisodeAssembly","Asterion Bridges","Preferences","Preference suggestions","Autonomy","In action")->"Organising"
             section in setOf("Modules","Search","Suggestions","Transfers","Creators","Indexed sources")||
                 section.startsWith("Indexed sources:")||section.startsWith("Acquire:")||section.startsWith("Download:")->"Downloading"
             section.startsWith("Core:")->if(section.substringAfter(":") in setOf("LibraryBrowser","FolderBrowser","Search","AdvancedSearch","SemanticSearch","CharacterPage","SeriesPage","ImageViewer","Collections"))"Library" else "Organising"

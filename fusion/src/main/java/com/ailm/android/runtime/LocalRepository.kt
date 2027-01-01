@@ -896,8 +896,39 @@ class LocalRepository(
         emptyArray(),
     ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
 
+    fun reviewCategoryCount(filter:String):Long = database.readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM review_items r WHERE r.status='pending' AND ${ReviewProcessing.where(filter)}",
+        emptyArray()
+    ).use { it.moveToFirst();it.getLong(0) }
+
+    /** Position of a persisted case in the current ordered, category-filtered queue.
+     * Newly arrived decisions do not change the selected review identity. */
+    fun reviewCategoryPosition(filter:String,id:Long):Long? = database.readableDatabase.rawQuery(
+        """SELECT (SELECT COUNT(*) FROM review_items r
+                   WHERE r.status='pending' AND ${ReviewProcessing.where(filter)}
+                   AND (r.last_updated_ms,r.review_id)>(target.last_updated_ms,target.review_id))
+           FROM review_items target WHERE target.status='pending' AND target.review_id=?
+           AND EXISTS(SELECT 1 FROM review_items r WHERE r.review_id=target.review_id AND ${ReviewProcessing.where(filter)})""",
+        arrayOf(id.toString())).use{if(it.moveToFirst())it.getLong(0)else null}
+
+    fun recentReviewDecisions(limit:Int=50):List<Map<String,Any>> {
+        require(limit in 1..250)
+        return database.readableDatabase.rawQuery(
+            """SELECT r.review_id,r.review_type,r.status,COALESCE(i.filename,''),r.last_updated_ms
+               FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id
+               WHERE r.status IN ('approved','rejected','dismissed','skipped')
+                 AND ${ReviewProcessing.where("decisions")}
+               ORDER BY r.last_updated_ms DESC,r.review_id DESC LIMIT ?""",
+            arrayOf(limit.toString())).use{rows->buildList{while(rows.moveToNext()){
+                add(mapOf("id" to rows.getLong(0).toString(),"type" to rows.getString(1),
+                    "status" to rows.getString(2),"name" to rows.getString(3),"updated" to rows.getLong(4)))
+            }}}
+    }
+
     fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE,
-                    filter:String="all"): List<Map<String, Any>> {
+                    filter:String="all",offset:Long=0,exactId:Long?=null): List<Map<String, Any>> {
+        require(offset>=0 && (exactId==null||exactId>0))
+        val exact=if(exactId==null)"" else " AND r.review_id=?"
         require(limit in 1..250)
         val rows = mutableListOf<Map<String, Any>>()
         val sql = """
@@ -925,11 +956,13 @@ class LocalRepository(
             LEFT JOIN images i ON i.image_id = r.image_id
             LEFT JOIN fusion_automation_state s ON s.image_id = r.image_id
             LEFT JOIN fusion_image_profiles p ON p.image_id = r.image_id
-            WHERE r.status = 'pending' AND ${ReviewProcessing.where(filter)} AND (r.last_updated_ms,r.review_id) < (?,?)
+            WHERE r.status = 'pending' AND ${ReviewProcessing.where(filter)} AND (r.last_updated_ms,r.review_id) < (?,?)$exact
             ORDER BY r.last_updated_ms DESC, r.review_id DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
         """.trimIndent()
-        database.readableDatabase.rawQuery(sql, arrayOf(beforeTime.toString(), beforeId.toString(), limit.toString())).use { cursor ->
+        val args=listOf(beforeTime.toString(),beforeId.toString())+
+            listOfNotNull(exactId?.toString())+listOf(limit.toString(),offset.toString())
+        database.readableDatabase.rawQuery(sql,args.toTypedArray()).use { cursor ->
             while (cursor.moveToNext()) {
                 val liveProfile = runCatching {
                     org.json.JSONObject(cursor.getString(16).orEmpty())

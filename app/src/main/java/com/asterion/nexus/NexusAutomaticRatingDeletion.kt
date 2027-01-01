@@ -208,6 +208,20 @@ internal object NexusAutomaticRatingDeletion {
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
             }
+            // Exact Undo Keep reaches the existing durable policy queue.
+            // Transfer first, acknowledge second; repeating after a crash is
+            // safe and never fabricates a rating or bypasses a newer Keep.
+            for(event in NexusFilePreferenceReview.undoPending(c)){
+                signal.throwIfCanceled();if(featureStop())return changed
+                event.sha?.takeIf(hash::matches)?.let{
+                    db.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(it))
+                }
+                event.cloud?.takeIf{it.md5.matches(Regex("[0-9a-f]{32}"))}?.let{exact->
+                    db.execSQL("""INSERT OR REPLACE INTO pending_cloud(account,object_id,bytes,modified,md5,retry_after)
+                        VALUES(?,?,?,?,?,0)""",arrayOf(exact.account,exact.id,exact.bytes,exact.modified,exact.md5))
+                }
+                NexusFilePreferenceReview.ackUndoPending(c,event.sequence);changed=true
+            }
             try{changed=advanceCalibration(c,db,threshold,signal)||changed}
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(failure:Exception){

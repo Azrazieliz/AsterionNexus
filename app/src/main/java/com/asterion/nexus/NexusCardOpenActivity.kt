@@ -57,7 +57,8 @@ object NexusCardOpen {
         try{
             activity.startActivity(Intent(activity,NexusGltfActivity::class.java)
                 .setDataAndType(item.uri,"model/gltf-binary").putExtra("title",title)
-                .putExtra("nexus_card_source",cardUri.toString()).putExtra("nexus_card_model_sha",item.sha))
+                .putExtra("nexus_card_source",cardUri.toString()).putExtra("nexus_card_model_sha",item.sha)
+                .putExtra(NexusFileOpen.REVIEW_INSPECTION,NexusFileOpen.reviewInspection(activity)))
         }catch(failure:Exception){
             NexusCardRenderCache.release(activity,item.uri);throw failure
         }

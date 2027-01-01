@@ -144,7 +144,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,8) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,9) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -176,6 +176,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE TABLE knowledge_terms(domain TEXT NOT NULL,term TEXT NOT NULL,family TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
             db.execSQL("CREATE INDEX knowledge_term_revision ON knowledge_terms(revision,domain,term)")
             ensureContrastIndex(db)
+            NexusPreferenceTiers.install(db)
 
         }
         private fun ensureWithdrawalIndex(db:SQLiteDatabase){
@@ -208,7 +209,11 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..7&&newVersion==8){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..8&&newVersion==9){"Unsupported preference evidence migration"}
+            if(oldVersion<8)upgradeEvidenceV8(db,oldVersion)
+            NexusPreferenceTiers.install(db)
+        }
+        private fun upgradeEvidenceV8(db:SQLiteDatabase,oldVersion:Int) {
             ensureSharedSpaceIndex(db)
             ensureContextIndex(db)
             // v6 already performed the one authorized signed-scale reset.
@@ -476,6 +481,10 @@ internal object NexusPersonalUnderstanding {
         db.beginTransactionNonExclusive()
         try { val result=block(db);db.setTransactionSuccessful();return result } finally {db.endTransaction()}
     }
+    // Derived tier queries stay inside the existing owner evidence database
+    // and share its consistency/transaction boundary. They never submit events.
+    internal fun <T> tierRead(c:Context,block:(SQLiteDatabase)->T):T=read(c,block)
+    internal fun <T> tierWrite(c:Context,block:(SQLiteDatabase)->T):T=write(c,block)
     private fun revision(db:SQLiteDatabase)=db.rawQuery("SELECT revision FROM state",null).use{it.moveToFirst();it.getLong(0)}
     fun revision(c:Context)=read(c,::revision)
     /** Numeric forecast support changes only on genuine owner rating
@@ -502,7 +511,7 @@ internal object NexusPersonalUnderstanding {
      * into a different domain without adding another rating event. Exclude
      * unresolved cloud aliases from cross-original support. */
     fun galleryRatingSupport(c:Context):GalleryRatingSupport=read(c){db->
-        val revision=db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind IN ('rating','feature','comparison','statement')",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
+        val revision=db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind IN ('rating','feature','comparison','comparison-equal','statement')",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
         val genuine=db.rawQuery("""SELECT 1 FROM events WHERE active=1 AND
             ((kind IN ('rating','feature','statement') AND score BETWEEN -100 AND 100) OR kind='comparison') LIMIT 1""",null).use{it.moveToFirst()}
         val cohorts=db.rawQuery("""SELECT w.domain,COUNT(DISTINCT w.cohort) FROM works w
@@ -658,7 +667,7 @@ internal object NexusPersonalUnderstanding {
                 db.execSQL("INSERT INTO event_facts(term,event) VALUES(?,?)",
                     arrayOf(term(if(kind=="proposition")propositionFacet(f)else f),eventId))
             }
-            if(kind=="comparison"&&effective){
+            if(kind in setOf("comparison","comparison-equal")&&effective){
                 listOf("preferred","other").forEach{k->db.execSQL("INSERT INTO comparison_works(work,event) VALUES(?,?)",
                     arrayOf(workKey(work(payload.getJSONObject(k))),eventId))}
                 refreshComparisonTerms(db,eventId,r)
@@ -955,6 +964,14 @@ internal object NexusPersonalUnderstanding {
             else changedFacet(db,last(db,id)?.domain?:w.domain,f,r)
         }
     }
+    /** A personal feature judgement may describe a content label as an
+     * owner-appreciation feature, but never changes the factual classification
+     * or replaces a technical observation. */
+    internal fun appreciationFeature(feature:Facet):Boolean {
+        val role=norm(feature.role);val field=norm(feature.key)
+        if(role !in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic"))return false
+        return field !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance")
+    }
     /** Signed, confirmed subjective judgement about one feature of an
      * already retained exact Library original. Unknown is an explicit
      * withdrawal of that same feature slot; zero is a genuine judgement.
@@ -965,8 +982,7 @@ internal object NexusPersonalUnderstanding {
         require((eventId.startsWith("control:")||eventId.startsWith("local-feature:"))&&rawSha.matches(sourceSha)&&observedAt>0&&(score==null||PersonalRating.isScore(score)))
         val f=canonical(feature);val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
         require(featureSource in setOf("verified-facet","owner-described")&&d!="library")
-        require(f.role in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic")&&
-            f.key !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance"))
+        require(appreciationFeature(f))
         val slot="exact-feature:"+id+":"+term(f)+":"+sha(JSONObject(scope).toString())
         fun sameEvent(db:SQLiteDatabase):Long?=db.rawQuery("SELECT revision,stamp,kind,domain,score,payload,slot FROM events WHERE id=?",arrayOf(eventId)).use{q->
             if(!q.moveToFirst())null else {
@@ -1069,16 +1085,17 @@ internal object NexusPersonalUnderstanding {
      * verified Library originals, and supplies no arbitrary facets or scores.
      * Replay keeps the original event even when its descriptor later changes. */
     fun recordExactLibraryComparison(c:Context,domain:String,context:Map<String,String>,preferredSha:String,otherSha:String,
-        eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
-        require(eventId.startsWith("control:")&&preferredSha!=otherSha&&rawSha.matches(preferredSha)&&rawSha.matches(otherSha))
+        eventId:String,observedAt:Long,expectedRevision:Long,authority:String,equal:Boolean=false,resolve:(String)->Work?):Long {
+        require((eventId.startsWith("control:")||eventId.startsWith("local-comparison:"))&&preferredSha!=otherSha&&rawSha.matches(preferredSha)&&rawSha.matches(otherSha))
         val d=norm(domain);val ctx=canonicalContext(context)
         val first="sha:$preferredSha";val other="sha:$otherSha"
+        val kind=if(equal)"comparison-equal" else "comparison"
         val replay=read(c){db->
             verifyAuthority(db,authority)
             db.rawQuery("SELECT revision,stamp,kind,domain,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
                 if(!q.moveToFirst())null else {
                     val payload=JSONObject(q.getString(4))
-                    require(q.getLong(1)==observedAt&&q.getString(2)=="comparison"&&q.getString(3)==d&&
+                    require(q.getLong(1)==observedAt&&q.getString(2)==kind&&q.getString(3)==d&&
                         payload.optBoolean("directExactLibraryPair")&&
                         workKey(work(payload.getJSONObject("preferred")))==first&&workKey(work(payload.getJSONObject("other")))==other&&
                         payload.getJSONObject("context").toString()==JSONObject(ctx).toString()){"Preference event ID collision"}
@@ -1093,17 +1110,18 @@ internal object NexusPersonalUnderstanding {
             return row
         }
         return submitComparison(c,admitted(preferredSha,first),admitted(otherSha,other),eventId,observedAt,
-            expectedRevision,ctx,null,authority,true)
+            expectedRevision,ctx,null,authority,true,equal)
     }
     private fun submitComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long,
-        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?,expectedAuthority:String?=null,directExact:Boolean=false):Long {
+        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?,expectedAuthority:String?=null,directExact:Boolean=false,equal:Boolean=false):Long {
         val a=canonical(preferred.copy(representations=emptyList()));val b=canonical(other.copy(representations=emptyList()))
         require(a.domain==b.domain&&workKey(a)!=workKey(b)&&contextApplies(a.context,scope)&&contextApplies(b.context,scope))
         val slot="comparison:"+sha(listOf(workKey(a),workKey(b)).sorted().joinToString(":")+JSONObject(scope))
         val payload=JSONObject().put("preferred",workJson(a)).put("other",workJson(b)).put("context",JSONObject(scope))
         if(source!=null)payload.put("preferredEvidence",source.first).put("otherEvidence",source.second)
         if(directExact)payload.put("directExactLibraryPair",true)
-        return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,payload,expectedRevision,expectedAuthority=expectedAuthority){db,r,effective->
+        if(equal)payload.put("equal",true)
+        return submit(c,eventId,observedAt,if(equal)"comparison-equal" else "comparison",slot,a.domain,workKey(a),null,payload,expectedRevision,expectedAuthority=expectedAuthority){db,r,effective->
             if(source!=null){
                 // Even if an unrelated authority revision advanced, current
                 // actual examples must still describe the same scoped works.
@@ -1302,7 +1320,7 @@ internal object NexusPersonalUnderstanding {
         verifyAuthority(db,expectedAuthority)
         db.rawQuery("SELECT revision,kind,active,slot,domain,work,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
             require(q.moveToFirst()){"Unknown owner evidence"}
-            require(q.getString(1) in setOf("rating","feature","comparison","statement","proposition","consumption-purpose")){"Not retractable owner evidence"}
+            require(q.getString(1) in setOf("rating","feature","comparison","comparison-equal","statement","proposition","consumption-purpose")){"Not retractable owner evidence"}
             if(q.getInt(2)==0)return@write revision(db)
             val slot=q.getString(3)
             val slotRev=db.rawQuery("SELECT revision FROM slot_state WHERE slot=?",arrayOf(slot)).use{if(it.moveToFirst())it.getLong(0)else q.getLong(0)}
@@ -1317,7 +1335,7 @@ internal object NexusPersonalUnderstanding {
                 val f=facet(JSONObject(q.getString(6)).getJSONObject("facet"))
                 changedFacet(db,last(db,id)?.domain?:d,if(q.getString(1)=="proposition")propositionFacet(f)else f,r)
             }
-            if(q.getString(1)=="comparison"){val p=JSONObject(q.getString(6));listOf("preferred","other").forEach{k->
+            if(q.getString(1) in setOf("comparison","comparison-equal")){val p=JSONObject(q.getString(6));listOf("preferred","other").forEach{k->
                 last(db,workKey(work(p.getJSONObject(k))))?.let{changed(db,it,r)}
             }}
             db.execSQL("UPDATE state SET revision=?",arrayOf(r));r
@@ -2862,7 +2880,7 @@ internal object NexusPersonalUnderstanding {
 
     private data class Evidence(val id:String,val rev:Long,val stamp:Long,val kind:String,val score:Int?,val payload:JSONObject,val work:Work?,val active:Boolean)
     private fun evidenceApplies(db:SQLiteDatabase,kind:String,p:JSONObject,w:Work?,domain:String,ctx:Map<String,String>):Boolean {
-        if(kind=="comparison"){
+        if(kind in setOf("comparison","comparison-equal")){
             val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:return false
             val b=last(db,workKey(work(p.getJSONObject("other"))))?:return false
             val scope=p.optJSONObject("context")?.let{q->q.keys().asSequence().associateWith{q.getString(it)}}.orEmpty()
@@ -2876,7 +2894,7 @@ internal object NexusPersonalUnderstanding {
     private fun scopedEvidence(db:SQLiteDatabase,domain:String,ctx:Map<String,String>,offset:Int,limit:Int):List<Evidence> {
         val out=mutableListOf<Evidence>()
         db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
-            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','statement','proposition','consumption-purpose') AND COALESCE(w.domain,e.domain)=?
+            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','comparison-equal','statement','proposition','consumption-purpose') AND COALESCE(w.domain,e.domain)=?
             ORDER BY e.revision DESC""",arrayOf(domain)).use{q->
             var skipped=0
             while(q.moveToNext()&&out.size<limit){
@@ -2900,8 +2918,9 @@ internal object NexusPersonalUnderstanding {
         .put("featureSource",e.payload.optString("featureSource").takeIf{it.isNotBlank()}?:JSONObject.NULL)
         .put("featureReceipt",e.payload.optString("featureReceipt").takeIf{it.isNotBlank()}?:JSONObject.NULL)
         .put("cohort",e.work?.cohort?:JSONObject.NULL)
-        .put("preferred",e.payload.optJSONObject("preferred")?.optString("identity")?:JSONObject.NULL)
-        .put("other",e.payload.optJSONObject("other")?.optString("identity")?:JSONObject.NULL)
+        .put("preferred",if(e.kind=="comparison-equal")JSONObject.NULL else e.payload.optJSONObject("preferred")?.optString("identity")?:JSONObject.NULL)
+        .put("other",if(e.kind=="comparison-equal")JSONObject.NULL else e.payload.optJSONObject("other")?.optString("identity")?:JSONObject.NULL)
+        .apply{if(e.kind=="comparison-equal")put("equalPair",JSONArray(listOf(e.payload.getJSONObject("preferred").getString("identity"),e.payload.getJSONObject("other").getString("identity"))))}
         .put("preferredEvidence",e.payload.optString("preferredEvidence").takeIf{it.isNotBlank()}?:JSONObject.NULL)
         .put("otherEvidence",e.payload.optString("otherEvidence").takeIf{it.isNotBlank()}?:JSONObject.NULL)
     fun evidence(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
@@ -2915,7 +2934,7 @@ internal object NexusPersonalUnderstanding {
         val rows=ids.distinct().mapNotNull{id->
             db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
                 FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.id=? AND e.kind IN
-                ('rating','feature','comparison','statement','proposition','consumption-purpose') AND COALESCE(w.domain,e.domain)=?""",arrayOf(id,d)).use{q->
+                ('rating','feature','comparison','comparison-equal','statement','proposition','consumption-purpose') AND COALESCE(w.domain,e.domain)=?""",arrayOf(id,d)).use{q->
                 if(!q.moveToFirst())return@use null
                 val p=JSONObject(q.getString(5));val w=if(q.isNull(6))null else work(JSONObject(q.getString(6)))
                 if(!evidenceApplies(db,q.getString(3),p,w,d,ctx))return@use null
@@ -3459,7 +3478,7 @@ internal object NexusPersonalUnderstanding {
         // pair index avoids scanning any other owner's evidence.
         return db.rawQuery("""SELECT e.stamp,e.payload FROM comparison_works a
             JOIN comparison_works b ON a.event=b.event JOIN events e ON e.id=a.event
-            WHERE a.work=? AND b.work=? AND e.kind='comparison' AND e.active=1 AND e.domain=?
+            WHERE a.work=? AND b.work=? AND e.kind IN ('comparison','comparison-equal') AND e.active=1 AND e.domain=?
             AND e.stamp>=? AND e.revision>(SELECT MAX(revision) FROM events WHERE id IN (?,?))""",
             arrayOf(workKey(first),workKey(other.work),domain,latestAt.toString(),firstEvent,other.event)).use{r->
                 while(r.moveToNext()){

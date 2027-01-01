@@ -167,6 +167,26 @@ internal object NexusPreferencePeer {
         return state.put("schema","nexus.preference.calibration-agenda/1").put("proposals",proposals)
             .put("next",page.next?.let{JSONObject().put("domain",it.domain).put("term",it.term).put("context",JSONObject(it.scope))}?:JSONObject.NULL)
     }
+    /** Voluntary local Laboratory inspection uses the same prepared agenda
+     * and presentation receipts, with no companion/app dependency. */
+    internal fun localAgendaPage(c:Context,authority:String,revision:Long,
+        after:NexusPreferencePeerContract.AgendaKey?,limit:Int):JSONObject =
+        agenda(c,NexusPreferencePeerContract.AgendaRequest(authority,revision,after,limit))
+
+    /** An explicit skip is delivery state only, not a zero or other
+     * personal judgement. A confirmed answer is already committed to the
+     * Knowledge authority before acknowledging the old offer. */
+    internal fun localAgendaDisposition(c:Context,domain:String,context:Map<String,String>,
+        authority:String,revision:Long,candidateId:String,disposition:String){
+        require(disposition in setOf("skipped","answered"))
+        check(model.authorityState(c).getString("knowledgeAuthority")==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
+        val scope=NexusPreferencePeerContract.Scope(domain,context,0,1,authority,revision)
+        val key=scopeKey(scope,authority)
+        Notifications(c).use{db->
+            require(db.prior(candidateId,key)!=null||db.offered(candidateId,key,revision)){"Question offer changed"}
+            db.save(candidateId,key,disposition)
+        }
+    }
     fun apply(c:Context,method:String,raw:String):JSONObject{
         val request=p.parse(raw)
         return when(method){

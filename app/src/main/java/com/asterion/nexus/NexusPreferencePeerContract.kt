@@ -232,8 +232,7 @@ internal object NexusPreferencePeerContract {
         val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
         val role=text(f,"role");val key=text(f,"key");val value=literal(f,"value")
         val featureSource=text(row,"featureSource",32).also{require(it in setOf("verified-facet","owner-described"))}
-        require(role.trim().lowercase(java.util.Locale.ROOT) in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic"))
-        require(key.trim().lowercase(java.util.Locale.ROOT) !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance"))
+        require(NexusPersonalUnderstanding.appreciationFeature(NexusPersonalUnderstanding.Facet(role,key,value)))
         require(row.getString("ratingScale")==com.ailm.android.runtime.PersonalRating.SCHEMA)
         val score=if(row.isNull("score"))null else integer(row,"score",-100,100).toInt()
         return WorkFeatureRating(id(row),scope(row,false),sha,role,key,value,featureSource,score,

@@ -154,7 +154,14 @@ object NexusArtworkCatalogBridge {
                 // decision without claiming any deletion.
                 if(NexusDownloadV11Store(app).use{it.ratingRestoreException(account,fsId,bytes,checksum)})
                     return@runAutomaticArtworkRatingDeletion true
+                // A manual Keep may predate SHA proof or native Core
+                // registration. Reuse its exact current decision witness
+                // at admission and again before dispatch; no rating is added.
+                fun earlierKeep()=!suggested&&NexusFilePreferenceReview.hasExactManualKeep(app,sha,account,fsId,bytes,
+                    checkNotNull(pin.modified),checksum,assessment.getInt("score"),assessment.optLong("ownerTime",-1L))
+                if(earlierKeep())return@runAutomaticArtworkRatingDeletion true
                 fun protected():Boolean{
+                    if(earlierKeep())return true
                     if(!ratingActive()||!FgTeraboxClient.scopeActive(app,account)||NexusAsterionPackage.supports(path,null))return true
                     val original=registry.remote(account,fsId)
                     if(original!=null&&(original.pinned||original.length!=bytes||original.md5.isNotBlank()&&original.md5!=checksum||original.sha256!=sha))return true

@@ -13,6 +13,8 @@ import androidx.work.WorkManager
 import com.ailm.android.workers.LibraryAutomationWorker
 import com.ailm.android.workers.AutomationAdmission
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.AutomationStartPolicy
+import com.ailm.android.runtime.AutomationSourcePolicy
 import com.ailm.android.runtime.ai.LocalAiJson
 import com.ailm.android.runtime.ai.LocalModelEligibility
 import kotlinx.coroutines.flow.update
@@ -1163,15 +1165,26 @@ class AppViewModel : ViewModel() {
     private val automationStartActive=java.util.concurrent.atomic.AtomicBoolean(false)
     /** Inspect only live work; a long library run can have thousands of
      * completed predecessors. Never infer absence from a timeout. */
-    internal fun automationWorkActive(context: Context): Boolean? = runCatching {
+    fun automationWorkActive(context: Context): Boolean? = runCatching {
         AutomationAdmission.active(context)
     }.getOrNull()
+
+    /** The Gallery-hosted Activity uses the same read-only admission
+     * decision and never infers restoration from a scheduler timeout. */
+    fun nexusAutomationRestoreNeeded(context:Context,snapshot:Map<String,Any>):Boolean{
+        val generation=(snapshot["automation_generation"] as? Number)?.toLong()?:return false
+        if(snapshot["automation_status"] !in setOf("queued","running"))return false
+        val active=automationWorkActive(context)
+        return active==false&&runCatching{AutomationStartPolicy.canRestoreWorker(generation,snapshot,
+            StandaloneRuntime.automationCheckpoint(),StandaloneRuntime.automationPauseRequested(),active)}.getOrDefault(false)
+    }
+    fun nexusAutomationSourceRetryAvailable(snapshot:Map<String,Any>)=AutomationSourcePolicy.ownerRetryAvailable(snapshot)
 
     /** The owner explicitly chose Resume on a retained but unscheduled run.
      * Re-register the same generation, not a new scan. The admission mutex
      * excludes a competing Start / watchdog; Pause and Stop still fence work
      * at the registration boundary even during the scheduler query. */
-    internal fun restoreAutomationWorker(context: Context, expected: Long) {
+    fun restoreAutomationWorker(context: Context, expected: Long) {
         val app = context.applicationContext
         if (!automationStartActive.compareAndSet(false, true)) return
         runIoAction {
@@ -1193,7 +1206,7 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    internal fun retryAutomationSource(context: Context, generation: Long, observedUpdate: Long) {
+    fun retryAutomationSource(context: Context, generation: Long, observedUpdate: Long) {
         val app = context.applicationContext
         if (!automationStartActive.compareAndSet(false, true)) return
         runIoAction {
@@ -1255,7 +1268,7 @@ class AppViewModel : ViewModel() {
         startLibraryAutomation(context, pausedOnly = true)
     }
 
-    internal fun resumeDisplayedLibraryAutomation(context: Context, expectedGeneration: Long, expectedStatus: String) =
+    fun resumeDisplayedLibraryAutomation(context: Context, expectedGeneration: Long, expectedStatus: String) =
         submitDisplayedLibraryAutomation(context, "Resuming the saved artwork selection.") { app ->
             AutomationAdmission.resumeDisplayed(app, expectedGeneration, expectedStatus)
         }

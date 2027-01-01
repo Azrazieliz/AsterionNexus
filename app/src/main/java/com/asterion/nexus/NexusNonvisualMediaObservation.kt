@@ -15,6 +15,7 @@ import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgRounderVideoPreviews
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxSearchIndex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InterruptedIOException
@@ -48,6 +49,7 @@ internal object NexusNonvisualMediaObservation {
             else->false
         }
     }
+    private data class RetainedBytes(val path:String,val facts:JSONObject)
     private class Store(c:Context):SQLiteOpenHelper(c,"nexus_nonvisual_container_facts.sqlite",null,1) {
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observation(account TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,schema TEXT NOT NULL,facts TEXT NOT NULL,PRIMARY KEY(account,fs_id))")
@@ -57,6 +59,11 @@ internal object NexusNonvisualMediaObservation {
             "SELECT facts FROM observation WHERE account=? AND fs_id=? AND path=? AND bytes=? AND modified=? AND md5=? AND schema=?",
             arrayOf(account,pin.objectId.toString(),pin.path,pin.size.toString(),pin.modified.toString(),checkNotNull(pin.md5),SCHEMA)
         ).use{if(it.moveToFirst())Observation(JSONObject(it.getString(0)))else null}
+        fun readExactBytes(account:String,id:Long,bytes:Long,md5:String):RetainedBytes?=readableDatabase.rawQuery(
+            "SELECT path,facts FROM observation WHERE account=? AND fs_id=? AND bytes=? AND md5=? AND schema=?",
+            arrayOf(account,id.toString(),bytes.toString(),md5,SCHEMA)).use{r->
+                if(r.moveToFirst())RetainedBytes(r.getString(0),JSONObject(r.getString(1)))else null
+            }
         fun write(account:String,pin:FgCloudRevision.Selection,facts:JSONObject) {
             val row=ContentValues().apply{
                 put("account",account);put("fs_id",pin.objectId);put("path",pin.path);put("bytes",pin.size);put("modified",pin.modified)
@@ -71,6 +78,44 @@ internal object NexusNonvisualMediaObservation {
         if(pin.md5==null||pin.size<=0||!FgTeraboxClient.retainedScopeActive(c,account))return null
         val result=Store(c).use{it.read(account,pin)?.body}
         return result?.takeIf{FgTeraboxClient.retainedScopeActive(c,account)}
+    }
+    /** Reuse stored descriptive artist/genre tags for an independently
+     * verified exact audio digest. No network request, original read,
+     * filename inference, or publisher-authentication claim. */
+    data class TierEmbedded(val artist:String?,val genre:String?,val music:Boolean?)
+    fun tierEmbedded(c:Context,sha:String):TierEmbedded?{
+        if(!sha.matches(Regex("[a-f0-9]{64}")))return null
+        data class Pin(val account:String,val id:Long,val bytes:Long,val md5:String)
+        val pins=NexusRegistry(c).retainedResultIndex().use{h->h.readableDatabase.rawQuery("""SELECT r.account,r.fs_id,r.bytes,r.remote_md5 FROM remote_locations r
+            JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5
+            WHERE r.sha256=? AND r.verified_at>0 ORDER BY r.account,r.fs_id""",arrayOf(sha)).use{r->
+            buildList{while(r.moveToNext())add(Pin(r.getString(0),r.getLong(1),r.getLong(2),r.getString(3)))}
+        }}
+        if(pins.isEmpty())return null
+        val rows=Store(c).use{h->pins.filter{FgTeraboxClient.retainedScopeActive(c,it.account)}.mapNotNull{pin->
+            // A verified rename changes the folder context but not the
+            // original metadata bytes. Current exact indexed location wins;
+            // otherwise the exact historical observation retains its actual
+            // source context. Never use an unrelated or freshly guessed path.
+            val current=FgTeraboxSearchIndex.currentExactObjectLocation(c,pin.account,pin.id,pin.bytes,pin.md5)
+            val actual=current?.let{h.read(pin.account,it)?.body?.let{body->RetainedBytes(it.path,body)}}
+            val retained=actual?:h.readExactBytes(pin.account,pin.id,pin.bytes,pin.md5)?:return@mapNotNull null
+            val row=retained.facts
+            val meta=row.optJSONObject("embedded")?:return@mapNotNull null
+            NexusTierAudioAttribution.fact(row.optBoolean("providerRevisionVerified"),row.optInt("audioTracks"),
+                row.optInt("videoTracks"),meta.optString("artist"),meta.optString("genre"),current?.path?:retained.path)
+        }}
+        return NexusTierAudioAttribution.consensus(rows)?.let{TierEmbedded(it.artist,it.genre,it.music)}
+    }
+    private fun noticeTierAudio(c:Context,account:String,pin:FgCloudRevision.Selection,facts:JSONObject){
+        if(!facts.optBoolean("providerRevisionVerified")||facts.optInt("audioTracks")<=0||facts.optInt("videoTracks")!=0||
+            facts.optJSONObject("embedded")==null)return
+        // Both normal observation and cached recovery run this durable
+        // handoff. A failed enqueue must not silently complete the metadata
+        // job; its exact cached observation can be retried without reread.
+        NexusObservedLibrary.retainedCloudProof(c,account,pin.objectId,pin.path,pin.size,checkNotNull(pin.md5))?.let{
+            NexusPreferenceTiers.markSourceChanged(c,it)
+        }
     }
     private fun live(provider:FgTeraboxClient,account:String,pin:FgCloudRevision.Selection,stop:()->Boolean) {
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Container inspection paused")
@@ -165,7 +210,11 @@ internal object NexusNonvisualMediaObservation {
         com.openlocal.office.core.FgActiveOriginalUse.read(c,account,pin.path,pin.objectId).use{
         live(provider,account,pin,stop)
         Store(c).use{store->
-            store.read(account,pin)?.let{return withTextEvidence(c,account,pin,retainFullProof(c,account,pin,it.body,null))}
+            store.read(account,pin)?.let{
+                val retained=retainFullProof(c,account,pin,it.body,null)
+                noticeTierAudio(c,account,pin,retained)
+                return withTextEvidence(c,account,pin,retained)
+            }
             val facts=JSONObject().put("schema",SCHEMA).put("providerRevisionVerified",true)
                 .put("fullOriginalShaVerified",false).put("embeddedAttributionVerified",false)
             when {
@@ -227,6 +276,9 @@ internal object NexusNonvisualMediaObservation {
             if(facts.optBoolean("fullOriginalMd5Verified"))facts.put("completeReadbackAt",observedAt)
             val retained=retainFullProof(c,account,pin,facts,observedAt)
             store.write(account,pin,retained)
+            // Actual metadata may arrive after an owner rating. Requeue the
+            // exact existing preference presentation, never a new judgment.
+            noticeTierAudio(c,account,pin,retained)
             return withTextEvidence(c,account,pin,retained)
         }
         }

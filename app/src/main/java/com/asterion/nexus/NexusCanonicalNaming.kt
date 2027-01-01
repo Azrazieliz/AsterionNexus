@@ -104,19 +104,37 @@ internal object NexusCanonicalNaming{
             .put("evidence","owner_confirmed").put("confirmed_at",System.currentTimeMillis())
         check(prefs(c).edit().putString(sha,json.toString()).commit()){"Identity metadata not saved"}
     }
-    private fun identity(c:Context,kind:String,id:String,extra:String,album:String):Identity{
+    /** Resolve canonical identities exclusively through the currently
+     * selected signed K07 authority, not a historical donor taxonomy. */
+    internal fun identity(c:Context,kind:String,id:String,extra:String,album:String):Identity{
         if(kind=="object_model")return Identity(kind,objectName=segment(extra))
-        StandaloneRuntime.initialize(c)
-        return LocalDatabase(c).use{db->
-            db.readableDatabase.rawQuery("SELECT c.character_id,c.canonical_name,s.canonical_title FROM fusion_characters c JOIN fusion_series s ON s.series_code=c.primary_series_code WHERE c.character_id=?",arrayOf(id.trim())).use{row->
-                require(row.moveToFirst()){"Select an existing canonical character ID from Taxonomy"}
-                val character=row.getString(1);val series=row.getString(2)
-                if(kind=="cosplay"){
-                    require(album.trim().length in 1..512&&!album.any{it.isISOControl()}){"Source album identity required"}
-                    Identity(kind,row.getString(0),character,series,cosplayer=segment(extra),album=album.trim())
-                }else Identity(kind,row.getString(0),character,series,transformation=extra.trim().also{if(it.isNotBlank())segment(it)})
-            }
+        require(kind in setOf("character_model","cosplay"))
+        val native=NexusCoreRecognitionNative(c)
+        val selected=native.selection() as? com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Selection.Selected
+            ?:error("Current signed K07 unavailable")
+        val character=native.reviewedIdentities(selected.ref,listOf(id.trim()))?.singleOrNull()
+            ?:error("Select one existing canonical character identity")
+        if(kind=="cosplay"){
+            require(album.isNotBlank()&&!album.any{it.isISOControl()}){"Verified source album identity required"}
+            return Identity(kind,character.id,character.name,character.seriesName,cosplayer=segment(extra),album=album.trim())
         }
+        return Identity(kind,character.id,character.name,character.seriesName,transformation=extra.trim().also{if(it.isNotBlank())segment(it)})
+    }
+    /** Owner explicitly corrects an exact current Review original; only
+     * existing canonical identity metadata is recorded. Filing is a durable
+     * ordinary Automation objective and remains accountable independently. */
+    fun recordReviewed(c:Context,uri:Uri,title:String,mime:String,i:Identity,current:()->Boolean):Boolean{
+        if(!current())return false
+        val item=NexusCloudIdentity.verify(c,uri,title,mime,{!current()||Thread.currentThread().isInterrupted}){_,_->}
+        val remote=NexusCloudIdentity.selected(c,uri)
+        if(title.endsWith(".png",true)&&i.kind=="character_model"){
+            val card=NexusCardMarker.inspect(c,uri,null,false,remote)
+            if(card.evidence==null||card.card==null)return false
+        }else independentlyNamed(c,uri,title,i)
+        if(!current()||NexusCloudIdentity.selected(c,uri)!=remote||item.length!=remote.bytes)return false
+        record(c,item.sha256,i)
+        NexusLibraryOrganizationAgenda.reconsider(c,remote.account,remote.path)
+        return true
     }
     fun available(mime:String,name:String):Boolean=mime.startsWith("image/")||mime.startsWith("model/")||NexusGltfActivity.supports(mime,name)||name.lowercase(Locale.ROOT).let{it.endsWith(".obj")||it.endsWith(".stl")}
     /** Only reuse explicit canonical identity already bound to these exact bytes. */

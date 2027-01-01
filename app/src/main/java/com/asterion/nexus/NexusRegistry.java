@@ -5163,30 +5163,124 @@ public final class NexusRegistry {
             "Exact source changed before organization","Move authorization changed before dispatch","Move outcome requires reconciliation",
             "No established destination","Source folder changed · verify it in Manage sources").contains(reason);
     }
+    private static final String VISIBLE_ORGANIZATION_REVIEW="state='pending' AND reason NOT LIKE 'Organization incomplete:%' AND reason NOT IN ('Listed source changed before organization','Previous move needs reconciliation','Original checksum unavailable','Exact source revision unavailable','Existing destination unavailable','Native container evidence unavailable; original preserved','Exact source changed before organization','Move authorization changed before dispatch','Move outcome requires reconciliation','No established destination','Source folder changed · verify it in Manage sources')";
+    private static String organizationCategory(String category){
+        return switch(category){
+            case "all" -> "1";
+            case "duplicates" -> "reason LIKE 'Verified exact duplicate:%'";
+            case "identification" -> "reason IN ('Cosplayer identity is unresolved','Cosplay character is unresolved','Model subject or transformation identity is unresolved','Actual series and episode number are unresolved','Current acquisition sources disagree about the participant identities','Several incompatible acquired identities refer to this original')";
+            case "other" -> "reason NOT LIKE 'Verified exact duplicate:%' AND NOT ("+organizationCategory("identification")+")";
+            default -> throw new IllegalArgumentException("Invalid organization review category");
+        };
+    }
+    public long organizationReviewCount(Set<String> accounts,String category){
+        if(accounts.isEmpty())return 0;
+        Database helper=new Database(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT COUNT(*) FROM organization_review WHERE "+VISIBLE_ORGANIZATION_REVIEW+
+            " AND "+organizationCategory(category)+" AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+")",
+            accounts.toArray(new String[0]))){return row.moveToFirst()?row.getLong(0):0;}finally{helper.close();}
+    }
+    public OrganizationReview organizationReviewAnchor(Set<String> accounts,String category,String account,long fsId){
+        if(!accounts.contains(account)||fsId<=0)return null;
+        Database helper=new Database(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE "+
+            VISIBLE_ORGANIZATION_REVIEW+" AND "+organizationCategory(category)+" AND account=? AND fs_id=?",
+            new String[]{account,Long.toString(fsId)})){
+            if(!row.moveToFirst())return null;
+            OrganizationReview result=new OrganizationReview(row.getString(0),row.getString(1),row.getLong(2),row.getLong(3),
+                row.getString(4),row.getString(5),row.getLong(6));
+            return row.moveToNext()?null:result;
+        }finally{helper.close();}
+    }
+    public long organizationReviewPosition(Set<String> accounts,String category,OrganizationReview row){
+        if(!accounts.contains(row.account()))return -1L;
+        Database helper=new Database(app);
+        ArrayList<String> parameters=new ArrayList<>(accounts);
+        parameters.add(Long.toString(row.updatedAt()));parameters.add(Long.toString(row.updatedAt()));
+        parameters.add(row.account());parameters.add(row.account());parameters.add(row.path());
+        try(Cursor q=helper.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM organization_review WHERE "+
+            VISIBLE_ORGANIZATION_REVIEW+" AND "+organizationCategory(category)+
+            " AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+")"+
+            " AND (updated_at>? OR (updated_at=? AND (account<? OR (account=? AND path<?))))",
+            parameters.toArray(new String[0]))){return q.moveToFirst()?q.getLong(0):-1L;}finally{helper.close();}
+    }
+
     public List<OrganizationReview> organizationReviews(Set<String> accounts,int limit,int offset){
+        return organizationReviews(accounts,limit,offset,"all");
+    }
+    public List<OrganizationReview> organizationReviews(Set<String> accounts,int limit,long offset,String category){
         if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid review page");
         if(accounts.isEmpty())return Collections.emptyList();
         ArrayList<String> parameters=new ArrayList<>(accounts);
         parameters.add(Integer.toString(limit));
-        parameters.add(Integer.toString(offset));
+        parameters.add(Long.toString(offset));
         ArrayList<OrganizationReview> rows=new ArrayList<>();
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending'"+
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE "+VISIBLE_ORGANIZATION_REVIEW+
             " AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+")"+
-            " AND reason NOT LIKE 'Organization incomplete:%' AND reason NOT IN ('Listed source changed before organization','Previous move needs reconciliation','Original checksum unavailable','Exact source revision unavailable','Existing destination unavailable','Native container evidence unavailable; original preserved','Exact source changed before organization','Move authorization changed before dispatch','Move outcome requires reconciliation','No established destination','Source folder changed · verify it in Manage sources')"+
+            " AND "+organizationCategory(category)+
             " ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",parameters.toArray(new String[0]))){
             while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getLong(6)));
         }finally{helper.close();}
         return rows;
     }
-    public void dismissOrganizationReview(OrganizationReview row){
+    public void dismissOrganizationReview(OrganizationReview row){decideOrganizationReview(row,"dismissed");}
+    /** Exact pending row only. A stale or unsuccessful decision must not
+     * cause the immersive Review queue to advance or overwrite another case. */
+    public boolean decideOrganizationReview(OrganizationReview row,String decision){
+        if(!Set.of("dismissed","approved").contains(decision))throw new IllegalArgumentException("Invalid decision");
         Database helper=new Database(app);
         try{
-            ContentValues values=new ContentValues();values.put("state","dismissed");
-            helper.getWritableDatabase().update("organization_review",values,
-                "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=?",
-                new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder()});
+            ContentValues values=new ContentValues();values.put("state",decision);
+            return helper.getWritableDatabase().update("organization_review",values,
+                "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=? AND updated_at=? AND state='pending'",
+                new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder(),Long.toString(row.updatedAt())})==1;
+        }finally{helper.close();}
+    }
+    public record OrganizationReviewDecision(OrganizationReview row,String decision){}
+    public List<OrganizationReviewDecision> organizationReviewDecisions(Set<String> accounts,int limit){
+        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid review history page");
+        if(accounts.isEmpty())return Collections.emptyList();
+        ArrayList<OrganizationReviewDecision> result=new ArrayList<>();
+        ArrayList<String> args=new ArrayList<>(accounts);args.add(Integer.toString(limit));
+        Database helper=new Database(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at,state FROM organization_review WHERE state IN ('approved','dismissed')"+
+            " AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+") ORDER BY updated_at DESC,account,path LIMIT ?",
+            args.toArray(new String[0]))){
+            while(row.moveToNext())result.add(new OrganizationReviewDecision(new OrganizationReview(row.getString(0),row.getString(1),
+                row.getLong(2),row.getLong(3),row.getString(4),row.getString(5),row.getLong(6)),row.getString(7)));
+        }finally{helper.close();}
+        return result;
+    }
+    public boolean reopenOrganizationReview(OrganizationReviewDecision decision){
+        OrganizationReview row=decision.row();
+        if(!Set.of("approved","dismissed").contains(decision.decision()))return false;
+        Database helper=new Database(app);
+        try{
+            ContentValues values=new ContentValues();values.put("state","pending");values.put("updated_at",System.currentTimeMillis());
+            return helper.getWritableDatabase().update("organization_review",values,
+                "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=? AND updated_at=? AND state=?",
+                new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder(),
+                    Long.toString(row.updatedAt()),decision.decision()})==1;
+        }finally{helper.close();}
+    }
+    public boolean keptOrganizationDuplicate(String account,String path,long fsId,long bytes,String reason){
+        Database helper=new Database(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM organization_review WHERE account=? AND path=? AND fs_id=? AND bytes=? AND state='dismissed' AND reason=?",
+            new String[]{account,path,Long.toString(fsId),Long.toString(bytes),reason})){
+            return row.moveToFirst();
+        }finally{helper.close();}
+    }
+    public boolean pendingOrganizationReview(OrganizationReview row){
+        Database helper=new Database(app);
+        try(Cursor q=helper.getReadableDatabase().rawQuery("SELECT 1 FROM organization_review WHERE account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=? AND updated_at=? AND state='pending'",
+            new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder(),Long.toString(row.updatedAt())})){
+            return q.moveToFirst();
         }finally{helper.close();}
     }
     public void resolveOrganizationReview(String account,String path,long fsId){

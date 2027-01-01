@@ -50,21 +50,45 @@ internal object NexusVisualDuplicateDiscovery {
             block(lease.file)
         }
     }
+    private fun pairKey(a:Source,b:Source)=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("algorithm","complete-raster-variant/2"))
+    /** A successful worker slice means a comparison finished, not that a
+     * duplicate was removed. Interactive Review advances only on the exact
+     * persisted verified-cleanup departure. */
+    fun compareForReview(c:Context,first:StandaloneRuntime.NexusRatingSource,second:StandaloneRuntime.NexusRatingSource,current:()->Boolean):Boolean{
+        val one=source(first)?:return false;val two=source(second)?:return false
+        if(one.remote.account!=two.remote.account||one.remote.fsId==two.remote.fsId||one.sha==two.sha)return false
+        val (a,b)=if(one.remote.fsId<two.remote.fsId)one to two else two to one
+        if(!compare(c,first,second,current))return false
+        return Store(c).use{h->h.readableDatabase.rawQuery("SELECT proof FROM pair WHERE key=? AND state='removed'",arrayOf(pairKey(a,b))).use{q->
+            if(!q.moveToFirst()||q.isNull(0))return@use false
+            val evidence=JSONObject(q.getString(0))
+            val donor=if(evidence.optString("donorSha")==a.sha)a else b
+            NexusCloudOperations.confirmedVerifiedCleanupDeparture(c,donor.remote.account,donor.remote.fsId,
+                NexusCorpusProtocol.digest(evidence),"visual-duplicate")
+        }}
+    }
     fun compare(c:Context,first:StandaloneRuntime.NexusRatingSource,second:StandaloneRuntime.NexusRatingSource,current:()->Boolean):Boolean{
         val one=source(first)?:return true;val two=source(second)?:return true
         if(one.remote.account!=two.remote.account||one.remote.fsId==two.remote.fsId||one.sha==two.sha)return true
         val (a,b)=if(one.remote.fsId<two.remote.fsId)one to two else two to one
-        val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("algorithm","complete-raster-variant/2"))
+        val key=pairKey(a,b)
         fun cropAuthority():Boolean=current()&&NexusCropPublicationAuthority.proved(c,a.remote,a.sha,b.remote,b.sha)
         return Store(c).use{h->
             val db=h.writableDatabase
             val row=db.rawQuery("SELECT state,proof FROM pair WHERE key=?",arrayOf(key)).use{q->
                 if(q.moveToFirst())q.getString(0) to q.getString(1)else null}
             if(row?.first in setOf("different","removed"))return@use true
+            val activity=com.ailm.android.runtime.NexusAutomationActivityJournal.begin(c,
+                com.ailm.android.runtime.NexusAutomationActivityJournal.Source(a.uri.toString(),a.remote.path,"image",
+                    a.remote.account,a.remote.fsId,a.remote.bytes,a.modified,a.remote.md5),
+                "Duplicates","Comparing exact visual originals",
+                com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=b.remote.path))
+            try{
             val evidence=if(row?.first in setOf("proved","crop-authority"))JSONObject(checkNotNull(row?.second))else{
                 val proof=withOriginal(c,a,current){left->withOriginal(c,b,current){right->NexusRasterVariantProof.compare(left,a.mime,right,b.mime){!current()}}}
                 if(!current())return@use false
-                if(proof==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key));return@use true}
+                if(proof==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key))
+                    activity?.finish("Distinct originals retained");return@use true}
                 val donor=if(proof.donorFirst)a else b;val keeper=if(proof.donorFirst)b else a
                 JSONObject().put("schema","asterion.verified-visual-duplicate/1").put("donor",donor.json()).put("survivor",keeper.json())
                     .put("donorSha",donor.sha).put("survivorSha",keeper.sha).put("method",proof.method).put("transform",proof.transform)
@@ -80,6 +104,7 @@ internal object NexusVisualDuplicateDiscovery {
             val crop=evidence.getString("method")=="exact-contained-crop"
             if(crop&&!cropAuthority()){
                 db.execSQL("UPDATE pair SET state='crop-authority' WHERE key=?",arrayOf(key))
+                activity?.finish("Crop correspondence requires more evidence","unresolved")
                 return@use false
             }
             if(row?.first=="crop-authority")db.execSQL("UPDATE pair SET state='proved' WHERE key=?",arrayOf(key))
@@ -89,8 +114,19 @@ internal object NexusVisualDuplicateDiscovery {
             val result=NexusCloudOperations.deleteAutomaticallyVerified(c,donor.uri,donor.remote,NexusCorpusProtocol.digest(evidence),cleanup,
                 {!current()},{current()&&(!crop||cropAuthority())})
             if(result.state=="DELETED"||result.state=="RESTORED"){
-                db.execSQL("UPDATE pair SET state='removed' WHERE key=?",arrayOf(key));true
-            }else false
+                db.execSQL("UPDATE pair SET state='removed' WHERE key=?",arrayOf(key))
+                activity?.finish(if(result.state=="DELETED")"Verified duplicate decision complete" else "Distinct custody retained")
+                true
+            }else{
+                activity?.finish("Duplicate decision awaiting verification","unresolved");false
+            }
+            }catch(failure:Exception){
+                val interrupted=!current()||Thread.currentThread().isInterrupted
+                activity?.finish(if(interrupted)"Comparison interrupted" else "Comparison failed",
+                    if(interrupted)"interrupted" else "failed",
+                    com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=failure.javaClass.simpleName))
+                throw failure
+            }finally{activity?.close()}
         }
     }
 }

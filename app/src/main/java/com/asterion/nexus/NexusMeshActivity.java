@@ -31,7 +31,7 @@ public final class NexusMeshActivity extends Activity {
     private String usageSession=NexusUsageEvidence.session();
     private boolean usageChosen;
     private void observeModel(){
-        if(renderer==null||selectedDigest==null||paused||isFinishing()||isDestroyed())return;
+        if(NexusFileOpen.reviewInspection(this)||renderer==null||selectedDigest==null||paused||isFinishing()||isDestroyed())return;
         Uri uri=getIntent().getData();if(uri==null)return;
         if(!usageChosen){usageChosen=true;NexusUsageEvidence.observe(getApplicationContext(),uri,null,"model","choose",usageSession,-1L,-1L,false);}
         NexusUsageEvidence.observe(getApplicationContext(),uri,null,"model","view-interaction",usageSession,-1L,-1L,false);

@@ -19,6 +19,10 @@ internal object ReviewProcessing {
         "all" -> "1"
         "decisions" -> "r.review_type NOT IN ($technicalSql)"
         "processing" -> "r.review_type IN ($technicalSql)"
+        "identification" -> "r.review_type IN ('owner_analysis_review','character_resolution','visual_observation_review','visual_tag_role','visual_abstention')"
+        "duplicates" -> "r.review_type IN ('duplicate_candidate','visual_variant')"
+        "junk" -> "r.review_type IN ('native_junk_candidate','junk_candidate')"
+        "other" -> "r.review_type NOT IN ($technicalSql,'owner_analysis_review','character_resolution','visual_observation_review','visual_tag_role','visual_abstention','duplicate_candidate','visual_variant','native_junk_candidate','junk_candidate')"
         else -> throw IllegalArgumentException("Invalid Review filter")
     }
 

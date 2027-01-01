@@ -125,10 +125,23 @@ public final class NexusFileOpen {
 
     /** Incoming ACTION_VIEW never delegates back to an external implicit
      * intent. Unsupported content is rejected without a routing loop. */
+    public static final String REVIEW_INSPECTION="nexus_review_inspection";
+    public static boolean reviewInspection(Activity activity){
+        return activity!=null&&activity.getIntent()!=null&&activity.getIntent().getBooleanExtra(REVIEW_INSPECTION,false);
+    }
+    /** Optional calibration and operational Review are inspections. Use the
+     * exact same native decoders without treating their ordinary gestures as
+     * voluntary consumption or replacing a background music session. */
+    public static boolean openForReview(Activity activity,Uri uri,String mime,String title,long positionMs){
+        return openNative(activity,uri,mime,title,positionMs,true);
+    }
     public static boolean openNative(Activity activity,Uri uri,String mime,String title,long positionMs){
+        return openNative(activity,uri,mime,title,positionMs,reviewInspection(activity));
+    }
+    private static boolean openNative(Activity activity,Uri uri,String mime,String title,long positionMs,boolean inspection){
         if(uri==null)throw new IllegalArgumentException("File location missing");
         String resolved=resolveMime(mime,title);
-        if("application/vnd.android.package-archive".equals(resolved)){
+        if(!inspection&&"application/vnd.android.package-archive".equals(resolved)){
             NexusGameInstall.offerSelected(activity,uri,title==null?"Game":title);
             return true;
         }
@@ -137,13 +150,13 @@ public final class NexusFileOpen {
         if(handler==NexusRounderPlaybackActivity.class&&"content".equals(uri.getScheme())){
             PlaybackItem item=new PlaybackItem(uri,resolved,title==null?"Media":title,uri.toString());
             if(!NexusQueueParcel.inline(item)){
-                openPlaybackQueue(activity,List.of(item),0,positionMs);
+                openPlaybackQueue(activity,List.of(item),0,positionMs,null,()->true,null,inspection);
                 return true;
             }
         }
         Intent intent=new Intent(activity,handler).setDataAndType(uri,resolved);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.putExtra("title",title);
+        intent.putExtra("title",title).putExtra(REVIEW_INSPECTION,inspection);
         if(positionMs>=0)intent.putExtra("nexus_position_ms",positionMs);
         activity.startActivity(intent);
         return true;
@@ -163,7 +176,8 @@ public final class NexusFileOpen {
         if(!NexusArchiveMemberProvider.owns(owner,uri))return false;
         Class<? extends Activity> handler=archiveMemberHandler(mime,name);
         if(handler==null)return false;
-        owner.startActivity(new Intent(owner,handler).setDataAndType(uri,resolveMime(mime,name)).putExtra("title",name));
+        owner.startActivity(new Intent(owner,handler).setDataAndType(uri,resolveMime(mime,name)).putExtra("title",name)
+            .putExtra(REVIEW_INSPECTION,reviewInspection(owner)));
         return true;
     }
     public static void openAt(Activity activity,Uri uri,String mime,String title,long positionMs){
@@ -272,11 +286,16 @@ public final class NexusFileOpen {
     static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
                                   NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent,
                                   java.util.function.Consumer<Boolean> dispatched) {
+        openPlaybackQueue(activity,files,index,positionMs,continuation,stillCurrent,dispatched,reviewInspection(activity));
+    }
+    private static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
+                                  NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent,
+                                  java.util.function.Consumer<Boolean> dispatched,boolean inspection) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");
         NexusQueueParcel.Window window=NexusQueueParcel.around(files,index);
         PlaybackItem chosen=files.get(index);
         Intent intent=new Intent(activity,NexusRounderPlaybackActivity.class)
-            .putExtra("nexus_position_ms",positionMs);
+            .putExtra("nexus_position_ms",positionMs).putExtra(REVIEW_INSPECTION,inspection);
         if(window.detached()){
             // Large SAF document IDs cannot safely travel inside an Intent,
             // even if there is just one row. This private Activity can resolve

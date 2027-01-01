@@ -257,7 +257,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         rememberDestination(previous)
         val retained=if(from!=to)NexusNavigationFrame.decode(destinationContext.getString(to,"").orEmpty())else null
         val target=NexusNavigationFrame.explicitRoute(previous,route,retained)
-        if(from==to)recordFrame()
+        if(from==to){
+            // Local switches are tabs, not a succession of screen pushes.
+            if(previous.section !in NexusAutomationNavigation.sections || route !in NexusAutomationNavigation.sections)recordFrame()
+        }
         else{
             rememberPrimaryLibrary(previous)
             rememberDestinationTrail(previous)
@@ -305,8 +308,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(target!=current){recordFrame();restore(target)}
     }
     private fun returnToPrevious():Boolean{
-        val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
         val current=frame()
+        // Old releases recorded local Automation tab changes as Back entries.
+        // Discard those stale trailing roots only from a root; returning
+        // from an actual contextual Review/Settings still restores its owner.
+        if(current.section in NexusAutomationNavigation.sections)
+            while(routeHistory.lastOrNull()?.section?.let{it in NexusAutomationNavigation.sections}==true)
+                routeHistory.removeAt(routeHistory.lastIndex)
+        val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
         val target=if(previous!=null)current.returnTarget(previous,::rememberDestination) else
             if(NexusNavigationFrame.destination(current.section)=="Library")current.returnTarget(null,::rememberDestination)
             else NexusNavigationFrame.primaryLibrary(current,
@@ -476,7 +485,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG).show()
         }
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
-        if(retiredCollection){query="";showSearch=false}
+        if(retiredCollection||activeSection in NexusAutomationNavigation.sections){query="";showSearch=false}
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
         directModuleHint=savedInstanceState?.getString("nexus_v11_module_hint")
         // Capture the old destination before a notification changes it.
@@ -960,7 +969,7 @@ private fun NexusHome(
     val activity=LocalContext.current as Activity
     val contexts=mapOf(
         "Library" to listOf("Gallery"),
-        "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
+        "Organising" to NexusAutomationNavigation.sections,
         "Downloading" to listOf("Modules","Suggestions","Search"),
         "Astra" to listOf("Executables","Knowledge")
     )
@@ -980,7 +989,7 @@ private fun NexusHome(
         when(section){
             "Home","Library:Series" -> libraryContext="Gallery"
             "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Gallery"
-            "Activity","Taxonomy","Review","Asterion Bridges" -> organisingContext=section
+            "Activity","Review","Tiers","Laboratory" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
             "Modules","Suggestions","Search" -> downloadingContext=section
             "Transfers"->downloadingContext="Modules"
@@ -1148,7 +1157,7 @@ private fun NexusHome(
     LaunchedEffect(navigationKey){
         if(navigationKey>0){
             revealFolderActions();toolGroup=""
-            if(destination!="Library")toggleSections(destination)
+            if(destination!="Library"&&destination!="Organising")toggleSections(destination)
         }
     }
     val searchOpen by rememberUpdatedState(searchSession)
@@ -1273,7 +1282,7 @@ private fun NexusHome(
             }
             if(destination=="Library"){
                 if(galleryRoot)NexusFloatingAction("Settings","Gallery settings"){gallerySettings=true}
-            }else ViewOptions()
+            }else if(destination!="Organising"||section !in NexusAutomationNavigation.sections)ViewOptions()
         }
     }
     @Composable fun SectionMenu(target:String){
@@ -1309,7 +1318,7 @@ private fun NexusHome(
                 val active=target==destination
                 Box{
                     Column(Modifier.size(56.dp,56.dp).clickable(onClickLabel=workspaceLabel(target)){
-                        if(active&&target!="Library")toggleSections(target)
+                        if(active&&target!="Library"&&target!="Organising")toggleSections(target)
                         else if(!active)switchTo(target)
                     }.semantics{selected=active},horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.Center){
@@ -1317,7 +1326,7 @@ private fun NexusHome(
                         Spacer(Modifier.height(6.dp))
                         Canvas(Modifier.size(4.dp)){if(active)drawCircle(NexusVisual.accent)}
                     }
-                    if(target!="Library")SectionMenu(target)
+                    if(target!="Library"&&target!="Organising")SectionMenu(target)
                 }
             }
         }
@@ -1403,7 +1412,9 @@ private fun NexusHome(
             })
             if(destination!="Astra")add(CustomAccessibilityAction(if(destination=="Library")"Open Gallery settings" else "Open current view options"){
                 revealFolderActions();showMore=false;toolGroup=""
-                if(destination=="Library")gallerySettings=true else showTools=true
+                if(destination=="Library")gallerySettings=true
+                else if(destination=="Organising"&&section in NexusAutomationNavigation.sections)openSpecialist("Core:Settings")
+                else showTools=true
                 true
             })
         }}){
@@ -1434,7 +1445,10 @@ private fun NexusHome(
                 }
                 LaunchedEffect(searchSession){if(editingSearch)searchFocus.requestFocus()}
             }
-            workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
+            // Automation observes the entire indexed Library. Its four local
+            // scroll/selection states do not follow the Gallery account filter.
+            workspaceStates.SaveableStateProvider(if(section in NexusAutomationNavigation.sections)
+                "automation:"+section else section+":"+cloudMedia+":"+effectiveCloudScope){
             if(destination=="Astra"){
                 NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope){specialist->
                     select("Astra",specialist)
@@ -1728,6 +1742,7 @@ private fun NexusHome(
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
+                        automationContextual=contextualChrome,
                         onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label,folderId,epoch->
                             if(root==null){
                                 requestedFolderState=NexusFolderRequest(NexusFolderTarget(identity,label),
@@ -1745,10 +1760,12 @@ private fun NexusHome(
                                 "CoreGallery"->select("Library","Folders")
                                 "Library:DeviceFolders"->openPhoneRoot()
                                 "Cloud"->onRoute("Cloud")
-                                "CloudConnect","Review:files"->onRoute(target)
+                                "CloudConnect","Review:files","Review:details","Review:rating"->onRoute(target)
                                 "ReturnLibrary"->select("Library",libraryContext)
                                 "Back"->{focus.clearFocus();if(!onReturn())select("Library","Home")}
-                                "Activity","Taxonomy","Review"->select("Organising",target)
+                                "Activity","Review","Tiers","Laboratory"->select("Organising",target)
+                                "Taxonomy"->openSpecialist("Core:Tags")
+                                "Asterion Bridges","EpisodeAssembly"->onRoute(target)
                                 "Creators"->onRoute("Creators")
                                 "Suggestions","Search","Modules","Transfers"->select("Downloading",target)
                                 "Intelligence"->onRoute("Intelligence")

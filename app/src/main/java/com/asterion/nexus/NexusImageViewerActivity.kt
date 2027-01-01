@@ -56,7 +56,7 @@ class NexusImageViewerActivity : ComponentActivity() {
                 var metadata by rememberSaveable{mutableStateOf(false)}
                 var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
                 var actionUri by remember(item.uri){mutableStateOf<Uri?>(null)}
-                fun observe(){if(!readOnly)NexusUsageEvidence.observe(applicationContext,actionUri?:item.uri,null,"image","view-interaction",usageSession,-1L,-1L,false)}
+                fun observe(){if(!readOnly&&!NexusFileOpen.reviewInspection(this@NexusImageViewerActivity))NexusUsageEvidence.observe(applicationContext,actionUri?:item.uri,null,"image","view-interaction",usageSession,-1L,-1L,false)}
                 fun inspect(section:NexusViewerPane){if(!readOnly){pane=section;metadata=true;chrome=false}}
                 var zoomed by remember{mutableStateOf(false)}
                 androidx.activity.compose.BackHandler(metadata){metadata=false}

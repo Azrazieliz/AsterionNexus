@@ -17,7 +17,7 @@ public final class NexusArchiveViewerActivity extends android.app.Activity {
         String mime=NexusFileOpen.resolveMime(getIntent().getType(),title);
         if(!NexusArchiveOperation.supported(mime,title)){finish();return;}
         NexusArchiveOperation.inspectOnly(this,uri,title,mime,cancelled,()->{
-            if(cancelled.get()||isFinishing()||isDestroyed())return;
+            if(NexusFileOpen.reviewInspection(this)||cancelled.get()||isFinishing()||isDestroyed())return;
             if(!usageChosen){usageChosen=true;NexusUsageEvidence.observe(getApplicationContext(),uri,null,"archive","choose",usageSession,-1L,-1L,false);}
             NexusUsageEvidence.observe(getApplicationContext(),uri,null,"archive","view-interaction",usageSession,-1L,-1L,false);
         });

@@ -14,7 +14,9 @@ class NexusNavigationFrameTest {
             assertEquals(library,NexusNavigationFrame.explicitRoute(library,route,stale))
             assertEquals(library,library.returnTarget(stale){})
         }
-        assertEquals("Preference suggestions",NexusNavigationFrame.activeSection("Preference suggestions"))
+        // Preference suggestions now live inside operational Review rather than
+        // resurrecting the retired separate collection screen.
+        assertEquals("Review",NexusNavigationFrame.activeSection("Preference suggestions"))
     }
     @Test fun privateAndExternalQueriesNeverResumeEachOthersDestination(){
         val privateSearch=NexusNavigationFrame("Library:Search","All","private title",true,"primary",true)

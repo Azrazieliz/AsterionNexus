@@ -17,16 +17,28 @@ import java.util.Locale
  * other media an independent production route and isolates technical waits
  * from cases requiring an actual owner decision. */
 internal object NexusLibraryOrganizationAgenda {
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_organization_agenda.sqlite",null,2) {
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_organization_agenda.sqlite",null,3) {
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
             db.execSQL("""CREATE TABLE work(scope TEXT NOT NULL,path TEXT NOT NULL,id INTEGER NOT NULL,bytes INTEGER NOT NULL,
                 modified INTEGER NOT NULL,checksum TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,generation INTEGER NOT NULL,
                 revision INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'PENDING',attempt INTEGER NOT NULL DEFAULT 0,
-                retry_at INTEGER NOT NULL DEFAULT 0,evidence TEXT NOT NULL DEFAULT '',note TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,path))""")
+                retry_at INTEGER NOT NULL DEFAULT 0,evidence TEXT NOT NULL DEFAULT '',note TEXT NOT NULL DEFAULT '',handled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,path))""")
             db.execSQL("CREATE INDEX organization_due ON work(scope,state,retry_at,path)")
             db.execSQL("CREATE INDEX organization_identity ON work(scope,id,bytes,modified,checksum)")
-            stats(db)
+            stats(db);dirty(db)
+        }
+        private fun dirty(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE IF NOT EXISTS activity_dirty(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                account TEXT NOT NULL,remote_id INTEGER NOT NULL,UNIQUE(account,remote_id))""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS activity_dirty_scope ON activity_dirty(account,seq)")
+            fun mark(alias:String)="INSERT INTO activity_dirty(account,remote_id) SELECT $alias.scope,$alias.id WHERE $alias.id>0 ON CONFLICT(account,remote_id) DO UPDATE SET seq=excluded.seq;"
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS activity_work_insert AFTER INSERT ON work BEGIN "+mark("NEW")+" END")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS activity_work_update AFTER UPDATE OF id,path,modified,checksum,bytes,kind,state,handled ON work
+                WHEN OLD.id IS NOT NEW.id OR OLD.path IS NOT NEW.path OR OLD.modified IS NOT NEW.modified OR OLD.checksum IS NOT NEW.checksum OR
+                OLD.bytes IS NOT NEW.bytes OR OLD.kind IS NOT NEW.kind OR OLD.state IS NOT NEW.state OR OLD.handled IS NOT NEW.handled BEGIN """+
+                mark("OLD")+mark("NEW")+" END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS activity_work_delete AFTER DELETE ON work BEGIN "+mark("OLD")+" END")
         }
         private fun stats(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX IF NOT EXISTS organization_notices ON work(scope,state,path)")
@@ -43,8 +55,10 @@ internal object NexusLibraryOrganizationAgenda {
                 UPDATE counts SET n=n-1 WHERE scope=old.scope AND state=old.state; END""")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion==1&&newVersion==2){"Unknown organization agenda schema"}
-            stats(db)
+            check(oldVersion in 1..2&&newVersion==3){"Unknown organization agenda schema"}
+            if(oldVersion==1)stats(db)
+            db.execSQL("ALTER TABLE work ADD COLUMN handled INTEGER NOT NULL DEFAULT 0")
+            dirty(db)
         }
     }
     private data class Frontier(val generation:Int,val revision:Long,val path:String)
@@ -55,9 +69,13 @@ internal object NexusLibraryOrganizationAgenda {
     private fun args(t:Task)=arrayOf(t.scope,t.path,t.id.toString(),t.bytes.toString(),t.modified.toString(),t.checksum,
         t.generation.toString(),t.revision.toString())
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Library organization paused")}
-    private fun state(db:SQLiteDatabase,t:Task,value:String,note:String,retry:Long=0,evidence:String=""){
-        db.execSQL("UPDATE work SET state=?,attempt=attempt+1,retry_at=?,evidence=?,note=? WHERE $EXACT",
-            arrayOf<Any>(value,retry,evidence,note,*args(t)))
+    private fun state(db:SQLiteDatabase,t:Task,value:String,note:String,retry:Long=0,evidence:String="",handled:Boolean?=null){
+        db.execSQL("UPDATE work SET state=?,attempt=attempt+1,retry_at=?,evidence=?,note=?,handled=COALESCE(?,handled) WHERE $EXACT",
+            arrayOf<Any?>(value,retry,evidence,note,handled?.let{if(it)1 else 0},*args(t)))
+    }
+    @Volatile private var activityProjectionReady=false
+    @Synchronized fun prepareActivityProjection(c:Context){
+        if(!activityProjectionReady){Store(c).use{it.writableDatabase};activityProjectionReady=true}
     }
     data class Counts(val completed:Long,val pending:Long,val technical:Long,val unresolved:Long,val review:Long)
     fun counts(c:Context,scope:String):Counts=Store(c).use{h->
@@ -193,6 +211,7 @@ internal object NexusLibraryOrganizationAgenda {
                 check(recovery.edit().putBoolean(turnKey,!preferred).commit())
                 for(t in tasks(db,account,preferred)){
                     if(stopped()||SystemClock.elapsedRealtime()>=until){more=true;break}
+                    var activityReceipt:com.ailm.android.runtime.NexusAutomationActivityJournal.Handle?=null
                     try{
                         val front=index.previewFrontier()
                         if(front.generation<=0||!index.galleryAssessmentCurrent(front.generation,t.path,t.id,t.bytes,t.modified,t.checksum.ifEmpty{null})){
@@ -228,33 +247,58 @@ internal object NexusLibraryOrganizationAgenda {
                             continue
                         }
                         active(::stopped);scanned++
+                        val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountSelection(account,pin)
+                        activityReceipt=com.ailm.android.runtime.NexusAutomationActivityJournal.begin(c,com.ailm.android.runtime.NexusAutomationActivityJournal.Source(uri.toString(),pin.path,t.kind,account,
+                            pin.objectId,pin.size,pin.modified,pin.md5.orEmpty()),"Organization","Checking original and metadata")
                         val extension=t.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                         if(t.bytes>0&&NexusNonvisualMediaObservation.supported(t.kind,extension)){
                             val observed=NexusNonvisualMediaObservation.observe(c,client,account,pin,t.kind,extension,::stopped)
                             if(!observed.agrees(t.kind,extension)){
-                                retry(db,t,"Independent container observation does not yet establish this media type");deferred++;continue
+                                retry(db,t,"Independent container observation does not yet establish this media type")
+                                activityReceipt?.finish("Container verification pending","unresolved")
+                                deferred++;continue
                             }
                         }
-                        val outcome=NexusAcquiredOrganization.organize(c,account,pin,::stopped)
+                        val title=runCatching{NexusNonvisualMediaObservation.retainedMetadata(c,account,pin)?.optString("embeddedTitle")?.takeIf(String::isNotBlank)}.getOrNull()
+                        activityReceipt?.stage("Checking identity and filing",
+                            com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(identity=title))
+                        val outcome=NexusAcquiredOrganization.organize(c,account,pin,::stopped,activityReceipt)
                         when(outcome.state){
                             "COMPLETE","MOVED"->{
-                                state(db,t,"COMPLETE",outcome.reason,evidence=evidence)
+                                state(db,t,"COMPLETE",outcome.reason,evidence=evidence,handled=!outcome.delegatedToVisual)
                                 if(outcome.state=="MOVED"||outcome.destination.isNotBlank()&&outcome.destination!=t.path)moved++
                                 if(t.note.isNotBlank())registry.resolveOrganizationReviewReason(account,t.path,t.id,t.note)
                             }
                             "REVIEW"->{
                                 registry.noteAgendaOrganizationReview(account,t.path,t.id,t.bytes,outcome.reason,outcome.destination,t.note.takeIf{it.isNotBlank()})
-                                state(db,t,"REVIEW",outcome.reason,System.currentTimeMillis()+24*60*60_000L,evidence);review++
+                                state(db,t,"REVIEW",outcome.reason,System.currentTimeMillis()+24*60*60_000L,evidence,handled=!outcome.delegatedToVisual);review++
                             }
                             "DEFERRED"->{
-                                state(db,t,"DEFERRED",outcome.reason,System.currentTimeMillis()+24*60*60_000L,evidence);deferred++
+                                state(db,t,"DEFERRED",outcome.reason,System.currentTimeMillis()+24*60*60_000L,evidence,handled=!outcome.delegatedToVisual);deferred++
                             }
                             else->{retry(db,t,outcome.reason);deferred++}
                         }
+                        val eventState=when(outcome.state){
+                            "COMPLETE","MOVED"->"complete"
+                            "REVIEW"->"review"
+                            "DEFERRED"->"unresolved"
+                            else->"failed"
+                        }
+                        activityReceipt?.finish(when{
+                            eventState=="complete"&&outcome.destination.isNotBlank()->"Filed and verified"
+                            eventState=="complete"&&t.kind=="image"->"Organization checked"
+                            eventState=="complete"->"Organization complete"
+                            eventState=="review"->"Review needed"
+                            eventState=="unresolved"->"Awaiting verified evidence"
+                            else->"Processing failed; retry retained"
+                        },eventState,com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(
+                            destination=outcome.destination.takeIf{eventState=="complete"&&it.isNotBlank()},note=outcome.reason))
                     }catch(failure:Exception){
                         active(::stopped)
                         retry(db,t,"Technical retry: "+failure.javaClass.simpleName);deferred++
-                    }
+                        activityReceipt?.finish("Processing failed; retry retained","failed",
+                            com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=failure.javaClass.simpleName))
+                    }finally{activityReceipt?.close()}
                 }
                 more=more||tasks(db,account,!preferred).isNotEmpty()
             }

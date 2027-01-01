@@ -135,6 +135,11 @@ internal object NexusMediaDuplicateDiscovery {
         val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("kind","actual-media-equivalence/2"))
         val row=db.rawQuery("SELECT state,proof FROM pair WHERE key=?",arrayOf(key)).use{q->if(q.moveToFirst())q.getString(0) to q.getString(1)else null}
         if(row?.first in setOf("different","removed"))return true
+        val activity=com.ailm.android.runtime.NexusAutomationActivityJournal.begin(c,
+            com.ailm.android.runtime.NexusAutomationActivityJournal.Source(a.uri.toString(),a.path,family(a),
+                a.account,a.id,a.bytes,a.modified,a.md5),"Duplicates","Comparing actual media originals",
+            com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=b.path))
+        try{
         val evidence=if(row?.first=="proved")JSONObject(row.second)else{
             val samePublisherMember=NexusDownloadV11Store(c).use{
                 b.id in it.mediaDuplicatePeers(a.account,a.id,a.bytes,a.md5,b.id-1L,1)
@@ -149,7 +154,8 @@ internal object NexusMediaDuplicateDiscovery {
                 }
             }}
             active(current)
-            if(observed==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key));return true}
+            if(observed==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key))
+                activity?.finish("Distinct originals retained");return true}
             observed.also{db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'proved',?)",arrayOf(key,it.toString()))}
         }
         val drop=if(evidence.getBoolean("donorFirst"))a else b
@@ -159,9 +165,18 @@ internal object NexusMediaDuplicateDiscovery {
             evidence.getString("survivorSha"),evidence.toString())
         val result=NexusCloudOperations.deleteAutomaticallyVerified(c,drop.uri,drop.remote,NexusCorpusProtocol.digest(evidence),proof,{!current()},current)
         if(result.state in setOf("DELETED","RESTORED")){
-            db.execSQL("UPDATE pair SET state='removed' WHERE key=?",arrayOf(key));return true
+            db.execSQL("UPDATE pair SET state='removed' WHERE key=?",arrayOf(key))
+            activity?.finish(if(result.state=="DELETED")"Verified duplicate decision complete" else "Distinct custody retained");return true
         }
+        activity?.finish("Duplicate decision awaiting verification","unresolved")
         return false
+        }catch(failure:Exception){
+            val interrupted=!current()||Thread.currentThread().isInterrupted
+            activity?.finish(if(interrupted)"Comparison interrupted" else "Comparison failed",
+                if(interrupted)"interrupted" else "failed",
+                com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=failure.javaClass.simpleName))
+            throw failure
+        }finally{activity?.close()}
     }
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         if(!keepGoing())return Slice(false)

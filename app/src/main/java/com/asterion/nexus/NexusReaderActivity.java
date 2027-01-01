@@ -831,7 +831,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void observeReading(String action){
         // A search result, correction/research view and ordinary restoration
         // are never treated as voluntary reading appreciation.
-        if(!ready||readerClosed||progressPaused||metadataPane!=null||source==null||archiveMemberRequested||NexusArchiveMemberProvider.owns(this,source)||
+        if(NexusFileOpen.reviewInspection(this)||!ready||readerClosed||progressPaused||metadataPane!=null||source==null||archiveMemberRequested||NexusArchiveMemberProvider.owns(this,source)||
             getIntent().hasExtra("nexus_private_text_query")||getIntent().hasExtra("review_text_start")||
             getIntent().hasExtra("review_word_block"))return;
         String mime=NexusFileOpen.resolveMime(getIntent().getType(),getIntent().getStringExtra("title"));
@@ -1021,7 +1021,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     Intent reader=new Intent(this,NexusReaderActivity.class).setDataAndType(parent,mime)
                         .putExtra("title",title).putExtra("reader_selected_identity",revision)
                         .putExtra(ARCHIVE_MEMBER,selected.ordinal()).putExtra(ARCHIVE_WITNESS,selected.witness())
-                        .putExtra(ARCHIVE_PARENT,authority).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        .putExtra(ARCHIVE_PARENT,authority).putExtra(NexusFileOpen.REVIEW_INSPECTION,NexusFileOpen.reviewInspection(this)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     if(contentHit!=null)reader.putExtra(ARCHIVE_MATCH_PAGE,contentHit.position().page())
                         .putExtra(ARCHIVE_MATCH_QUERY,query).putExtra(ARCHIVE_MATCH_SHA,contentHit.memberSha())
                         .putExtra(ARCHIVE_MATCH_WITNESS,NexusArchiveMemberText.hitWitness(contentHit.match()));
@@ -2066,7 +2066,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         return web.canScrollVertically(1)||web.canScrollHorizontally(1);
     }
     private void persistReadingPosition(){
-        if(archiveMemberRequested||NexusArchiveMemberProvider.owns(this,source)||mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&cloudRevision==null&&deviceRevision==null)||progressWriter.isShutdown())return;
+        if(NexusFileOpen.reviewInspection(this)||archiveMemberRequested||NexusArchiveMemberProvider.owns(this,source)||mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&cloudRevision==null&&deviceRevision==null)||progressWriter.isShutdown())return;
         final int p=current,n=count;
         final boolean more=remainingScroll();
         final String mime=getIntent().getType(),title=heading.getText().toString();

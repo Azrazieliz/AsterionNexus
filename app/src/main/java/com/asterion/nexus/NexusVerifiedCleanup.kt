@@ -51,6 +51,12 @@ internal object NexusVerifiedCleanup {
         if(protected(c,old,proof.donorSha,proof))return false
         val survivor=proof.survivor
         if(survivor==null)return proof.reason=="junk"
+        val keeperModified=checkNotNull(proof.survivorModified)
+        val keeperSha=checkNotNull(proof.survivorSha)
+        if(proof.reason=="duplicate"&&NexusLibraryDuplicateDiscovery.ownerKeptPair(c,old,rev.modified,survivor,keeperModified,proof.donorSha))return false
+        if(FgTeraboxClient.mime(old.path).startsWith("image/")&&FgTeraboxClient.mime(survivor.path).startsWith("image/")&&
+            StandaloneRuntime.immersiveKeptCloudPair(c,old.account,old.fsId,old.path,proof.donorSha,old.bytes,rev.modified,old.md5,
+                survivor.fsId,survivor.path,keeperSha,survivor.bytes,keeperModified,survivor.md5))return false
         if(proof.reason in setOf("visual-duplicate","media-duplicate")){
             val details=org.json.JSONObject(checkNotNull(proof.visualEvidence))
             if(details.optString("donorSha")!=proof.donorSha||details.optString("survivorSha")!=proof.survivorSha||

@@ -1756,6 +1756,91 @@ object StandaloneRuntime {
         }
     }
 
+    /** Full-category counts and single-record projection for the immersive
+     * host. All actions still go through the existing exact decision paths. */
+    internal fun immersiveReviewCount(filter:String):Long {
+        ensureInitialized();return repository.reviewCategoryCount(filter)
+    }
+    internal fun immersiveReviewPosition(filter:String,id:Long):Long?{
+        ensureInitialized();return repository.reviewCategoryPosition(filter,id)
+    }
+    internal fun immersiveReviewCase(filter:String,position:Long,id:Long?=null):Map<String,Any>?{
+        ensureInitialized();return repository.reviewQueue(limit=1,filter=filter,offset=position,exactId=id).singleOrNull()
+    }
+    internal fun immersiveReviewHistory(limit:Int=50):List<Map<String,Any>>{
+        ensureInitialized();return repository.recentReviewDecisions(limit)
+    }
+
+    /** Stages a single bound original for inspection; no consumption
+     * observation, training, or catalogue mutation is created by this read. */
+    internal fun immersiveReviewStage(image:Int,expected:NexusRatingSource):File?{
+        ensureInitialized()
+        if(expected.sha256==null||expected.bytes==null||expected.bytes<=0||
+            nexusRatingSource(image)!=expected||nexusArtworkCatalogStore().hasSourceConflict(image))return null
+        val row=repository.getImageRecordsByIds(listOf(image)).singleOrNull()?:return null
+        if(row.uri!=expected.uri)return null
+        val result=stageAiImageSource(image,expected.uri,row.filename,expected.bytes,exactReview=true)
+        val file=result.file?:return null
+        var keep=false
+        try{
+            keep=!Thread.currentThread().isInterrupted&&result.sha256==expected.sha256&&file.length()==expected.bytes&&
+                nexusRatingSource(image)==expected&&!nexusArtworkCatalogStore().hasSourceConflict(image)
+            return file.takeIf{keep}
+        }finally{if(!keep)file.delete()}
+    }
+
+    /** Owner Keep both is a pair-specific review disposition, not a
+     * rating. Bind both exact immutable revisions in the existing Review
+     * transaction so subsequent verified cleanup cannot undo that choice. */
+    internal fun immersiveKeepPair(reviewId:Long,first:Int,a:NexusRatingSource,second:Int,b:NexusRatingSource):Boolean{
+        ensureInitialized()
+        return database.writableDatabase.transaction(exclusive=false){
+            val row=resolutionStore.getReviewItem(reviewId)?:return@transaction false
+            if(row["status"]!="pending"||row["review_type"] !in setOf("duplicate_candidate","visual_variant")||
+                (row["image_id"] as? Number)?.toInt()!=first||
+                ((row["payload"] as? Map<*,*>)?.get("duplicate_of_image_id") as? Number)?.toInt()!=second||
+                a.sha256==null||b.sha256==null||nexusRatingSource(first)!=a||nexusRatingSource(second)!=b)return@transaction false
+            fun pin(s:NexusRatingSource)=JSONObject().put("account",s.account).put("id",s.remoteId)
+                .put("path",s.path).put("sha",s.sha256).put("bytes",s.bytes).put("modified",s.modified).put("checksum",s.checksum)
+            val correction=JSONObject(row["correction"] as? Map<*,*>?:emptyMap<Any,Any>()).put("review_keep_pair",
+                JSONObject().put("first",pin(a)).put("second",pin(b)))
+            update("review_items",ContentValues().apply{put("status","rejected");put("correction_json",correction.toString())
+                put("last_updated_ms",System.currentTimeMillis())},"review_id=? AND status='pending'",arrayOf(reviewId.toString()))==1
+        }
+    }
+
+    /** Read explicit rejected duplicate-pair decisions without booting a
+     * recognition model. The same current provider original tuples must
+     * still match; a changed file never inherits a Keep decision. */
+    fun immersiveKeptCloudPair(context:Context,account:String,firstId:Long,firstPath:String,firstSha:String,
+        firstBytes:Long,firstModified:Long,firstChecksum:String,secondId:Long,secondPath:String,secondSha:String,
+        secondBytes:Long,secondModified:Long,secondChecksum:String):Boolean{
+        val db=libraryDatabase(context).readableDatabase
+        fun image(id:Long,path:String)=db.rawQuery("SELECT image_id FROM nexus_artwork_catalog_bindings WHERE account=? AND remote_id=? AND path=?",
+            arrayOf(account,id.toString(),path)).use{q->if(q.moveToFirst())q.getInt(0)else null}
+        val first=image(firstId,firstPath)?:return false;val second=image(secondId,secondPath)?:return false
+        fun matches(value:JSONObject?,id:Long,path:String,sha:String,bytes:Long,modified:Long,checksum:String):Boolean =
+            value!=null&&value.optString("account")==account&&value.optLong("id")==id&&
+                value.optString("sha")==sha&&value.optLong("bytes")==bytes&&value.optString("checksum").equals(checksum,true)
+        fun left(value:JSONObject?)=matches(value,firstId,firstPath,firstSha,firstBytes,firstModified,firstChecksum)
+        fun right(value:JSONObject?)=matches(value,secondId,secondPath,secondSha,secondBytes,secondModified,secondChecksum)
+        return db.rawQuery("""SELECT correction_json FROM review_items WHERE image_id IN (?,?)
+            AND review_type IN ('duplicate_candidate','visual_variant') AND status='rejected'""",
+            arrayOf(first.toString(),second.toString())).use{rows->
+            while(rows.moveToNext()){
+                val pair=runCatching{JSONObject(rows.getString(0)).optJSONObject("review_keep_pair")}.getOrNull()?:continue
+                val a=pair.optJSONObject("first");val b=pair.optJSONObject("second")
+                if(left(a)&&right(b)||left(b)&&right(a))return@use true
+            }
+            false
+        }
+    }
+
+    internal fun immersiveReviewStatus(id:Long):String?{
+        ensureInitialized();return resolutionStore.getReviewItem(id)?.get("status") as? String
+    }
+    internal fun immersiveReviewPending(id:Long):Boolean=immersiveReviewStatus(id)=="pending"
+
     fun getOlderReviewPage(beforeTime: Long, beforeId: Long, filter:String="all"): List<Map<String, Any>> {
         ensureInitialized()
         return repository.reviewQueue(limit = 250, beforeTime = beforeTime, beforeId = beforeId,filter=filter)
@@ -3969,6 +4054,7 @@ object StandaloneRuntime {
                 // The stage names contain only stage labels and internal image IDs.
                 // This is observable in release builds through adb logcat.
                 Log.i("AsterionAutomation", "stage=" + stage.take(160))
+                activityReceipt.get()?.stage(stage)
             }
         }
     }
@@ -3991,7 +4077,80 @@ object StandaloneRuntime {
         finally { autonomousImageGate.unlock() }
     }
 
+    // A real worker owns this handle only while it is executing the exact
+    // image. Independent manual analysis and other lanes never borrow it.
+    private val activityReceipt=ThreadLocal<NexusAutomationActivityJournal.Handle?>()
+    private val activityPriorTags=ThreadLocal<List<String>?>()
+    private fun activityFacts(imageId:Int,source:NexusRatingSource):NexusAutomationActivityJournal.Detail {
+        val facts=nexusGalleryFacts(appContext,imageId,source.uri)
+        val tags=database.readableDatabase.rawQuery("""SELECT DISTINCT tag_name FROM fusion_image_canonical_tags
+            WHERE image_id=? AND tag_scope<>'character_reference' AND
+            (source='manual' OR (?='1' AND source='e08-native' AND confidence>=0.65)) ORDER BY tag_name""",
+            arrayOf(imageId.toString(),if(facts?.currentlyAnalysed==true)"1" else "0")).use{rows->
+                buildList{while(rows.moveToNext())rows.getString(0)?.takeIf(String::isNotBlank)?.let(::add)}
+            }
+        val identity=facts?.memberships?.mapNotNull{m->listOfNotNull(m.characterName,m.seriesName)
+            .filter(String::isNotBlank).joinToString(" · ").takeIf(String::isNotBlank)}
+            ?.distinct()?.joinToString(" / ").orEmpty()
+        return NexusAutomationActivityJournal.Detail(identity=identity,tags=tags)
+    }
+    private fun activitySource(pin:NexusRatingSource)=NexusAutomationActivityJournal.Source(
+        pin.uri,pin.path?:android.net.Uri.parse(pin.uri).lastPathSegment?:pin.uri,
+        "image",pin.account.orEmpty(),pin.remoteId?:0L,pin.bytes?:-1L,pin.modified?:0L,pin.checksum.orEmpty())
+
     internal fun runAutomationOriginal(
+        imageId: Int, generation: Long, selected: NexusRatingSource,
+        completionStep: AutomationSourcePolicy.CompletionStep,
+    ): Map<String, Any> {
+        val before=runCatching{activityFacts(imageId,selected)}.getOrNull()
+        val handle=NexusAutomationActivityJournal.begin(appContext,activitySource(selected),
+            "Recognition","Checking exact original",before?:NexusAutomationActivityJournal.Detail())
+        val prior=activityReceipt.get()
+        val priorTags=activityPriorTags.get()
+        activityReceipt.set(handle);activityPriorTags.set(before?.tags)
+        try{
+            val result=runAutomationOriginalWork(imageId,generation,selected,completionStep)
+            val state=result["automation_state"]?.toString()
+            val status=result["status"]?.toString()
+            val outcome=when{
+                status=="interrupted"->"interrupted"
+                state=="complete"->"complete"
+                state=="review_pending"->if(runCatching{database.readableDatabase.rawQuery(
+                    "SELECT 1 FROM review_items r WHERE r.image_id=? AND r.status='pending' AND ("+ReviewProcessing.where("decisions")+") LIMIT 1",
+                    arrayOf(imageId.toString())).use{it.moveToFirst()}}.getOrDefault(false))"review" else "unresolved"
+                state=="organization_pending"||state=="observation_saved"->"unresolved"
+                state=="retry_required"||status=="runtime_failure"->"failed"
+                else->"unresolved"
+            }
+            val live=runCatching{nexusRatingSource(imageId)}.getOrNull()?.takeIf{
+                it.account==selected.account&&it.remoteId==selected.remoteId&&it.bytes==selected.bytes&&
+                    it.checksum==selected.checksum&&(it.uri==selected.uri||selected.remoteId!=null)
+            }
+            val after=live?.let{runCatching{activityFacts(imageId,it)}.getOrNull()}
+            val oldTags=before?.tags.orEmpty()
+            val added=after?.tags.orEmpty().filterNot(oldTags::contains)
+            val destination=if(outcome=="complete"&&status=="owner_analysis_filed")live?.path else null
+            val stage=when{
+                destination!=null->"Filed and verified"
+                outcome=="complete"->"Analysis complete"
+                outcome=="review"->"Review needed"
+                outcome=="failed"->"Processing failed; retry retained"
+                outcome=="interrupted"->"Processing interrupted"
+                else->"Processing pending"
+            }
+            handle?.finish(stage,outcome,NexusAutomationActivityJournal.Detail(
+                identity=after?.identity,tags=before?.tags,addedTags=added,destination=destination,
+                note=result["message"]?.toString()))
+            return result
+        }catch(failure:Exception){
+            handle?.finish(if(Thread.currentThread().isInterrupted)"Processing interrupted" else "Processing failed",
+                if(Thread.currentThread().isInterrupted)"interrupted" else "failed",
+                NexusAutomationActivityJournal.Detail(note=failure.javaClass.simpleName))
+            throw failure
+        }finally{activityReceipt.set(prior);activityPriorTags.set(priorTags);handle?.close()}
+    }
+
+    private fun runAutomationOriginalWork(
         imageId: Int, generation: Long, selected: NexusRatingSource,
         completionStep: AutomationSourcePolicy.CompletionStep,
     ): Map<String, Any> {
@@ -4928,6 +5087,11 @@ object StandaloneRuntime {
                     }
                 }
                 if(retained!=true)return interruptedAutomationResult()
+                val observed=runCatching{activityFacts(imageId,input)}.getOrNull()
+                val originalTags=activityPriorTags.get().orEmpty()
+                activityReceipt.get()?.stage("Retained identified tags",
+                    observed?.copy(tags=originalTags,addedTags=observed.tags.orEmpty().filterNot(originalTags::contains))
+                        ?:NexusAutomationActivityJournal.Detail())
             }
             // Every verified actual native observation can enroll an
             // already owner-corrected category, even if identity filing is
@@ -4943,6 +5107,7 @@ object StandaloneRuntime {
             val move = if (plan != null && generation != null && automationOrganizationEnabled() && record.uri == input.uri&&sceneryCurrent()) {
                 val prefix = plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - ")
                 current()
+                activityReceipt.get()?.stage("Filing verified identification")
                 hostArtworkMove(record,plan.folderSegments,prefix,record.filename.substringAfterLast('.',""),generation,
                     input,categoryEvidence=category,categoryCurrent=predict) {
                     scopeCurrent()&&automationOrganizationEnabled()&&nexusRatingSource(imageId)==input&&
@@ -7822,13 +7987,21 @@ object StandaloneRuntime {
         if(readNexusRatingSource(db,imageId)!=source)return null
         return PersonalInput(source,data.manual,tags,data.pixels)
     }
-    private fun preferenceWork(db:SQLiteDatabase,image:Int,uri:String):CorePreferenceEvidence.Work? {
+    private fun preferenceWork(db:SQLiteDatabase,image:Int,uri:String,includeTierFacts:Boolean=false):CorePreferenceEvidence.Work? {
         val pin=readNexusRatingSource(db,image)?.takeIf{it.uri==uri&&it.sha256?.matches(Regex("[0-9a-f]{64}"))==true}?:return null
         val reviewed=db.rawQuery("""SELECT ${FusionArtworkOrder.reviewedOriginal} FROM images i
             LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
             LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
             WHERE i.image_id=? AND i.uri=?""",arrayOf(image.toString(),uri)).use{it.moveToFirst()&&it.getInt(0)==1}
         val facets=mutableListOf<CorePreferenceEvidence.Facet>()
+        val tierIdentities=mutableListOf<CorePreferenceEvidence.TierIdentity>()
+        fun aliases(raw:String?)=runCatching{val a=org.json.JSONArray(raw.orEmpty().ifBlank{"[]"});List(a.length()){a.optString(it)}.filter(String::isNotBlank).distinct().sorted()}.getOrDefault(emptyList())
+        val tierClassifications=if(includeTierFacts)db.rawQuery("""SELECT DISTINCT tag_name FROM fusion_image_canonical_tags
+            WHERE image_id=? AND tag_scope='content_rating' AND
+            (source='manual' OR (?='1' AND confidence BETWEEN 0.65 AND 1.0))""",
+            arrayOf(image.toString(),if(reviewed)"1" else "0")).use{r->buildSet{
+                while(r.moveToNext())r.getString(0)?.takeIf(String::isNotBlank)?.let(::add)
+            }}else emptySet()
         db.rawQuery("""SELECT DISTINCT tag_name,tag_scope FROM fusion_image_canonical_tags
             WHERE image_id=? AND tag_scope NOT IN ('character_reference','content_rating') AND tag_id NOT LIKE 'RT%'
             AND (source='manual' OR (?='1' AND confidence BETWEEN 0.65 AND 1.0))""",
@@ -7837,22 +8010,41 @@ object StandaloneRuntime {
                 facets+=CorePreferenceEvidence.Facet("observed",if(r.getString(1)=="character_observed")"attribute" else "tag",it)
             }
         }
-        if(reviewed)db.rawQuery("""SELECT DISTINCT c.canonical_name,series.canonical_title FROM fusion_image_subjects s
+        if(reviewed)db.rawQuery("""SELECT DISTINCT c.canonical_name,series.canonical_title,c.character_id,series.series_code,c.localized_name,c.romaji_name,series.aliases_json FROM fusion_image_subjects s
             JOIN fusion_characters c ON c.character_id=s.resolved_character_id
             LEFT JOIN fusion_series series ON series.series_code=c.primary_series_code
             WHERE s.image_id=?""",arrayOf(image.toString())).use{r->
             while(r.moveToNext()){
                 r.getString(0)?.takeIf{it.isNotBlank()}?.let{facets+=CorePreferenceEvidence.Facet("subject","character",it)}
                 r.getString(1)?.takeIf{it.isNotBlank()}?.let{facets+=CorePreferenceEvidence.Facet("subject","series",it)}
+                if(includeTierFacts&&!r.isNull(0)&&!r.isNull(2)){
+                    val id=r.getString(2)
+                    val alternatives=db.rawQuery("SELECT alias_value FROM fusion_character_aliases WHERE character_id=?",arrayOf(id)).use{q->
+                        buildList{while(q.moveToNext())add(q.getString(0))}
+                    }
+                    val names=(alternatives+listOfNotNull(r.getString(4),r.getString(5))).filter(String::isNotBlank).distinct().sorted()
+                    tierIdentities+=CorePreferenceEvidence.TierIdentity("characters",id,r.getString(0),names)
+                }
+                if(includeTierFacts&&!r.isNull(1)&&!r.isNull(3))tierIdentities+=CorePreferenceEvidence.TierIdentity("series",r.getString(3),r.getString(1),aliases(r.getString(6)))
             }
         }
+        if(includeTierFacts)db.rawQuery("""SELECT DISTINCT t.tag_id,t.canonical_name FROM fusion_image_canonical_tags g
+            JOIN fusion_tags t ON t.tag_id=g.tag_id WHERE g.image_id=? AND g.tag_scope<>'character_reference'
+            AND (g.source='manual' OR (?='1' AND g.confidence BETWEEN 0.65 AND 1.0))""",
+            arrayOf(image.toString(),if(reviewed)"1" else "0")).use{r->while(r.moveToNext()){
+                val id=r.getString(0);val name=r.getString(1)
+                val names=db.rawQuery("SELECT alias_value FROM fusion_tag_aliases WHERE tag_id=?",arrayOf(id)).use{q->
+                    buildList{while(q.moveToNext())add(q.getString(0))}
+                }.filter(String::isNotBlank).distinct().sorted()
+                if(id.isNotBlank()&&name.isNotBlank())tierIdentities+=CorePreferenceEvidence.TierIdentity("tags",id,name,names)
+            }}
         val category=runCatching{nexusArtworkCategoryEvidence?.invoke(pin)}.getOrNull()?.takeIf{it in setOf("artwork","cosplay")}
-        return if(readNexusRatingSource(db,image)==pin)CorePreferenceEvidence.Work(checkNotNull(pin.sha256),facets.distinct(),category,reviewed) else null
+        return if(readNexusRatingSource(db,image)==pin)CorePreferenceEvidence.Work(checkNotNull(pin.sha256),facets.distinct(),category,reviewed,tierIdentities.distinct(),tierClassifications) else null
     }
 
     /** Exact digest lookup for generic Library evidence. Multiple retained
      * Core aliases contribute only agreed factual facets, not extra votes. */
-    fun retainedPreferenceWork(context:Context,sha:String):CorePreferenceEvidence.Work? {
+    fun retainedPreferenceWork(context:Context,sha:String,includeTierFacts:Boolean=false):CorePreferenceEvidence.Work? {
         if(!sha.matches(Regex("[0-9a-f]{64}")))return null
         val db=libraryDatabase(context).readableDatabase
         var result:CorePreferenceEvidence.Work?=null
@@ -7860,12 +8052,14 @@ object StandaloneRuntime {
             WHERE f.sha256=? AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             ORDER BY i.image_id""",arrayOf(sha)).use{r->
             while(r.moveToNext()){
-                val work=preferenceWork(db,r.getInt(0),r.getString(1))?:continue
+                val work=preferenceWork(db,r.getInt(0),r.getString(1),includeTierFacts)?:continue
                 val old=result
                 result=if(old==null)work else old.copy(
                     facets=old.facets.intersect(work.facets.toSet()).toList(),
                     category=old.category?.takeIf{it==work.category},
-                    identitiesReviewed=old.identitiesReviewed&&work.identitiesReviewed)
+                    identitiesReviewed=old.identitiesReviewed&&work.identitiesReviewed,
+                    tierIdentities=old.tierIdentities.intersect(work.tierIdentities.toSet()).toList(),
+                    tierClassifications=old.tierClassifications.intersect(work.tierClassifications))
             }
         }
         return result

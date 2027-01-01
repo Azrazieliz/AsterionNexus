@@ -10,6 +10,7 @@ import org.json.JSONArray
  * Complete roster snapshots are immutable while the common engine has a
  * pagination cursor. An incomplete external enumeration never unfollows. */
 internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(context.applicationContext,"nexus-art-source-v11.db",null,5) {
+    private val app=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE roster(source TEXT NOT NULL,account TEXT NOT NULL,revision TEXT NOT NULL,artist TEXT NOT NULL,handle TEXT NOT NULL,metadata TEXT NOT NULL, PRIMARY KEY(source,account,revision,artist))")
         db.execSQL("CREATE TABLE roster_head(source TEXT NOT NULL,account TEXT NOT NULL,revision TEXT NOT NULL,observed INTEGER NOT NULL, PRIMARY KEY(source,account))")
@@ -72,8 +73,14 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
     }
     fun reciprocal(pixivId:String,xId:String,handle:String,pixivUrl:String,xUrl:String){
         require(pixivId.matches(Regex("[1-9][0-9]*"))&&xId.matches(Regex("[1-9][0-9]*")))
-        writableDatabase.execSQL("INSERT OR REPLACE INTO profile_relation VALUES(?,?,?,?,?,?)",
+        val db=writableDatabase
+        val newlyRelated=!db.rawQuery("SELECT 1 FROM profile_relation WHERE pixiv_id=? AND x_id=?",arrayOf(pixivId,xId)).use{it.moveToFirst()}
+        db.execSQL("INSERT OR REPLACE INTO profile_relation VALUES(?,?,?,?,?,?)",
             arrayOf(pixivId,xId,handle,pixivUrl,xUrl,System.currentTimeMillis()))
+        // Existing verified identity evidence may now consolidate two
+        // presentation aliases; it never creates an owner judgment.
+        if(newlyRelated)runCatching{NexusPreferenceTiers.artistRelationChanged(app,pixivId,xId)}
+            .onFailure{android.util.Log.w("NexusArtCatalogue","Tier alias refresh deferred",it)}
     }
     fun reciprocalLinks(pixiv:Boolean,id:String):List<JSONObject>{
         val column=if(pixiv)"pixiv_id" else "x_id"

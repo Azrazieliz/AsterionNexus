@@ -155,7 +155,7 @@ class NexusGltfActivity : Activity() {
     private var usageSession=NexusUsageEvidence.session()
     private var usageChosen=false
     private fun observeModel(){
-        if(!renderReady||isFinishing||isDestroyed)return
+        if(NexusFileOpen.reviewInspection(this)||!renderReady||isFinishing||isDestroyed)return
         // The card itself, not its temporary reconstructed display GLB, is
         // the selected work. Never attach a constructed model hash to a card.
         val source=intent.getStringExtra("nexus_card_source")?.let(Uri::parse)?:intent.data?:return

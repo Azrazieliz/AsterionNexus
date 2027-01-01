@@ -474,6 +474,55 @@ internal object NexusLibraryDuplicateDiscovery {
     private fun reason(pair:PairWork,sha:String)=
         "Verified exact duplicate: ${pair.keeper.path} · SHA-256 $sha · pair ${pair.key} · both originals preserved"
 
+    /** Reopen the exact persisted duplicate comparison, never parse a
+     * filename as authority. Only the original typed pair, SHA and current
+     * provider revisions can enable the ordinary Review compare action. */
+    data class ReviewPair(val key:String,val donorUri:android.net.Uri,val keeperUri:android.net.Uri,val keeperName:String)
+    private fun reviewWork(c:Context,store:Store,row:NexusRegistry.OrganizationReview):Pair<PairWork,String>?{
+        val registry=NexusRegistry(c)
+        if(!registry.pendingOrganizationReview(row))return null
+        val key=Regex(" · pair ([0-9a-f]{64}) · both originals preserved$").find(row.reason())?.groupValues?.get(1)?:return null
+        val pair=store.priorPair(row.account(),key)?:return null
+        val donor=pair.donor
+        if(donor.id!=row.fsId()||donor.path!=row.path()||donor.bytes!=row.bytes())return null
+        val sha=registry.remote(row.account(),donor.id)?.sha256?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return null
+        if(reason(pair,sha)!=row.reason()||proof(store,registry,row.account(),donor,sha)<=0||
+            proof(store,registry,row.account(),pair.keeper,sha)<=0)return null
+        return pair to sha
+    }
+    /** Compare the actual current ordered pair against the exact earlier
+     * dismissed case in the same organization review ledger. */
+    fun ownerKeptPair(c:Context,a:NexusCloudOperations.Remote,aModified:Long,b:NexusCloudOperations.Remote,bModified:Long,sha:String):Boolean{
+        if(a.account!=b.account||a.fsId==b.fsId||a.bytes!=b.bytes||a.md5!=b.md5)return false
+        val registry=NexusRegistry(c)
+        fun member(r:NexusCloudOperations.Remote,time:Long)=Member(r.path,r.fsId,r.bytes,time,r.md5,"")
+        fun choices(value:Long)=listOf(value,value/1000L).distinct().filter{FgCloudRevision.canonicalMillis(it)==FgCloudRevision.canonicalMillis(value)}
+        for(am in choices(aModified))for(bm in choices(bModified)){
+            val first=member(a,am);val second=member(b,bm)
+            if(registry.keptOrganizationDuplicate(a.account,a.path,a.fsId,a.bytes,reason(pair(first,second),sha))||
+                registry.keptOrganizationDuplicate(b.account,b.path,b.fsId,b.bytes,reason(pair(second,first),sha)))return true
+        }
+        return false
+    }
+    fun reviewPair(c:Context,row:NexusRegistry.OrganizationReview):ReviewPair?=Store(c).use{store->
+        val (pair,_)=reviewWork(c,store,row)?:return@use null
+        if(!pair.donor.matches(NexusCloudIdentity.selected(c,pair.donor.uri(row.account())))||
+            !pair.keeper.matches(NexusCloudIdentity.selected(c,pair.keeper.uri(row.account()))))return@use null
+        ReviewPair(pair.key,pair.donor.uri(row.account()),pair.keeper.uri(row.account()),pair.keeper.path.substringAfterLast('/'))
+    }
+    fun confirmReviewPair(c:Context,row:NexusRegistry.OrganizationReview,expected:ReviewPair,active:()->Boolean):Boolean=Store(c).use{store->
+        val (pair,sha)=reviewWork(c,store,row)?:return@use false
+        val registry=NexusRegistry(c);val donor=pair.donor;val keeper=pair.keeper
+        if(expected.key!=pair.key||expected.donorUri!=donor.uri(row.account())||expected.keeperUri!=keeper.uri(row.account()))return@use false
+        fun remote(m:Member)=NexusCloudOperations.Remote(row.account(),m.id,m.path,m.bytes,m.md5)
+        fun current():Boolean=active()&&registry.pendingOrganizationReview(row)&&
+            proof(store,registry,row.account(),donor,sha)>0&&proof(store,registry,row.account(),keeper,sha)>0
+        if(!current())return@use false
+        val result=NexusCloudOperations.deleteAutomaticallyVerified(c,donor.uri(row.account()),remote(donor),pair.key,
+            NexusCloudOperations.Cleanup("duplicate",sha,remote(keeper),keeper.modified,sha),{!active()},::current)
+        result.state=="DELETED"&&NexusCloudOperations.confirmedVerifiedCleanupDeparture(c,row.account(),donor.id,pair.key,"duplicate")
+    }
+
     private fun refreshPending(catalogue:FgTeraboxSearchIndex,registry:NexusRegistry,store:Store,account:String,
                                frontier:FgTeraboxSearchIndex.PreviewFrontier,pair:PairWork,sha:String,
                                scopeCurrent:()->Boolean):Boolean{

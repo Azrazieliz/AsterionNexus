@@ -56,12 +56,41 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,10){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,11){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
             studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db);junkSuggestionSchema(db);junkProfileSchema(db);appearanceSchema(db);preferenceSchema(db)
+            activitySchema(db)
+        }
+        /** Normalized exact video receipt keys from the existing member
+         * record. No JSON SQL dependency, no original/frame retrieval. */
+        private fun activitySchema(db:SQLiteDatabase){
+            db.execSQL("ALTER TABLE work ADD COLUMN activity_path TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE work ADD COLUMN activity_bytes INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("ALTER TABLE work ADD COLUMN activity_modified INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE work ADD COLUMN activity_checksum TEXT NOT NULL DEFAULT ''")
+            db.execSQL("""CREATE TABLE activity_dirty(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT NOT NULL,
+                remote_id INTEGER NOT NULL,UNIQUE(account,remote_id))""")
+            db.execSQL("CREATE INDEX video_activity_dirty_scope ON activity_dirty(account,seq)")
+            fun mark(a:String)="INSERT INTO activity_dirty(account,remote_id) SELECT $a.account,$a.fs_id WHERE $a.fs_id>0 ON CONFLICT(account,remote_id) DO UPDATE SET seq=excluded.seq;"
+            db.execSQL("CREATE TRIGGER video_activity_insert AFTER INSERT ON work BEGIN "+mark("NEW")+" END")
+            db.execSQL("CREATE TRIGGER video_activity_update AFTER UPDATE OF state,activity_path,activity_bytes,activity_modified,activity_checksum ON work WHEN OLD.state IS NOT NEW.state OR OLD.activity_path IS NOT NEW.activity_path OR OLD.activity_bytes IS NOT NEW.activity_bytes OR OLD.activity_modified IS NOT NEW.activity_modified OR OLD.activity_checksum IS NOT NEW.activity_checksum BEGIN "+mark("NEW")+" END")
+            db.execSQL("CREATE TRIGGER video_activity_delete AFTER DELETE ON work BEGIN "+mark("OLD")+" END")
+            var account="";var id=-1L
+            while(true){
+                val page=db.rawQuery("SELECT account,fs_id,member FROM work WHERE (account>? OR (account=? AND fs_id>?)) ORDER BY account,fs_id LIMIT 128",
+                    arrayOf(account,account,id.toString())).use{r->buildList{while(r.moveToNext())add(Triple(r.getString(0),r.getLong(1),r.getString(2)))}}
+                if(page.isEmpty())break
+                for((scope,objectId,raw)in page){
+                    val member=runCatching{Member.from(JSONObject(raw))}.getOrNull()
+                    if(member!=null&&member.id==objectId)
+                        db.execSQL("UPDATE work SET activity_path=?,activity_bytes=?,activity_modified=?,activity_checksum=? WHERE account=? AND fs_id=?",
+                            arrayOf(member.path,member.bytes,com.openlocal.office.core.FgCloudRevision.canonicalMillis(member.modified),member.md5,scope,objectId))
+                }
+                account=page.last().first;id=page.last().second
+            }
         }
         private fun studySchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
@@ -301,7 +330,7 @@ internal object NexusVideoFrameAutomation {
             db.execSQL("DELETE FROM video_junk_suggestion")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..9&&newVersion==10)
+            require(oldVersion in 1..10&&newVersion==11)
             if(oldVersion==1){
                 studySchema(db)
                 // V1 completed sets are anchors for deeper study, not discarded.
@@ -318,6 +347,7 @@ internal object NexusVideoFrameAutomation {
             // sufficient for the new identical shared texture representation.
             // Reproject only retained metadata; never reacquire/decode originals.
             if(oldVersion<10)db.execSQL("UPDATE video_preference_transfer SET done=0,due=0")
+            activitySchema(db)
         }
         private fun preferenceSchema(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE IF NOT EXISTS video_preference_frontier(account TEXT NOT NULL,producer TEXT NOT NULL,after_id INTEGER NOT NULL,PRIMARY KEY(account,producer))""")
@@ -479,6 +509,15 @@ internal object NexusVideoFrameAutomation {
         fun junkCurrent(account:String,sourceKey:String):Pair<String,String>?=readableDatabase.rawQuery(
             "SELECT e.event_id,e.judgement FROM video_junk_current c JOIN video_junk_event e ON e.event_id=c.event_id WHERE c.account=? AND c.source_key=?",
             arrayOf(account,sourceKey)).use{r->if(r.moveToFirst())r.getString(0) to r.getString(1)else null}
+        fun recentJunk(accounts:Set<String>,limit:Int):List<JunkDecision>{
+            if(accounts.isEmpty())return emptyList()
+            return readableDatabase.rawQuery("SELECT e.event_id,e.account,e.source_key,e.fs_id,e.original_sha,e.judgement FROM video_junk_current c "+
+                "JOIN video_junk_event e ON e.event_id=c.event_id WHERE e.judgement<>'withdrawn' AND e.account IN ("+
+                accounts.joinToString(","){"?"}+") ORDER BY e.observed_at DESC,e.event_id DESC LIMIT ?",
+                (accounts.toList()+limit.toString()).toTypedArray()).use{q->buildList{
+                    while(q.moveToNext())add(JunkDecision(q.getString(0),q.getString(1),q.getString(2),q.getLong(3),q.getString(4),q.getString(5)))
+                }}
+        }
         data class CleanupLabel(val event:String,val source:String,val id:Long,val sha:String)
         fun dueExplicitCleanup(account:String,now:Long):List<CleanupLabel>{
             val db=writableDatabase
@@ -787,7 +826,9 @@ internal object NexusVideoFrameAutomation {
                     if(previous==null||previous.first.first!=sourceKey||previous.first.second!=edge.producer||previous.first.third=="retired"){
                         if(previous!=null)deleteStudy(db,account,previous.second,previous.first.second)
                         val row=ContentValues().apply{put("account",account);put("fs_id",member.id);put("member",member.json().toString())
-                            put("source_key",sourceKey);put("producer",edge.producer);put("state","pending")}
+                            put("source_key",sourceKey);put("producer",edge.producer);put("state","pending")
+                            put("activity_path",member.path);put("activity_bytes",member.bytes)
+                            put("activity_modified",com.openlocal.office.core.FgCloudRevision.canonicalMillis(member.modified));put("activity_checksum",member.md5)}
                         db.insertWithOnConflict("work",null,row,SQLiteDatabase.CONFLICT_REPLACE)
                     }
                 }
@@ -1450,22 +1491,34 @@ internal object NexusVideoFrameAutomation {
      * checking occurs before any retained suggestion is shown. */
     data class JunkSuggestion(val account:String,val path:String,val fsId:Long,val bytes:Long,val md5:String,val sha:String,val basis:String,
                               val observedFraction:Double,val heldPrecisionLower:Double,val profile:String)
-    fun reviewSuggestions(c:Context,accounts:Set<String>,offset:Int,limit:Int,signal:CancellationSignal):List<JunkSuggestion>{
-        if(accounts.isEmpty())return emptyList()
-        val observer=retained(c,signal)?:return emptyList()
-        val result=mutableListOf<JunkSuggestion>();var skipped=0
+    data class JunkQueue(val rows:List<JunkSuggestion>,val count:Long,val anchor:Pair<Long,JunkSuggestion>?=null)
+    fun reviewSuggestions(c:Context,accounts:Set<String>,offset:Int,limit:Int,signal:CancellationSignal):List<JunkSuggestion> =
+        reviewSuggestionQueue(c,accounts,offset.toLong(),limit,signal,false).rows
+
+    /** Exact count of admitted current suggestions, without accumulating the
+     * media or repeating OFFSET scans to determine the total. Count and a
+     * bounded page use the same validated membership predicate. */
+    fun reviewSuggestionQueue(c:Context,accounts:Set<String>,offset:Long,limit:Int,signal:CancellationSignal,countAll:Boolean=true,anchorKey:String?=null):JunkQueue{
+        require(offset>=0&&limit>=0)
+        if(accounts.isEmpty())return JunkQueue(emptyList(),0)
+        val observer=retained(c,signal)?:return JunkQueue(emptyList(),0)
+        val result=mutableListOf<JunkSuggestion>();var skipped=0L
+        val seen=hashSetOf<String>()
+        var anchor:Pair<Long,JunkSuggestion>?=null
+        fun full()=!countAll&&result.size>=limit
         Store(c).use{store->
             for(account in accounts.sorted()){
                 val roots=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)
                 for(profile in JUNK_PROFILES){
-                val firstResult=result.size;val firstSkipped=skipped
+                val firstResult=result.size;val firstSkipped=skipped;val priorAnchor=anchor
+                val admitted=mutableListOf<String>()
                 try{
                     val provider=FgTeraboxClient.forScope(c,account)
                     FgTeraboxSearchIndex(c,provider,account,null).use{index->
                         val generation=index.artworkIntakeFrontier().generation
                         val model=currentJunkModel(store,account,profile,observer,index,generation,roots)?:return@use
                         var after=0L
-                        while(result.size<limit){
+                        while(!full()){
                             signal.throwIfCanceled()
                             val page=store.suggestions(account,observer.key,model,after,32)
                             if(page.isEmpty())break
@@ -1474,9 +1527,16 @@ internal object NexusVideoFrameAutomation {
                                 if(!allowedJunk(m,roots)||!index.duplicateMemberCurrent(generation,m.path,m.id,m.bytes,m.modified,m.md5))continue
                                 val value=row.evidence
                                 if(!value.optBoolean("suggestedJunk")||value.optString("originalSha256")!=row.sha||value.optString("study")!=row.study)continue
-                                if(skipped<offset){skipped++;continue}
-                                result.add(JunkSuggestion(account,m.path,m.id,m.bytes,m.md5,row.sha,model.basis,value.getDouble("observedFraction"),value.getDouble("heldPrecisionLower95"),profile))
-                                if(result.size>=limit)break
+                                val source=account+":"+m.id+":"+row.sha
+                                if(!seen.add(source))continue
+                                admitted.add(source)
+                                val indexInQueue=skipped++
+                                if(indexInQueue>=offset&&result.size<limit||anchorKey=="video:"+source){
+                                    val candidate=JunkSuggestion(account,m.path,m.id,m.bytes,m.md5,row.sha,model.basis,value.getDouble("observedFraction"),value.getDouble("heldPrecisionLower95"),profile)
+                                    if(indexInQueue>=offset&&result.size<limit)result.add(candidate)
+                                    if(anchorKey=="video:"+source)anchor=indexInQueue to candidate
+                                }
+                                if(full())break
                             }
                         }
                         current(c,observer,signal)
@@ -1488,13 +1548,29 @@ internal object NexusVideoFrameAutomation {
                     signal.throwIfCanceled()
                     while(result.size>firstResult)result.removeAt(result.lastIndex)
                     skipped=firstSkipped
+                    anchor=priorAnchor
+                    seen.removeAll(admitted.toSet())
                 }
-                if(result.size>=limit)break
+                if(full())break
                 }
-                if(result.size>=limit)break
+                if(full())break
             }
         }
-        return result
+        return JunkQueue(result,skipped,anchor)
+    }
+    data class JunkDecision(val event:String,val account:String,val key:String,val fsId:Long,val sha:String,val judgement:String)
+    fun recentJunkDecisions(c:Context,accounts:Set<String>,limit:Int=50):List<JunkDecision>{
+        require(limit in 1..250)
+        if(!c.applicationContext.getDatabasePath("nexus_e08_video_frame_automation.sqlite").isFile)return emptyList()
+        return Store(c).use{it.recentJunk(accounts,limit)}
+    }
+    fun withdrawJunkDecision(c:Context,decision:JunkDecision,signal:CancellationSignal):Boolean{
+        val row=NexusRegistry(c).remote(decision.account,decision.fsId)?:return false
+        if(row.sha256!=decision.sha)return false
+        val target=prepareOwnerJunkJudgement(c,decision.account,row.path,decision.fsId,row.length,signal)?:return false
+        if(target.sourceKey!=decision.key||target.sha!=decision.sha||target.expectedEvent!=decision.event)return false
+        recordOwnerJunkJudgement(c,target,"withdrawn",java.util.UUID.randomUUID().toString(),signal)
+        return true
     }
     fun dismissJunkSuggestion(c:Context,row:JunkSuggestion,signal:CancellationSignal){
         val target=prepareSuggestedJunkJudgement(c,row,signal)?:error("Exact suggestion source unavailable")
@@ -1626,6 +1702,10 @@ internal object NexusVideoFrameAutomation {
         return Slice(more,if(pending)System.currentTimeMillis()+15*60_000L else 0L)
     }
 
+    @Volatile private var activityProjectionReady=false
+    fun prepareActivityProjection(c:Context){
+        if(!activityProjectionReady){Store(c).use{it.writableDatabase};activityProjectionReady=true}
+    }
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         val owner=Thread.currentThread()
         val finished=AtomicBoolean(false)
@@ -1752,6 +1832,7 @@ internal object NexusVideoFrameAutomation {
                             }
                             if(work!=null&&active()){
                                 val member=work
+                                var receipt:com.ailm.android.runtime.NexusAutomationActivityJournal.Handle?=null
                                 try{
                                     if(!allowed(member,excluded(account))){store.finish(account,member,observer.key,"retired")}
                                     else if(!index.duplicateMemberCurrent(frontier.generation,member.path,member.id,member.bytes,member.modified,member.md5)){
@@ -1760,6 +1841,10 @@ internal object NexusVideoFrameAutomation {
                                     }else NexusPhoneBudget.exclusive(c,signal){
                                         val live=NexusCloudIdentity.selected(c,member.uri(account))
                                         check(member.matches(live)&&live.account==account)
+                                        receipt=com.ailm.android.runtime.NexusAutomationActivityJournal.begin(c,
+                                            com.ailm.android.runtime.NexusAutomationActivityJournal.Source(member.uri(account).toString(),
+                                                member.path,"video",account,member.id,member.bytes,member.modified,member.md5),
+                                            "Video analysis","Observing video frames and temporal evidence")
                                         val admission=NexusIntegratedExecutables.retained(c,observer.pin).admission
                                         require(member.bytes<=admission.maximumScratchStorageBytes&&member.bytes<=NexusPhoneBudget.spendable(c.cacheDir)/3)
                                         val existing=NexusCloudIdentity.verifiedRegistration(c,live)
@@ -1779,8 +1864,10 @@ internal object NexusVideoFrameAutomation {
                                                 current(c,observer,signal)
                                                 check(index.duplicateMemberCurrent(frontier.generation,member.path,member.id,member.bytes,member.modified,member.md5))
                                             }
-                                            if(store.previous(account,member,observer.key)?.optBoolean("completeSamplePolicy")!=true)
+                                            if(store.previous(account,member,observer.key)?.optBoolean("completeSamplePolicy")!=true){
                                                 store.finish(account,member,observer.key,"partial",System.currentTimeMillis()+60_000L)
+                                                receipt?.finish("Video checkpoint saved","unresolved")
+                                            }else receipt?.finish("Video observation complete")
                                         }
                                         if(existing!=null){
                                             NexusCloudRetention.processingFile(c,existing){!active()}.use{source->observe(source.file,existing.sha256)}
@@ -1805,7 +1892,9 @@ internal object NexusVideoFrameAutomation {
                                     if(prior?.optBoolean("completeSamplePolicy")!=true)
                                         store.finish(account,member,observer.key,if(prior==null)"pending" else "partial",
                                             maxOf(System.currentTimeMillis()+15*60_000L,until?:0L))
-                                }
+                                    receipt?.finish("Video processing failed; checkpoint retained","failed",
+                                        com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=failure.javaClass.simpleName))
+                                }finally{receipt?.close()}
                             }
                             store.earliest(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
                         }
