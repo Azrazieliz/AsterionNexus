@@ -218,6 +218,108 @@ internal object NexusGroundedOpenConcepts {
     private fun qualified(term:JSONObject)=NexusRawAttributeEvidence.qualified(term)&&array(term.getJSONArray("heldLabels")).all{
         it.getLong("groups")>=2L&&it.getDouble("localAgreement")>0.5
     }
+    /** A failed, fully traversed ordinary concept can actively look for
+     * independent regional source assertions. Consult existing registered
+     * public sources through the protected, non-acquiring Download search
+     * path. Only an independently signed annotation of already-owned exact
+     * original bytes can enter the existing named-region evaluation queue.
+     * The name is a discovery term, never a new K07 semantic binding. */
+    @Synchronized fun runResearchSlice(c:Context,signal:CancellationSignal):Boolean{
+        val auth=try{authority(c,signal)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();return false}
+        if(auth.trust.getJSONObject("trustedKeys").length()==0)return false
+        return LocalDatabase(c).use localScope@{local->
+            val db=local.writableDatabase;install(db)
+            if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_candidate'",null).use{it.moveToFirst()})
+                return@localScope false
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_regional_research_agenda(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
+                epoch INTEGER NOT NULL,source TEXT NOT NULL DEFAULT '',after_work TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
+            val target=db.rawQuery("""SELECT q.scope,q.basis,q.concept,q.epoch,q.diagnostics,COALESCE(a.epoch,-1),COALESCE(a.source,''),COALESCE(a.after_work,'')
+                FROM nx_e08_semantic_candidate q JOIN nx_e08_semantic_work w USING(scope,basis,concept)
+                LEFT JOIN nx_e08_regional_research_agenda a USING(scope,basis,concept)
+                WHERE q.epoch=w.epoch AND w.attempted=w.epoch
+                  AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=q.scope AND m.basis=q.basis AND m.concept=q.concept)
+                  AND (a.epoch IS NULL OR a.epoch<>q.epoch OR a.due<=?)
+                ORDER BY COALESCE(a.due,0),q.concept LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{r->
+                if(!r.moveToFirst())null else Array<String>(8){i->r.getString(i)}
+            }?:return@localScope false
+            val scope=target[0];val basis=target[1];val concept=target[2];val epoch=target[3].toLong()
+            val oldEpoch=target[5].toLong()
+            var sourceId=target[6].takeIf{oldEpoch==epoch}.orEmpty()
+            var after=target[7].takeIf{oldEpoch==epoch}.orEmpty()
+            fun save(delay:Long){
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_regional_research_agenda VALUES(?,?,?,?,?,?,?)",
+                    arrayOf(scope,basis,concept,epoch,sourceId,after,System.currentTimeMillis()+delay))
+            }
+            val diagnostic=JSONObject(target[4]);val fitted=diagnostic.optInt("androidFittedPageCount",0)
+            if(diagnostic.optString("schema")!="asterion.e08-weak-semantic-fit/1"||fitted<=0||
+                diagnostic.optJSONArray("models")?.length()!=0){save(24L*60*60*1000);return@localScope false}
+            val term=NexusCoreRecognitionNative(c).ordinarySemanticTerm(concept,signal)
+            if(term==null||term.scope!="subject"){save(24L*60*60*1000);return@localScope false}
+            fun stillDue():Boolean=db.rawQuery("""SELECT 1 FROM nx_e08_semantic_work w WHERE scope=? AND basis=? AND concept=? AND epoch=? AND attempted=epoch
+                AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_model m WHERE m.scope=w.scope AND m.basis=w.basis AND m.concept=w.concept)""",
+                arrayOf(scope,basis,concept,epoch.toString())).use{it.moveToFirst()}
+            fun normal(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC).trim().lowercase(java.util.Locale.ROOT)
+            val sources=NexusDownloadV11Store(c).use{it.sources("Artworks").filter{s->s.enabled&&NexusDownloadV11SourceFrontier.registered(s)}
+                .sortedBy{it.id}}
+            if(oldEpoch==epoch&&sourceId.isEmpty()&&after.isEmpty())NexusDownloadV11Store(c).use{store->
+                for(source in sources){
+                    val query="e08-regional-evidence:"+p.digest(term.taxonomy+":"+concept+":"+epoch+":"+source.id)
+                    if(store.position(source.id,source.module,NexusDownloadV11Contract.Scope.SEARCH,query).complete)
+                        store.resetPosition(source.id,source.module,NexusDownloadV11Contract.Scope.SEARCH,query)
+                }
+            }
+            val selected=sources.firstOrNull{it.id>=sourceId}
+            if(selected==null){sourceId="";after="";save(7L*24*60*60*1000);return@localScope false}
+            if(selected.id!=sourceId){sourceId=selected.id;after=""}
+            val key="e08-regional-evidence:"+p.digest(term.taxonomy+":"+concept+":"+epoch+":"+sourceId)
+            try{
+                signal.throwIfCanceled();if(!stillDue())return@localScope false
+                val complete=if(after.isEmpty())NexusDownloadV11Runtime.regionalAnnotationSearch(c,selected,term.name,key){signal.isCanceled||!stillDue()}
+                    else NexusDownloadV11Store(c).use{it.position(sourceId,"Artworks",NexusDownloadV11Contract.Scope.SEARCH,key).complete}
+                val page=NexusDownloadV11Store(c).use{it.regionalEvidencePage(selected.id,key,after,32)}
+                var found=false
+                NexusDownloadV11Store(c).use{store->
+                    for(w in page){
+                        signal.throwIfCanceled();if(!stillDue())return@localScope found
+                        val retained=store.retainRegionalResearch(w,key,auth.trust).filter{normal(it.claim.name)==normal(term.name)}
+                        for((label,claims) in retained.groupBy{it.claim.key}){
+                            val claim=claims.first().claim
+                            val current=store.namedRegionClaims(claim.sha,claim.bytes,auth.trust).filter{it.claim.key==label}
+                            if(current.isEmpty())continue
+                            val fingerprint=p.digest(JSONObject().put("claims",JSONArray(current.map{it.claim.receipt+":"+it.publication}.sorted())))
+                            db.beginTransactionNonExclusive();try{
+                                val old=db.rawQuery("SELECT source_receipts FROM nx_e08_named_source WHERE concept=? AND sha=?",arrayOf(label,claim.sha))
+                                    .use{r->if(r.moveToFirst())r.getString(0)else null}
+                                if(old!=fingerprint){
+                                    db.execSQL("INSERT OR REPLACE INTO nx_e08_named_source VALUES(?,?,?,?)",arrayOf(label,claim.sha,claim.bytes,fingerprint))
+                                    db.execSQL("INSERT OR IGNORE INTO nx_e08_named_concept(concept) VALUES(?)",arrayOf(label))
+                                    db.execSQL("UPDATE nx_e08_named_concept SET due=0 WHERE concept=?",arrayOf(label))
+                                    found=true
+                                }
+                                db.setTransactionSuccessful()
+                            }finally{db.endTransaction()}
+                        }
+                        // Source evidence is retained before checkpoint;
+                        // process death only repeats an idempotent admission.
+                        after=w.id;save(0L)
+                    }
+                }
+                if(page.size<32){
+                    after=""
+                    if(complete){
+                        val next=sources.firstOrNull{it.id>sourceId}
+                        sourceId=next?.id.orEmpty()
+                        save(if(next==null)7L*24*60*60*1000 else 0L)
+                    }else save(60_000L)
+                }else save(0L)
+                found||page.isNotEmpty()||!complete
+            }catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:InterruptedException){signal.throwIfCanceled();save(60_000L);false}
+            catch(_:Exception){signal.throwIfCanceled();save(15*60_000L);false}
+        }
+    }
+
     /** Actual current native evaluation follows evidence arrival. No further
      * training on the raw encoder, no owner preference, no canonical write. */
     @Synchronized fun runSlice(c:Context,signal:CancellationSignal):Boolean{

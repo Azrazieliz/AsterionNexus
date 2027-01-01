@@ -1920,7 +1920,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     internal data class NamedRegionClaim(val claim:NexusNamedRegionSource.Claim,val publisher:String,val publication:String,
         val lineage:NexusDepictionIndependence.Lineage)
-    internal fun namedRegionClaims(sha:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim> =
+    private fun originallyBoundNamedRegionClaims(sha:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim> =
         publicArtworkPublications(sha,bytes).flatMap{row->
             val actual=row.current.optJSONArray(NexusNamedRegionSource.FIELD)?:return@flatMap emptyList()
             val old=row.retained.optJSONArray(NexusNamedRegionSource.FIELD)?:return@flatMap emptyList()
@@ -1934,6 +1934,85 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 NamedRegionClaim(claim,row.publisher,row.publication,lineage)
             }
         }.distinctBy{it.claim.receipt to it.publication}
+
+    /** Additional independently signed region metadata is useful even if
+     * the drawing is already owned through a different route. Keep the
+     * publisher observation separate from acquisition/owned bindings. */
+    private fun ensureRegionalResearch(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS e08_regional_research(sha TEXT NOT NULL,bytes INTEGER NOT NULL,
+            work_id TEXT NOT NULL,source_id TEXT NOT NULL,query TEXT NOT NULL,member_version TEXT NOT NULL,facts_digest TEXT NOT NULL,
+            PRIMARY KEY(sha,bytes,work_id,query)) WITHOUT ROWID""")
+    }
+    private fun regionEvidenceDigest(w:Work,m:Member):String{
+        val facts=json(w.metadata)
+        return NexusCorpusProtocol.digest(JSONObject().put("page",facts.optString("workUrl")).put("memberUrl",m.url)
+            .put("memberVersion",memberVersion(m)).put("lineage",facts.optJSONObject(NexusDepictionIndependence.FIELD))
+            .put("annotations",facts.optJSONArray(NexusNamedRegionSource.FIELD)))
+    }
+    internal fun regionalEvidencePage(sourceId:String,key:String,after:String,limit:Int):List<Work>{
+        require(key.startsWith("e08-regional-evidence:")&&limit>0)
+        val db=readableDatabase
+        return query(db,"""SELECT DISTINCT w.* FROM search_results r JOIN works w ON w.id=r.work_id
+            WHERE r.source_id=? AND r.query=? AND r.module='Artworks' AND w.source_id=r.source_id
+            AND w.module=r.module AND w.id>? AND w.removed=0 AND w.inventory=1
+            AND instr(w.metadata,?)>0 ORDER BY w.id LIMIT ?""",
+            listOf(sourceId,key,after,NexusNamedRegionSource.FIELD,limit.toString())){work(db,it)}
+    }
+    private fun exactRegionalResearchClaims(db:SQLiteDatabase,w:Work,key:String,hash:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim>{
+        if(!key.startsWith("e08-regional-evidence:")||w.module!="Artworks"||!w.completeInventory||NexusDownloadPublisherAccess.blocks(w))return emptyList()
+        val src=source(db,w.sourceId,w.module)?.takeIf{it.enabled&&NexusDownloadV11SourceFrontier.registered(it)}?:return emptyList()
+        val member=w.members.singleOrNull()?.takeIf{m->m.method=="direct"&&m.mime.startsWith("image/")&&sha(m.sha256)==hash&&m.bytes==bytes&&
+            !json(m.metadata).optBoolean("refreshLocator")}?:return emptyList()
+        val current=query(db,"""SELECT 1 FROM search_results r JOIN works w ON w.id=r.work_id JOIN members m ON m.work_id=w.id
+            WHERE r.query=? AND r.source_id=? AND r.work_id=? AND w.removed=0 AND m.id=? AND m.version=? AND m.active=1 AND m.removed=0 LIMIT 1""",
+            listOf(key,src.id,w.id,member.id,memberVersion(member))){it.getInt(0)}.isNotEmpty()
+        if(!current)return emptyList()
+        val facts=json(w.metadata)
+        val publisher=NexusPublicIdentityLead.publisher(src.url)?:return emptyList()
+        if(NexusPublicIdentityLead.publisher(facts.optString("workUrl"))!=publisher)return emptyList()
+        val lineage=NexusDepictionIndependence.parse(facts)?:return emptyList()
+        val annotations=facts.optJSONArray(NexusNamedRegionSource.FIELD)?:return emptyList()
+        val publication=NexusCorpusProtocol.digest(src.id+":"+w.id+":"+memberVersion(member))
+        return (0 until annotations.length()).mapNotNull{index->
+            val row=annotations.optJSONObject(index)?:return@mapNotNull null
+            val claim=NexusNamedRegionSource.verify(row,trust,publisher,hash,bytes)?:return@mapNotNull null
+            NamedRegionClaim(claim,publisher,publication,lineage)
+        }.distinctBy{it.claim.receipt to it.publication}
+    }
+    /** The source declaration and independent signature must both bind the
+     * already verified exact original. Searching a concept never downloads
+     * the original, creates an ownership receipt or an acquisition grant. */
+    internal fun retainRegionalResearch(w:Work,key:String,trust:JSONObject):List<NamedRegionClaim>{
+        val member=w.members.singleOrNull()?:return emptyList()
+        val hash=sha(member.sha256)?:return emptyList();val bytes=member.bytes?.takeIf{it>0}?:return emptyList()
+        val owned=com.ailm.android.runtime.StandaloneRuntime.e08SemanticOriginal(hash,Long.MAX_VALUE)?.takeIf{it.bytes==bytes}
+            ?:return emptyList()
+        if(!com.ailm.android.runtime.StandaloneRuntime.e08SemanticOriginalCurrent(owned)||isRemovedOriginal(hash,bytes))return emptyList()
+        val db=writableDatabase;ensureRegionalResearch(db)
+        return tx{d->
+            val actual=query(d,"SELECT * FROM works WHERE id=? AND removed=0",listOf(w.id)){work(d,it)}.singleOrNull()?:return@tx emptyList()
+            if(actual!=w||!com.ailm.android.runtime.StandaloneRuntime.e08SemanticOriginalCurrent(owned))return@tx emptyList()
+            val claims=exactRegionalResearchClaims(d,actual,key,hash,bytes,trust)
+            if(claims.isNotEmpty())d.execSQL("INSERT OR REPLACE INTO e08_regional_research VALUES(?,?,?,?,?,?,?)",
+                arrayOf(hash,bytes,w.id,w.sourceId,key,memberVersion(member),regionEvidenceDigest(w,member)))
+            claims
+        }
+    }
+    private fun researchedNamedRegionClaims(hash:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim>{
+        if(isRemovedOriginal(hash,bytes))return emptyList()
+        val db=readableDatabase
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='e08_regional_research'",null).use{it.moveToFirst()})return emptyList()
+        val retained=query(db,"""SELECT r.query,r.source_id AS research_source_id,r.member_version,r.facts_digest,w.* FROM e08_regional_research r
+            JOIN works w ON w.id=r.work_id WHERE r.sha=? AND r.bytes=? AND w.removed=0""",listOf(hash,bytes.toString())){row->
+            val w=work(db,row);val member=w.members.singleOrNull()
+            if(w.sourceId!=row.s("research_source_id")||member==null||memberVersion(member)!=row.s("member_version")||
+                regionEvidenceDigest(w,member)!=row.s("facts_digest"))null else w to row.s("query")
+        }.filterNotNull()
+        return retained.flatMap{(w,key)->exactRegionalResearchClaims(db,w,key,hash,bytes,trust)}
+    }
+    internal fun namedRegionClaims(sha:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim> =
+        (originallyBoundNamedRegionClaims(sha,bytes,trust)+researchedNamedRegionClaims(sha,bytes,trust))
+            .distinctBy{it.claim.receipt to it.publication}
 
     /** Unsigned source claims are separate from the independent evaluator
      * route. Require exact ordinary direct original locator and current vs

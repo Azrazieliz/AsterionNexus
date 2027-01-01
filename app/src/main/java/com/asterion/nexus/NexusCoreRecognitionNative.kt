@@ -319,7 +319,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     /** Resolve canonical semantic scope without a selected E08
      * interpretation: a whole-image statistical model is only useful for
      * a signed K07 illustration-wide term, never an identity or attribute. */
-    internal fun ordinarySemanticScope(term:String,signal:CancellationSignal):String?{
+    internal data class OrdinarySemanticTerm(val name:String,val scope:String,val taxonomy:String)
+    internal fun ordinarySemanticTerm(term:String,signal:CancellationSignal):OrdinarySemanticTerm?{
         val family=Regex("^[A-Z]{2}").find(term)?.value?:return null
         if(family in setOf("CH","SE","RT"))return null
         fun catalog():NexusPrivateReviewSource.Binding?{
@@ -328,14 +329,18 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             return (installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).singleOrNull()
         }
         val pin=catalog()?:return null
-        val scope=openCatalog(pin,signal).use{reader->
+        val value=openCatalog(pin,signal).use{reader->
             semanticTerm(reader,pin,family,term,signal,signal::throwIfCanceled)?.takeIf{it.optString("lifecycle")=="active"
-                &&p.sha.matches(it.optString("entryDigest"))}?.optString("taxonomyScope")?.takeIf{it in setOf("image","subject")}
+                &&p.sha.matches(it.optString("entryDigest"))}?.let{row->
+                    val scope=row.optString("taxonomyScope");val name=row.optString("canonicalName")
+                    if(scope in setOf("image","subject")&&name.isNotBlank())OrdinarySemanticTerm(name,scope,pin.sha)else null
+                }
         }
         signal.throwIfCanceled()
         require(catalog()==pin)
-        return scope
+        return value
     }
+    internal fun ordinarySemanticScope(term:String,signal:CancellationSignal):String?=ordinarySemanticTerm(term,signal)?.scope
 
     /** Canonical name resolution stays independent of the raw numerical
      * bank, and never grants identity or a confirmed region classification. */

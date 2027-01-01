@@ -439,14 +439,14 @@ internal object NexusKnowledgeAutonomy {
                 }
                 if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
                 if(domainTurn==4){
-                    val turn=turns.getInt("namedTaxonomyTurn",0)%6
-                    check(turns.edit().putInt("namedTaxonomyTurn",(turn+1)%6).commit())
+                    val turn=turns.getInt("namedTaxonomyTurn",0)%7
+                    check(turns.edit().putInt("namedTaxonomyTurn",(turn+1)%7).commit())
                     fun safe(work:()->Boolean)=try{work()}catch(cancel:OperationCanceledException){throw cancel}
                         catch(_:Exception){signal.throwIfCanceled();false}
                     val work=listOf<()->Boolean>({NexusObservedTaxonomyDiscovery.runSlice(c,signal)},
                         {NexusE08RawApertures.investigateUnlabeled(c,signal)},{NexusGroundedOpenConcepts.runSlice(c,signal)},
                         {NexusPublicRegionHypothesis.runSlice(c,signal)},{NexusOrdinaryE08Motifs.runSlice(c,signal)},
-                        {NexusRawOrdinaryE08Motifs.runSlice(c,signal)})
+                        {NexusRawOrdinaryE08Motifs.runSlice(c,signal)},{NexusGroundedOpenConcepts.runResearchSlice(c,signal)})
                     if(work.indices.any{safe(work[(turn+it)%work.size])})return true
                 }
                 if(domainTurn==5){

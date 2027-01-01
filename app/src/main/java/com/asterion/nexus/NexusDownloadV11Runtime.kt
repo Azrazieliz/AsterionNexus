@@ -326,6 +326,17 @@ internal object NexusDownloadV11Runtime {
      * separately from private Library search. */
     fun search(context:Context,module:String?,sourceId:String?,query:String,stop:()->Boolean):List<Work> =
         searchPass(context,module,sourceId,query,query.trim(),false,stop)
+    /** Exact public taxonomy name research on an already registered,
+     * enabled source. This is a private metadata search membership, not
+     * an acquisition objective, follow, transfer or owner selection. */
+    internal fun regionalAnnotationSearch(c:Context,source:Source,publicName:String,key:String,stop:()->Boolean):Boolean{
+        require(key.startsWith("e08-regional-evidence:")&&source.module=="Artworks"&&publicSearchTerm(publicName))
+        require(source.enabled&&NexusDownloadV11SourceFrontier.registered(source))
+        val current=NexusDownloadV11Store(c).use{it.source(source.id,source.module)}
+        require(current==source)
+        searchPass(c,source.module,source.id,publicName,key,false,stop)
+        return NexusDownloadV11Store(c).use{it.position(source.id,source.module,Scope.SEARCH,key).complete}
+    }
     private fun searchProbe(url:String,module:String,title:String,variant:String?=null):Source{
         val raw=transient(url,module,title)
         val prefix="search-probe\u0000"+module+"\u0000"+url
