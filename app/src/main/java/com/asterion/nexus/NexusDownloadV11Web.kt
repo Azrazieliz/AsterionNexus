@@ -713,6 +713,10 @@ internal object NexusDownloadV11Web : Adapter {
             val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName")))+typedAliases+listOfNotNull(relAuthor))
                 .map{it.filter(String::isNotBlank).distinct()}.filter{it.size>1}
             if(aliasGroups.isNotEmpty())put("searchIdentityAliases",JSONArray(aliasGroups.map{JSONArray(it)}))
+            if(selected.isNotEmpty()){
+                val creditWitnesses=NexusDownloadCreatorProfileEvidence.credits(doc,selected,structured(doc))
+                if(creditWitnesses.length()>0)put("publisherCreatorEvidence",creditWitnesses)
+            }
 
 
 
@@ -1407,7 +1411,12 @@ internal object NexusDownloadV11Web : Adapter {
         state.remove("detailTurns")
         fun inspectCard(card:Card){
             active(stop)
-            val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+            val observed=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+            val work=if(publicProbe&&query!=null){
+                val facts=JSONObject(observed.metadata)
+                if(NexusDownloadCreatorProfileEvidence.attach(query,state.optJSONObject("publisherProfileEvidence"),facts))
+                    observed.copy(metadata=facts.toString()) else observed
+            }else observed
             workRows[work.id]=work
             // Paid-only is an observed access disposition, not a missing
             // original or complete inventory. Do not retry it forever;
@@ -1511,6 +1520,10 @@ internal object NexusDownloadV11Web : Adapter {
             val exactDocument=checkNotNull(observedPage)
             for(key in listOf("streamedAddress","streamedToken","streamedStamp","streamedBytes","streamedOffset","streamedExhausted"))state.remove(key)
             val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,exactDocument,r,true,stop,pagination)else exactDocument
+            if(publicProbe&&address==root){
+                val witness=NexusDownloadCreatorProfileEvidence.observe(doc,root,structured(doc))
+                if(witness==null)state.remove("publisherProfileEvidence") else state.put("publisherProfileEvidence",witness)
+            }
             var found=if(exactSelection!=null)listOf(Card(address,doc.title().ifBlank{source.title})) else cards(doc,source,r)
             if(exactSelection==null&&publicProbe&&address==root&&
                 selectedSearchPublication(doc,source,r)){
@@ -1671,7 +1684,9 @@ internal object NexusDownloadV11Web : Adapter {
             .put("declaredTotal",declaredTotal?:JSONObject.NULL).put("totalConflict",totalConflict)
         val delta=ledger.finish()
         val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!listingBlocked
-        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta),if(complete)state.toString()else null)
+        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)||
+            publicProbe&&query!=null&&NexusDownloadSearchRelevance.publisherBoundWork(query,source.title,root,it.title,JSONObject(it.metadata),it.members.map{member->member.url})},
+            if(complete)null else state.toString(),complete,listOf(delta),if(complete)state.toString()else null)
         }
     }
 

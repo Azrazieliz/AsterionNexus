@@ -184,6 +184,15 @@ internal object NexusDownloadSearchRelevance {
             profile.rawUserInfo!=null||profile.rawQuery!=null||profile.rawFragment!=null)return@runCatching null
         val path=profile.rawPath.orEmpty().trimEnd('/')
         if(path.isBlank()||path==work.rawPath.orEmpty().trimEnd('/'))return@runCatching null
+        selectedProfileHandle(profileUrl)
+    }.getOrNull()
+    /** The caller already proved this actual publisher profile or blog
+     * selection; obtain only its positive non-generic path handle. */
+    fun selectedProfileHandle(profileUrl:String):String?=runCatching{
+        val profile=URI(profileUrl)
+        if(profile.scheme?.lowercase(Locale.ROOT) !in setOf("http","https")||profile.host.isNullOrBlank()||
+            profile.rawUserInfo!=null||profile.rawQuery!=null||profile.rawFragment!=null)return@runCatching null
+        val path=profile.rawPath.orEmpty().trimEnd('/')
         val last=URLDecoder.decode(path.substringAfterLast('/').replace("+","%2B"),"UTF-8").removePrefix("@")
         if(last.isBlank()||last.lowercase(Locale.ROOT) in setOf("author","authors","creator","creators","profile","profiles","user","users","about","index","index.html")||
             !last.matches(Regex("[\\p{L}\\p{N}\\p{M}_.-]+"))||

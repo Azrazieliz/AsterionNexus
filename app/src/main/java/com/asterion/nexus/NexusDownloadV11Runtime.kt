@@ -436,6 +436,7 @@ internal object NexusDownloadV11Runtime {
                     store.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
                 return@use emptyList<Source>()
             }
+            if(sourceId==null&&retainedQuery==term&&!externalOnly)store.recoverCreatorProfileSearch(retainedQuery)
             if(sourceId==null)retainAliases(store,module?:"Unassigned",retainedQuery,NexusDownloadSearchRelevance.normalizedVariants(term))
             if(sourceId==null)for(old in store.legacySearchProbes(module,retainedQuery,32)){
                 val url=KeywordSources.generalPublisherUrl(json(old.metadata).optString("workUrl"))

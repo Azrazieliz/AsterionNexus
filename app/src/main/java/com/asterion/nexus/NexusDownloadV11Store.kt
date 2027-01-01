@@ -834,6 +834,38 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
     }
     fun source(id:String,module:String):Source?=source(readableDatabase,id,module)
+    /** One-time, query-local semantic recovery. Old generic public probes
+     * could exhaust their card frontier before seeing profile attribution.
+     * Reopen only those private SEARCH positions on a real ordinary search,
+     * atomically with a retained migration marker. Qualified works, owned
+     * objects, acquisition claims, registered history and other scopes stay
+     * untouched. Do not fetch anything during database/application startup. */
+    fun recoverCreatorProfileSearch(term:String)=tx{db->
+        require(term.isNotBlank())
+        val marker="creator-profile-search/1"
+        if(query(db,"SELECT 1 AS present FROM migration_records WHERE origin=? AND record_id=?",listOf(marker,term)){it.n("present")}.isNotEmpty())
+            return@tx
+        val probes=query(db,"""SELECT p.source_id,p.module FROM positions p JOIN sources s
+            ON s.id=p.source_id AND s.module=p.module
+            WHERE p.scope='SEARCH' AND p.query=? AND instr(s.metadata,'"searchProbe":true')>0
+                AND s.method IN ('adaptive','web','gallery','video','legacy-gallery') AND p.module<>'Torrents'""",
+            listOf(term)){it.s("source_id") to it.s("module")}
+        for((id,module) in probes)resetPosition(db,id,module,Scope.SEARCH,term)
+        // If a former index never reached any generic source at all, its
+        // old durable terminal result cannot exercise the new mechanism.
+        // Reopen only this term's public-index frontiers, not registered
+        // websites or any existing autonomous objective.
+        if(probes.isEmpty()){
+            val indexes=query(db,"""SELECT p.source_id,p.module FROM positions p JOIN sources s
+                ON s.id=p.source_id AND s.module=p.module
+                WHERE p.scope='SEARCH' AND p.query=? AND p.complete=1
+                  AND (s.url='https://www.bing.com/' OR instr(s.metadata,'"searchAlias":true')>0)""",
+                listOf(term)){it.s("source_id") to it.s("module")}
+            for((id,module) in indexes)resetPosition(db,id,module,Scope.SEARCH,term)
+        }
+        db.insertOrThrow("migration_records",null,values("origin" to marker,"record_id" to term,"metadata" to "{}"))
+        Unit
+    }
     /** Private publisher probes preserve their own continuations; unlike
      * registered sources these rows never become automatic acquisition rules. */
     fun pendingSearchProbes(module:String?,term:String,limit:Int,dueOnly:Boolean=true):List<Source>{
