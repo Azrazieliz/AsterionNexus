@@ -63,7 +63,8 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private volatile VisualKnowledge visualKnowledge;
     public void setVisualKnowledge(VisualKnowledge source){visualKnowledge=source;}
-    private volatile ProductionObserver productionObserver;
+    private volatile ProductionObserver productionObserver, taskResultObserver;
+    public void setTaskResultObserver(ProductionObserver observer){taskResultObserver=observer;}
     public void setProductionObserver(ProductionObserver observer){productionObserver=observer;}
 
     /** Open the existing signed production form directly for an embedded
@@ -1715,6 +1716,9 @@ public final class PackageView extends View implements AutoCloseable {
             final String exactCheckpoint=task.optString("checkpoint");
             if(state.equals("completed")&&!rendered.equals(exactCheckpoint)){rendered=exactCheckpoint;worker.execute(()->{try{
                 JSONObject output=taskRequest(id,"result");
+                ProductionObserver observer=taskResultObserver;
+                if(observer!=null)try{observer.completed(file,output.toString());}
+                catch(Exception retention){post(()->{if(!closed&&active)taskError(retention);});}
                 JSONObject displayed=comparisonBase==null?output:new JSONObject().put("previousResult",comparisonBase).put("currentResult",output);
                 if(restorationCorrection!=null)displayed.put("retainedRasterCorrection",restorationCorrection);
                 post(()->{if(!closed&&active&&rendered.equals(exactCheckpoint))showTaskOutputs(displayed);});

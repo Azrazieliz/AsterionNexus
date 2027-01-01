@@ -151,6 +151,7 @@ internal object NexusOriginalCharacterDesign {
         }.apply{isDaemon=true;start()}
         try{
             val proof=NexusOriginalInitiative.characterDesignReceipt(c,work,signal)
+                ?:NexusMethodologyCharacterRetention.receipt(c,work,signal)
                 ?:throw IllegalStateException("Exact authored design receipt is not yet available")
             require(proof.getString("schema")=="nexus.original-character-design/1"&&proof.getString("work")==work&&
                 proof.getString("profile") in setOf("E01","E02")&&proof.getString("outputMime").startsWith("image/")&&
@@ -175,7 +176,7 @@ internal object NexusOriginalCharacterDesign {
                 .appendPath(proof.getString("profile")).appendPath(proof.getString("outputId")).appendPath(proof.getString("outputFile")).build()
             fun recheck(){
                 signal.throwIfCanceled()
-                val fresh=checkNotNull(NexusOriginalInitiative.characterDesignReceipt(c,work,signal))
+                val fresh=checkNotNull(NexusOriginalInitiative.characterDesignReceipt(c,work,signal)?:NexusMethodologyCharacterRetention.receipt(c,work,signal))
                 require(p.same(fresh,proof)){"Original design receipt changed"}
             }
             val row=NexusDirectReferenceCreator.run(c,"K01",title,

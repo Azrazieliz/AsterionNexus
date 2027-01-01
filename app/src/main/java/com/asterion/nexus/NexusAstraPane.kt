@@ -63,11 +63,19 @@ internal object NexusAstraProfiles {
     // Source-authored K02 files enter the ordinary private Knowledge
     // catalogue on first Astra use, verified and signed by this installation.
     // The operation is resumable and never replaces an existing revision.
-    LaunchedEffect(Unit){
+    var methodologyRetry by remember{mutableIntStateOf(0)}
+    var methodologyFailure by rememberSaveable{mutableStateOf<String?>(null)}
+    LaunchedEffect(methodologyRetry){
         val signal=android.os.CancellationSignal()
-        try{withContext(Dispatchers.IO){NexusBundledMethodologies.ensure(activity.applicationContext,signal)}}
+        try{
+            withContext(Dispatchers.IO){
+                NexusMethodologyCharacterRetention.recover(activity.applicationContext,signal)
+                NexusBundledMethodologies.ensure(activity.applicationContext,signal)
+            }
+            methodologyFailure=null
+        }
         catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
-        catch(_:Exception){signal.throwIfCanceled()} // The exact stage remains available at next use.
+        catch(e:Exception){signal.throwIfCanceled();methodologyFailure=e.cause?.message?:e.message?:"Saved Methodology could not be prepared."}
     }
     val creative=NexusAstraNavigation.creative
     val legacyRoute=remember(specialist){prefs.getString("legacyRoute",null)}
@@ -220,6 +228,12 @@ internal object NexusAstraProfiles {
                         Spacer(Modifier.width(6.dp));NexusActionMark("Chevron",NexusVisual.muted,17,"Choose executable")
                     }
                     Text("Training",Modifier.clickable{training()}.padding(10.dp),color=NexusVisual.accent,fontSize=14.sp)
+                }
+            }
+            methodologyFailure?.let{message->
+                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(message,Modifier.weight(1f),color=NexusVisual.error,fontSize=13.sp)
+                    Text("Retry",Modifier.clickable{methodologyFailure=null;methodologyRetry++}.padding(10.dp),color=NexusVisual.accent)
                 }
             }
             failure?.let{message->

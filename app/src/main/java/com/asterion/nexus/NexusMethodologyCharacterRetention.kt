@@ -1,0 +1,165 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.graphics.BitmapFactory
+import com.asterion.art.creation.DurableWorkspace
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Authenticated native K02 task result -> actual retained raster -> unnamed
+ * authored K01. Source constraints alone can never create a Character. */
+internal object NexusMethodologyCharacterRetention {
+    private val p=NexusCorpusProtocol
+    private const val SCHEMA="nexus.methodology-character-raster/1"
+    private fun pending(c:Context)=File(c.noBackupFilesDir.canonicalFile,"methodology-character-pending").also{
+        require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    private fun marker(c:Context,work:String)=File(pending(c),work).also{require(p.uuid.matches(work)&&it.canonicalFile==it)}
+    @Synchronized fun recover(c:Context,signal:CancellationSignal){
+        java.nio.file.Files.newDirectoryStream(pending(c).toPath()).use{entries->
+            for(entry in entries){
+                signal.throwIfCanceled()
+                val work=entry.fileName.toString()
+                if(!p.uuid.matches(work))continue
+                try{
+                    if(receipt(c,work,signal)==null)continue
+                    NexusOriginalCharacterDesign.offer(c,work,true)
+                    val mark=marker(c,work);require(mark.delete()||!mark.exists())
+                }catch(e:Exception){signal.throwIfCanceled()}
+            }
+        }
+    }
+
+    fun supported(c:Context,method:NexusPrivateReviewSource.Binding):Boolean{
+        if(method.profile!="K02"||method.kind!="knowledge")return false
+        val manifest=c.assets.open("nexus-owner-methodologies/manifest.json").bufferedReader().use{JSONObject(it.readText())}
+        val rows=manifest.getJSONArray("packages")
+        return (0 until rows.length()).any{ i->rows.getJSONObject(i).let{it.getString("source")=="character"&&it.getString("namespace")==method.namespace} }
+    }
+
+    private fun producer(c:Context,namespace:String,revision:String):NexusPrivateReviewSource.Binding{
+        var offset=0
+        do{
+            val (items,more)=NexusIntegratedExecutables.portableRevisions(c,"E01",offset,32)
+            items.singleOrNull{it.namespace==namespace&&it.revision==revision}?.let{return it}
+            offset+=32
+        }while(more)
+        error("The exact authorized E01 Character producer revision is unavailable.")
+    }
+
+    @Synchronized fun accept(c:Context,method:NexusPrivateReviewSource.Binding,project:String?,native:NativePackage,raw:String,signal:CancellationSignal){
+        if(!supported(c,method))return
+        // This is invoked only on the native-owned result of a completed
+        // derivativeTask result call. Its nested production handles carry
+        // native receipt and retention proof, not owner-supplied JSON.
+        val result=JSONObject(raw)
+        val candidates=result.optJSONArray("methodologyCandidates")?:return
+        val outputs=result.optJSONArray("outputs")?:return
+        val checkpoint=result.getJSONObject("taskCheckpoint")
+        require(result.getString("namespace")==method.namespace&&result.getString("revision")==method.revision&&
+            result.getString("state")=="constructed-native-population"&&candidates.length()==outputs.length())
+        val workspace=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
+        val task=checkpoint.getString("task")
+        val runKey=p.digest(JSONObject().put("method",method.sha).put("task",task).put("checkpoint",checkpoint.getString("checkpoint")))
+        val actualProject=project?.takeIf{it.isNotBlank()}?.also{require(workspace.projects().any{row->row.id==it})}
+            ?:run{
+                val title="Original Character creation · "+runKey
+                workspace.projects().singleOrNull{it.name==title}?.id?:workspace.createProject(title).id
+            }
+        require(p.uuid.matches(actualProject))
+        var failure:Exception?=null
+        for(i in 0 until candidates.length()){
+            signal.throwIfCanceled()
+            try{
+                val candidate=candidates.getJSONObject(i)
+                val index=candidate.getInt("index")
+                require(candidate.getString("task")==task&&candidate.getString("checkpoint")==checkpoint.getString("checkpoint")&&
+                    candidate.getLong("stage")==checkpoint.getLong("stage")&&candidate.getString("namespace")==method.namespace&&
+                    candidate.getString("revision")==method.revision&&candidate.getString("state")=="retained-native-candidate")
+                val actual=(0 until outputs.length()).map{outputs.getJSONObject(it)}.single{it.getInt("index")==index}.getJSONObject("production")
+                val owner=candidate.getJSONObject("producer")
+                val pin=producer(c,owner.getString("namespace"),owner.getString("revision"))
+                require(actual.getString("namespace")==pin.namespace&&actual.getString("revision")==pin.revision&&actual.has("invocation"))
+                val artifacts=actual.getJSONArray("artifacts")
+                val images=(0 until artifacts.length()).map{artifacts.getJSONObject(it)}.filter{it.optString("mime")=="image/png"}
+                // A design is one actual image board per individual. Never
+                // select an arbitrary image from a multi-output construction.
+                require(images.size==1){"The individual does not expose one actual PNG board."}
+                val artifact=images.single()
+                require(artifact.getString("namespace")==pin.namespace&&artifact.getString("revision")==pin.revision&&
+                    p.sha.matches(artifact.getString("sha256"))&&artifact.getLong("size")>0L)
+                val intent=JSONObject().put("schema",SCHEMA).put("methodology",method.namespace).put("methodologyRevision",method.revision)
+                    .put("methodologySha",method.sha).put("selection",candidate).put("checkpoint",checkpoint)
+                    .put("producer",pin.sha).put("producerNamespace",pin.namespace).put("producerRevision",pin.revision)
+                    .put("artifact",artifact).put("nativeInvocation",actual.get("invocation")).put("project",actualProject)
+                    .put("independentlyVerifiedThreeView",false).put("independentlyVerifiedIdentity",false)
+                val generation=p.copy(intent).put("digest",p.digest(intent))
+                val work=UUID.nameUUIDFromBytes(p.utf8(generation.getString("digest"))).toString()
+                val delivery=NexusIntegratedResults.Delivery(pin,actualProject,outputId=work,ordinaryGeneration=generation)
+                val output=JSONObject().put("artifacts",JSONArray().put(artifact)).put("namespace",pin.namespace)
+                    .put("revision",pin.revision).put("methodologyCharacterIntent",intent)
+                val mark=marker(c,work)
+                require(mark.exists()||mark.createNewFile())
+                NexusIntegratedResults.retain(c,pin,native,output.toString(),signal,delivery)
+                checkNotNull(receipt(c,work,signal))
+                NexusOriginalCharacterDesign.offer(c,work,true)
+                require(mark.delete()||!mark.exists())
+            }catch(e:Exception){signal.throwIfCanceled();failure=e}
+        }
+        failure?.let{throw it}
+    }
+
+    /** Reopen exact committed raster and receipt on the existing durable
+     * Original K01 worker; a private identity locator is not a name. */
+    fun receipt(c:Context,work:String,signal:CancellationSignal):JSONObject?{
+        if(!p.uuid.matches(work))return null
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath("E01").appendPath(work).appendPath("output-0.png").build()
+        val resolved=runCatching{NexusIntegratedResults.resolve(c,uri)}.getOrNull()?:return null
+        val (saved,file)=resolved
+        val receiptFile=File(file.parentFile,"receipt.json")
+        require(receiptFile.canonicalFile==receiptFile&&NexusJournalWire.admitLocal(receiptFile.length()))
+        val receiptSha=p.hex(MessageDigest.getInstance("SHA-256").digest(receiptFile.readBytes()))
+        val committed=NexusIntegratedResults.evolutionReceipt(c,work,receiptSha,signal)
+        val intent=committed.optJSONObject("nativeResult")?.optJSONObject("methodologyCharacterIntent")?:return null
+        require(intent.getString("schema")==SCHEMA&&intent.getString("producer")==saved.producer&&
+            intent.getString("producerNamespace")==saved.namespace&&intent.getString("producerRevision")==saved.revision&&
+            intent.getJSONObject("artifact").getString("sha256")==saved.sha&&
+            intent.getJSONObject("artifact").getLong("size")==saved.bytes&&saved.mime=="image/png")
+        val generation=committed.getJSONObject("ordinaryGeneration")
+        require(generation.getString("digest")==p.digest(intent)&&work==UUID.nameUUIDFromBytes(p.utf8(generation.getString("digest"))).toString())
+        val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeFile(file.path,options)
+        require(options.outWidth>0&&options.outHeight>0&&options.outMimeType=="image/png")
+        // Reopening first reads a small actual decoded sample, not just PNG
+        // framing. Direct Reference Creator will independently decode original.
+        val scale=BitmapFactory.Options().apply{inSampleSize=highestSample(options.outWidth,options.outHeight)}
+        val sample=checkNotNull(BitmapFactory.decodeFile(file.path,scale))
+        try{require(sample.width>0&&sample.height>0)}finally{sample.recycle()}
+        val project=intent.getString("project")
+        val identity="Unnamed original "+work
+        val scope="authored-original-methodology-character"
+        return JSONObject().put("schema","nexus.original-character-design/1").put("work",work)
+            .put("project",project).put("identity",identity).put("scope",scope)
+            .put("identityKey",p.digest(JSONObject().put("project",project).put("identity",identity).put("scope",scope)))
+            .put("originKind","explicit-methodology-character-creation").put("originWork",work)
+            .put("originIntentSha",p.digest(intent)).put("designRole","primary").put("unnamedOriginal",true)
+            .put("designInstruction","Preserve the actual independently authored unnamed character design from the retained image. No name or fictional biography is assigned.")
+            .put("profile","E01").put("producer",saved.producer).put("producerRevision",saved.revision)
+            .put("outputId",saved.id).put("outputFile",saved.file).put("outputSha",saved.sha)
+            .put("outputBytes",saved.bytes).put("outputMime",saved.mime).put("nativeReceiptSha",receiptSha)
+            .put("methodologyOrigin",intent).put("ownerAccepted",false).put("independentIdentityAccepted",false)
+            .put("independentThreeViewAccepted",false)
+    }
+    private fun highestSample(width:Int,height:Int):Int{
+        var n=1
+        while(maxOf(width,height)/n>512)n*=2
+        return n
+    }
+}

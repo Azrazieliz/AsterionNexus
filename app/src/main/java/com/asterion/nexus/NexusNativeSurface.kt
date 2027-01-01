@@ -632,6 +632,12 @@ internal class NexusNativeSurface(
 
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
+        privateReview?.takeIf{session.durableTasks&&NexusMethodologyCharacterRetention.supported(applicationContext,it)}?.let{method->
+            val outputSignal=CancellationSignal().also{retentionSignal=it}
+            surface.setTaskResultObserver{native,result->
+                NexusMethodologyCharacterRetention.accept(applicationContext,method,productionProject,native,result,outputSignal)
+            }
+        }
         surface.setCreativeContextOnly(session.inspection.optString("profile") in
             setOf("K01","K02","K03","K04","K05","K06","E01","E02","E03","E04","E05","E06","E07","E09"))
         if(session.hasLazyCatalog)surface.setContextSourceResolver(object:PackageView.ContextSourceResolver{
