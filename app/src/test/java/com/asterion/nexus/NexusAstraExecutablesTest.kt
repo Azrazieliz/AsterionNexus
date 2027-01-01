@@ -94,7 +94,9 @@ class NexusAstraExecutablesTest {
 
     @Test fun selectingExecutablesPreservesFourDestinationsAndLegacyProjects() {
         assertEquals("Astra", NexusNavigationFrame.destination("Astra:Executables"))
-        assertEquals("Executables", NexusNavigationFrame.visibleChoice("Astra:Executables"))
+        assertNull(NexusNavigationFrame.visibleChoice("Astra:Executables"))
+        assertEquals("E04",NexusNavigationFrame.visibleChoice("Astra:E04"))
+        assertEquals("Activity",NexusNavigationFrame.activeSection("Astra:E08"))
         val key = NexusAstraRecents.workspaceKey("Executables", "E04", "project")
         assertTrue(NexusAstraRecents.sameWorkspace(key, "Executables", "E04", "project", "E04"))
         assertFalse(NexusAstraRecents.sameWorkspace(key, "Executables", "E04", "", "E04"))

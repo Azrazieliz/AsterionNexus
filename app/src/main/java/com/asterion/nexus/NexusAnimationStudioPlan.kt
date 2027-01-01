@@ -82,7 +82,7 @@ internal object NexusAnimationStudioPlan {
             authored.isNotEmpty()->authored
             mode==Mode.REFERENCE->"Animate the action and character shown in the selected original illustration${if(references.size>1)"s" else ""}."
             mode==Mode.RIG->"Animate the selected 3D model using the selected references and Knowledge."
-            else->"Create an animated scene from the selected Knowledge."
+            else->if(knowledge.isEmpty())"Develop a new original animated scene with coherent motion, progression and spatial continuity." else "Develop an original animated scene using the selected reusable Knowledge."
         }
         val fullDirection=if(labels.isBlank())"" else " Selected Knowledge: $labels."
         val cap=contextCapacity?.let{it-2}
@@ -161,14 +161,15 @@ internal object NexusAnimationStudioPlan {
         return minOf(desired,frames-1,Math.toIntExact(minOf(frames.toLong()-1,Math.multiplyExact(room,fps.toLong())/rate)))
     }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null,exactFiniteRigFrames:Int?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null,exactFiniteRigFrames:Int?=null,ordinaryFrames:Int?=null):E04Take{
         require(seconds>0&&fps in 1..65535)
+        require(ordinaryFrames==null||exactFiniteRigFrames==null&&authoredDialogueClock==null)
         val total=if(exactFiniteRigFrames!=null){
             require(authoredDialogueClock==null&&mode==Mode.RIG&&surface?.generalRigClip!=null&&!loop&&references.isEmpty()&&sounds.isEmpty()&&
                 knowledge.size==1&&knowledge.single().optBoolean("observedFiniteRigMotion")&&exactFiniteRigFrames>=2&&
                 seconds==Math.toIntExact((exactFiniteRigFrames.toLong()+fps-1)/fps))
             exactFiniteRigFrames
-        }else if(authoredDialogueClock==null)Math.multiplyExact(seconds,fps)else{
+        }else if(authoredDialogueClock==null)NexusSpatialOutput.checkedFrames(seconds,fps,ordinaryFrames)else{
             val clock=authoredDialogueClock
             require(mode==Mode.PLANNED&&!loop&&surface==null&&project==clock.getString("project")&&
                 plan==NexusOriginalAnimationDialogue.direction(clock)&&soundMatch(clock,sounds)&&seconds==NexusOriginalAnimationDialogue.seconds(clock,fps))

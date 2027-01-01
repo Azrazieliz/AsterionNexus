@@ -138,6 +138,65 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 finally{checking.cancel()}
             }else restore(null)
         }
+        if(intent.hasExtra(PRIOR)&&permit==null){
+            // Exact local revisions are contextual editing material, never
+            // an ordinary prompt or another generic writing workspace.
+            var delivered by remember{mutableStateOf<NexusRegistry.Item?>(null)}
+            Surface(Modifier.fillMaxSize(),color=NexusVisual.canvas){
+                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp)){
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        Text("Revise passage",style=MaterialTheme.typography.headlineSmall,color=NexusVisual.text)
+                        AstraPlainAction("Close",job==null){finish()}
+                    }
+                    val chosen=exactPassage
+                    if(chosen!=null){
+                        Text("Passage "+chosen.section,color=NexusVisual.accent,style=MaterialTheme.typography.titleMedium)
+                        Text("The exact original is retained. Other passages remain unchanged unless you request continuity repair.",
+                            Modifier.padding(vertical=12.dp),color=NexusVisual.muted)
+                        androidx.compose.foundation.text.BasicTextField(correction,{correction=it},enabled=idle,
+                            modifier=Modifier.fillMaxWidth().padding(vertical=16.dp),
+                            textStyle=MaterialTheme.typography.bodyLarge.copy(color=NexusVisual.text),
+                            cursorBrush=androidx.compose.ui.graphics.SolidColor(NexusVisual.accent),
+                            decorationBox={inner->Box(Modifier.fillMaxWidth()){if(correction.isBlank())Text("Requested change to this passage",color=NexusVisual.muted);inner()}})
+                        if(chosen.canCarry)AstraPlainAction(if(propagateCreative)"Check downstream consequences · On" else "Check downstream consequences",idle){
+                            propagateCreative=!propagateCreative
+                        }
+                        if(job!=null)AstraPlainAction("Pause"){job?.cancel()}
+                        else AstraPlainAction("Revise  →",idle&&correction.isNotBlank(),true){
+                            val signal=CancellationSignal();job=signal
+                            val plan=chosen.revision(correction.trim(),propagateCreative)
+                            scope.launch{
+                                try{
+                                    status=withContext(Dispatchers.IO){
+                                        if(plan.creative==null)NexusWritingSequence.run(applicationContext,pin,project,plan,signal){step->
+                                            scope.launch{if(job===signal)status=step}
+                                        }else{
+                                            val result=NexusWritingSequence.runOriginal(applicationContext,pin,project,plan,signal){step->
+                                                scope.launch{if(job===signal)status=step}
+                                            }
+                                            val saved=NexusAstraWritingPlanning.saved(applicationContext,pin,result,signal)
+                                            if(!result.getBoolean("complete"))"The revised draft is retained but incomplete."
+                                            else {
+                                                val item=NexusWritingLibrary.publish(applicationContext,NexusWritingLibrary.Pending(saved.id,saved.sha),signal)
+                                                withContext(Dispatchers.Main){delivered=item}
+                                                if(item!=null)"Revised work ready in Gallery." else "Revision saved; publication is pending."
+                                            }
+                                        }
+                                    }
+                                }catch(e:CancellationException){signal.cancel();throw e}
+                                catch(e:Exception){status=if(signal.isCanceled)"Paused. The previous revision is retained." else e.message?:"Revision could not complete."}
+                                finally{if(job===signal)job=null}
+                            }
+                        }
+                    }
+                    if(status.isNotBlank())Text(status,Modifier.padding(vertical=12.dp),color=NexusVisual.muted)
+                    delivered?.let{item->AstraPlainAction("Open in Gallery",true,true){
+                        NexusFileOpen.open(this@NexusWritingSequenceActivity,NexusLibraryProvider.uriForItem(applicationContext,item),item.mime,item.displayName)
+                    }}
+                }
+            }
+            return
+        }
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){

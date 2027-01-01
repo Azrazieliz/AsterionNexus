@@ -29,7 +29,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         private const val CATALOG_CHARACTER="nexus.catalog-character"
         private const val DIRECT_AUTHOR="nexus.direct-authoring-mode"
         internal fun directAuthor(c:Context,type:String,project:String,source:String):Intent{
-            require((type to source) in setOf("K01" to "character","K03" to "concept","K03" to "references",
+            require((type to source) in setOf("K01" to "character","K02" to "written","K03" to "theme","K03" to "concept","K03" to "references",
                 "K04" to "references","K05" to "references","K06" to "concept"))
             return intent(c,type).putExtra(DIRECT_AUTHOR,source).putExtra("project",project)
         }
@@ -68,6 +68,8 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             if(intent.data!=null||intent.hasExtra(NexusMeasuredProduction.EXTRA)){finish();return}
             when(requested to source){
                 "K01" to "character"->setContent{NexusSkin{NexusDirectCharacterScreen(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
+                "K02" to "written"->setContent{NexusSkin{NexusDirectWrittenCreatorScreen(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
+                "K03" to "theme"->setContent{NexusSkin{NexusThemeCreationStudio(this@NexusKnowledgeCreationActivity,null,project){finish()}}}
                 "K03" to "concept","K06" to "concept"->setContent{NexusSkin{NexusDirectConceptCreatorScreen(this@NexusKnowledgeCreationActivity,checkNotNull(requested),null,project){finish()}}}
                 "K03" to "references","K04" to "references","K05" to "references"->setContent{NexusSkin{NexusDirectReferenceCreatorScreen(this@NexusKnowledgeCreationActivity,checkNotNull(requested),null,project){finish()}}}
                 else->finish()
@@ -127,7 +129,11 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                 finish()
                 return
             }
-            setContent{NexusSkin{NexusSignedCreatorScreen(this,incoming,project.orEmpty())}}
+            setContent{NexusSkin{
+                if(incoming==null)NexusAstraCreator(this,project.orEmpty()){
+                    startActivity(NexusExecutableLearningActivity.training(this,"E09",project))
+                }else NexusSignedCreatorScreen(this,incoming,project.orEmpty())
+            }}
             return
         }
         if(requested==null){

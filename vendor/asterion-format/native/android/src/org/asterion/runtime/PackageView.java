@@ -127,7 +127,34 @@ public final class PackageView extends View implements AutoCloseable {
     private int touchPointerId=-1;
     private long touchFrame=-1;
     private float touchStartX,touchStartY;
-    private void cancelTouch(){touchPointerId=-1;touchFrame=-1;}
+    private boolean pinching=false;
+    private float pinchStartSpan=0,pinchSpan=0,pinchX=0,pinchY=0;
+    private long previousTapTime=0,previousTapFrame=-1;
+    private float previousTapX=0,previousTapY=0;
+    private Runnable pendingTap;
+    private void cancelTouch(){touchPointerId=-1;touchFrame=-1;pinching=false;}
+    private void cancelPendingTap(){if(pendingTap!=null){removeCallbacks(pendingTap);pendingTap=null;}}
+    private void sendNativePointer(int x,int y,int startX,int startY,Double factor,boolean doubleTap){
+        if(closed||pending||bitmap==null)return;
+        try{
+            JSONObject request=new JSONObject().put("method","pointer").put("frame",accessibilityTree.getLong("frame"))
+                .put("x",x).put("y",y).put("fromX",startX).put("fromY",startY);
+            if(factor!=null)request.put("magnification",factor).put("doubleTap",doubleTap);
+            render(request.toString());
+        }catch(Exception e){Toast.makeText(getContext(),"Control unavailable",Toast.LENGTH_SHORT).show();}
+    }
+    private int nativeX(float x){return (int)(x*bitmap.getWidth()/Math.max(1,getWidth()));}
+    private int nativeY(float y){return (int)(y*bitmap.getHeight()/Math.max(1,getHeight()));}
+    private boolean isMediaAt(float x,float y){
+        for(int i=nodeCount()-1;i>=0;i--){
+            JSONObject node=entries().optJSONObject(i);
+            if(node!=null&&bounds(i).contains((int)x,(int)y)){
+                String role=node.optString("role"),label=node.optString("label");
+                return "image".equals(role)||label.startsWith("Interactive native mesh");
+            }
+        }
+        return false;
+    }
     private String audioSignature="";
     private InputPicker inputPicker;
     private OutputPicker outputPicker;
@@ -136,9 +163,11 @@ public final class PackageView extends View implements AutoCloseable {
     private String frameState="{}",frameTree="{}",frameAudio="{}";
     /** Last successfully rendered native atlas tab; no native I/O on the UI thread. */
     public String currentAtlasTab(){
-        try{return new JSONObject(frameState).optString("atlasTab","model");}
-        catch(org.json.JSONException invalid){return "model";}
+        try{return new JSONObject(frameState).optString("atlasTab","identity");}
+        catch(org.json.JSONException invalid){return "identity";}
     }
+    /** Last successfully rendered presentation only, not a trust or edit grant. */
+    public String currentPresentation(){return frameState;}
     public void setInputPicker(InputPicker picker){
         inputPicker=picker==null?null:(types,multiple,selection)->{
             if(!closed)picker.choose(types,multiple,uris->{if(!closed)selection.selected(uris);});
@@ -177,7 +206,7 @@ public final class PackageView extends View implements AutoCloseable {
             // Keep the frame under a finger stable while the user is
             // scrubbing, orbiting or choosing. Audio's own clock continues.
             if(closed)return;
-            if(touchPointerId>=0){postDelayed(this,50);return;}
+            if(touchPointerId>=0||pendingTap!=null){postDelayed(this,50);return;}
             render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
         }
     };
@@ -2059,33 +2088,52 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
         final int action=event.getActionMasked();
-        if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){
-            cancelTouch();return true;
-        }
-        if(pending||bitmap==null||getWidth()<=0||getHeight()<=0){
-            cancelTouch();return true;
-        }
+        if(action==MotionEvent.ACTION_CANCEL){cancelTouch();cancelPendingTap();return true;}
+        if(pending||bitmap==null||getWidth()<=0||getHeight()<=0){cancelTouch();return true;}
         if(action==MotionEvent.ACTION_DOWN){
+            getParent().requestDisallowInterceptTouchEvent(true);
             touchPointerId=event.getPointerId(0);touchFrame=frameGeneration;
             touchStartX=event.getX();touchStartY=event.getY();
-            fromX=(int)(touchStartX*bitmap.getWidth()/getWidth());
-            fromY=(int)(touchStartY*bitmap.getHeight()/getHeight());
+            fromX=nativeX(touchStartX);fromY=nativeY(touchStartY);
+        }else if(action==MotionEvent.ACTION_POINTER_DOWN&&event.getPointerCount()==2){
+            cancelPendingTap();
+            if(touchPointerId<0||touchFrame!=frameGeneration)return true;
+            pinchX=(event.getX(0)+event.getX(1))*0.5f;pinchY=(event.getY(0)+event.getY(1))*0.5f;
+            pinchStartSpan=(float)Math.hypot(event.getX(0)-event.getX(1),event.getY(0)-event.getY(1));
+            pinchSpan=pinchStartSpan;pinching=pinchStartSpan>0&&isMediaAt(pinchX,pinchY);
+        }else if(action==MotionEvent.ACTION_MOVE&&pinching&&event.getPointerCount()>=2){
+            pinchSpan=(float)Math.hypot(event.getX(0)-event.getX(1),event.getY(0)-event.getY(1));
+        }else if(action==MotionEvent.ACTION_POINTER_UP){
+            final boolean same=touchFrame==frameGeneration;
+            boolean zoom=pinching&&same&&pinchSpan>0&&pinchStartSpan>0;
+            cancelTouch();
+            if(zoom)sendNativePointer(nativeX(pinchX),nativeY(pinchY),nativeX(pinchX),nativeY(pinchY),
+                (double)pinchSpan/pinchStartSpan,false);
         }else if(action==MotionEvent.ACTION_UP){
             final boolean same=touchPointerId==event.getPointerId(0)&&touchFrame==frameGeneration;
-            cancelTouch();
+            cancelTouch();getParent().requestDisallowInterceptTouchEvent(false);
             if(!same)return true;
             float dx=event.getX()-touchStartX,dy=event.getY()-touchStartY;
             int slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
-            // The platform's physical touch tolerance avoids interpreting
-            // a slightly jittery tap on a small native control as a drag.
             boolean tap=dx*dx+dy*dy<=slop*slop;
-            int x=tap?fromX:(int)(event.getX()*bitmap.getWidth()/getWidth());
-            int y=tap?fromY:(int)(event.getY()*bitmap.getHeight()/getHeight());
+            int x=tap?fromX:nativeX(event.getX()),y=tap?fromY:nativeY(event.getY());
             if(tap)performClick();
-            try{
-                render(new JSONObject().put("method","pointer").put("frame",accessibilityTree.getLong("frame"))
-                    .put("x",x).put("y",y).put("fromX",fromX).put("fromY",fromY).toString());
-            }catch(Exception e){Toast.makeText(getContext(),"Control unavailable",Toast.LENGTH_SHORT).show();}
+            if(tap&&isMediaAt(touchStartX,touchStartY)){
+                long now=event.getEventTime();long generation=frameGeneration;
+                int timeout=android.view.ViewConfiguration.getDoubleTapTimeout();
+                int doubleSlop=android.view.ViewConfiguration.get(getContext()).getScaledDoubleTapSlop();
+                if(pendingTap!=null&&previousTapFrame==generation&&now-previousTapTime<=timeout&&
+                    Math.hypot(previousTapX-touchStartX,previousTapY-touchStartY)<=doubleSlop){
+                    cancelPendingTap();sendNativePointer(x,y,x,y,1.0,true);
+                }else{
+                    cancelPendingTap();previousTapTime=now;previousTapFrame=generation;
+                    previousTapX=touchStartX;previousTapY=touchStartY;
+                    pendingTap=()->{pendingTap=null;if(frameGeneration==generation)sendNativePointer(x,y,x,y,null,false);};
+                    postDelayed(pendingTap,timeout);
+                }
+            }else{
+                cancelPendingTap();sendNativePointer(x,y,fromX,fromY,null,false);
+            }
         }
         return true;
     }
@@ -2184,7 +2232,7 @@ public final class PackageView extends View implements AutoCloseable {
      * after the view's serialized worker has actually drained. */
     public void closeWithRelease(Runnable release) {
         if(!lifetime.beginClose(release))return;
-        closed=true;
+        closed=true;cancelPendingTap();
         Runnable closeUi=()->{
             try{
                 cancelTouch();bitmap=null;frameObserver=null;

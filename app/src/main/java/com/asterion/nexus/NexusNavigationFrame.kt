@@ -15,6 +15,7 @@ internal data class NexusNavigationFrame(
         else if(section=="Search")copy(section="Modules",search=true,focus=null,registered=NexusRegisteredView())
         else if(retiredDownloadRoute(section))
             copy(section=NexusDownloadRoutes.active(section),query="",search=false,focus=null)
+        else if(NexusAstraNavigation.visibleRoute(section)!=section)copy(section=NexusAstraNavigation.visibleRoute(section),query="",search=false,focus=null)
         else if(NexusAutomationNavigation.migrated(section)!=section)
             copy(section=NexusAutomationNavigation.migrated(section),query="",search=false,focus=null)
         else if(section in NexusAutomationNavigation.sections && (query.isNotEmpty()||search||focus!=null))
@@ -114,6 +115,7 @@ internal data class NexusNavigationFrame(
             retiredGalleryRoute(section)->"Library"
             section=="Search"->"Modules"
             retiredDownloadRoute(section)->NexusDownloadRoutes.active(section)
+            NexusAstraNavigation.visibleRoute(section)!=section->NexusAstraNavigation.visibleRoute(section)
             else->NexusAutomationNavigation.migrated(section)
         }
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
@@ -163,7 +165,7 @@ internal data class NexusNavigationFrame(
 
         fun visibleChoice(section:String):String?=when{
             destination(section)=="Library"->libraryChoice(section)
-            section.startsWith("Astra:")->section.substringAfter(":")
+            section.startsWith("Astra:")->section.substringAfter(":").takeIf{it in NexusAstraNavigation.creative}
             section=="Review:files"->"Review"
             // The Modules section is the actual directory, not every
             // nested module/website or retired transfer history. Do not
@@ -174,7 +176,7 @@ internal data class NexusNavigationFrame(
 
         fun localTabSwitch(from:String,to:String):Boolean=
             (from in NexusAutomationNavigation.sections&&to in NexusAutomationNavigation.sections)||
-                (from in setOf("Modules","Suggestions")&&to in setOf("Modules","Suggestions"))
+                (from in setOf("Modules","Suggestions")&&to in setOf("Modules","Suggestions"))||NexusAstraNavigation.localTab(from,to)
 
         // Closing the contextual search restores the previous browse trail,
         // never reopens an abandoned query when stepping Back through scopes.
@@ -183,6 +185,7 @@ internal data class NexusNavigationFrame(
             else frame
 
         fun destination(section:String):String=when{
+            section in setOf("Astra:E08","Astra:K07")->"Organising"
             section.startsWith("Astra:")->"Astra"
             section in NexusAutomationNavigation.sections || section in setOf("Organize","Intelligence","Taxonomy","Review:files","Review:details","Review:rating","EpisodeAssembly","Asterion Bridges","Preferences","Preference suggestions","Autonomy","In action")->"Organising"
             section in setOf("Modules","Search","Suggestions","Transfers","Creators","Indexed sources")||

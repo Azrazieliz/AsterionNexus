@@ -9,7 +9,8 @@ internal object NexusWritingCreative {
     enum class Kind(val wire:String,val title:String,val defaultSections:Int,val direction:String){
         NOVEL("light-novel","Light novel",8,"Write literary prose with a coherent narrative, distinct character voices and scene development."),
         LYRICS("lyrics","Lyrics",1,"Write original song lyrics with expressive language and coherent verse/chorus structure where appropriate; output words only."),
-        GAME("game-script","Game script / dialogue",4,"Write an actionable game scene script, with distinct speakers, dialogue, scene direction and narrative consequences.");
+        GAME("game-script","Game script",4,"Write an actionable game scene script, with distinct speakers, dialogue, scene direction and narrative consequences."),
+        DIALOGUE("dialogue","Dialogue",1,"Write original expressive dialogue with distinct speakers, continuity, intention and response; use the language appropriate to the work.");
         companion object { fun read(wire:String)=entries.single{it.wire==wire} }
     }
     val suggestedGenres=listOf("Fantasy","Adventure","Romance","Mystery","Comedy","Drama","Horror","Science fiction","Action","Slice of life","Tragedy","Thriller")
@@ -21,13 +22,18 @@ internal object NexusWritingCreative {
         fun wire()=JSONObject().put("profile",profile).put("namespace",namespace).put("revision",revision).put("sha256",sha).put("bytes",bytes).put("manifestChunk",manifest)
         companion object{fun read(row:JSONObject)=Source(row.getString("profile"),row.getString("namespace"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"),row.getString("manifestChunk"))}
     }
-    data class Request(val kind:Kind,val genres:List<String>,val idea:String,val sections:Int,val sources:List<Source>){
+    data class Request(val kind:Kind,val genres:List<String>,val idea:String,val sections:Int,val sources:List<Source>,
+                       val creation:String?=null,val authoredTitle:String?=null,val continuity:NexusWritingSequence.Parent?=null){
         init{
             require(sections>0&&genres.all{it.isNotBlank()&&it==it.trim()}&&genres.map{it.lowercase(java.util.Locale.ROOT)}.distinct().size==genres.size)
             require(sources.map{it.namespace}.distinct().size==sources.size)
+            require(creation==null||NexusCorpusProtocol.uuid.matches(creation))
+            require(authoredTitle==null||authoredTitle.isNotBlank())
         }
         fun wire()=JSONObject().put("schema","nexus.writing-creative/1").put("kind",kind.wire).put("genres",JSONArray(genres))
-            .put("idea",idea).put("sections",sections).put("sources",JSONArray(sources.map{it.wire()}))
+            .put("idea",idea).put("sections",sections).put("sources",JSONArray(sources.map{it.wire()})).apply{
+                creation?.let{put("creation",it)};authoredTitle?.let{put("authoredTitle",it)};continuity?.let{put("continuity",it.json())}
+            }
         fun brief()=buildString{
             append(kind.direction)
             if(genres.isNotEmpty())append("\nGenres: ").append(genres.joinToString(", "))
@@ -39,7 +45,8 @@ internal object NexusWritingCreative {
         companion object{fun read(row:JSONObject):Request{
             require(row.getString("schema")=="nexus.writing-creative/1")
             val genres=row.getJSONArray("genres");val sources=row.getJSONArray("sources")
-            return Request(Kind.read(row.getString("kind")),List(genres.length()){genres.getString(it)},row.getString("idea"),row.getInt("sections"),List(sources.length()){Source.read(sources.getJSONObject(it))})
+            return Request(Kind.read(row.getString("kind")),List(genres.length()){genres.getString(it)},row.getString("idea"),row.getInt("sections"),List(sources.length()){Source.read(sources.getJSONObject(it))},
+                row.optString("creation").takeIf{it.isNotBlank()},row.optString("authoredTitle").takeIf{it.isNotBlank()},row.optJSONObject("continuity")?.let{NexusWritingSequence.Parent.read(it)})
         }}
     }
     data class Outline(val literal:String,val operation:String,val captured:String,val digest:String,val complete:Boolean,

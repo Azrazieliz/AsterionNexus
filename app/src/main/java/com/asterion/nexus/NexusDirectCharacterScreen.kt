@@ -55,7 +55,7 @@ import kotlinx.coroutines.*
             if(canonicalId==null){
                 OutlinedTextField(originalConcept,{originalConcept=it},label={Text("Original character concept (optional)")},
                     enabled=running==null,modifier=Modifier.fillMaxWidth())
-                TextButton(enabled=running==null&&(name.isNotBlank()||originalConcept.isNotBlank()),onClick={
+                TextButton(enabled=running==null,onClick={
                     val identity=name.trim();val brief=originalConcept;val signal=CancellationSignal()
                     running=signal;matches=emptyList()
                     scope.launch{

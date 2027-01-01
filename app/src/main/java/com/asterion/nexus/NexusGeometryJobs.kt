@@ -52,7 +52,7 @@ internal object NexusGeometryJobs {
             .result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,referenceRefit:JSONObject?=null):String{
-        require((rows.isNotEmpty()||reviewJob==null&&(instruction.isNotBlank()||originals.isNotEmpty()))&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+        require((reviewJob==null||rows.isNotEmpty())&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
         require((originalInitiative==null)==(originalProducer==null))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&originals.size==1)
@@ -107,7 +107,7 @@ internal object NexusGeometryJobs {
     }
     fun latest(c:Context,project:String?):JSONObject?=root(c).listFiles().orEmpty()
         .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
-        .filter{it.getJSONObject("request").getString("project")==project.orEmpty()}.maxByOrNull{it.getLong("updated")}
+        .filter{it.getJSONObject("request").let{q->q.getString("project")==project.orEmpty()&&!q.has("originalInitiative")&&!q.has("privateReviewJob")}}.maxByOrNull{it.getLong("updated")}
     @Synchronized fun current(c:Context,id:String,generation:Long)=read(c,id)?.takeIf{
         it.getLong("generation")==generation&&it.getString("state") in setOf("queued","running")
     }

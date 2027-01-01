@@ -18,16 +18,18 @@ internal object NexusWritingTraining {
     private fun prefs(c:Context)=c.getSharedPreferences("nexus-writing-training",Context.MODE_PRIVATE)
     private fun source(c:Context,account:String)=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
     fun status(c:Context,account:String):Status?=prefs(c).getString("$account:message",null)?.let{Status(it,prefs(c).getBoolean("$account:pending",false),prefs(c).getBoolean("$account:review",false))}
-    @Synchronized fun begin(c:Context,requested:String):String?{
+    @Synchronized fun begin(c:Context,requested:String,manual:Boolean=true,automatic:Boolean=true):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
         NexusArtworkTrainingSetup.request(c,account,"E07")
-        check(prefs(c).edit().putString("$account:epoch",epoch).putString("$account:message","Checking your Library for written works…").putBoolean("$account:pending",true).putBoolean("$account:review",false).putBoolean("$account:automatic",true).commit())
-        queue(c,account,epoch,ExistingWorkPolicy.KEEP)
+        check(prefs(c).edit().putString("$account:epoch",epoch).putString("$account:message","Checking your Library for written works…").putBoolean("$account:pending",manual||status(c,account)?.pending==true).putBoolean("$account:review",false).putBoolean("$account:automatic",automatic).commit())
+        if(manual)queue(c,account,epoch,ExistingWorkPolicy.KEEP)
+        if(automatic){
         val overnight=PeriodicWorkRequestBuilder<NexusWritingTrainingWorker>(15,TimeUnit.MINUTES)
             .setInputData(workDataOf("account" to account,"epoch" to epoch,"automatic" to true))
             .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniquePeriodicWork("nexus-e07-overnight-$account-$epoch",ExistingPeriodicWorkPolicy.KEEP,overnight)
+        }else WorkManager.getInstance(c).cancelUniqueWork("nexus-e07-overnight-$account-$epoch")
         return account
     }
     fun queue(c:Context,account:String,epoch:String,policy:ExistingWorkPolicy,background:Boolean=false){
@@ -43,10 +45,15 @@ internal object NexusWritingTraining {
         WorkManager.getInstance(c).cancelUniqueWork("nexus-e07-overnight-$account-$epoch")
         WorkManager.getInstance(c).cancelUniqueWork("nexus-e07-training-$account-$epoch-charging")
     }
+    @Synchronized fun pauseCurrent(c:Context,account:String){
+        val epoch=prefs(c).getString("$account:epoch",null)?:return
+        check(prefs(c).edit().putBoolean("$account:pending",false).putString("$account:message","Paused; retained source checkpoints remain.").commit())
+        WorkManager.getInstance(c).cancelUniqueWork("nexus-e07-training-$account-$epoch")
+    }
     fun current(c:Context,account:String,epoch:String,background:Boolean=false)=source(c,account)?.connectionEpoch?.toString()==epoch&&
         prefs(c).getString("$account:epoch",null)==epoch&&if(background)automatic(c,account)&&status(c,account)?.pending!=true else status(c,account)?.pending==true
     @Synchronized fun record(c:Context,account:String,epoch:String,value:Status,background:Boolean=false){
-        if(prefs(c).getString("$account:epoch",null)!=epoch||background&&(!automatic(c,account)||status(c,account)?.pending==true))return
+        if(prefs(c).getString("$account:epoch",null)!=epoch||!background&&!prefs(c).getBoolean("$account:pending",false)||background&&(!automatic(c,account)||status(c,account)?.pending==true))return
         check(prefs(c).edit().putString("$account:message",value.message).putBoolean("$account:pending",value.pending&&!background).putBoolean("$account:review",value.review).commit())}
     fun advance(c:Context,account:String,epoch:String,signal:CancellationSignal,background:Boolean=false):Status{
         if(!advancing.compareAndSet(false,true))return Status("Preparing retained Writing learning",pending=true)

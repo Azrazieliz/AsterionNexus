@@ -2,7 +2,7 @@
 //! The layout follows the selected native proposition, including its values,
 //! relations, evidence and bound operations. It does not create a second
 //! knowledge authority or flatten scientific/structural values into a prompt.
-use super::{action,body,button,check,label,object,select_action,text,Frame,Face,Result,ACCENT,INK,MUTED};
+use super::{action,body,check,label,object,select_action,text,Frame,Face,Result,ACCENT,INK,MUTED};
 use super::media::{Grant,MemoryScope};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
@@ -21,14 +21,16 @@ fn construction(key:&str)->bool{
 struct Layout<'a,'b>{snapshot:&'a Value,frame:&'a mut Frame,cancel:&'a AtomicBool,y:f32,width:f32,items:usize,characters:usize,grant:Grant<'b>,retained:Vec<MemoryScope<'b>>}
 impl Layout<'_,'_>{
     fn charge(&mut self,characters:usize)->Result<()>{
-        self.items=self.items.checked_add(1).filter(|n|*n<=200_000).ok_or("E_LIMIT: contextual knowledge entries")?;
-        self.characters=self.characters.checked_add(characters).filter(|n|*n<=8<<20).ok_or("E_LIMIT: contextual knowledge text")?;self.grant.charge((characters as u64).div_ceil(4)+1)?;check(self.cancel)
+        self.items=self.items.checked_add(1).ok_or("E_LIMIT: contextual knowledge entry arithmetic")?;
+        self.characters=self.characters.checked_add(characters).ok_or("E_LIMIT: contextual knowledge text extent")?;self.grant.charge((characters as u64).div_ceil(4)+1)?;check(self.cancel)
     }
     fn button(&mut self,rect:[f32;4],caption:&str,request:Value)->Result<()>{
         let retention=crate::native_program::value_bytes(&request,self.grant.memory(),0)?.checked_mul(3).and_then(|n|n.checked_add(caption.len()as u64*2)).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: contextual action memory")?;
         self.retained.push(self.grant.hold(retention)?);let _shape=self.grant.hold((caption.len()as u64).checked_mul(256).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: button shaping memory")?)?;
         self.grant.charge((caption.len()as u64).checked_mul(128).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: button shaping work")?)?;
-        button(self.frame,rect,caption,request,false);Ok(())
+        text(self.frame,rect[0]+6.,rect[1]+rect[3]*0.64,14.,caption,ACCENT,rect[2]-12.,Face::Sans);
+        self.frame.semantic(rect,"button",caption,Some(request.clone()));
+        self.frame.hits.push(crate::scene::Hit{rect,action:request});Ok(())
     }
     fn heading(&mut self,value:&str,depth:usize)->Result<()>{
         self.charge(value.len())?;self.y+=if depth==0{18.}else{12.};let size=if depth==0{16.}else{13.};

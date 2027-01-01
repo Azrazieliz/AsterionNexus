@@ -105,6 +105,11 @@ internal object NexusWritingLibrary {
         val existingBook=kind==NexusWritingCreative.Kind.NOVEL&&existingLegacy!=null&&
             (registry.findSourceIdentity(KIND,"device",bookKey)!=null||
                 NexusPhoneReview.load(AtomicFile(File(root(c),saved.id+".book")))!=null)
+        // Newly authored incomplete manuscripts remain private and
+        // editable; they must never be labelled a completed reading edition.
+        if(request.creation!=null&&!native.getBoolean("complete")&&existingLegacy==null&&existingBook.not()){
+            file(c,value.id).delete();return null
+        }
         val isNovel=readingEdition(kind,native.getBoolean("complete"),autonomous,existingLegacy!=null,existingBook)
         val stopping={signal.isCanceled||Thread.currentThread().isInterrupted}
         val key=if(isNovel)bookKey else legacyKey
@@ -120,7 +125,7 @@ internal object NexusWritingLibrary {
             // title. Renaming a project must not change its in-flight EPUB
             // identity. Never prescribe the creative language.
             val title=if(autonomous)NexusOriginalInitiative.bookTitle(c,saved,native)
-                else request.idea.lineSequence().firstOrNull{it.isNotBlank()}?.trim()?.take(80)?:kind.title
+                else request.authoredTitle?:request.idea.lineSequence().firstOrNull{it.isNotBlank()}?.trim()?.take(80)?:kind.title
             val mark=AtomicFile(File(root(c),saved.id+".book"))
             val prior=NexusPhoneReview.load(mark)
             val already=registry.findSourceIdentity(KIND,"device",key)

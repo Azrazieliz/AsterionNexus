@@ -47,9 +47,9 @@ internal object NexusOriginalSongClock {
     class UnresolvedDelivery(val retained:NexusIntegratedResults.Saved,val evidence:JSONObject):IllegalStateException(
         "E_EVIDENCE: exact original singing retains silent authored notes after same-score corrective performance")
     data class Performance(val saved:NexusIntegratedResults.Saved,val sound:E04Sound,val clock:Clock,
-                           val sections:JSONArray,val trajectory:JSONObject,val authoredSingerUse:JSONObject?=null,val authoredDuetUse:JSONObject?=null)
+                           val sections:JSONArray,val trajectory:JSONObject,val authoredSingerUse:JSONObject?=null,val authoredDuetUse:JSONObject?=null,val composition:String?=null)
     fun produce(c:Context,voice:NexusPrivateReviewSource.Binding,lyrics:String,artist:JSONObject?,owned:Boolean,
-                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,correctOriginalPerformance:Boolean=false,authoredDuet:JSONObject?=null,originalInitiative:String?=null,progress:(String)->Unit):Performance{
+                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,correctOriginalPerformance:Boolean=false,authoredDuet:JSONObject?=null,originalInitiative:String?=null,sharedComposition:String?=null,privateComponent:Boolean=false,progress:(String)->Unit):Performance{
         require(voice.profile=="E06"&&voice.kind=="integrated"&&lyrics.isNotBlank())
         fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E06")==voice){"The selected Voice edition changed."}}
         current()
@@ -73,6 +73,8 @@ internal object NexusOriginalSongClock {
         val selection=JSONObject().put("policy",POLICY).put("voice",voice.sha).put("revision",voice.revision)
             .put("lyricsDigest",p.digest(lyrics)).put("seed",p.digest(seed)).put("project",project)
             .put("artist",artist?.optString("sha256")?:JSONObject.NULL).put("ownedArtist",owned)
+        sharedComposition?.let{NexusOriginalSingingPlan.read(it,lyrics,voice.sha,voice.revision);selection.put("sharedComposition",p.digest(JSONObject(it)))}
+        if(privateComponent)selection.put("privateAudioComponent",true)
         val work=p.digest(selection)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-original-song/$work");require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()))
         val file=AtomicFile(File(dir,"singing.signed"))
@@ -81,7 +83,7 @@ internal object NexusOriginalSongClock {
         val composition=if(retained!=null){
             require(p.same(retained.getJSONObject("selection"),selection));p.canonical(retained.getJSONObject("composition"))
         }else{
-            val proposed=NexusOriginalSingingPlan.compose(c,voice,lyrics,signal,progress)
+            val proposed=sharedComposition?:NexusOriginalSingingPlan.compose(c,voice,lyrics,signal,progress)
             NexusOriginalSingingPlan.read(proposed,lyrics,voice.sha,voice.revision)
             current()
             val wire=JSONObject().put("selection",selection).put("composition",JSONObject(proposed))
@@ -95,7 +97,7 @@ internal object NexusOriginalSongClock {
         require(authoredSinger==null||artist==null&&!owned)
         var baselineSeed=seed
         val primary=NexusVoicePhrases.produce(c,voice,lyrics,baselineSeed,0,artist,false,signal,project=project,
-            literalText=true,singingPlan=composition,ownedArtist=owned,progress=progress)
+            literalText=true,singingPlan=composition,ownedArtist=owned,privateComponent=privateComponent,progress=progress)
         var baseline=primary
         val lyricsSha=p.digest(lyrics)
         var baselineDelivery:NexusSingingDeliverySelection.Evidence?=null
@@ -119,7 +121,7 @@ internal object NexusOriginalSongClock {
                         // Reuse the exact already-authored score and words; only
                         // the ordinary native performance draw changes.
                         val candidate=NexusVoicePhrases.produce(c,voice,lyrics,alternativeSeed,0,artist,false,signal,project=project,
-                            literalText=true,singingPlan=composition,ownedArtist=owned,progress=progress)
+                            literalText=true,singingPlan=composition,ownedArtist=owned,privateComponent=privateComponent,progress=progress)
                         val after=NexusSingingDeliveryReadback.observe(c,candidate,plan,lyricsSha,signal)
                         val comparison=NexusSingingDeliverySelection.compare(before,after)
                         val selected=comparison.getBoolean("selected")
@@ -151,7 +153,7 @@ internal object NexusOriginalSongClock {
             try{
                 val row=NexusOriginalArtistVoice.reopenSinger(c,project,authoredSinger,signal)
                 val candidate=NexusVoicePhrases.produce(c,voice,lyrics,baselineSeed,0,row,false,signal,project=project,
-                    literalText=true,singingPlan=composition,progress=progress)
+                    literalText=true,singingPlan=composition,privateComponent=privateComponent,progress=progress)
                 val observed=NexusOriginalArtistVoice.compareSinging(c,row,baseline,candidate,p.digest(lyrics),plan.digest,signal)
                 singerUse=observed
                 pairedSinger=row to candidate
@@ -185,7 +187,7 @@ internal object NexusOriginalSongClock {
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(e:Exception){signal.throwIfCanceled();decision.put("pairedEvidenceUnavailable",e.javaClass.simpleName)}
         }
-        return analyze(c,voice,saved,plan,project,targetRate,harmonic,signal,dir,singerUse,correctionEnabled,baselineDelivery,deliveryRepair,lyricsSha,null,::current)
+        return analyze(c,voice,saved,plan,project,targetRate,harmonic,signal,dir,singerUse,correctionEnabled,baselineDelivery,deliveryRepair,lyricsSha,null,::current).copy(composition=composition)
     }
     private fun analyze(c:Context,voice:NexusPrivateReviewSource.Binding,saved:NexusIntegratedResults.Saved,plan:NexusOriginalSingingPlan.Plan,
                         project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,dir:File,singerUse:JSONObject?,correctionEnabled:Boolean,

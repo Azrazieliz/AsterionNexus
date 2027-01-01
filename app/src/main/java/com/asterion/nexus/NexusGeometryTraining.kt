@@ -122,13 +122,19 @@ internal object NexusGeometryTrainingContinuation {
         return NexusGeometryTraining.Status(account,message,db.getString(key(account,"job"),null),
             db.getBoolean(key(account,"choice"),false),db.getBoolean(key(account,"pending"),false))
     }
+    @Synchronized fun pauseCurrent(c:Context,account:String){
+        val epoch=prefs(c).getString(key(account,"connection"),null)?:return
+        if(status(c,account)?.local==true)NexusSelfTraining.status(c,"E03")?.let{NexusSelfTraining.pauseCourse(c,"E03",NexusSelfTraining.courseRoot(it))}
+        check(prefs(c).edit().putBoolean(key(account,"pending"),false).putString(key(account,"message"),"Paused; retained source checkpoints remain.").commit())
+        WorkManager.getInstance(c).cancelUniqueWork(work+account+"-"+epoch)
+    }
     fun current(c:Context,account:String,epoch:String):Boolean{
         val actual=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
         return actual?.connectionEpoch?.toString()==epoch&&prefs(c).getString(key(account,"connection"),null)==epoch&&
             prefs(c).getBoolean(key(account,"pending"),false)
     }
     @Synchronized fun record(c:Context,account:String,epoch:String,result:NexusGeometryTraining.Status){
-        val db=prefs(c);if(db.getString(key(account,"connection"),null)!=epoch)return
+        val db=prefs(c);if(db.getString(key(account,"connection"),null)!=epoch||!db.getBoolean(key(account,"pending"),false))return
         val edit=db.edit().putString(key(account,"message"),result.message).putBoolean(key(account,"choice"),result.needsChoice)
             .putBoolean(key(account,"pending"),result.pending&&!result.local).putBoolean(key(account,"local"),result.local)
         if(result.job!=null)edit.putString(key(account,"job"),result.job)else edit.remove(key(account,"job"))

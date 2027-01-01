@@ -50,8 +50,8 @@ private enum class Consent { ENROLL, PREPARE, ISSUE }
  * chunks, lineage, or learning authority is accepted through this form. */
 @Composable
 internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
-                                    exit: (NexusPrivateReviewSource.Binding?) -> Unit) {
-    var profile by remember { mutableStateOf(initial) }
+                                    creativeOnly:Boolean=false,exit: (NexusPrivateReviewSource.Binding?) -> Unit) {
+    var profile by remember { mutableStateOf(initial?.takeIf{!creativeOnly||it in NexusAstraCreatorChoices.executables}) }
     val chosen = profile
     var writing by remember { mutableStateOf(false) }
     var finished by remember(chosen) { mutableStateOf<Candidate?>(null) }
@@ -72,7 +72,7 @@ internal fun NexusFirstGenesisPage(initial: String?, protect: (Uri) -> Unit,
                 Text("Choose a role to acquire from local originals or reopen a complete saved run. Component studies cannot supply a whole file.",
                     Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
             }
-            items(NexusExecutableStream.roles, key = { it }) { role ->
+            items(NexusExecutableStream.roles.filter{!creativeOnly||it in NexusAstraCreatorChoices.executables}, key = { it }) { role ->
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth().clickable { profile = role }.heightIn(min = 56.dp),
                     verticalAlignment = Alignment.CenterVertically) {

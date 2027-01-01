@@ -1539,8 +1539,9 @@ impl NativeSession{
             state.clone()
         }else{
         let supplied=operative::field(q,"instruction")?;
-        if supplied.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
-        let ordinary=if studio&&artwork.is_some()&&matches!(supplied,"Original anime illustration"|"Original realistic photograph"){
+        let independent=supplied.is_empty()&&studio&&artwork.is_some();
+        if supplied.trim().is_empty()&&!independent{return Err("E_TYPE: empty image instruction outside independent Artwork production".into())}
+        let ordinary=if studio&&artwork.is_some()&&(independent||matches!(supplied,"Original anime illustration"|"Original realistic photograph")){
             let context=self.canvas_program(&op("context"),b)?;
             if complete_direction{crate::owned_artwork_corpus::ordinary_full_direction(&q["artworkConstruction"],&context,b)?}
             else{crate::owned_artwork_corpus::ordinary_direction(&q["artworkConstruction"],&context,b)?}

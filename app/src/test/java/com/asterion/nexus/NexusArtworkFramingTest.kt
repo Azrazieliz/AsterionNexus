@@ -6,6 +6,18 @@ import org.json.JSONArray
 import org.junit.Test
 
 class NexusArtworkFramingTest {
+    @Test fun exactThemeSelectionsDoNotOverwriteDifferentFilesOrVersions(){
+        val selections=linkedMapOf(
+            "theme-a" to NexusArtworkPlan.ThemeSelection("v2",mapOf("/shared/control" to 0.25)),
+            "theme-b" to NexusArtworkPlan.ThemeSelection("v1",mapOf("/shared/control" to -0.75))
+        )
+        val original=NexusArtworkPlan(themeSelections=selections)
+        val wire=original.continuousWire()
+        val reopened=NexusArtworkJobs.plan(wire)
+        assertEquals(selections,reopened.themeSelections)
+        assertEquals(NexusCorpusProtocol.canonical(wire),NexusCorpusProtocol.canonical(reopened.continuousWire()))
+        assertFalse(NexusArtworkPlan().continuousWire().has("themeSelections"))
+    }
     @Test fun portraitAndWideLayoutsKeepOriginalPixelProportion(){
         val portrait=NexusArtworkFraming.candidates(512,512,1536,2048,true)
         assertEquals(NexusArtworkFraming.Crop(64,0,384,512),portrait.first())

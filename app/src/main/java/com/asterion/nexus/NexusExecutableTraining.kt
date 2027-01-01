@@ -15,6 +15,9 @@ import androidx.compose.runtime.setValue
 /** Ordinary entry follows actual foreground native recipes, not names in the
  * pack. Creator issuance and its special acquisition path are not a Train tab. */
 internal object NexusExecutableTraining {
+    val creativeProfiles=listOf("E01","E02","E03","E04","E05","E06","E07","E09")
+    fun creative(profile:String)=profile in creativeProfiles&&supports(profile)
+
     fun supports(profile:String):Boolean=when(profile){
         "E07","E09"->true // Independent local learning routes.
         "E01","E02","E03","E04","E05","E06","E08"->NexusFullAcquisition.route(profile)!=null
@@ -38,32 +41,6 @@ internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:
     if(!NexusExecutableTraining.supports(profile))return
     if(profile=="E08"){
         NexusE08TrainAction(host,project,onClose)
-        return
-    }
-    if(profile=="E07"){
-        NexusWritingTrainAction(host,account,onClose)
-        return
-    }
-    if(profile=="E06"||profile=="E09"){
-        NexusSelfTrainingAction(host,profile,account,onClose)
-        return
-    }
-    if(profile=="E05"){
-        NexusSoundTrainAction(host,account,onClose)
-        return
-    }
-    if(profile=="E04"){
-        NexusAnimationTrainAction(host,account,onClose)
-        return
-    }
-    if(profile=="E03"){
-        NexusSelfTrainingAction(host,profile,account,onClose)
-        return
-    }
-    if(NexusExecutableTraining.useCloudIntake(profile,account)){
-        // The small legacy Geometry lesson is not general-model training.
-        // Reopen the actual native corpus-learning scope instead.
-        NexusLibraryNativeTrainingChoice(host,account,profile,onClose)
         return
     }
     val close by rememberUpdatedState(onClose)

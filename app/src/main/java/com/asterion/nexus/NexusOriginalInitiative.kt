@@ -504,23 +504,38 @@ internal object NexusOriginalInitiative {
         requiredOriginal?.let{w.put("requiredOriginal",p.copy(it))}
         put(c,w);return id
     }
-    fun enqueueAuthoredCharacter(c:Context,name:String,brief:String,project:String?,signal:CancellationSignal):String{
+    @Synchronized fun enqueueAuthoredCharacter(c:Context,name:String,brief:String,project:String?,signal:CancellationSignal,
+                                 requestId:String?=null):String{
         val requestedName=name.trim()
-        require(requestedName.isNotBlank()||brief.isNotBlank()){"Provide a name or an authored character concept"}
+        require(requestId==null||p.uuid.matches(requestId))
+        val exactRequest=requestId?.let{UUID.nameUUIDFromBytes(p.utf8("authored-original-character-request/"+it)).toString()}
+        val suppliedDefinition=brief.trim().ifBlank{requestedName}.ifBlank{
+            "Independently invent an original character whose identity, personality and appearance are coherent. The name is not yet assigned."
+        }
+        exactRequest?.let{id->load(c,id)?.let{existing->
+            require(existing.getString("requestedProject")==project.orEmpty()&&
+                existing.getJSONObject("authoredCharacter").getString("briefSha")==p.digest(suppliedDefinition))
+            NexusInitiativeWorker.nudge(c,"creative");return id
+        }}
         val unnamed=requestedName.isBlank()
         // A private locator is not a canonical name; independent unnamed designs
         // must never collide simply because they share a project.
-        val identity=if(unnamed)"Unnamed original "+UUID.randomUUID().toString() else requestedName
-        val definition=brief.trim().ifBlank{requestedName}
+        val identity=if(unnamed)"Unnamed original "+(requestId?:UUID.randomUUID().toString()) else requestedName
+        val definition=suppliedDefinition
         val displayTitle=if(unnamed)"Unnamed original" else identity
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
         var admitted:NexusPrivateReviewSource.Binding?=null
         val selectedProject=project?.takeIf{it.isNotBlank()}?.let{chosen->
             require(space.projects().any{it.id==chosen});chosen
-        }?:run{signal.throwIfCanceled();admitted=producer(c,"E01",signal);space.createProject(displayTitle+" · Original").id}
+        }?:run{
+            signal.throwIfCanceled();admitted=producer(c,"E01",signal)
+            val title=displayTitle+" · Original"+(requestId?.let{" · "+it}.orEmpty())
+            if(requestId!=null)space.projects().singleOrNull{it.name==title}?.id?:space.createProject(title).id
+            else space.createProject(title).id
+        }
         val scope="authored-original-character"
         val key=p.digest(JSONObject().put("project",selectedProject).put("identity",identity).put("scope",scope))
-        val id=UUID.nameUUIDFromBytes(p.utf8("authored-original-character/"+key)).toString()
+        val id=exactRequest?:UUID.nameUUIDFromBytes(p.utf8("authored-original-character/"+key)).toString()
         load(c,id)?.let{existing->
             require(existing.getJSONObject("authoredCharacter").getString("name")==identity&&existing.getString("project")==selectedProject)
             NexusInitiativeWorker.nudge(c,"creative");return id
@@ -529,13 +544,21 @@ internal object NexusOriginalInitiative {
         val native=admitted?:producer(c,"E01",signal)
         val intent=JSONObject().put("kind","explicit-character-creation").put("name",identity).put("scope",scope)
             .put("briefSha",p.digest(definition)).put("unnamedOriginal",unnamed)
-        val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",selectedProject)
+        val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",if(requestId!=null)project.orEmpty() else selectedProject)
             .put("explicitBrief",definition).put("authoredCharacter",intent).put("title",displayTitle)
             .put("workspaceName",if(unnamed)displayTitle+" · "+id.take(8) else identity).put("phase","workspace").put("due",0L)
             .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
             .put("preference",JSONObject().put("features",JSONArray())).put("ideas",JSONArray()).put("ownerAccepted",false)
         w.put("characterDesign",authoredDesign(w,selectedProject))
         put(c,w);NexusInitiativeWorker.nudge(c,"creative");return id
+    }
+
+    /** Owner-created original's exact runtime state, never infer success
+     * from the existence of a scheduled work row. */
+    internal fun authoredCharacterStatus(c:Context,id:String):JSONObject?=load(c,id)?.takeIf{it.has("authoredCharacter")}?.let{row->
+        JSONObject().put("phase",row.optString("phase")).put("project",row.optString("project"))
+            .put("identityKey",row.optJSONObject("characterDesign")?.optString("identityKey"))
+            .put("detail",row.optString("detail").ifBlank{row.optString("status")})
     }
 
     private fun authoredDesign(work:JSONObject,project:String):JSONObject{
@@ -1611,13 +1634,13 @@ internal object NexusOriginalInitiative {
             val sources=exactKnowledge(c,w,signal).filter{it.optString("profile") in setOf("K01","K02","K03")}
                 .map{NexusWritingCreative.Source.read(it)}
             val kind=w.optString("writingKind").takeIf{it.isNotBlank()}?.let{NexusWritingCreative.Kind.read(it)}?:NexusWritingCreative.Kind.NOVEL
-            val extent=if(kind==NexusWritingCreative.Kind.NOVEL){
+            val extent=run{
                 // Extent is a private execution datum, not a required
                 // English line in the original premise/manuscript.
                 // Retain a length already explicitly stated in the exact
                 // pre-upgrade native concept, but never require that old
                 // English marker for a new plan.
-                val legacy=if(w.has("selected")&&w.has("ideation")&&!w.has("writingExtentReceipt")){
+                val legacy=if(kind==NexusWritingCreative.Kind.NOVEL&&w.has("selected")&&w.has("ideation")&&!w.has("writingExtentReceipt")){
                     val prior=chosen(w)
                     prior.optString("text").takeIf{prior.optBoolean("complete")&&p.digest(it)==prior.optString("literalSha256")}
                         ?.let{Regex("(?im)^\\s*chapters\\s*:\\s*([0-9]+)\\s*$").find(it)?.groupValues?.get(1)?.toIntOrNull()?.takeIf{it>0}}
@@ -1625,16 +1648,16 @@ internal object NexusOriginalInitiative {
                 val count=legacy?:run{
                     val previousExtent=w.optJSONObject("writingExtentReceipt")
                     val actual=previousExtent?:nativeIdea(c,pin,
-                        "Decide the useful number of ordered writing sections for this particular authored novel. There is no predetermined length. Return only the positive integer as an internal execution datum, distinct from the manuscript. Concept: "+raw,signal)
+                        "Decide the useful number of ordered writing sections for this particular authored "+kind.title+". There is no predetermined length. Return only the positive integer as an internal execution datum, distinct from the manuscript. Concept: "+raw,signal)
                         .also{w.put("writingExtentReceipt",it);put(c,w)}
                     positiveExtent(actual)
                 }
                 if(count==null){
-                    phase(c,w,"unfinished","Native planning did not establish the novel's section extent; original concept and exact evidence retained")
+                    phase(c,w,"unfinished","Native planning did not establish the work's section extent; original concept and exact evidence retained")
                     return
                 }
                 count
-            }else kind.defaultSections
+            }
             val built=NexusWritingCreative.Request(kind,genres.distinctBy{it.lowercase()},raw,extent,sources)
             // Bound before native publication can observe the manuscript.
             w.put("writingRequest",built.wire());put(c,w);built

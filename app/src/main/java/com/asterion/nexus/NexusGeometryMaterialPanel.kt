@@ -19,12 +19,12 @@ import java.io.File
 /** Direct E03 surface editing and checked portable revisions. No E04 or
  * regeneration of an existing rig is needed for a material-only change. */
 @Composable
-internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostIdle:Boolean){
+internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostIdle:Boolean,initial:NexusIntegratedResults.Saved?=null){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
     val projectKey=project.orEmpty()
     val revisions=NexusGeometryMaterialRevisionJobs
-    var source by remember(project){mutableStateOf<E04ModelSource?>(null)}
+    var source by remember(project,initial?.sha){mutableStateOf<E04ModelSource?>(initial?.let{E04ModelSource.Retained(it)})}
     var retained by remember(project){mutableStateOf(revisions.latest(app,projectKey))}
     var pending by remember(project){mutableStateOf(revisions.pending(app,projectKey))}
     var editingLatest by remember(project){mutableStateOf(false)}
@@ -68,14 +68,16 @@ internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostId
     suspend fun complete(request:JSONObject,signal:CancellationSignal){
         val row=withContext(Dispatchers.IO){revisions.execute(app,request,signal)}
         retained=row;pending=null;editingLatest=true
-        status="Retained editable material revision · "+row.getString("sha256").take(12)
+        status="Editable surface revision saved to Gallery"
         surfaces=withContext(Dispatchers.IO){open(signal){f,_->NexusGeometryMaterialEdit.surfaces(f,signal)}}
     }
     LaunchedEffect(project,hostIdle){
-        if(hostIdle&&busy==null)pending?.let{request->run{signal->
-            status="Continuing the retained material revision"
-            complete(request,signal)
-        }}
+        if(hostIdle&&busy==null){
+            val request=pending
+            if(request!=null)run{signal->
+                status="Continuing the retained material revision";complete(request,signal)
+            }else if(initial!=null&&source!=null&&surfaces.isEmpty())run{signal->refresh(signal)}
+        }
     }
     val modelFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)run{signal->
@@ -134,6 +136,16 @@ internal fun NexusGeometryMaterialPanel(activity:Activity,project:String?,hostId
             }){Text("Save revised surface")}
         }
         retained?.let{row->
+            NexusSpatialAction("Open completed surface revision","GLB",idle){
+                run{signal->
+                    val item=withContext(Dispatchers.IO){
+                        val actual=file(row);val sha=row.getString("sha256")
+                        NexusGeometryMaterialEdit.verify(actual,sha,signal)
+                        NexusGeometryLibrary.publishRevision(app,actual,sha,actual.length(),"surface",row.getString("requestDigest"),signal)
+                    }
+                    check(NexusFileOpen.openNative(activity,NexusLibraryProvider.uriForItem(app,item),item.mime,item.displayName,-1L))
+                }
+            }
             OutlinedButton(enabled=idle,onClick={
                 export.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType(NexusGeometryRetained.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)

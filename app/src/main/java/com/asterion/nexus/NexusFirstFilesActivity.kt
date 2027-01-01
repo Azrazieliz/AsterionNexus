@@ -41,6 +41,11 @@ class NexusFirstFilesActivity:ComponentActivity(){
         internal fun firstCharacter(c:android.content.Context)=Intent(c,NexusFirstFilesActivity::class.java)
             .putExtra(FIRST_CHARACTER,true)
         private const val ROLE = "nexus.first-edition.role"
+        private const val CREATIVE = "nexus.first-edition.creative-only"
+        internal fun forCreativeExecutable(c:android.content.Context,profile:String):Intent{
+            require(profile in NexusAstraCreatorChoices.executables)
+            return forExecutable(c,profile).putExtra(CREATIVE,true)
+        }
         /** Selection only. Never transfer a source URI, key or authorization. */
         fun forExecutable(c: android.content.Context, profile: String): Intent {
             require(profile in NexusExecutableStream.roles)
@@ -64,6 +69,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
     @Composable private fun Editions(){
         val scope=rememberCoroutineScope()
         val firstCharacter=intent.getBooleanExtra(FIRST_CHARACTER,false)
+        val creativeOnly=intent.getBooleanExtra(CREATIVE,false)
         var entries by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var characterSearch by rememberSaveable{mutableStateOf("")}
         val characterFilter=remember(characterSearch){NexusResultIndex.Filter(profile="K01",knowledgeOnly=true,query=characterSearch)}
@@ -122,7 +128,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
         }
         val attached = genesis
         if (attached != null) {
-            NexusFirstGenesisPage(attached.takeIf { it.isNotEmpty() }, protect = { inputs.add(it) }) { pin ->
+            NexusFirstGenesisPage(attached.takeIf { it.isNotEmpty() }, protect = { inputs.add(it) },creativeOnly=creativeOnly) { pin ->
                 genesis = null
                 selectEdition(pin)
                 message = ""
@@ -221,7 +227,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
             else finish()
         }
         BackHandler{back()}
-        val visible=if(firstCharacter)entries.filter{!it.optBoolean("incomplete")&&it.optString("profile")=="K01"}else entries
+        val visible=if(firstCharacter)entries.filter{!it.optBoolean("incomplete")&&it.optString("profile")=="K01"}
+            else if(creativeOnly)entries.filter{it.optString("profile") in NexusAstraCreatorChoices.executables}else entries
         val current=visible.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete") &&
             NexusFirstFiles.binding(it) == exact}
         val any=arrayOf("*/*")
@@ -233,7 +240,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                 item{
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         TextButton(onClick={back()}){Text(if(busy)"Stop at boundary" else if(editing||selected!=null)"First editions" else "Files")}
-                        if(!editing&&!firstCharacter)TextButton(enabled=!busy,onClick={
+                        if(!editing&&!firstCharacter&&!creativeOnly)TextButton(enabled=!busy,onClick={
                             startActivity(Intent(this@NexusFirstFilesActivity,NexusInitialBaselinesActivity::class.java))
                         }){Text("Baselines & benchmark")}
                     }
@@ -376,10 +383,12 @@ class NexusFirstFilesActivity:ComponentActivity(){
                             Button(enabled=!busy,onClick={generation++;selectEdition(null);genesis="";message=""}){
                                 Text("Create from a full acquisition")
                             }
-                            OutlinedButton(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){Text("Create from signed plan")}
-                            OutlinedButton(enabled=!busy,onClick={
-                                startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
-                            }){Text("Import or open an Executable pack")}
+                            if(!creativeOnly){
+                                OutlinedButton(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){Text("Create from signed plan")}
+                                OutlinedButton(enabled=!busy,onClick={
+                                    startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
+                                }){Text("Import or open an Executable pack")}
+                            }
                         }
                     }
                     if(firstCharacter)items(savedCharacters,key={"knowledge:"+NexusKnowledgeFiles.binding(it).namespace+":"+NexusKnowledgeFiles.binding(it).sha}){row->

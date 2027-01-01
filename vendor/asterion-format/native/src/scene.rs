@@ -71,6 +71,12 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
             Some(Hit{rect:[h.rect[0]/x,h.rect[1]/y,h.rect[2]/x,h.rect[3]/y],action})}).collect::<Option<Vec<_>>>()?;
         return gesture(&logical,[start[0]/x,start[1]/y],[end[0]/x,end[1]/y]);
     }
+    if (start[0]-end[0]).abs()>=5.{
+        if let Some(pan)=hits.iter().rev().find(|h|h.action["method"]=="viewAtlasPan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){
+            return Some(json!({"method":"viewScroll","expected":pan.action["expected"],"area":"atlasMenuScroll",
+                "offset":(pan.action["offset"].as_f64()?+f64::from(start[0]-end[0])).clamp(0.,pan.action["max"].as_f64()?)}));
+        }
+    }
     if hit.action["method"]=="workspaceScrub"{
         let fraction=((end[0]-hit.rect[0])/hit.rect[2]).clamp(0.,1.);
         let tick=(fraction as f64*hit.action["duration"].as_u64()? as f64).round()as u64;
@@ -84,7 +90,7 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
     }
     if hit.action["method"]=="imagePick"||(hit.action["method"]=="viewStudy"&&hit.action["operation"]=="point"){
         if (start[0]-end[0]).abs()+(start[1]-end[1]).abs()>=5.{
-            if hit.action["pan"]==true{
+            if hit.action["pan"]==true&&hit.action["imageZoom"].as_f64().is_none_or(|zoom|zoom>1.01){
                 return Some(json!({"method":"viewImage","object":hit.action["object"],"expected":hit.action["expected"],
                     "imagePanX":hit.action["imagePanX"].as_f64()?+f64::from(end[0]-start[0]),
                     "imagePanY":hit.action["imagePanY"].as_f64()?+f64::from(end[1]-start[1])}));
@@ -131,9 +137,37 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
             json!({"method":"vertex","id":hit.action["id"],"expected":inv["expected"],"index":inv["index"],"point":point}),
         );
     }
-    if hit.action["method"]=="viewPan"{return Some(json!({"method":"viewState"}));}
+    if hit.action["method"]=="viewPan"||hit.action["method"]=="viewAtlasPan"{return Some(json!({"method":"viewState"}));}
     Some(hit.action.clone())
 }
+/// Magnify the exact topmost native representation from the presented frame.
+/// An empty area, control strip or unrelated object never acquires the gesture.
+pub fn zoom_gesture(hits:&[Hit],point:[f32;2],factor:f64,double_tap:bool)->Option<Value>{
+    if !factor.is_finite()||factor<=0.{return None;}
+    let hit=hits.iter().rev().find(|h|point[0]>=h.rect[0]&&point[0]<h.rect[0]+h.rect[2]&&point[1]>=h.rect[1]&&point[1]<h.rect[1]+h.rect[3])?;
+    if hit.action["method"]=="scenePick"&&hit.action["orbit"]==true{
+        let old=hit.action["view"]["zoom"].as_f64()?;
+        let zoom=if double_tap{if old>1.01{1.}else{2.}}else{(old*factor).clamp(0.1,20.)};
+        return Some(json!({"method":"viewOrbit","expected":hit.action["expected"],"zoom":zoom}));
+    }
+    if hit.action["method"]=="imagePick"&&hit.action["pan"]==true{
+        let old=hit.action["imageZoom"].as_f64().unwrap_or(1.);
+        let zoom=if double_tap{if old>1.01{1.}else{2.5}}else{(old*factor).clamp(0.1,20.)};
+        let ratio=zoom/old;
+        let scale=hit.action["inputScale"].as_array();
+        let sx=scale.and_then(|v|v.first()).and_then(Value::as_f64).unwrap_or(1.);
+        let sy=scale.and_then(|v|v.get(1)).and_then(Value::as_f64).unwrap_or(1.);
+        if sx<=0.||sy<=0.{return None;}
+        let anchor_x=f64::from(point[0]-hit.rect[0]-hit.rect[2]*0.5)/sx;
+        let anchor_y=f64::from(point[1]-hit.rect[1]-hit.rect[3]*0.5)/sy;
+        let pan_x=if zoom<=1.01{0.}else{hit.action["imagePanX"].as_f64().unwrap_or(0.)*ratio+anchor_x*(1.-ratio)};
+        let pan_y=if zoom<=1.01{0.}else{hit.action["imagePanY"].as_f64().unwrap_or(0.)*ratio+anchor_y*(1.-ratio)};
+        return Some(json!({"method":"viewImage","object":hit.action["object"],"expected":hit.action["expected"],
+            "imageZoom":zoom,"imagePanX":pan_x,"imagePanY":pan_y}));
+    }
+    None
+}
+
 impl Frame {
     pub(crate) fn semantic(&mut self,rect:[f32;4],role:&'static str,label:&str,action:Option<Value>){
         if self.semantics.len()<1024 && rect[2]>0. && rect[3]>0. && !label.is_empty(){

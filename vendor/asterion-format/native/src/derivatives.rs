@@ -46,7 +46,7 @@ const METHODOLOGY: &[Section] = &[
         slot("methodology.rules", "Construction and evaluation", "mechanism", true, true),
         slot("methodology.controls", "Creative controls", "controls", true, true),
     ] },
-    Section { id: "taxonomy", title: "Taxonomy", slots: &[
+    Section { id: "taxonomy", title: "Full taxonomy", slots: &[
         slot("methodology.taxonomy", "Complete taxonomy", "taxonomy", true, false),
     ] },
     Section { id: "laboratory", title: "Laboratory", slots: &[
@@ -94,8 +94,6 @@ const ARTIST: &[Section] = &[
     Section { id: "grammar", title: "Grammar", slots: &[
         slot("artist.grammar", "Musical expression", "music-grammar", true, true),
         slot("artist.demonstrations", "Audible mechanisms", "audio", true, true),
-    ] },
-    Section { id: "voice", title: "Voice", slots: &[
         slot("artist.voice.status", "Vocal package and evidence coverage", "knowledge", false, false),
         slot("artist.voice.samples", "Attributed vocal recordings", "audio", false, true),
         slot("artist.voice.mechanisms", "Owned vocal identity mechanisms", "mechanism", false, true),

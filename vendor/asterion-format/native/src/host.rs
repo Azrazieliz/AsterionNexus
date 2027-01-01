@@ -478,13 +478,17 @@ fn request_locked(host:&Host,state:&mut State,q:&Value,wire_work:u64,projection_
         let at=usize::try_from(q["index"].as_u64().ok_or("E_TYPE")?)?;
         Cow::Owned(state.semantics.get(at).and_then(|n|n.action.clone()).ok_or("E_SCOPE: unavailable accessibility action")?)
     } else if q["method"] == "pointer" {
+        if q.get("frame").is_some()&&q["frame"].as_u64()!=Some(state.frame_id){return Err("E_CONFLICT: stale pointer frame".into());}
         let x = q["x"].as_f64().ok_or("E_TYPE")? as f32;
         let y = q["y"].as_f64().ok_or("E_TYPE")? as f32;
         let start = [
             q["fromX"].as_f64().unwrap_or(x as f64) as f32,
             q["fromY"].as_f64().unwrap_or(y as f64) as f32,
         ];
-        let Some(action) = crate::scene::gesture(&state.hits, start, [x, y]) else {
+        let gesture=if let Some(factor)=q.get("magnification"){
+            crate::scene::zoom_gesture(&state.hits,[x,y],factor.as_f64().ok_or("E_TYPE: magnification")?,q["doubleTap"]==true)
+        }else{crate::scene::gesture(&state.hits,start,[x,y])};
+        let Some(action) = gesture else {
             return Ok(Value::Null);
         };
         Cow::Owned(action)

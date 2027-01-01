@@ -83,10 +83,10 @@ internal fun NexusExecutableChooser(modes: List<NexusAstraProfiles.Mode>, modifi
         item {
             Text("Astra", style = type.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Executables", style = type.headlineSmall)
-            Text("Choose what you want to make or identify.",
+            Text("Choose what you want to create.",
                 Modifier.padding(vertical = 10.dp), style = type.bodyMedium)
         }
-        items(modes, key = { it.profile }) { mode ->
+        items(modes.filter{it.profile in NexusAstraNavigation.creative}, key = { it.profile }) { mode ->
             HorizontalDivider()
             Row(Modifier.fillMaxWidth().clickable { select(mode) }.heightIn(min = 56.dp).padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -163,7 +163,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                 }){Text("Create first Character from an approved plan")}
                 Text("No existing Knowledge file is required. The independent K01 approval, plan, original material and signing capability must match.",style=MaterialTheme.typography.bodySmall)
             }
-            items(NexusAstraExecutables.knowledge.entries.toList(), key = { it.key }) { (code, name) ->
+            items(NexusAstraExecutables.knowledge.entries.filter{it.key in NexusAstraNavigation.knowledge}, key = { it.key }) { (code, name) ->
                 HorizontalDivider()
                 if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)
                 else Row(Modifier.fillMaxWidth().clickable {
@@ -200,66 +200,16 @@ internal fun NexusExecutableEntry(
     onMode: (NexusAstraProfiles.Mode) -> Unit, onBack: () -> Unit
 ) {
     val profile=mode.profile
-    var creating by androidx.compose.runtime.saveable.rememberSaveable(mode.id,project){mutableStateOf(false)}
-    var training by remember(mode.id,project,cloudAccount){mutableStateOf(false)}
-    var chooseMode by remember(mode.id){mutableStateOf(false)}
-    val canTrain=NexusExecutableTraining.supports(profile)
-    DisposableEffect(creating,activity){
-        val demand=if(creating)NexusBackgroundLearningDemand.productionPreference(activity.applicationContext)else null
-        onDispose{demand?.close()}
-    }
-    DisposableEffect(training,activity){
-        val learning=if(training&&canTrain)NexusBackgroundLearningDemand.trainingPreference(activity.applicationContext)else null
-        onDispose{learning?.close()}
-    }
-    if(training&&canTrain)NexusExecutableTrainingChoice(activity,profile,cloudAccount,project=project){training=false}
-    androidx.activity.compose.BackHandler(enabled=creating||fromRoster){
-        if(creating)creating=false else onBack()
-    }
-    LazyColumn(modifier.fillMaxWidth(),
-        contentPadding=PaddingValues(start=16.dp,end=16.dp,top=16.dp,bottom=100.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp)){
-        item(key="heading"){
-            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text(mode.title,style=MaterialTheme.typography.headlineSmall)
-                if(!creating){
-                    // Specialty navigation is not an executable action. The Executables
-                    // roster already lets you change tools and uses normal Back.
-                    if(alternateModes.isNotEmpty())Box{
-                        TextButton(onClick={chooseMode=true}){Text("Change tool")}
-                        DropdownMenu(chooseMode,{chooseMode=false}){
-                            alternateModes.forEach{option->
-                                DropdownMenuItem(text={Text(option.title)},enabled=option.id!=mode.id,
-                                    onClick={chooseMode=false;onMode(option)})
-                            }
-                        }
-                    }
-                    Column(
-                        Modifier.fillMaxWidth().semantics { testTagsAsResourceId = true }
-                            .testTag("nexus_executable_actions"),
-                        verticalArrangement=Arrangement.spacedBy(8.dp)
-                    ){
-                        Button(modifier=Modifier.fillMaxWidth(),onClick={
-                            when(profile){
-                                "E08"->activity.startActivity(NexusIdentificationEvidenceActivity.ordinary(
-                                    activity,project.takeIf{it.isNotBlank()}))
-                                "E09"->activity.startActivity(NexusKnowledgeCreationActivity.ordinary(
-                                    activity,project.takeIf{it.isNotBlank()}))
-                                else->creating=true
-                            }
-                        }){Text("Create")}
-                        if(canTrain)OutlinedButton(modifier=Modifier.fillMaxWidth(),onClick={training=true}){
-                            Text("Train")
-                        }
-                        if(profile=="E09")NexusTextFoundationChoice("E09")
-                    }
-                }
-            }
+    if(profile !in NexusAstraNavigation.creative)return
+    Column(modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(NexusAstraNavigation.title(profile),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+            TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,profile,project,cloudAccount))}){Text("Training")}
         }
-        if(creating)item(key="create-form"){
-            if(NexusOrdinaryAudioWriting.applies(profile))
-                NexusApprovedGeneratorPanel(activity,profile,project,true)
-            else NexusOrdinaryVisualGenerator(activity,profile,project,true)
+        Box(Modifier.weight(1f).fillMaxWidth()){
+            NexusAstraCreation(activity,profile,project.takeIf{it.isNotBlank()},true){
+                activity.startActivity(NexusExecutableLearningActivity.training(activity,profile,project,cloudAccount))
+            }
         }
     }
 }

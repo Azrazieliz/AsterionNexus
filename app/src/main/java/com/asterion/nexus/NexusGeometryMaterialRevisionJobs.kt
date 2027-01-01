@@ -135,6 +135,9 @@ internal object NexusGeometryMaterialRevisionJobs{
                     check(stage.renameTo(target)){"Could not retain the verified surface revision"}
                 }
                 signal.throwIfCanceled()
+                // Complete publication only after the actual retained model's
+                // buffers, skin and animation-preserving material edit verify.
+                NexusGeometryLibrary.publishRevision(c,target,sha,row.getLong("bytes"),"surface",id,signal)
                 finish(c,q,row)
                 if(stage.exists()&&stage!=target)stage.delete()
                 row

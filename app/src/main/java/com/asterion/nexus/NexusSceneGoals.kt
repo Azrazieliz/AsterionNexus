@@ -8,11 +8,11 @@ import kotlin.math.*
  * bind observable parts to explicit spatial and artistic requirements. */
 internal object NexusSceneGoals {
     const val help="Optional lines after the brief, e.g.\n@part arch aa2233 ring\n@part moon ffeebb any\n@moon inside arch\nShapes: any, tall, wide, solid, ring. Relations: left, above, inside, touch, larger, focus, complement, @a bridge b c (b joins a to c), @a hinge b c (two arms meet at b), or @a path b c (decreasing emphasis). Use distinct RGB swatches. Matching signed Knowledge can add observed relations by part name. Part matches are visual hypotheses."
-    fun parse(brief:String):JSONObject{
+    fun parse(brief:String,independent:Boolean=false):JSONObject{
         val lines=brief.lines().map{it.trim()}
         val words=lines.filter{it.startsWith("@")}.map{it.drop(1).split(Regex("\\s+"))}
         val text=if(words.isEmpty())brief else lines.filterNot{it.startsWith("@")}.joinToString("\n").trim()
-        require(text.isNotBlank()&&words.size<=44)
+        require((text.isNotBlank()||independent&&words.isEmpty())&&words.size<=44)
         val names=mutableListOf<String>()
         val parts=JSONArray()
         for(row in words.filter{it.first()=="part"}){

@@ -402,54 +402,38 @@ internal object OfflineRepairSimulation {
 
         fun openTools() {
             tap("Astra")
-            await("Choose an integrated intelligence to use or train.")
-            await("E01", button = true)
+            await("Training", scroll = true)
         }
 
         fun tools(status: (String) -> Unit) {
             openTools()
-            capture("executables")
-            for (entry in entries) {
-                tap(entry.code, scroll = true)
-                await(entry.title)
-                await(entry.action, button = true, scroll = true)
-                val page = root()
-                for (other in listOf("Open .asterion file", "Set up Writing for this tool"))
-                    check(find(page) { matches(it, other, false) } == null) { "Wrong first-use route for ${entry.code}" }
-                if (entry.code == "E09") {
-                    tap("Browse Knowledge types")
-                    await("New Knowledge")
-                    tap("K03", scroll = true)
-                    await("Create Theme")
-                    await("Three distinct compositions")
-                    await("This study does not need a Motion test.")
-                    val study = root()
-                    check(find(study) { matches(it, "Try a digital motion lesson", false) } == null)
-                    capture("E09-theme-entry")
-                    tap("‹  Workspace")
-                    await(entry.title)
-                }
-                tap(entry.action)
-                // Fresh Writing intentionally opens its real editor first.
-                // It must not be enough to find a generic resume shortcut.
-                if (entry.code == "E07") {
-                    await("E07 / WRITING")
-                    await("Full writing acquisition")
-                } else await("Learn · ${entry.title}")
-                await(entry.input, button = true, scroll = true)
-                capture(entry.code)
-                // Never activate an input control, open a picker or approve anything.
-                if (entry.code == "E07") {
-                    tap("Learning")
-                    await("Learn · Writing")
-                    await("Writing originals and resume", button = true)
-                }
-                tap("‹  Workspace")
-                tap("‹  All Executables")
-                await("Choose an integrated intelligence to use or train.")
-                status("NEXUS_ASTRA_${entry.code}_OK")
+            capture("astra-first-use")
+            val creative = listOf("E01" to "Illustration", "E02" to "Realistic image", "E03" to "3D creation",
+                "E04" to "Animation", "E05" to "Music", "E06" to "Voice", "E07" to "Writing", "E09" to "File creator")
+            for ((code,title) in creative) {
+                tap("Astra")
+                await(code)
+                val chooser=root()
+                check(find(chooser){matches(it,"E08",false)}==null){"Automation must not appear in Astra"}
+                check(find(chooser){matches(it,"K07",false)}==null)
+                tap(code, scroll = true)
+                await(title, scroll = true)
+                await("Training", scroll = true)
+                val page=root()
+                for (other in listOf("Open .asterion file","New project","Candidate count","Step controls","Prompt"))
+                    check(find(page){matches(it,other,false)}==null){"Retired ordinary control for $code: $other"}
+                capture(code)
+                tap("Training")
+                await("Source", scroll = true)
+                await("Progress", scroll = true)
+                await("Validation", scroll = true)
+                // Never activate manual training or choose input during an offline entry check.
+                back()
+                await(title, scroll=true)
+                status("NEXUS_ASTRA_${code}_OK")
             }
         }
+
     }
 
     private data class Entry(val code: String, val title: String, val action: String, val input: String)

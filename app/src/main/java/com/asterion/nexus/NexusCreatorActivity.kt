@@ -522,7 +522,7 @@ private fun NexusCreatorTask.jobMessage() = if (acquire && stage == Stage.PREPAR
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             for ((prefix, name) in listOf("K" to "Knowledge")) {
                 item { Text(name, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelLarge) }
-                items(NexusInitialBaselines.profiles.keys.filter { it.startsWith(prefix) }) { role ->
+                items(NexusInitialBaselines.profiles.keys.filter { it.startsWith(prefix)&&it !in setOf("K07","E08") }) { role ->
                     if (!NexusCreatorEntry.draft(role)) NexusTaxonomyActions(activity, close)
                     else Row(Modifier.fillMaxWidth().clickable { choose(role) }.padding(vertical = 14.dp)) {
                         Text(role, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)

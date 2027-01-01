@@ -21,14 +21,14 @@ import org.json.JSONObject
  * Exact original motion or compatible K06 can drive the existing native
  * solver without loading the signed E04 executable or its learned heads. */
 @Composable
-internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle:Boolean){
+internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle:Boolean,initial:NexusIntegratedResults.Saved?=null){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
     val prefs=remember(app){app.getSharedPreferences("nexus-geometry-motion",Context.MODE_PRIVATE)}
     val projectKey=project.orEmpty()
     val slot="latest:"+NexusCorpusProtocol.digest(projectKey)
     val pendingSlot="pending:"+NexusCorpusProtocol.digest(projectKey)
-    var source by remember(project){mutableStateOf<E04ModelSource?>(null)}
+    var source by remember(project,initial?.sha){mutableStateOf<E04ModelSource?>(initial?.let{E04ModelSource.Retained(it)})}
     var authoredMode by remember(project){mutableStateOf(false)}
     var rigInspection by remember(project){mutableStateOf<JSONObject?>(null)}
     var authoredKeys by remember(project){mutableStateOf<Map<Pair<Int,Int>,List<Double>>>(emptyMap())}
@@ -104,6 +104,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                 authored=request.optJSONObject("authoredGeometryMotion"))
             val key=checkNotNull(result.generalRigClip)
             val clip=NexusAnimationGeneralRig.open(app,pin,key,target.sha,signal,original)
+            NexusGeometryLibrary.publishRevision(app,clip.file,clip.sha,clip.bytes,"motion",key,signal)
             return JSONObject().put("project",projectKey).put("producer",request.getString("producer"))
                 .put("key",key).put("source",target.sha).put("sha256",clip.sha).put("bytes",clip.bytes)
                 .apply{original?.let{put("original",it.json())}}
@@ -114,7 +115,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         // Commit the completed exact clip and clear only this request.
         require(prefs.getString(pendingSlot,null)==request.toString())
         check(prefs.edit().putString(slot,row.toString()).remove(pendingSlot).commit())
-        latest=row;pending=null;status="Retained editable motion · "+row.getString("sha256").take(12)
+        latest=row;pending=null;status="Editable motion saved to Gallery"
     }
     LaunchedEffect(project){
         val signal=CancellationSignal()
@@ -257,19 +258,19 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         }
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
         Button(enabled=idle&&pending==null&&source!=null&&(if(authoredMode)rigInspection!=null&&authoredKeys.isNotEmpty() else (selected.isNotEmpty()||donor!=null)&& (donor==null||donorClip!=null)),onClick={
-            val n=seconds.toIntOrNull();val rate=fps.toIntOrNull()
-            if(n==null||rate==null||n<=0||rate<=0){status="Choose positive seconds and FPS";return@Button}
+            val clock=try{NexusSpatialOutput.timing(seconds,fps)}catch(e:Exception){status=e.message?:"Check duration";return@Button}
+            val rate=clock.fps
             val target=checkNotNull(source)
             val rules=if(authoredMode)emptyList()else selected.values.toList()
             val original=donor.takeUnless{authoredMode};val ordinal=donorClip.takeUnless{authoredMode};val repeat=loop
             val authored=if(authoredMode)try{
                 val rig=checkNotNull(rigInspection)
-                NexusGeometryAuthoredKeys.plan(target.sha,rig.getString("directRigDigest"),Math.multiplyExact(n,rate),rate,authoredKeys)
+                NexusGeometryAuthoredKeys.plan(target.sha,rig.getString("directRigDigest"),clock.frames,rate,authoredKeys)
             }catch(e:Exception){status=e.message?:"Authored keys could not be admitted";return@Button}else null
             run{signal->
                 status="Constructing editable local motion"
                 val request=withContext(Dispatchers.IO){
-                    val frames=Math.multiplyExact(n,rate)
+                    val frames=clock.frames
                     val pin=NexusOrdinaryVisualEdition.open(app,"E03",signal)
                     require(prefs.getString(pendingSlot,null)==null){"Continue the retained model motion first"}
                     val row=JSONObject().put("project",projectKey).put("producer",NexusPrivateReviewSource.uri(app,pin).toString())
@@ -300,7 +301,17 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                 }
             }){Text("Discard pending request")}
         }
-        latest?.let{OutlinedButton(enabled=idle,onClick={
+        latest?.let{row->
+            NexusSpatialAction("Open completed motion","GLB",idle){
+                run{signal->
+                    val item=withContext(Dispatchers.IO){
+                        val clip=open(row,signal)
+                        NexusGeometryLibrary.publishRevision(app,clip.file,clip.sha,clip.bytes,"motion",clip.key,signal)
+                    }
+                    check(NexusFileOpen.openNative(activity,NexusLibraryProvider.uriForItem(app,item),item.mime,item.displayName,-1L))
+                }
+            }
+            OutlinedButton(enabled=idle,onClick={
             export.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(NexusGeometryRetained.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 .putExtra(Intent.EXTRA_TITLE,"model-motion-"+it.getString("sha256").take(8)+".glb"))

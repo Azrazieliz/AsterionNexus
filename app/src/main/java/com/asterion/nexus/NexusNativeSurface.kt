@@ -67,6 +67,7 @@ internal class NexusNativeSurface(
     private lateinit var dependencyAction:Button
     private lateinit var recognitionAction:Button
     private lateinit var productionAction:Button
+    private var executableTools:Button?=null
     private var dependencyIssue:String?=null
     private var recognitionReview:NexusNativeRecognitionReviewDialog?=null
     private var dependencyUris:List<Uri> = emptyList()
@@ -233,6 +234,22 @@ internal class NexusNativeSurface(
             }
         }
         header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
+        privateReview?.takeIf{integratedExecutable&&NexusExecutableTraining.creative(it.profile)}?.let{pin->
+            title.text=pin.profile+" / "+NexusAstraTrainingState.label(pin.profile)
+            val training=Button(this).apply{
+                text="Training";isAllCaps=false
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                setTextColor(android.graphics.Color.rgb(194,223,239))
+                setOnClickListener{activity.startActivity(NexusExecutableLearningActivity.training(activity,pin.profile))}
+            }
+            header.addView(training)
+            executableTools=Button(this).apply{
+                text="⋯";contentDescription="Inspect executable operations"
+                isAllCaps=false;visibility=android.view.View.GONE
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                setTextColor(android.graphics.Color.rgb(194,223,239))
+            }.also{header.addView(it)}
+        }
         if(privateReview!=null&&!packedExecutable&&!savedCreativeKnowledge){dependencyAction.visibility=android.view.View.GONE;action.visibility=android.view.View.GONE}
         status=TextView(this).apply{
             setTextColor(NocturneDesign.white)
@@ -240,6 +257,14 @@ internal class NexusNativeSurface(
         }
         panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         recognitionAction=Button(this).apply{text="Review retained recognition";isAllCaps=false;visibility=android.view.View.GONE}
+        if(ownedKnowledge){
+            listOf(back,dependencyAction,action).forEach{control->
+                control.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                control.setTextColor(NocturneDesign.white)
+                control.minHeight=0
+            }
+            title.text=privateReview?.profile.orEmpty()
+        }
         root.addView(header,LinearLayout.LayoutParams(-1,-2))
         productionAction=Button(this).apply{
             text="Production";isAllCaps=false;visibility=android.view.View.GONE
@@ -260,7 +285,7 @@ internal class NexusNativeSurface(
         }
         val statusRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         statusRow.addView(status,LinearLayout.LayoutParams(0,-2,1f));statusRow.addView(productionAction)
-        privateReview?.takeIf{it.kind in setOf("knowledge","first")&&it.profile.matches(Regex("K0[1-7]"))}?.let{pin->
+        privateReview?.takeIf{it.kind=="first"&&it.profile.matches(Regex("K0[1-6]"))}?.let{pin->
             statusRow.addView(Button(this).apply{
                 text="Ask";isAllCaps=false;contentDescription="Ask this exact Knowledge file"
                 setOnClickListener{activity.startActivity(NexusKnowledgeQuestionsActivity.intent(activity,pin))}
@@ -301,6 +326,10 @@ internal class NexusNativeSurface(
     fun saveState(outState:Bundle){
         displayedRevision?.let{outState.putString("nexus.inspectedRevision",it)}
         view?.currentAtlasTab()?.let{outState.putString("nexus.atlasTab",it)}
+        val session=active
+        val presentation=view?.currentPresentation()
+        if(session!=null&&presentation!=null)NexusNativeKnowledgePresentation.save(outState,
+            session.inspection.optString("profile"),session.revision,session.inspection.optString("namespace"),presentation)
     }
 
     private fun selectTrust(choice:TrustChoice){
@@ -354,6 +383,7 @@ internal class NexusNativeSurface(
         // media and native request handles. Never release the receiver session
         // until its explicit worker-drained callback has fired.
         val drained=CountDownLatch(1)
+        retainedState?.let{if(view!=null)saveState(it)}
         val old=view;view=null
         if(old==null)drained.countDown() else old.closeWithRelease{drained.countDown()}
         panel.removeAllViews()
@@ -442,9 +472,14 @@ internal class NexusNativeSurface(
                 if(selectedArtwork!=null&&next.inspection.optString("profile")!="E08"){
                     next.close();throw IOException("Select the actual native E08 Identification file for this artwork")
                 }
-                if(next.inspection.optString("profile")=="K01"){
-                    try{next.runtime.request(JSONObject().put("method","viewSection").put("expected",next.revision)
-                        .put("section","atlas").put("atlasTab",retainedState?.getString("nexus.atlasTab")?:"model").toString())}
+                if(next.inspection.optString("profile") in (1..6).map{"K0"+it}){
+                    try{
+                        NexusNativeKnowledgePresentation.restore(next,retainedState)?.let{notice->
+                            retainedState?.putString("nexus.presentationNotice",notice)
+                        }?:retainedState?.remove("nexus.presentationNotice")
+                        if(savedMethodology&&durable)next.runtime.request(JSONObject().put("method","viewSection")
+                            .put("expected",next.revision).put("section","laboratory").toString())
+                    }
                     catch(problem:Exception){next.close();throw problem}
                 }
                 if(disposed.get()||cancellation.isCanceled){next.close();return@execute}
@@ -551,6 +586,7 @@ internal class NexusNativeSurface(
                 }
                 dependencyIssue?.let{issue->if(canChooseCooperators&&session!=null)status.append(" · "+issue)}
                 session?.cooperationNotice?.let{status.append(" · "+it)}
+                retainedState?.getString("nexus.presentationNotice")?.let{status.append(" · "+it)}
                 productionAction.visibility=if(session?.durableTasks==true)android.view.View.VISIBLE else android.view.View.GONE
                 if(session!=null){
                     runCatching{inspected(session.inspection)}.onFailure{status.text="Workspace state could not be retained: "+it.javaClass.simpleName}
@@ -688,6 +724,8 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
+        val executableInspection=integratedExecutable&&privateReview?.profile?.let(NexusExecutableTraining::creative)==true
+        val inspectionActions=if(executableInspection)LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL}else panel
         measured.filter{it.general==privateReview?.sha}.forEach{route->
             val target=when(route.pin.profile){
                 "E01","E02"->NexusCanvasActivity::class.java
@@ -699,7 +737,7 @@ internal class NexusNativeSurface(
                 "E09"->NexusKnowledgeCreationActivity::class.java
                 else->error("No independent production form")
             }
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Reviewed route · "+route.title+" · "+route.pin.revision.take(10)
                 isAllCaps=false
                 setOnClickListener{
@@ -707,19 +745,19 @@ internal class NexusNativeSurface(
                     activity.startActivity(form.setData(NexusPrivateReviewSource.uri(activity,route.pin))
                     .putExtra("project",productionProject).putExtra(NexusMeasuredProduction.EXTRA,route.certificate))}
             })
-            panel.addView(android.widget.TextView(activity).apply{
+            inspectionActions.addView(android.widget.TextView(activity).apply{
                 text="Other controls keep the general edition. The measured route uses only its reviewed Knowledge and conditions."
             })
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E02","E03")){
             val sourcePin=checkNotNull(privateReview)
-            if(sourcePin.profile=="E03")panel.addView(Button(activity).apply{
+            if(sourcePin.profile=="E03")inspectionActions.addView(Button(activity).apply{
                 text="Build a rigged model · general edition"
                 isAllCaps=false
                 setOnClickListener{activity.startActivity(Intent(activity,NexusMeasuredGeometryActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
             })
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text=if(sourcePin.profile=="E02")"New view from calibrated cameras" else "Reconstruct from a calibrated stereo pair"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusStereoActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -727,7 +765,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile=="E04"){
             val sourcePin=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Direct or revise a sequence"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusAnimationSequenceActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -735,7 +773,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile=="E08"){
             val sourcePin=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Inspect an original and compare appearances"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusIdentificationEvidenceActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -743,7 +781,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile=="E07"){
             val sourcePin=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Write or revise a document in sections"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusWritingSequenceActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -751,7 +789,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E05","E06")){
             val sourcePin=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text=if(sourcePin.profile=="E05")"Arrange and continue a score" else "Render speech and singing phrases"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -759,7 +797,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile=="E08"){
             val sourcePin=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Compare Characters across the original"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusRegionComparisonActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -767,7 +805,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E01","E02")){
             val sourcePin=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Progressive canvas · generate or edit"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusCanvasActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
@@ -775,7 +813,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile in (1..8).map{"E0"+it}){
             val receiver=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Use a complete Methodology"
                 isAllCaps=false
                 setOnClickListener{chooseOperativeMethodology(surface,receiver)}
@@ -783,7 +821,7 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E01","E02","E03","E04","E07")){
             val receiver=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Use a complete Theme"
                 isAllCaps=false
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K03")}
@@ -791,34 +829,34 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E01","E02")){
             val receiver=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Use a complete Art Style";isAllCaps=false
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K04")}
             })
         }
         if(integratedExecutable&&privateReview?.profile=="E05"){
             val receiver=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Use a complete Artist";isAllCaps=false
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K05")}
             })
         }
         if(integratedExecutable&&privateReview?.profile=="E06"){
             val receiver=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Use an Artist voice";isAllCaps=false
                 setOnClickListener{chooseArtistVoice(surface,receiver)}
             })
         }
         if(integratedExecutable&&privateReview?.profile=="E04"){
             val receiver=checkNotNull(privateReview)
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Use a complete Motion";isAllCaps=false
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K06")}
             })
         }
         if((savedStyle||savedArtist||savedMotion)&&active?.durableTasks==true||integratedExecutable&&privateReview?.profile=="E06"&&active?.compute==true&&dependencyUris.size==1){
-            panel.addView(Button(activity).apply{
+            inspectionActions.addView(Button(activity).apply{
                 text="Enroll signed cooperation grant";isAllCaps=false
                 setOnClickListener{
                     if(!busy&&!pickerPending()&&!disposed.get()){
@@ -829,6 +867,18 @@ internal class NexusNativeSurface(
                     }
                 }
             })
+        }
+        if(executableInspection){
+            executableTools?.apply{
+                val controls=(0 until inspectionActions.childCount).map(inspectionActions::getChildAt).filterIsInstance<Button>()
+                visibility=if(controls.isEmpty())android.view.View.GONE else android.view.View.VISIBLE
+                setOnClickListener{
+                    if(!disposed.get()&&!busy&&!pickerPending()&&view===surface)
+                        AlertDialog.Builder(activity).setTitle("Inspect or revise this executable")
+                            .setItems(controls.map{it.text}.toTypedArray()){_,which->controls[which].performClick()}
+                            .setNegativeButton("Cancel",null).show()
+                }
+            }
         }
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){

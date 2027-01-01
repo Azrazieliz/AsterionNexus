@@ -127,7 +127,7 @@ internal object NexusVoicePhrases {
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
                 literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,privateOriginalSinging:Boolean=false,originalExpressionPhone:Int?=null,
-                originalExpressionPhones:List<Int>?=null,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
+                originalExpressionPhones:List<Int>?=null,privateComponent:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&(literalText||originalExpressionPhone!=null||originalExpressionPhones!=null)&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
@@ -180,6 +180,7 @@ internal object NexusVoicePhrases {
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         originalInitiative?.let{identity.put("originalInitiative",it)}
+        if(privateComponent)identity.put("privateAudioComponent",true)
         originalExpressionPhone?.let{identity.put("originalExpressionPhone",it)}
         originalExpressionPhones?.let{identity.put("originalExpressionPhones",JSONArray(it))}
         delivery?.let{identity.put("voiceDelivery",it.wire())}

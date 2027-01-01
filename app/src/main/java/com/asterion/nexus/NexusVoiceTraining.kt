@@ -47,10 +47,15 @@ internal object NexusVoiceTraining {
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e06-training-$account-$epoch",ExistingWorkPolicy.KEEP,work).result.get(30,TimeUnit.SECONDS)
         return account
     }
+    @Synchronized fun pauseCurrent(c:Context,account:String){
+        val epoch=prefs(c).getString(key(account,"epoch"),null)?:return
+        check(prefs(c).edit().putBoolean(key(account,"pending"),false).putString(key(account,"message"),"Paused; retained source checkpoints remain.").commit())
+        WorkManager.getInstance(c).cancelUniqueWork("nexus-e06-training-$account-$epoch")
+    }
     fun current(c:Context,account:String,epoch:String)=source(c,account)?.connectionEpoch?.toString()==epoch&&
         prefs(c).getString(key(account,"epoch"),null)==epoch&&status(c,account)?.pending==true
     @Synchronized fun record(c:Context,account:String,epoch:String,result:Status){
-        if(prefs(c).getString(key(account,"epoch"),null)!=epoch)return
+        if(prefs(c).getString(key(account,"epoch"),null)!=epoch||!prefs(c).getBoolean(key(account,"pending"),false))return
         check(prefs(c).edit().putString(key(account,"message"),result.message).putBoolean(key(account,"pending"),result.pending)
             .putBoolean(key(account,"review"),result.review).commit())
     }

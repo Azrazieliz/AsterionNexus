@@ -6,12 +6,16 @@ import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
@@ -120,7 +124,6 @@ internal object NexusGeometryProduction {
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originals.size==1)
         if(referenceRefit!=null)require(observeReferenceFit&&originals.isEmpty()&&authoredReferenceSource==null)
         val rows=selected(c,selectedRows,project)
-        require(rows.isNotEmpty()||instruction.isNotBlank()||originals.isNotEmpty())
         require(NexusOrdinaryVisualEdition.open(c,"E03",signal)==pin){"The selected Geometry edition changed"}
         return NexusIntegratedExecutables.learningLease(c,"E03"){
             fun current(){
@@ -135,7 +138,8 @@ internal object NexusGeometryProduction {
             // structured construction and real acquired rules accompany it.
             // No technical prompt or authored mesh is required from the user.
             val direction=instruction.ifBlank{rows.joinToString(" · "){row->row.optString("title").ifBlank{row.getString("profile")}}
-                .ifBlank{"Construct an editable 3D model from the selected original references."}}
+                .ifBlank{if(originals.isNotEmpty())"Construct editable geometry from the selected original illustrations, inventing coherent unseen surfaces." else
+                    "Construct a new original editable three-dimensional design with coherent geometry, materials and functions."}}
             val delivery=NexusIntegratedResults.Delivery(pin,project,outputId=outputId)
             val saved=NexusVisualKnowledge.read(c,pin,signal){native->
                 val procedure=prepared?.methodologySource?.let{source->
@@ -308,168 +312,203 @@ internal object NexusGeometryProduction {
     }
 }
 
-/** No manual sculpting controls. Creation uses the existing signed producer;
- * all modeling decisions and repair occur inside E03. The viewer is for
- * inspection and playback of articulated results. */
+/** Single ordinary E03 entry. Native preparation, exact custody and
+ * publication remain in GeometryJobs; the current result is not a work wall. */
 @Composable
 internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Boolean){
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
-    val labels=linkedMapOf("K01" to "Character","K02" to "Methodology","K03" to "Theme","K04" to "Art Style")
+    val draft=remember(app,project){NexusSpatialDraft(app,"E03",project)}
+    val labels=linkedMapOf("K01" to "Character","K03" to "Theme","K04" to "Art Style")
     var knowledge by remember(project){mutableStateOf<List<JSONObject>?>(null)}
-    var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
-    var originals by remember(project){mutableStateOf<List<E04Original>>(emptyList())}
-    var instruction by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf("")}
-    var picker by remember{mutableStateOf<String?>(null)}
-    var training by remember{mutableStateOf(false)}
-    var filter by remember{mutableStateOf("")}
+    var selected by remember(project){mutableStateOf<List<JSONObject>>(emptyList())}
+    var originals by remember(project){mutableStateOf(draft.array("originals").let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}})}
+    var selectionUnavailable by remember(project){mutableStateOf(draft.choices().isNotEmpty())}
+    var missingSelections by remember(project){mutableStateOf<List<Pair<JSONObject,String>>>(emptyList())}
+    var picker by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf<String?>(null)}
+    var outputEditor by remember(project){mutableStateOf(false)}
+    var inspection by remember(project){mutableStateOf("")}
     var busy by remember{mutableStateOf<CancellationSignal?>(null)}
     var status by remember{mutableStateOf("")}
     var result by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-    var trial by remember(project){mutableStateOf<NexusGeometryPrivateTrial.Result?>(null)}
-    val candidate by produceState<String?>(null,project,training){while(true){value=withContext(Dispatchers.IO){NexusGeometryPrivateTrial.latest(app)};delay(1500)}}
-    val heldoutStatus by produceState<JSONObject?>(null,candidate){val id=candidate?:return@produceState
-        withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.enqueue(app,id)}
-        while(true){value=withContext(Dispatchers.IO){runCatching{NexusGeometryHeldoutTrial.status(app,id)}.getOrNull()};delay(1600)}
-    }
-    var job by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf<String?>(null)}
-    var state by remember(project){mutableStateOf("")}
+    var contents by remember(project){mutableStateOf<JSONObject?>(null)}
+    var job by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf(draft.text("job").ifBlank{null})}
+    var state by remember(project){mutableStateOf("restoring")}
     var refresh by remember{mutableIntStateOf(0)}
+    val form=draft.text("form","Model")
     val running=state in setOf("queued","running")
-    val idle=busy==null&&!running&&hostIdle
-    val images=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-        if(uris.isNotEmpty()&&idle){
-            val signal=CancellationSignal();busy=signal
-            scope.launch{try{
-                val retained=withContext(Dispatchers.IO){uris.map{signal.throwIfCanceled();E04Original.capture(app,it,signal)}}
-                originals=(originals+retained).distinctBy{it.sha};status="Original illustrations retained"
-            }catch(cancel:CancellationException){signal.cancel();throw cancel}
-            catch(e:Exception){status=e.message?:"Original illustration unavailable"}finally{if(busy===signal)busy=null}}
-        }
-    }
+    val idle=busy==null&&!running&&state!="restoring"&&hostIdle
     val read=remember(project){CancellationSignal()}
     DisposableEffect(read){onDispose{read.cancel();busy?.cancel()}}
     LaunchedEffect(project,job,refresh){
         if(job==null)job=withContext(Dispatchers.IO){NexusGeometryJobs.latest(app,project)?.getString("id")}
-        val id=job?:return@LaunchedEffect
+        val id=job
+        if(id==null){state="";return@LaunchedEffect}
         while(true){
-            val row=withContext(Dispatchers.IO){NexusGeometryJobs.read(app,id)}?:break
+            val row=withContext(Dispatchers.IO){NexusGeometryJobs.read(app,id)}
+            if(row==null){state="";status="The retained geometry request is unavailable";break}
             state=row.getString("state");status=row.optString("message")
             if(state in setOf("complete","paused","blocked")){
-                result=withContext(Dispatchers.IO){runCatching{NexusGeometryJobs.result(app,row,read,cleanup=false)}.getOrNull()}
-                trial=withContext(Dispatchers.IO){runCatching{NexusGeometryJobs.privateResult(app,row,read)}.getOrNull()}
+                val recovered=withContext(Dispatchers.IO){runCatching{NexusGeometryJobs.result(app,row,read,cleanup=false)}}
+                result=recovered.getOrNull()
+                contents=result?.let{saved->withContext(Dispatchers.IO){runCatching{
+                    val stored=NexusIntegratedResults.observationReceipt(app,saved.id)?.let{
+                        JSONObject(it.toString(Charsets.UTF_8)).getJSONObject("nativeResult").getJSONObject("geometryStudio")
+                    }
+                    val readback=stored?.optJSONObject("editableGlbReadback")
+                    if(stored!=null&&readback!=null){
+                        NexusGeometryRetained.checkEditableReceipt(stored,saved)
+                        readback.getJSONObject("observation")
+                    }else{
+                        val (_,file)=NexusIntegratedResults.resolve(app,NexusIntegratedResults.uri(app,saved))
+                        NexusGeometryRetained.observeEditable(file,saved.bytes,saved.sha,read::throwIfCanceled).getJSONObject("observation")
+                    }
+                }.getOrNull()}}
+                if(state=="complete"&&result==null)status=recovered.exceptionOrNull()?.message?:"Completed model cannot be reopened"
                 break
             }
             delay(700)
         }
     }
-    LaunchedEffect(read){
-        knowledge=try{withContext(Dispatchers.IO){
-            NexusKnowledgeFiles.entries(app,read).filter{NexusArtworkKnowledge.compatibleGeometry(it)&&
-                it.optString("profile") in labels&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}
-                .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}
-        }}catch(cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
+    suspend fun reload(){
+        try{
+            val retained=withContext(Dispatchers.IO){draft.restoreKnowledge(app,read)}
+            selected=retained.available;missingSelections=retained.missing
+            selectionUnavailable=missingSelections.isNotEmpty()
+            knowledge=withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,read).filter{
+                NexusArtworkKnowledge.compatibleGeometry(it)&&it.optString("profile") in labels&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}
+            }.sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}}
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){status=e.message?:"Exact selected Knowledge is unavailable"}
     }
-    fun label(row:JSONObject)=row.optString("title").ifBlank{labels.getValue(row.getString("profile"))}
-    fun create(reviewJob:String?=null){
-        if(!idle||selected.isEmpty()&&(reviewJob!=null||instruction.isBlank()&&originals.isEmpty()))return
-        val exact=selected.values.toList();val prompt=instruction;val references=originals
-        val signal=CancellationSignal();busy=signal;result=null;trial=null;status="Preparing E03"
-        scope.launch{
-            try{
-                val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,reviewJob,prompt,references)}
-                signal.throwIfCanceled();job=id;state="queued";status="Model production queued";refresh++
+    LaunchedEffect(read){reload()}
+    val images=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+        if(uris.isNotEmpty()&&idle){
+            val signal=CancellationSignal();busy=signal
+            scope.launch{try{
+                val retained=withContext(Dispatchers.IO){uris.map{signal.throwIfCanceled();E04Original.capture(app,it,signal)}}
+                originals=(originals+retained).distinctBy{it.sha}
+                draft.put("originals",JSONArray(originals.map{it.json()}));status="Original illustrations retained"
             }catch(cancel:CancellationException){signal.cancel();throw cancel}
-            catch(e:Exception){status=if(signal.isCanceled)"Stopped. Previously completed models are retained." else e.message?:"Model unavailable"}
-            catch(_:LinkageError){status="The native Geometry runtime could not be opened."}
-            finally{if(busy===signal)busy=null}
+            catch(e:Exception){status=e.message?:"Illustration unavailable"}finally{if(busy===signal)busy=null}}
         }
     }
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        Text("3D Studio",style=MaterialTheme.typography.headlineSmall)
-        Text("Describe a model, choose original illustrations or Knowledge. E03 constructs and corrects it.",style=MaterialTheme.typography.bodyMedium)
-        OutlinedTextField(instruction,{instruction=it},label={Text("Describe your model")},enabled=idle,modifier=Modifier.fillMaxWidth())
-        OutlinedButton(enabled=idle,onClick={images.launch(arrayOf("image/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose reference illustrations · ${originals.size}")}
-        for((i,original)in originals.withIndex())Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-            Text("${i+1} · ${original.width} × ${original.height}");TextButton(enabled=idle,onClick={originals=originals.filterNot{it.sha==original.sha}}){Text("Remove")}
-        }
-        for((role,title) in labels){
-            val chosen=selected.values.filter{it.getString("profile")==role}
-            OutlinedButton(onClick={picker=role;filter=""},enabled=idle,modifier=Modifier.fillMaxWidth()){
-                Column(Modifier.fillMaxWidth()){
-                    Text(title,style=MaterialTheme.typography.labelLarge)
-                    Text(chosen.joinToString(", ",transform=::label).ifBlank{"Choose"},style=MaterialTheme.typography.bodyMedium)
+    fun open(saved:NexusIntegratedResults.Saved){
+        runCatching{check(NexusFileOpen.openNative(activity,NexusIntegratedResults.uri(app,saved),saved.mime,saved.name+".glb",-1L))}
+            .onFailure{status=it.message?:"The exact model viewer is unavailable"}
+    }
+    fun create(){
+        if(!idle||selectionUnavailable)return
+        val signal=CancellationSignal();busy=signal;result=null;contents=null;status="Preparing E03"
+        val exact=selected;val references=originals
+        // Scene is an actual production purpose. No user-authored placeholder,
+        // instruction editor or fixed model prompt is required.
+        val purpose=if(form=="Scene")"Construct a new original editable three-dimensional environment with coherent objects, geometry and materials." else ""
+        scope.launch{try{
+            val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,instruction=purpose,originals=references)}
+            job=id;draft.put("job",id);state="queued";status="Model production queued";refresh++
+        }catch(cancel:CancellationException){signal.cancel();throw cancel}
+        catch(e:Exception){status=e.message?:"Model unavailable"}
+        catch(_:LinkageError){status="The native Geometry runtime could not be opened"}
+        finally{if(busy===signal)busy=null}}
+    }
+    val contextual=LocalNexusContextualChrome.current
+    LaunchedEffect(picker,outputEditor,inspection){contextual(picker!=null||outputEditor||inspection.isNotEmpty())}
+    DisposableEffect(Unit){onDispose{contextual(false)}}
+    picker?.let{role->
+        NexusSpatialKnowledgePicker(activity,role,labels.getValue(role),knowledge,selected,{row->
+            run{
+                val id=row.getString("namespace")
+                selected=if(selected.any{it.getString("sha256")==row.getString("sha256")})selected.filterNot{it.getString("namespace")==id}
+                    else selected.filterNot{it.getString("namespace")==id||(role!="K01"&&it.getString("profile")==role)}+row
+                missingSelections=missingSelections.filterNot{it.first.optString("namespace")==id}
+                draft.choose(selected+missingSelections.map{it.first})
+                selectionUnavailable=missingSelections.isNotEmpty()
+            }
+        },{picker=null})
+        return
+    }
+    androidx.activity.compose.BackHandler(enabled=outputEditor||inspection.isNotEmpty()){
+        if(inspection.isNotEmpty())inspection="" else outputEditor=false
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal=24.dp).verticalScroll(rememberScrollState()).padding(bottom=100.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        if(outputEditor){
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){Text("Model output",Modifier.weight(1f),fontSize=25.sp,color=NexusVisual.text)
+                NexusFloatingAction("Close","Close model output"){outputEditor=false}}
+            Text("GLB",fontSize=26.sp,color=NexusVisual.text)
+            val actual=contents
+            if(actual==null)Text("Editable geometry and materials. Model contents become available from the independently reopened result.",color=NexusVisual.muted)
+            else{
+                Text("Mesh and materials",fontSize=17.sp,color=NexusVisual.text)
+                Text("${actual.optLong("vertices")} vertices · ${actual.optLong("triangles")} triangles",color=NexusVisual.muted)
+                Text("${actual.optLong("materials")} materials · ${actual.optLong("embeddedImages")} embedded images",color=NexusVisual.muted)
+                if(actual.has("animations"))Text("${actual.optLong("animations")} animation clips · ${actual.optLong("skins")} skins",color=NexusVisual.muted)
+                Text("Skin and deformation",fontSize=17.sp,color=NexusVisual.text)
+                Text("${actual.optLong("riggedPrimitives")} rigged primitives",color=NexusVisual.muted)
+                val assembly=actual.optJSONObject("assemblyReadback")
+                assembly?.let{Text("${it.optLong("completeMorphPrimitives")} complete morph primitives",color=NexusVisual.muted)}
+                result?.let{saved->NexusSpatialAction("Inspect model contents"){open(saved)}}
+            }
+            NexusSpatialPrimary("Done"){outputEditor=false}
+        }else if(inspection.isNotEmpty()){
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Text(if(inspection=="materials")"Model surfaces" else "Editable animation",Modifier.weight(1f),fontSize=23.sp,color=NexusVisual.text)
+                NexusFloatingAction("Close","Return to creation"){inspection=""}
+            }
+            if(inspection=="materials")NexusGeometryMaterialPanel(activity,project,idle,result) else NexusGeometryMotionPanel(activity,project,idle,result)
+        }else{
+            Text("E03",fontSize=11.sp,letterSpacing=1.sp,color=NexusVisual.muted)
+            Text("3D creation",fontSize=27.sp,color=NexusVisual.text)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)){
+                for(option in listOf("Model","Scene","Animation"))Text(option,Modifier.clickable(enabled=idle){draft.put("form",option)}.padding(vertical=10.dp),
+                    color=if(form==option)NexusVisual.accent else NexusVisual.muted,fontSize=15.sp)
+            }
+            if(form=="Animation"){
+                result?.let{saved->NexusSpatialAction(saved.name,"Inspect"){open(saved)}}
+                NexusSpatialAction("Editable model motion","Choose model and motion",idle){inspection="motion"}
+            }else{
+                originals.firstOrNull()?.let{NexusSpatialOriginalPreview(app,it,Modifier.fillMaxWidth().heightIn(max=300.dp))}
+                NexusSpatialAction("Illustration",if(originals.isEmpty())"Choose" else "${originals.size} selected",idle){images.launch(arrayOf("image/*"))}
+                originals.forEach{ref->NexusSpatialAction("${ref.width} × ${ref.height}","Remove",idle){
+                    originals=originals.filterNot{it.sha==ref.sha};draft.put("originals",JSONArray(originals.map{it.json()}))
+                }}
+                NexusSpatialAction("Existing model","Edit surfaces",idle){inspection="materials"}
+                for((role,title) in labels){
+                    val chosen=selected.filter{it.optString("profile")==role}
+                    NexusSpatialAction(title,chosen.joinToString(" · "){it.optString("title")}.ifBlank{"Choose"},idle){picker=role}
+                    if(role=="K01")chosen.forEach{character->NexusSpatialAction(character.optString("title").ifBlank{"Selected Character"},"Inspect model"){
+                        runCatching{activity.startActivity(NexusKnowledgeFiles.opening(activity,character))}
+                            .onFailure{status=it.message?:"Exact Character file unavailable"}
+                    }}
                 }
             }
-        }
-        if(running)OutlinedButton(onClick={
-            val id=job?:return@OutlinedButton
-            scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.pause(app,id)};refresh++}
-        },modifier=Modifier.fillMaxWidth()){Text("Pause")}
-        else if(busy==null){
-            Button(onClick={create()},enabled=idle&&(selected.isNotEmpty()||instruction.isNotBlank()||originals.isNotEmpty()),modifier=Modifier.fillMaxWidth()){Text("Create model")}
-            candidate?.let{review->OutlinedButton(onClick={create(review)},enabled=idle&&selected.isNotEmpty()&&originals.isEmpty(),modifier=Modifier.fillMaxWidth()){Text("Test learned model")}}
-        }
-        else OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
-        if(state in setOf("paused","blocked")&&job!=null)TextButton(enabled=idle,onClick={
-            val id=job?:return@TextButton
-            scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.resume(app,id)};state="queued";refresh++}
-        }){Text("Continue same model")}
-        if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
-        result?.let{saved->
-            Button(enabled=idle,onClick={
-                try{
-                    check(NexusFileOpen.openNative(activity,NexusIntegratedResults.uri(app,saved),saved.mime,saved.name+".glb",-1L))
-                }catch(_:Exception){activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}
-            },modifier=Modifier.fillMaxWidth()){Text("Inspect model in 3D")}
-        }
-        heldoutStatus?.let{held->
-            Text(held.optString("message"),style=MaterialTheme.typography.bodySmall)
-            if(held.optString("state")=="blocked"&&candidate!=null)TextButton(enabled=idle,onClick={
-                val id=checkNotNull(candidate);val signal=CancellationSignal();busy=signal
-                scope.launch{try{withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.enqueue(app,id,retryBlocked=true)}}catch(e:Exception){status=e.message?:"Could not continue the review"}finally{if(busy===signal)busy=null}}
-            }){Text("Continue the same review")}
-            if(held.optString("state")=="complete"&&candidate!=null)TextButton(enabled=idle,onClick={
-                val id=checkNotNull(candidate);val signal=CancellationSignal();busy=signal
-                scope.launch{try{trial=withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.result(app,id,signal)}}catch(e:Exception){status=e.message?:"Held-out model unavailable"}finally{if(busy===signal)busy=null}}
-            }){Text("Inspect automatic review model")}
-        }
-        trial?.let{review->
-            Text("Actual private trial · independent structural readback. Artistic quality is not yet accepted.",style=MaterialTheme.typography.bodySmall)
-            Button(enabled=idle,onClick={activity.startActivity(android.content.Intent(activity,NexusGltfActivity::class.java).setData(NexusGeometryPrivateTrial.uri(app,review)).putExtra("title","Private Geometry review"))},modifier=Modifier.fillMaxWidth()){Text("Inspect learned model in 3D")}
-        }
-        TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E03",project))}){
-            Text("Saved models")
-        }
-        var showMotion by remember(project){mutableStateOf(false)}
-        TextButton(enabled=idle,onClick={showMotion=!showMotion}){Text(if(showMotion)"Hide editable model motion" else "Editable model motion")}
-        if(showMotion)NexusGeometryMotionPanel(activity,project,idle)
-        var showMaterials by remember(project){mutableStateOf(false)}
-        TextButton(enabled=idle,onClick={showMaterials=!showMaterials}){Text(if(showMaterials)"Hide surface materials" else "Edit surface materials")}
-        if(showMaterials)NexusGeometryMaterialPanel(activity,project,idle)
-        TextButton(enabled=idle,onClick={training=true}){Text("Train")}
-    }
-    if(training)NexusSelfTrainingAction(activity,"E03",""){training=false}
-    picker?.let{role->
-        AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={
-            Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
-                OutlinedTextField(filter,{filter=it},singleLine=true,label={Text("Find Knowledge")})
-                val rows=knowledge.orEmpty().filter{it.getString("profile")==role&&label(it).contains(filter,ignoreCase=true)}
-                if(rows.isEmpty())Text(if(knowledge==null)"Loading Knowledge…" else "No matching saved Knowledge")
-                LazyColumn(Modifier.heightIn(max=360.dp)){
-                    items(rows,key={it.getString("namespace")}){row->
-                        val id=row.getString("namespace")
-                        TextButton(onClick={
-                            selected=if(id in selected)selected-id
-                                else if(role=="K01") selected+(id to row)
-                                else selected.filterValues{it.getString("profile")!=role}+(id to row)
-                            if(role!="K01")picker=null
-                        },modifier=Modifier.fillMaxWidth()){
-                            Text((if(id in selected)"✓ " else "")+label(row),modifier=Modifier.fillMaxWidth())
-                        }
+            if(selectionUnavailable){
+                Text(status,color=NexusVisual.error)
+                NexusSpatialAction("Retry exact selection",enabled=idle){scope.launch{reload()}}
+                missingSelections.forEach{(choice,reason)->
+                    Text(reason,color=NexusVisual.muted,fontSize=12.sp)
+                    NexusSpatialAction(choice.optString("title").ifBlank{"Unavailable Knowledge"},"Remove",idle){
+                        missingSelections=missingSelections.filterNot{it.first.optString("sha256")==choice.optString("sha256")}
+                        draft.choose(selected+missingSelections.map{it.first});selectionUnavailable=missingSelections.isNotEmpty()
                     }
                 }
             }
-        },confirmButton={TextButton(onClick={picker=null}){Text("Done")}})
+            Spacer(Modifier.height(20.dp))
+            Text("OUTPUT",fontSize=11.sp,letterSpacing=1.sp,color=NexusVisual.muted)
+            NexusSpatialAction("GLB · Editable ${if(form=="Scene")"scene" else "model"}","",idle){outputEditor=true}
+            if(running)NexusSpatialPrimary("Pause"){job?.let{id->scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.pause(app,id)};refresh++}}}
+            else if(busy!=null)NexusSpatialPrimary("Stop"){busy?.cancel()}
+            else if(form!="Animation")NexusSpatialPrimary("Create",idle&&!selectionUnavailable){create()}
+            if(state in setOf("paused","blocked")&&job!=null)NexusSpatialAction("Resume same model",enabled=idle){
+                val id=checkNotNull(job);scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.resume(app,id)};state="queued";refresh++}
+            }
+            if(status.isNotBlank())Text(status,color=NexusVisual.muted,fontSize=13.sp)
+            result?.let{saved->
+                NexusSpatialAction("Open current model","GLB",idle){open(saved)}
+                NexusSpatialAction("Inspect editable contents",enabled=idle){outputEditor=true}
+                NexusSpatialAction("Edit model surfaces",enabled=idle){inspection="materials"}
+                NexusSpatialAction("Animate editable model",enabled=idle){inspection="motion"}
+            }
+        }
     }
 }

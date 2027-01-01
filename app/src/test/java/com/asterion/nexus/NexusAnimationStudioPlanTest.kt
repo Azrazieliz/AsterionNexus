@@ -7,6 +7,15 @@ import org.junit.Test
 class NexusAnimationStudioPlanTest {
     private fun original(id:Char)=E04Original(id.toString().repeat(64),100,512,512,"image/png")
     private fun knowledge(id:Char,role:String,title:String)=JSONObject().put("namespace",java.util.UUID.randomUUID().toString()).put("sha256",id.toString().repeat(64)).put("profile",role).put("title",title)
+    @Test fun ordinaryFractionalDurationAndUnconditionedCreationKeepTheirExactFrameCount(){
+        val clock=NexusSpatialOutput.timing("8.5","24")
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"",emptyList(),emptyList(),
+            clock.secondsCeiling,clock.fps,false,resolution=1280 to 720,ordinaryFrames=clock.frames)
+        assertEquals(204,take.check())
+        assertEquals(24,take.fps)
+        assertEquals(1280 to 720,take.studioResolution)
+    }
+
     @Test fun requiredOriginalMustHaveExactMeasuredOpeningKey(){
         val source=original('a')
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"Begin.\n\nContinue.",emptyList(),listOf(source),8,24,false)

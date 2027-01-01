@@ -51,7 +51,7 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,originalInitiative:String?=null,additionalArtists:List<JSONObject> = emptyList(),progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,originalInitiative:String?=null,additionalArtists:List<JSONObject> = emptyList(),privateComponent:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         originalInitiative?.let{require(p.uuid.matches(it)&&!project.isNullOrBlank()&&autoGoal&&permit==null&&approvedTask==null&&!search)}
@@ -118,6 +118,7 @@ internal object NexusArrangement {
                 else put("clock","elapsed-sample/1").put("durationUsPerSection",durationUs)}
             .put("choices",JSONArray(lines)).put("rules",knowledge)
         originalInitiative?.let{record.put("originalInitiative",it)}
+        if(privateComponent)record.put("privateAudioComponent",true)
         methodAuthority?.let{record.put("audioMethodology",it)}
         dynamicsSource?.let{record.put("artistReferenceDynamics",it)}
         descriptionSource?.let{record.put("artistAcquiredDescriptions",it)}

@@ -1,405 +1,412 @@
 package com.asterion.nexus
 
-import com.ailm.android.runtime.PersonalRating
-
 import android.app.Activity
+import android.graphics.Bitmap
 import android.os.CancellationSignal
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.UUID
 
-/** Artwork is a real specialist workspace. It does not expose a JSON editor,
- * require a signed task carrier or ask the owner to author an internal prompt.
- * The signed executable and selected Knowledge still undergo the same native
- * admission/closure checks as the existing general visual canvas. */
+private val artworkAccent=Color(0xFFC2DFEF)
+private val artworkSecondary=Color(0xFFBDC8D0)
+private fun artworkTitle(row:JSONObject)=row.optString("title").ifBlank{
+    NexusInitialBaselines.profiles.getValue(row.getString("profile"))
+}
+private fun artworkRows(raw:String):List<JSONObject> = runCatching{JSONArray(raw).let{a->
+    List(a.length()){a.getJSONObject(it)}
+}}.getOrDefault(emptyList())
+
+/** Ordinary creative entry. Exact retained file rows and committed output
+ * options survive executable switching, rotation and process recreation.
+ * Historical jobs still execute their own immutable requests. */
 @Composable
 internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boolean,profile:String="E01"){
-    require(profile in setOf("E01","E02"))
-    val realistic=profile=="E02"
+    require(profile=="E01"||profile=="E02")
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
-    var rows by remember(project,profile){mutableStateOf<List<JSONObject>?>(null)}
-    var selected by remember(project,profile){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
-    var variation by remember(project,profile){mutableStateOf<NexusArtworkJobs.Variation?>(null)}
-    var versions by remember{mutableStateOf<List<NexusArtworkKnowledge.Version>>(emptyList())}
-    var versionId by remember{mutableStateOf<String?>(null)}
-    var scoreValues by remember{mutableStateOf<Map<String,String>>(emptyMap())}
-    var view by rememberSaveable(project,profile){mutableStateOf("Create")}
-    var picker by remember{mutableStateOf<String?>(null)}
-    var query by remember{mutableStateOf("")}
-    var refresh by remember{mutableIntStateOf(0)}
-    var busy by remember{mutableStateOf<CancellationSignal?>(null)}
-    var currentJob by rememberSaveable(project,profile){mutableStateOf<String?>(null)}
-    var jobState by remember{mutableStateOf("")}
-    var jobEpoch by remember{mutableIntStateOf(0)}
-    var discovered by rememberSaveable(project,profile){mutableStateOf(false)}
-    val running=jobState in setOf("queued","running")
+    val prefs=remember(profile,project){app.getSharedPreferences("nexus-artwork-creation-"+profile+"-"+project.orEmpty(),0)}
+    var selectionWire by rememberSaveable(profile,project){mutableStateOf(prefs.getString("selection","[]")?:"[]")}
+    val selected=remember(selectionWire){artworkRows(selectionWire)}
+    var width by rememberSaveable(profile,project){mutableIntStateOf(prefs.getInt("width",1536))}
+    var height by rememberSaveable(profile,project){mutableIntStateOf(prefs.getInt("height",2048))}
+    var linked by rememberSaveable(profile,project){mutableStateOf(prefs.getBoolean("linked",true))}
+    var format by rememberSaveable(profile,project){mutableStateOf(prefs.getString("format","png")?:"png")}
+    var themeControlsWire by rememberSaveable(profile,project){mutableStateOf(prefs.getString("themeControls","{}")?:"{}")}
+    var currentJob by remember(profile,project){mutableStateOf(prefs.getString("job",null))}
+    var initialRecovery by remember(profile,project){mutableStateOf(prefs.getBoolean("opened",false))}
+    var picker by rememberSaveable(profile,project){mutableStateOf<String?>(null)}
+    var query by rememberSaveable(profile,project){mutableStateOf("")}
+    var adjusting by rememberSaveable(profile,project){mutableStateOf(false)}
+    var versions by remember{mutableStateOf<Map<String,List<NexusArtworkKnowledge.Version>>>(emptyMap())}
+    var rows by remember{mutableStateOf<List<JSONObject>?>(null)}
     var status by remember{mutableStateOf("")}
-    var output by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-    var privateReviewJob by rememberSaveable(project,profile){mutableStateOf<String?>(null)}
-    var privateOutput by remember{mutableStateOf<NexusArtworkPrivateReview.Result?>(null)}
-    var automatic by remember{mutableStateOf(NexusArtworkLearning.enabled(app,profile))}
-    var options by rememberSaveable{mutableStateOf(false)}
-    var direction by rememberSaveable(project,profile){mutableStateOf("")}
-    var references by remember(project,profile){mutableStateOf<List<E04Original>>(emptyList())}
-    var referenceLayout by rememberSaveable(project,profile){mutableStateOf(false)}
-    var width by rememberSaveable{mutableStateOf("1536")}
-    var height by rememberSaveable{mutableStateOf("2048")}
-    var steps by rememberSaveable{mutableStateOf("")}
-    var format by rememberSaveable{mutableStateOf("png")}
-    // Same exact inputs/seed resume the interrupted native window journal.
-    var seed by rememberSaveable{mutableStateOf(UUID.randomUUID().toString())}
-    val idle=busy==null&&!running&&hostIdle
-    val profileLabels=linkedMapOf("K01" to "Character", "K03" to "Theme", "K04" to if(realistic)"Art style (optional)" else "Art style")
-    val access=remember(project,refresh){CancellationSignal()}
-    DisposableEffect(access){onDispose{access.cancel();busy?.cancel()}}
-    LaunchedEffect(access){
-        rows=try{withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,access).filter(NexusArtworkKnowledge::compatible).filter{it.optString("profile") in profileLabels.keys}
-            .filter{it.optString("project").let{p->p.isEmpty()||p==project.orEmpty()}}
-            .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}}} catch (cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
+    var refresh by remember{mutableIntStateOf(0)}
+    var jobEpoch by remember{mutableIntStateOf(0)}
+    var jobState by remember{mutableStateOf("")}
+    var busy by remember{mutableStateOf<CancellationSignal?>(null)}
+    var result by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var portrait by remember{mutableStateOf<Bitmap?>(null)}
+    val running=jobState in setOf("queued","running")
+    val idle=hostIdle&&!running&&busy==null&&initialRecovery&&(currentJob==null||jobState.isNotEmpty())
+    val themes=selected.filter{it.optString("profile")=="K03"}
+    val character=selected.firstOrNull{it.optString("profile")=="K01"}
+    val themeControls=remember(themeControlsWire){JSONObject(themeControlsWire)}
+    fun controls(row:JSONObject)=themeControls.optJSONObject(row.getString("sha256"))?:JSONObject()
+    fun updateTheme(row:JSONObject,change:(JSONObject)->Unit){
+        val all=JSONObject(themeControlsWire)
+        val key=row.getString("sha256")
+        val own=all.optJSONObject(key)?:JSONObject()
+        change(own);all.put(key,own);themeControlsWire=all.toString()
     }
-    val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-        if(!idle||uris.isEmpty())return@rememberLauncherForActivityResult
-        val signal=CancellationSignal();busy=signal;status="Retaining selected original references"
+    fun saveSelection(next:List<JSONObject>){selectionWire=JSONArray(next).toString()}
+    fun roleName(role:String)=when(role){"K01"->"Character";"K03"->"Theme";else->"Art style"}
+    fun inspect(row:JSONObject){
         scope.launch{try{
-            val actual=withContext(Dispatchers.IO){uris.map{E04Original.capture(app,it,signal)}}
-            signal.throwIfCanceled();references=(references+actual).distinctBy{it.sha};status="Selected ${references.size} exact original references"
-        }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Original unavailable"}finally{if(busy===signal)busy=null}}
+            val intent=withContext(Dispatchers.IO){NexusKnowledgeFiles.opening(app,row)}
+            activity.startActivity(intent)
+        }catch(e:Exception){status=e.message?:"The exact Knowledge revision is unavailable"}}
     }
-    val theme=selected["K03"]
-    LaunchedEffect(theme?.optString("sha256")){
-        versions=emptyList();versionId=null;scoreValues=emptyMap()
-        if(theme!=null){
+    LaunchedEffect(selectionWire,width,height,linked,format,themeControlsWire){
+        prefs.edit().putString("selection",selectionWire).putInt("width",width).putInt("height",height)
+            .putBoolean("linked",linked).putString("format",format).putString("themeControls",themeControlsWire).apply()
+    }
+    LaunchedEffect(refresh){
+        val signal=CancellationSignal()
+        try{rows=withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,signal)
+            .filter{it.optString("profile") in setOf("K01","K03","K04")&&NexusArtworkKnowledge.compatible(it)}
+            .filter{it.optString("project").let{p->p.isEmpty()||p==project.orEmpty()}}
+            .sortedBy{artworkTitle(it).lowercase(java.util.Locale.ROOT)}}}
+        catch(e:CancellationException){signal.cancel();throw e}
+        catch(e:Exception){status=e.message?:"Knowledge index unavailable";rows=null}
+    }
+    LaunchedEffect(selectionWire,refresh){
+        val observed=linkedMapOf<String,List<NexusArtworkKnowledge.Version>>()
+        for(theme in themes){
             val signal=CancellationSignal()
             try{
-                versions=withContext(Dispatchers.IO){NexusArtworkKnowledge.versions(app,theme,signal)}
-                val previous=variation?.takeIf{v->v.knowledge.any{it.optString("profile")=="K03"&&it.optString("sha256")==theme.optString("sha256")}}
-                versionId=previous?.plan?.themeVersion?.takeIf{id->versions.any{it.id==id}}?:versions.firstOrNull{it.default}?.id
-                if(previous!=null&&versionId==previous.plan.themeVersion)scoreValues=previous.plan.themeScores.mapValues{it.value.toString()}
-            }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(_:Exception){versions=emptyList()}
+                val actual=withContext(Dispatchers.IO){NexusArtworkKnowledge.versions(app,theme,signal)}
+                observed[theme.getString("sha256")]=actual
+                val version=JSONObject(themeControlsWire).optJSONObject(theme.getString("sha256"))?.optString("version")?.takeIf{it.isNotBlank()}
+                if(version==null){
+                    val default=actual.firstOrNull{it.default}
+                    if(default!=null)updateTheme(theme){it.put("version",default.id)}
+                }else if(actual.none{it.id==version})status="The selected Theme version is no longer available for ${artworkTitle(theme)}. Choose its exact version."
+            }catch(e:CancellationException){signal.cancel();throw e}
+            catch(e:Exception){status=e.message?:"Theme construction unavailable"}
+        }
+        versions=observed
+    }
+    LaunchedEffect(character?.optString("sha256")){
+        portrait=null
+        if(character!=null){
+            val signal=CancellationSignal()
+            try{portrait=withContext(Dispatchers.IO){
+                val w=192;val h=256
+                val wire=NexusVisualKnowledge.animationAnchor(app,character,w,h,signal).getString("rgba")
+                require(wire.length==w*h*8)
+                val pixels=IntArray(w*h){i->
+                    val offset=i*8
+                    val rgba=wire.substring(offset,offset+8).toLong(16)
+                    (((rgba and 255L) shl 24) or (rgba shr 8)).toInt()
+                }
+                Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+            }}catch(e:CancellationException){signal.cancel();throw e}
+            catch(_:Exception){/* Ordinary selector stays usable even if no canonical plate can be read. */}
         }
     }
-    LaunchedEffect(project,currentJob,jobEpoch){
-        if(currentJob==null&&!discovered){discovered=true;currentJob=withContext(Dispatchers.IO){NexusArtworkJobs.latest(app,project,profile)?.getString("id")}}
+    DisposableEffect(Unit){onDispose{busy?.cancel()}}
+    LaunchedEffect(currentJob,jobEpoch){
+        if(!initialRecovery&&currentJob==null){
+            currentJob=withContext(Dispatchers.IO){NexusArtworkJobs.latest(app,project,profile)?.getString("id")}
+            initialRecovery=true
+            prefs.edit().putString("job",currentJob).putBoolean("opened",true).commit()
+        }
         val id=currentJob?:return@LaunchedEffect
         while(true){
-            val row=withContext(Dispatchers.IO){NexusArtworkJobs.read(app,id)}?:break
+            val row=try{withContext(Dispatchers.IO){NexusArtworkJobs.read(app,id)}}catch(e:Exception){status=e.message?:"Retained job unavailable";null}
+            if(row==null){jobState="blocked";if(status.isBlank())status="Retained artwork job unavailable";break}
             jobState=row.getString("state");status=row.optString("message")
-            privateReviewJob=row.getJSONObject("request").optString("privateReviewJob").takeIf{it.isNotBlank()}
-            if(jobState=="complete"||jobState in setOf("paused","blocked")){
-                if(privateReviewJob==null){
-                    privateOutput=null;output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
-                }else{
-                    output=null
-                    try{privateOutput=withContext(Dispatchers.IO){NexusArtworkJobs.privateResult(app,row,access)}}
-                    catch(cancel:CancellationException){throw cancel}catch(e:Exception){status=e.message?:"Private review result unavailable"}
-                }
+            if(jobState in setOf("complete","paused","blocked")){
+                if(jobState=="complete")try{result=withContext(Dispatchers.IO){NexusArtworkJobs.result(app,row)}}
+                    catch(e:Exception){status=e.message?:"Completed artwork unavailable"}
+                else result=null
                 break
             }
             delay(700)
         }
     }
-    fun title(row:JSONObject)=row.optString("title").ifBlank{NexusInitialBaselines.profiles.getValue(row.getString("profile"))}
-    fun run(){
+    BackHandler(enabled=adjusting||picker!=null){if(adjusting)adjusting=false else picker=null}
+    fun begin(){
         if(!idle)return
-        val w=width.toIntOrNull()?:return;val h=height.toIntOrNull()?:return
-        val n=1
-        val count=steps.takeIf{it.isNotBlank()}?.toIntOrNull()
-        if(steps.isNotBlank()&&count==null)return
-        val exact=selected.values.toList()
-        val chosenVersion=versionId
-        val reviewTarget=privateReviewJob
-        val selectedFormat=if(reviewTarget==null)NexusArtworkPlan.Format.fromWire(format)else NexusArtworkPlan.Format.PNG
-        if(jobState=="complete"){if(variation==null)seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
-        val exactSeed=seed
-        val authoredDirection=direction.takeIf{it.isNotBlank()}
-        val authoredReferences=references;val useReferenceLayout=referenceLayout&&authoredReferences.isNotEmpty()
-        val controlled=variation
-        val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
-        val signal=CancellationSignal();busy=signal;output=null;privateOutput=null;status=if(reviewTarget==null)"Preparing artwork" else "Preparing private Artwork review"
+        val signal=CancellationSignal();busy=signal;status="Preparing artwork";result=null
+        val exact=selected.toList()
+        val out=NexusArtworkPlan.Format.fromWire(format)
+        val seed=UUID.randomUUID().toString()
         scope.launch{
             try{
-                val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,renderingProtocol=if(authoredReferences.isNotEmpty())"coverage-native/2" else controlled?.plan?.renderingProtocol?:"coverage-native/2",outputFormat=selectedFormat,frameFit=controlled?.plan?.frameFit?:"aspect-native/1",subjectReconciliation=controlled?.plan?.subjectReconciliation?:true,observeLatentPreference=controlled?.plan?.observeLatentPreference?:true,globalContextFusion=controlled?.plan?.globalContextFusion?:true,overlapEvidence=controlled?.plan?.overlapEvidence?:true,textureCodecAlternative=controlled?.plan?.textureCodecAlternative?:true,sharedFoundationLattice=controlled?.plan?.sharedFoundationLattice?:true,analyticFoundation=controlled?.plan?.analyticFoundation?:!realistic,activeSpecialists=controlled?.plan?.activeSpecialists,foundationGlobalBand=controlled?.plan?.foundationGlobalBand?:true,latentDetailDecode=controlled?.plan?.latentDetailDecode?:true,independentDetailFlow=controlled?.plan?.independentDetailFlow?:true,sharedIndependentDetail=controlled?.plan?.sharedIndependentDetail?:true,parentSharedDetail=controlled?.plan?.parentSharedDetail?:true,hybridSubjectContext=controlled?.plan?.hybridSubjectContext?:true,localizerAreaProjection=controlled?.plan?.localizerAreaProjection?:true,sharedStructuralRefinement=controlled?.plan?.sharedStructuralRefinement?:true,completeDirection=controlled?.plan?.completeDirection?:true,regionalFineEvidence=controlled?.plan?.regionalFineEvidence?:true)
-                    val review=reviewTarget?.let{NexusArtworkPrivateReview.open(app,it,signal)}
-                    val pin=review?.pin?:controlled?.producer?:NexusOrdinaryVisualEdition.open(app,profile,signal)
-                    exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal,controlled,review,authoredDirection=authoredDirection,originals=authoredReferences,referenceLayout=useReferenceLayout)
-                }
-                signal.throwIfCanceled()
-                currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
-            }catch(cancel:CancellationException){signal.cancel();throw cancel} catch (stopped:android.os.OperationCanceledException){status="Paused. Run again to resume the same artwork."} catch (e:NexusOrdinaryVisualEdition.Unavailable){status=e.message.orEmpty()} catch (e:Exception){status=if(signal.isCanceled)"Paused. Run again to resume." else e.message?:"Artwork could not finish."} catch (failure:LinkageError){status="The native Artwork runtime is unavailable."} finally {if(busy===signal)busy=null}
-        }
-    }
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text(if(realistic)"Realistic artwork" else "Artwork",style=MaterialTheme.typography.headlineSmall)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            for(tab in listOf("Create","Laboratory","Intelligence","Evolution"))FilterChip(selected=view==tab,onClick={view=tab},label={Text(tab)})
-        }
-        if(view!="Create"){
-            when(view){
-                "Laboratory"->NexusArtworkLaboratory(activity,project,output,profile=profile){saved->
-                    if(!idle)return@NexusArtworkLaboratory
-                    val signal=CancellationSignal();busy=signal
-                    scope.launch{
-                        try{val original=withContext(Dispatchers.IO){NexusArtworkJobs.variation(app,saved,signal)}
-                            privateReviewJob=null;privateOutput=null;variation=original;direction=original.direction.orEmpty();references=original.originals;referenceLayout=original.referenceLayout;seed=original.seed;width=original.width.toString();height=original.height.toString()
-                            steps=original.plan.steps?.toString().orEmpty();format=original.plan.outputFormat.wire
-                            selected=original.knowledge.associateBy{row->if(row.getString("profile")=="K01")row.getString("namespace") else row.getString("profile")}
-                            versionId=original.plan.themeVersion;scoreValues=original.plan.themeScores.mapValues{it.value.toString()}
-                            currentJob=null;jobState="";output=null;status="Change the desired Knowledge or Theme control. The original seed and producer are retained.";view="Create"
-                        }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Original variation is unavailable";view="Create"}
-                        finally{if(busy===signal)busy=null}
-                    }
-                }
-                "Intelligence"->NexusArtworkIntelligence(activity,profile)
-                "Evolution"->{
-                    var trainingFolder by remember(profile){mutableStateOf(NexusArtworkTrainingFolder.title(app,profile))}
-                    Text("Training source: $trainingFolder",style=MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        TextButton(onClick={NexusArtworkTrainingFolder.choose(activity,profile){trainingFolder=NexusArtworkTrainingFolder.title(app,profile);NexusArtworkLearning.kick(app,profile)}}){Text("Change folder")}
-                        TextButton(onClick={NexusArtworkTrainingFolder.reset(app,profile);trainingFolder=NexusArtworkTrainingFolder.title(app,profile);NexusArtworkLearning.kick(app,profile)}){Text("Default")}
-                    }
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Column(Modifier.weight(1f)){
-                            Text("Automatic Library training",style=MaterialTheme.typography.titleMedium)
-                            val currentTraining by produceState(if(automatic)NexusArtworkLearning.status(app,profile) else "Off",automatic){
-                                while(automatic){value=withContext(Dispatchers.IO){NexusArtworkLearning.status(app,profile)};delay(1500)}
-                            }
-                            Text(currentTraining,style=MaterialTheme.typography.bodySmall)
-                            val population by produceState<String?>(null,currentTraining){value=withContext(Dispatchers.IO){NexusArtworkLearning.populationSummary(app,profile)}}
-                            population?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
-                        }
-                        Switch(checked=automatic,onCheckedChange={on->scope.launch{
-                            try{withContext(Dispatchers.IO){NexusArtworkLearning.set(app,on,profile=profile)};automatic=NexusArtworkLearning.enabled(app,profile)}
-                            catch(e:Exception){status=e.message?:"Training unavailable";automatic=NexusArtworkLearning.enabled(app,profile)}
-                        }})
-                    }
-                    val pendingCandidate by produceState<NexusArtworkLearning.PendingCandidate?>(null,automatic){
-                        while(true){value=withContext(Dispatchers.IO){NexusArtworkLearning.pendingCandidate(app,profile)};delay(1500)}
-                    }
-                    pendingCandidate?.let{candidate->
-                        Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceVariant,shape=MaterialTheme.shapes.medium){
-                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                                Text("Learned Artwork candidate",style=MaterialTheme.typography.titleMedium)
-                                Text("Private file ready for independent review · ${candidate.bytes/1048576} MiB",style=MaterialTheme.typography.bodySmall)
-                                val detail by produceState<String?>(null,candidate.job){
-                                    while(true){value=withContext(Dispatchers.IO){NexusArtworkPackedHeldoutTrial.status(app,candidate.job)?.optString("message")};delay(2000)}
-                                }
-                                detail?.takeIf{it.isNotBlank()}?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
-                                Button(enabled=idle,onClick={
-                                    val signal=CancellationSignal();busy=signal
-                                    scope.launch{try{
-                                        val reviewed=withContext(Dispatchers.IO){NexusArtworkLearning.reviewCandidate(app,candidate,signal,profile)}
-                                        signal.throwIfCanceled();NexusPrivateAcquiredCandidate.inspect(activity,reviewed.first,reviewed.second)
-                                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
-                                    catch(e:Exception){status=e.message?:"Artwork candidate review unavailable"}
-                                    finally{if(busy===signal)busy=null}}
-                                }){Text("Inspect learned Artwork file")}
-                                TextButton(enabled=idle,onClick={
-                                    privateReviewJob=candidate.job;privateOutput=null;output=null;variation=null
-                                    currentJob=null;jobState="";seed=UUID.randomUUID().toString();status="Choose Knowledge for the private full-resolution review.";view="Create"
-                                }){Text("Generate review artwork")}
-                            }
-                        }
-                    }
-                    Text("Artistic preference",style=MaterialTheme.typography.titleMedium)
-                    val learned by produceState("Checking rated works",automatic){value=withContext(Dispatchers.IO){NexusArtworkPreference.summary(app)}}
-                    Text(learned,style=MaterialTheme.typography.bodyMedium)
-                    val collection by produceState<String?>(null,automatic){
-                        while(true){value=withContext(Dispatchers.IO){NexusArtworkPreference.collectionStatus(app)};delay(1500)}
-                    }
-                    collection?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
-                    Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,profile,project))}){Text("Train")}
-                }
-            }
-            if(running||view=="Evolution"&&status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
-            return@Column
-        }
-        if(privateReviewJob!=null){
-            Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceVariant,shape=MaterialTheme.shapes.medium){
-                Column(Modifier.padding(12.dp)){
-                    Text("Private candidate review",style=MaterialTheme.typography.titleMedium)
-                    Text("The same five-pass Artwork pipeline runs the actual learned file. PNGs stay private and are not added to the Library or accepted automatically.",style=MaterialTheme.typography.bodySmall)
-                    TextButton(enabled=idle,onClick={privateReviewJob=null;privateOutput=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("Return to ordinary creation")}
-                }
-            }
-        }
-        if(variation!=null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text("Controlled variation · same acquired model and seed",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-            TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();jobState="";currentJob=null;output=null}){Text("New artwork")}
-        }
-        OutlinedTextField(direction,{direction=it},Modifier.fillMaxWidth(),enabled=idle,label={Text("Direction (optional)")},minLines=2)
-        OutlinedButton(enabled=idle,onClick={imagePicker.launch(arrayOf("image/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose image references · ${references.size}")}
-        if(references.isNotEmpty()){
-            references.forEachIndexed{i,source->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                Text("${i+1} · ${source.width} × ${source.height} · ${source.sha.take(8)}")
-                TextButton(enabled=idle,onClick={references=references.filterIndexed{j,_->j!=i};if(references.isEmpty())referenceLayout=false}){Text("Remove")}
-            }}
-            Row(verticalAlignment=Alignment.CenterVertically){Checkbox(referenceLayout,{referenceLayout=it},enabled=idle);Text("Use first reference for composition")}
-            Text("All selected images inform material and appearance through the acquired image encoder.",style=MaterialTheme.typography.bodySmall)
-        }
-        Text("Select Knowledge to direct the illustration.",style=MaterialTheme.typography.bodyMedium)
-        for((role,label) in profileLabels){
-            val subjects=selected.values.filter{it.getString("profile")==role}
-            Surface(Modifier.fillMaxWidth().clickable(enabled=idle){picker=role;query=""},shape=MaterialTheme.shapes.medium,
-                color=MaterialTheme.colorScheme.surfaceVariant){
-                Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.weight(1f)){
-                        Text(label,style=MaterialTheme.typography.labelLarge)
-                        Text(if(subjects.isEmpty())"Choose" else subjects.joinToString(", ",transform=::title),style=MaterialTheme.typography.titleMedium)
-                    }
-                    Text("›",style=MaterialTheme.typography.headlineSmall)
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            for((label,dimensions) in listOf("Portrait" to (1536 to 2048),"Square" to (2048 to 2048),"Landscape" to (2048 to 1536))){
-                FilterChip(selected=width==dimensions.first.toString()&&height==dimensions.second.toString(),enabled=idle,
-                    onClick={width=dimensions.first.toString();height=dimensions.second.toString()},label={Text(label)})
-            }
-        }
-        Text("${width} × ${height} · ${NexusArtworkPlan.Format.fromWire(format).title}",style=MaterialTheme.typography.labelLarge)
-        TextButton(enabled=idle,onClick={options=!options}){Text(if(options)"Hide settings" else "Settings")}
-        if(options){
-            val numeric=KeyboardOptions(keyboardType=KeyboardType.Number)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                OutlinedTextField(width,{width=it},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Width")},keyboardOptions=numeric)
-                OutlinedTextField(height,{height=it},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Height")},keyboardOptions=numeric)
-            }
-            if(privateReviewJob==null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                for(option in NexusArtworkPlan.Format.entries)FilterChip(selected=format==option.wire,enabled=idle,onClick={format=option.wire},label={Text(option.title)})
-            }
-            OutlinedTextField(steps,{steps=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Integration steps (auto if empty)")},keyboardOptions=numeric)
-            if(versions.size>1){
-                Text("Theme version",style=MaterialTheme.typography.labelLarge)
-                for(version in versions){
-                    Row(Modifier.fillMaxWidth().clickable(enabled=idle){versionId=version.id;scoreValues=emptyMap()},verticalAlignment=Alignment.CenterVertically){
-                        RadioButton(selected=versionId==version.id,onClick=null,enabled=idle);Text(version.title)
-                    }
-                }
-            }
-            for(score in versions.firstOrNull{it.id==versionId}?.scores.orEmpty()){
-                OutlinedTextField(scoreValues[score.path].orEmpty(),{scoreValues=scoreValues+(score.path to it)},Modifier.fillMaxWidth(),
-                    label={Text(score.label)},placeholder={Text(score.default.toString())},singleLine=true,enabled=idle,
-                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
-            }
-            Text(if(privateReviewJob==null)"One continuous creation with five internal phases. The chosen format is saved to Library."
-                else "One continuous creation; the full-resolution result is retained privately.",style=MaterialTheme.typography.bodySmall)
-            TextButton(enabled=idle,onClick={variation=null;seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
-        }
-        val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(1,steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
-        if(currentJob!=null&&jobState in setOf("paused","blocked")){
-            Button(enabled=idle,onClick={
-                val id=checkNotNull(currentJob)
-                scope.launch{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
-            },modifier=Modifier.fillMaxWidth()){Text("Resume")}
-            TextButton(enabled=idle,onClick={variation=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
-        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(privateReviewJob!=null)"Generate private review" else if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Create Artwork")}
-        if(privateReviewJob==null)TextButton(enabled=idle,onClick={
-            val signal=CancellationSignal();busy=signal
-            scope.launch{
-                try{val original=withContext(Dispatchers.IO){NexusOrdinaryVisualEdition.open(app,profile,signal)}
-                    activity.startActivity(android.content.Intent(activity,NexusCanvasActivity::class.java).setData(NexusPrivateReviewSource.uri(app,original))
-                        .putExtra("project",project).putExtra(NexusCanvasActivity.ARTWORK_REFERENCE,true))
-                }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Reference editing unavailable"}
-                finally{if(busy===signal)busy=null}
-            }
-        }){Text("Edit or transform an original")}
-        if(busy!=null||running){
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(onClick={
-                busy?.cancel()
-                currentJob?.let{id->scope.launch(Dispatchers.IO){NexusArtworkJobs.pause(app,id)}}
-            }){Text("Pause")}
-        }
-        if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
-        privateOutput?.let{result->
-            val job=privateReviewJob?:return@let
-            Text("Review · ${result.receipt.getInt("width")} × ${result.receipt.getInt("height")}",style=MaterialTheme.typography.titleMedium)
-            Text("Actual candidate output. Artistic acceptance remains unreviewed.",style=MaterialTheme.typography.bodySmall)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                for(raw in listOf(false)){
-                    val uri=NexusArtworkPrivateReview.uri(app,job,result,raw)
-                    val label="Artwork"
-                    Column(Modifier.weight(1f)){
-                        Text(label,style=MaterialTheme.typography.labelLarge)
-                        NexusSharedArtworkPreview(uri.toString(),label,Modifier.fillMaxWidth().height(220.dp).clickable(enabled=idle){
-                            activity.startActivity(android.content.Intent(activity,NexusArtworkPrivateReviewImageActivity::class.java).setData(uri))
-                        },ContentScale.Fit,true,null)
-                    }
-                }
-            }
-            var rating by remember(result.work){mutableFloatStateOf(PersonalRating.UNRATED.toFloat())}
-            LaunchedEffect(result.work){try{rating=withContext(Dispatchers.IO){NexusArtworkPrivateReview.ownerRating(app,result)?.toFloat()?:PersonalRating.UNRATED.toFloat()}}
-                catch(cancel:CancellationException){throw cancel}catch(e:Exception){status=e.message?:"Private review score unavailable"}}
-            Text(if(!PersonalRating.isScore(rating.toInt()))"Owner artistic review: not rated" else "Your rating: ${rating.toInt()}/100",style=MaterialTheme.typography.bodyMedium)
-            Slider(value=if(!PersonalRating.isScore(rating.toInt()))0f else rating,onValueChange={rating=it},valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),enabled=idle)
-            OutlinedButton(enabled=idle&&PersonalRating.isScore(rating.toInt()),onClick={
-                val score=rating.toInt();val signal=CancellationSignal();busy=signal
-                scope.launch{try{withContext(Dispatchers.IO){NexusArtworkPrivateReview.saveOwnerRating(app,job,result,score,signal)};status="Your artistic review was saved privately."}
-                    catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Private review could not be saved"}
-                    finally{if(busy===signal)busy=null}}
-            }){Text("Save artistic review")}
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                TextButton(enabled=idle,onClick={rating=0f}){Text("Neutral 0")}
-                TextButton(enabled=idle&&PersonalRating.isScore(rating.toInt()),onClick={
-                    val signal=CancellationSignal();busy=signal
-                    scope.launch{try{withContext(Dispatchers.IO){NexusArtworkPrivateReview.saveOwnerRating(app,job,result,PersonalRating.UNRATED,signal)}
-                        rating=PersonalRating.UNRATED.toFloat();status="Your artistic review was cleared."}
-                        catch(cancel:CancellationException){signal.cancel();throw cancel}
-                        catch(e:Exception){status=e.message?:"Private review could not be cleared"}
-                        finally{if(busy===signal)busy=null}}
-                }){Text("Clear rating")}
-            }
-        }
-        output?.let{result->
-            val uri=NexusIntegratedResults.uri(app,result)
-            fun open(){
-                if(!NexusFileOpen.openNative(activity,uri,result.mime,result.name+".png",-1L))
-                    activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(result)))
-            }
-            NexusSharedArtworkPreview(uri.toString(),result.name,Modifier.fillMaxWidth().height(280.dp).clickable(enabled=idle,onClick=::open),ContentScale.Fit,true,null)
-            OutlinedButton(enabled=idle,onClick=::open){Text("Open artwork")}
-        }
-
-    }
-    picker?.let{role->
-        AlertDialog(onDismissRequest={picker=null},title={Text(profileLabels.getValue(role))},text={
-            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                OutlinedTextField(query,{query=it},singleLine=true,label={Text("Search Knowledge")})
-                LazyColumn(Modifier.heightIn(max=360.dp)){
-                    item{TextButton(onClick={selected=selected.filterValues{it.getString("profile")!=role};picker=null}){Text("None")}}
-                    items(rows.orEmpty().filter{it.getString("profile")==role&&title(it).contains(query,true)},key={it.getString("sha256")}){row->
-                        val key=if(role=="K01")row.getString("namespace") else role
-                        val chosen=selected[key]?.getString("sha256")==row.getString("sha256")
-                        ListItem(headlineContent={Text(title(row))},trailingContent={Checkbox(chosen,onCheckedChange=null)},
-                            modifier=Modifier.clickable{
-                                selected=if(chosen)selected-key else selected+(key to row)
-                                if(role!="K01")picker=null
+                val id=withContext(Dispatchers.IO){
+                    NexusCanvasCapacity.pixels(width,height)
+                    val configured=JSONObject(themeControlsWire)
+                    val choices=exact.filter{it.optString("profile")=="K03"}.associate{row->
+                        val own=configured.optJSONObject(row.getString("sha256"))?:JSONObject()
+                        val scores=own.optJSONObject("scores")?:JSONObject()
+                        val version=own.optString("version").takeIf{it.isNotBlank()}
+                        row.getString("namespace") to NexusArtworkPlan.ThemeSelection(version,
+                            scores.keys().asSequence().filter{scores.optString(it).isNotBlank()}.associateWith{
+                                scores.getString(it).toDoubleOrNull()?:error("Invalid Theme control for ${artworkTitle(row)}: $it")
                             })
                     }
+                    val plan=NexusArtworkPlan(themeSelections=choices,outputFormat=out,analyticFoundation=profile!="E02")
+                    exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
+                    val pin=NexusOrdinaryVisualEdition.open(app,profile,signal)
+                    NexusArtworkJobs.enqueue(app,pin,exact,width,height,seed,project,plan,signal,unconditionedCreation=true).also{id->
+                        prefs.edit().putString("job",id).putBoolean("opened",true).commit()
+                    }
                 }
-                if(rows==null)Text("Finding compatible Knowledge…")
-                else if(rows.orEmpty().none{it.getString("profile")==role})Text("No compatible files saved yet.")
+                // Persist the job before the UI can leave creation. Recovery
+                // also searches the actual durable job store on first entry.
+                currentJob=id;jobState="queued";jobEpoch++
+            }catch(e:CancellationException){signal.cancel();throw e}
+            catch(e:Exception){status=e.message?:"Artwork could not start"}
+            catch(_:LinkageError){status="The native Artwork runtime is unavailable"}
+            finally{if(busy===signal)busy=null}
+        }
+    }
+    if(adjusting){
+        ArtworkOutputAdjustment(profile,width,height,linked,format,{adjusting=false}){w,h,l,f->
+            width=w;height=h;linked=l;format=f;adjusting=false
+        }
+        return
+    }
+    if(picker!=null){
+        val role=picker!!
+        Column(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text(roleName(role),style=MaterialTheme.typography.headlineSmall)
+                TextButton(onClick={picker=null}){Text("Done",color=artworkAccent)}
             }
-        },confirmButton={TextButton(onClick={picker=null}){Text("Done")}},dismissButton={TextButton(onClick={refresh++;picker=null}){Text("Refresh")}})
+            TextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("Search "+roleName(role))},singleLine=true,
+                colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent))
+            if(rows==null){Text("Finding compatible Knowledge",color=artworkSecondary);TextButton(onClick={refresh++}){Text("Retry")}}
+            LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                val matching=rows.orEmpty().filter{it.optString("profile")==role&&artworkTitle(it).contains(query,true)}
+                if(matching.isEmpty()&&rows!=null)item{Text("No matching Knowledge",color=artworkSecondary)}
+                items(matching,key={it.getString("sha256")}){row->
+                    val chosen=selected.any{it.getString("sha256")==row.getString("sha256")}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f).clickable{
+                            val prior=selected.filterNot{it.optString("profile")==role&&(role=="K04"||it.optString("namespace")==row.optString("namespace"))}
+                            saveSelection(if(chosen)selected.filterNot{it.optString("sha256")==row.optString("sha256")}else prior+row)
+                            if(role=="K04")picker=null
+                        }.padding(vertical=10.dp)){
+                            Text(artworkTitle(row),color=if(chosen)artworkAccent else MaterialTheme.colorScheme.onSurface)
+                            Text(row.optString("revision"),style=MaterialTheme.typography.labelSmall,color=artworkSecondary)
+                        }
+                        if(chosen)Text("•",color=artworkAccent)
+                        TextButton(onClick={inspect(row)}){Text("Inspect")}
+                    }
+                }
+            }
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),
+        verticalArrangement=Arrangement.spacedBy(24.dp)){
+        Text(profile,color=artworkAccent,style=MaterialTheme.typography.labelLarge)
+        Text(if(profile=="E01")"Illustration" else "Realistic image",style=MaterialTheme.typography.headlineLarge)
+        portrait?.let{bitmap->Image(bitmap.asImageBitmap(),character?.let(::artworkTitle),Modifier.fillMaxWidth().height(220.dp)
+            .clickable{character?.let(::inspect)},contentScale=ContentScale.Fit)}
+        for(role in listOf("K01","K03","K04")){
+            val choices=selected.filter{it.optString("profile")==role}
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f).clickable(enabled=idle){picker=role;query=""}){
+                    Text(roleName(role).uppercase(),style=MaterialTheme.typography.labelSmall,color=artworkSecondary)
+                    Text(if(choices.isEmpty())"Choose" else choices.joinToString(" · "){artworkTitle(it)},style=MaterialTheme.typography.titleLarge,color=artworkAccent)
+                }
+                TextButton(enabled=idle,onClick={picker=role;query=""}){Text("+",color=artworkAccent)}
+            }
+            choices.forEach{row->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                    TextButton(onClick={inspect(row)}){Text("Inspect")}
+                    TextButton(enabled=idle,onClick={
+                        saveSelection(selected.filterNot{it.optString("sha256")==row.optString("sha256")})
+                    }){Text("Remove")}
+                }
+            }
+            if(role=="K03"){
+                for(theme in choices){
+                    val own=controls(theme)
+                    val available=versions[theme.getString("sha256")].orEmpty()
+                    val chosenVersion=own.optString("version")
+                    val values=own.optJSONObject("scores")?:JSONObject()
+                    if(available.isNotEmpty()){
+                        Text(artworkTitle(theme),color=artworkSecondary,style=MaterialTheme.typography.labelMedium)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(16.dp)){
+                            available.forEach{version->Text(version.title,Modifier.clickable(enabled=idle){
+                                updateTheme(theme){it.put("version",version.id).put("scores",JSONObject())}
+                            }.padding(vertical=10.dp),color=if(chosenVersion==version.id)artworkAccent else artworkSecondary)}
+                        }
+                        for(score in available.firstOrNull{it.id==chosenVersion}?.scores.orEmpty()){
+                            Row(verticalAlignment=Alignment.CenterVertically){
+                                Text(score.label,Modifier.weight(1f))
+                                BasicTextField(values.optString(score.path),{value->
+                                    updateTheme(theme){own->own.put("scores",(own.optJSONObject("scores")?:JSONObject()).put(score.path,value))}
+                                },Modifier.width(110.dp),enabled=idle,singleLine=true,
+                                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
+                                    textStyle=MaterialTheme.typography.bodyLarge.copy(color=artworkAccent),cursorBrush=SolidColor(artworkAccent),
+                                    decorationBox={inner->Box{if(values.optString(score.path).isEmpty())Text(score.default.toString(),color=artworkSecondary);inner()}})
+                            }
+                        }
+                    }
+                }
+                if(choices.size>1)Text("Each Theme is retained. Their actual constructions are checked together before creation.",color=artworkSecondary)
+            }
+        }
+        Text("OUTPUT",color=artworkSecondary,style=MaterialTheme.typography.labelSmall)
+        Row(Modifier.fillMaxWidth().clickable(enabled=idle){adjusting=true},verticalAlignment=Alignment.CenterVertically){
+            val output=NexusArtworkOutputControls(width,height,linked)
+            Text("${output.orientation} · $width × $height · ${NexusArtworkPlan.Format.fromWire(format).title}",
+                Modifier.weight(1f),color=artworkAccent,style=MaterialTheme.typography.titleMedium)
+            Text("≡",color=artworkAccent)
+        }
+        if(running||busy!=null){
+            LinearProgressIndicator(Modifier.fillMaxWidth(),color=artworkAccent)
+            TextButton(onClick={busy?.cancel();currentJob?.let{id->scope.launch(Dispatchers.IO){NexusArtworkJobs.pause(app,id)}}}){Text("Pause")}
+        }else if(jobState in setOf("paused","blocked")&&currentJob!=null){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton(enabled=idle,onClick={prefs.edit().remove("job").putBoolean("opened",true).commit();currentJob=null;jobState="";result=null;status=""}){Text("New artwork")}
+                TextButton(enabled=idle,onClick={
+                    val id=currentJob?:return@TextButton
+                    scope.launch{try{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
+                    catch(e:Exception){status=e.message?:"Resume unavailable"}}
+                }){Text("Resume  →",color=artworkAccent,style=MaterialTheme.typography.titleLarge)}
+            }
+        }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+            TextButton(enabled=idle,onClick=::begin){Text(if(jobState=="complete")"Create another  →" else "Create  →",
+                color=artworkAccent,style=MaterialTheme.typography.titleLarge)}
+        }
+        if(status.isNotBlank())Text(status,color=artworkSecondary)
+        result?.let{saved->
+            val uri=NexusIntegratedResults.uri(app,saved)
+            NexusSharedArtworkPreview(uri.toString(),saved.name,Modifier.fillMaxWidth().height(260.dp),ContentScale.Fit,true,null)
+            TextButton(onClick={scope.launch{
+                try{
+                    val delivered=withContext(Dispatchers.IO){NexusArtworkLibrary.publishedItem(app,saved)}
+                    if(delivered==null)error("The verified Gallery output is not available yet")
+                    NexusFileOpen.openNative(activity,NexusLibraryProvider.uriForItem(app,delivered),delivered.mime,delivered.displayName,-1L)
+                }catch(e:Exception){status=e.message?:"Gallery output unavailable"}
+            }}){Text("Open artwork  →",color=artworkAccent)}
+        }
+        Spacer(Modifier.height(84.dp))
+    }
+}
+
+/** One transactional surface. Width, height, linking, ratio and codec are
+ * edited together; dismiss never touches the committed request. */
+@Composable private fun ArtworkOutputAdjustment(profile:String,w:Int,h:Int,link:Boolean,codec:String,onCancel:()->Unit,
+                                                onApply:(Int,Int,Boolean,String)->Unit){
+    var width by rememberSaveable(profile){mutableStateOf(w.toString())}
+    var height by rememberSaveable(profile){mutableStateOf(h.toString())}
+    var linked by rememberSaveable(profile){mutableStateOf(link)}
+    var format by rememberSaveable(profile){mutableStateOf(codec)}
+    var ratioW by rememberSaveable(profile){mutableStateOf("")}
+    var ratioH by rememberSaveable(profile){mutableStateOf("")}
+    var issue by rememberSaveable(profile){mutableStateOf("")}
+    var anchorW by rememberSaveable(profile){mutableIntStateOf(w)}
+    var anchorH by rememberSaveable(profile){mutableIntStateOf(h)}
+    fun extent()=NexusArtworkOutputControls(width.toIntOrNull()?:error("Enter a valid width"),height.toIntOrNull()?:error("Enter a valid height"),linked)
+    fun edit(block:(NexusArtworkOutputControls)->NexusArtworkOutputControls){
+        try{val next=block(extent());width=next.width.toString();height=next.height.toString()
+            anchorW=next.width;anchorH=next.height;issue=""}
+        catch(e:Exception){issue=e.message?:"Invalid pixel extent"}
+    }
+    fun change(value:String,horizontal:Boolean){
+        if(horizontal)width=value else height=value
+        if(value.isEmpty())return
+        if(linked)try{
+            val previous=NexusArtworkOutputControls(anchorW,anchorH,true)
+            val next=if(horizontal)previous.width(value.toInt())else previous.height(value.toInt())
+            if(horizontal)height=next.height.toString()else width=next.width.toString()
+            issue=""
+        }catch(e:Exception){issue=e.message?:"Invalid linked extent"}
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),
+        verticalArrangement=Arrangement.spacedBy(24.dp)){
+        Text("Image output",style=MaterialTheme.typography.headlineLarge)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            for(option in listOf("Portrait","Square","Landscape"))Text(option,Modifier.clickable{edit{it.orientation(option)}}.padding(vertical=12.dp),
+                color=if(runCatching{extent().orientation==option}.getOrDefault(false))artworkAccent else artworkSecondary)
+        }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("WIDTH",color=artworkSecondary,style=MaterialTheme.typography.labelSmall)
+                BasicTextField(width,{change(it,true)},textStyle=MaterialTheme.typography.headlineMedium.copy(color=artworkAccent),
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),singleLine=true,cursorBrush=SolidColor(artworkAccent))
+            }
+            TextButton(onClick={
+                if(!linked){runCatching{extent()}.getOrNull()?.let{anchorW=it.width;anchorH=it.height}}
+                linked=!linked
+            }){Text(if(linked)"Linked" else "Unlinked",color=artworkAccent)}
+            Column(Modifier.weight(1f)){
+                Text("HEIGHT",color=artworkSecondary,style=MaterialTheme.typography.labelSmall)
+                BasicTextField(height,{change(it,false)},textStyle=MaterialTheme.typography.headlineMedium.copy(color=artworkAccent),
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),singleLine=true,cursorBrush=SolidColor(artworkAccent))
+            }
+        }
+        TextButton(onClick={edit{it.swap()}}){Text("Swap orientation")}
+        val ratio=runCatching{extent().ratio}.getOrNull()
+        Text("Aspect ratio   "+(ratio?.let{"${it.first} : ${it.second}"}?:"—"),color=artworkSecondary)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(16.dp)){
+            for((a,b) in listOf(1 to 1,2 to 3,3 to 2,3 to 4,4 to 3,9 to 16,16 to 9)){
+                Text("$a:$b",Modifier.clickable{edit{it.ratio(a,b)}}.padding(vertical=8.dp),
+                    color=if(ratio==(a to b))artworkAccent else artworkSecondary)
+            }
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            TextField(ratioW,{ratioW=it},Modifier.weight(1f),placeholder={Text("Ratio width")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+            TextField(ratioH,{ratioH=it},Modifier.weight(1f),placeholder={Text("Ratio height")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+            TextButton(onClick={edit{it.ratio(ratioW.toInt(),ratioH.toInt())}}){Text("Set")}
+        }
+        Text("FORMAT",color=artworkSecondary,style=MaterialTheme.typography.labelSmall)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(18.dp)){
+            NexusArtworkPlan.Format.entries.forEach{option->
+                Text(if(option==NexusArtworkPlan.Format.JPEG)"JPEG" else option.title,Modifier.clickable{format=option.wire}.padding(vertical=12.dp),
+                    color=if(format==option.wire)artworkAccent else artworkSecondary)
+            }
+        }
+        Text(if(format=="jpeg")"JPEG renders transparent areas on a white matte." else "This format retains transparency.",color=artworkSecondary)
+        if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            TextButton(onClick=onCancel){Text("Cancel",color=artworkSecondary)}
+            TextButton(onClick={
+                try{val e=extent();NexusCanvasCapacity.pixels(e.width,e.height);NexusArtworkPlan.Format.fromWire(format)
+                    onApply(e.width,e.height,linked,format)}
+                catch(e:Exception){issue=e.message?:"Invalid image output"}
+            }){Text("Apply",color=artworkAccent,style=MaterialTheme.typography.titleLarge)}
+        }
+        Spacer(Modifier.height(70.dp))
     }
 }

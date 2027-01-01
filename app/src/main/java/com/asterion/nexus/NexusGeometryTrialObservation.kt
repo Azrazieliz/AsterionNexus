@@ -178,6 +178,7 @@ internal object NexusGeometryTrialObservation {
             .put("activeNodes",active.size).put("trianglePrimitives",parts).put("vertices",vertices).put("triangles",triangles).put("measuredTriangles",measured)
             .put("zeroAreaTriangles",degenerates).put("localSurfaceArea",area).put("localBounds",if(lo.all{it.isFinite()}&&hi.all{it.isFinite()})JSONArray().put(JSONArray(lo.toList())).put(JSONArray(hi.toList()))else JSONObject.NULL)
             .put("uvPrimitives",uv).put("riggedPrimitives",rigged).put("materialPrimitives",material).put("materials",array(doc,"materials").length()).put("embeddedImages",array(doc,"images").length())
+            .put("meshes",array(doc,"meshes").length()).put("skins",array(doc,"skins").length()).put("animations",array(doc,"animations").length())
             .apply{if(assemblyReadback)put("assemblyReadback",JSONObject().put("schema","nexus.geometry-assembly-readback/1")
                 .put("measurementFrame","default scene instance; exact active POSITION morph deltas before normalized linear skinning")
                 .put("observedTriangles",assemblyMeasured).put("unmeasuredTriangles",triangles-assemblyMeasured)

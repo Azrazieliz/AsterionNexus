@@ -73,17 +73,19 @@ const MUTED:[u8;3]=[189,200,208];
 const ACCENT:[u8;3]=[194,223,239];
 const SELECTED:[u8;3]=[66,57,88];
 const ERROR:[u8;3]=[255,180,171];
-const ATLAS_TABS:[(&str,&str);5]=[("model","Model"),("identity","Identity"),("studies","Studies"),("details","Details"),("items","Items")];
+const ATLAS_TABS:[(&str,&str);6]=[("identity","Identity"),("illustrations","Illustrations"),("details","Details"),("attire","Attire"),("weapons","Weapons"),("items","Items")];
 fn atlas_role(tab:&str,role:&str)->bool{
     match tab{
-        "model"=>role=="character.model",
-        "identity"=>role=="character.identity",
-        "studies"=>matches!(role,"character.canonical"|"character.clinical"),
+        "identity"=>matches!(role,"character.model"|"character.identity"),
+        "illustrations"=>matches!(role,"character.canonical"|"character.clinical"),
         "details"=>role=="character.details",
-        "items"=>matches!(role,"character.clothing"|"character.weapons"|"character.equipment"),
+        "attire"=>role=="character.clothing",
+        "weapons"=>role=="character.weapons",
+        "items"=>role=="character.equipment",
         _=>false
     }
 }
+fn atlas_tab(tab:&str)->&str{match tab{"model"=>"identity","studies"=>"illustrations",other=>other}}
 
 /// Disposable decoded image cache. Pins and exact native content are part of
 /// every key; eviction never changes a file-owned representation or authority.
@@ -338,8 +340,9 @@ impl<'a,'b,'c> Ui<'a,'b,'c>{
         f.hits.push(Hit{rect:r,action:request});Ok(())
     }
     fn button(&self,f:&mut Frame,r:[f32;4],label:&str,request:Value,active:bool)->Result<()>{
-        self.fill(f,r,if active{SELECTED}else{RAISED})?;
-        if active { self.fill(f,[r[0],r[1],3.,r[3]],ACCENT)?; }
+        let knowledge=matches!(self.session.source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Knowledge(1..=6)));
+        if !knowledge{self.fill(f,r,if active{SELECTED}else{RAISED})?;}
+        if active{self.fill(f,if knowledge{[r[0]+12.,r[1]+r[3]-3.,(r[2]-24.).max(1.),1.]}else{[r[0],r[1],3.,r[3]]},ACCENT)?;}
         self.text(f,r[0]+12.,r[1]+r[3]*0.64,14.,label,if active{INK}else{ACCENT},r[2]-22.,Face::Sans)?;
         self.interaction(f,r,request,Some(("button",label)))
     }
@@ -419,12 +422,14 @@ fn draw_image_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r
     let image_held=held.checked_add(transient).ok_or("E_LIMIT: retained native image view")?;
     let _image_cap=grant.cap(available(s,live.checked_add(transient).ok_or("E_LIMIT: native image live extent")?)?)?;
     let ui=Ui{session:s,grant,held:image_held,cancel:c};
-    let state=if expanded{&s.view_state}else{&Value::Null};let image_bounds=image_rect(&image,r,state);
+    let zoom_matches=s.view_state["atlasTab"]=="illustrations"||s.view_state["imageZoomObject"].is_null()||
+        s.view_state["imageZoomObject"]==card["id"];
+    let state=if expanded&&zoom_matches{&s.view_state}else{&Value::Null};let image_bounds=image_rect(&image,r,state);
     ui.blit(f,image.as_raw(),image.width(),image.height(),image_bounds,r)?;
     let mut q=action(snapshot,"imagePick");q["object"]=card["id"].clone();q["imageRect"]=json!(image_bounds);q["imageExtent"]=json!([image.width(),image.height()]);
     if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
     if let Some(path)=card["nativePath"].as_str(){q["nativePath"]=json!(path);q["studyProjection"]=card["studyProjection"].clone();}
-    q["pan"]=json!(expanded);q["imagePanX"]=state["imagePanX"].as_f64().unwrap_or(0.).into();q["imagePanY"]=state["imagePanY"].as_f64().unwrap_or(0.).into();
+    q["pan"]=json!(expanded);q["imageZoom"]=state["imageZoom"].as_f64().unwrap_or(1.).into();q["imagePanX"]=state["imagePanX"].as_f64().unwrap_or(0.).into();q["imagePanY"]=state["imagePanY"].as_f64().unwrap_or(0.).into();
     ui.interaction(f,r,q,Some(("image",card["title"].as_str().unwrap_or("Native illustration"))))?;
     if let Some(feature)=s.view_state["selected"]["feature"].as_str(){
         let bindings=image_bindings(snapshot,card["id"].as_str().ok_or("E_TYPE: image ID")?,&card["native"],grant)?;
@@ -661,8 +666,21 @@ fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)
     if let Some(samples)=card["voiceSamples"].as_array(){
         if !samples.is_empty()&&y+70.<=r[1]+r[3]{ui.text(f,r[0],y+18.,16.,"Voice",INK,r[2],Face::Sans)?;y+=30.;}
         else{return Ok(());}
-        for sample in samples{if y+38.>r[1]+r[3]{break;}let mut q=action(snapshot,"mediaSelect");q["object"]=sample["id"].clone();q["playing"]=json!(true);
-            ui.button(f,[r[0],y,r[2],32.],sample["title"].as_str().unwrap_or("Attributed recording"),q,false)?;y+=40.;}
+        for sample in samples{if y+38.>r[1]+r[3]{break;}
+            let playing=ui.session.view_state["media"]==sample["id"]&&ui.session.view_state["playing"]==true;
+            let mut q=action(snapshot,"mediaSelect");q["object"]=sample["id"].clone();q["playing"]=json!(!playing);
+            let name=sample["title"].as_str().unwrap_or("Attributed recording");
+            ui.button(f,[r[0],y,r[2],32.],&format!("{}  {name}",if playing{"Pause"}else{"Play"}),q,playing)?;y+=40.;
+            if ui.session.view_state["media"]==sample["id"]&&y+24.<r[1]+r[3]{
+                if let Some(duration)=ui.session.view_state["mediaDurationMs"].as_u64().filter(|n|*n>0){
+                    let time=ui.session.view_state["timeMs"].as_u64().unwrap_or(0).min(duration);
+                    let bar=[r[0]+4.,y+7.,(r[2]-8.).max(1.),18.];ui.fill(f,[bar[0],bar[1]+8.,bar[2],1.],LINE)?;
+                    ui.fill(f,[bar[0],bar[1]+8.,bar[2]*time as f32/duration as f32,1.],ACCENT)?;
+                    let mut q=action(snapshot,"mediaScrub");q["object"]=sample["id"].clone();q["durationMs"]=json!(duration);
+                    ui.interaction(f,bar,q,Some(("slider","Voice position")))?;y+=24.;
+                }
+            }
+        }
     }Ok(())
 }
 fn information(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
@@ -675,7 +693,9 @@ fn information(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;
     let scrollable=id==&state["selected"]["object"]||id==&state["selected"]["feature"]||id==&state["graphFocus"];
     let field=if id==&state["graphFocus"]{"graphDetailScroll"}else{"detailScroll"};
     let offset=if scrollable{state[field].as_f64().unwrap_or(0.).max(0.)as f32}else{0.};
-    let mut panel=frame(r[2].ceil()as u32,r[3].ceil()as u32)?;panel.pixels.fill(Color::from_rgba8(CARD[0],CARD[1],CARD[2],255));
+    let mut panel=frame(r[2].ceil()as u32,r[3].ceil()as u32)?;
+    let background=if matches!(snapshot["profile"].as_str(),Some("K01"|"K02"|"K03"|"K04"|"K05"|"K06")){BG}else{CARD};
+    panel.pixels.fill(Color::from_rgba8(background[0],background[1],background[2],255));
     let height=knowledge::draw(snapshot,card,&mut panel,r[2],offset,grant,c)?;
     let interaction=frame_memory(&panel)?.saturating_sub(panel.pixels.data().len()as u64);
     let _interactions=grant.hold(interaction.checked_mul(2).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: contextual hit transfer memory")?)?;
@@ -791,14 +811,36 @@ fn draw_content(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32
 /// A Motion card shows its actual owned trajectory on the source clock.
 /// Sampling density is a viewport choice, not a limit on the field. Missing
 /// intervals remain gaps; a responsive driver is not rendered as a fake loop.
-fn motion_graph(s:&NativeSession,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<bool>{
-    let native=&card["native"];
+fn motion_graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,mut r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<bool>{
+    let value=&card["native"];
+    let admits=|v:&Value|matches!(v["basis"].as_str(),Some("harmonic"|"periodic-cubic"|"finite-linear"|"finite-hermite"|"observed-finite-hermite"|"observed-periodic-hermite"));
+    let named=value["motion"]["drivers"].as_object().or_else(||value["drivers"].as_object());
+    let focus=s.view_state["graphFocus"].as_str();
+    let chosen=if !admits(value){named.and_then(|rows|
+        rows.iter().find(|(name,v)|focus==Some(name.as_str())&&admits(v)).or_else(||rows.iter().find(|(_,v)|admits(v))))}else{None};
+    let native=chosen.map(|(_,v)|v).unwrap_or(value);
     let study=card["handle"]["type"]=="motion:trajectory-study"&&native["samples"].is_array();
     let basis=native["basis"].as_str().unwrap_or("");
-    let supported=matches!(basis,"harmonic"|"periodic-cubic"|"finite-linear"|"finite-hermite"|"observed-finite-hermite"|"observed-periodic-hermite");
-    if !study&&!supported{return Ok(false);}
+    if !study&&!admits(native){return Ok(false);}
     if r[2]<80.||r[3]<100.{return Ok(false);}
     let ui=Ui{session:s,grant,held,cancel:c};
+    if let Some((name,_))=chosen{
+        let rows=named.ok_or("E_TYPE: actual motion drivers")?;
+        let mut previous=None;let mut next=None;let mut found=false;
+        for (candidate,other) in rows{
+            grant.charge(1)?;
+            if !admits(other){continue;}
+            if candidate==name{found=true;continue;}
+            if found{next=Some(candidate);break;}else{previous=Some(candidate);}
+        }
+        let edge=38.;
+        ui.text(f,r[0]+edge+6.,r[1]+20.,13.,name,INK,(r[2]-edge*2.-12.).max(1.),Face::Sans)?;
+        for (target,x,caption)in [(previous,r[0],"‹"),(next,r[0]+r[2]-edge,"›")]{
+            if let Some(target)=target{let mut q=action(snapshot,"viewGraph");q["focus"]=json!(target);
+                ui.button(f,[x,r[1],edge,30.],caption,q,false)?;}
+        }
+        r[1]+=38.;r[3]=(r[3]-38.).max(1.);
+    }
     let (start,end)=if study{
         let rows=native["samples"].as_array().ok_or("E_TYPE: actual Motion study samples")?;
         let start=rows.first().and_then(|row|row["time"].as_f64()).ok_or("E_TYPE: actual study start")?;
@@ -916,7 +958,7 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         return Ok(());
     }
     if music::available(v){return music::draw(s,snapshot,card,f,r,grant,held,c);}
-    if (medium=="motion"||card["handle"]["type"]=="motion:trajectory-study")&&motion_graph(s,card,f,r,grant,held,c)?{return Ok(());}
+    if (medium=="motion"||card["handle"]["type"]=="motion:trajectory-study")&&motion_graph(s,snapshot,card,f,r,grant,held,c)?{return Ok(());}
     if matches!(card["handle"]["type"].as_str(),Some("theme:relation"|"motion:interaction"))&&v["ports"].is_object(){
         // A typed relation owns participants, not an invented spatial graph.
         // Display each actual role and navigate to its exact local object.
@@ -946,10 +988,30 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     let linked_representations=match medium{"theme-system"=>&v["representations"],"style-grammar"=>&v["examples"],_=>&Value::Null};
     if linked_representations.as_array().is_some_and(|rows|!rows.is_empty()){
         let mut y=r[1];
+        // Paint a real linked native representation in its own viewport.
+        // Missing or unmaterialized media remains a link, never a synthetic
+        // spatial diagram, fake outline or invented image.
+        let mut previewed=None;
+        if r[3]>160.{
+            for representation in linked_representations.as_array().into_iter().flatten(){
+                grant.charge(1)?;
+                let Some(id)=representation.as_str().or_else(||representation["object"].as_str())else{continue;};
+                if id==card["id"].as_str().unwrap_or("")||object(snapshot,id).is_err(){continue;}
+                let child=card_for(snapshot,id,grant)?;
+                if !(is_mesh(snapshot,&child)||is_image(snapshot,&child)){continue;}
+                let bytes=value_memory(&[&child])?;let _child=grant.hold(bytes)?;
+                let area=[r[0],r[1],r[2],r[3]*0.55];
+                draw_content_at(s,snapshot,&child,f,area,expanded,depth+1,grant,held.checked_add(bytes).ok_or("E_LIMIT: linked native representation retention")?,c)?;
+                let mut select=select_action(snapshot,id);select["pane"]=json!("representation");
+                ui.button(f,[r[0],r[1]+area[3]+3.,r[2],30.],"Inspect representation",select,false)?;
+                y=r[1]+area[3]+42.;previewed=Some(id);break;
+            }
+        }
         for (index,representation) in linked_representations.as_array().into_iter().flatten().enumerate(){
             grant.charge(1)?;
             if y+40.>r[1]+r[3]{break;}
             let Some(id)=representation.as_str().or_else(||representation["object"].as_str())else{continue;};
+            if Some(id)==previewed{continue;}
             let caption=object(snapshot,id).ok().map(body).map(label).filter(|name|!name.is_empty()).map(str::to_owned)
                 .unwrap_or_else(||format!("Native {} {}",if medium=="style-grammar"{"style evidence"}else{"system representation"},index+1));
             let mut select=select_action(snapshot,id);select["pane"]=json!("representation");
@@ -975,7 +1037,7 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
 fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     grant.charge(1)?;if !visible(f,r){return Ok(());}check(c)?;
     let ui=Ui{session:s,grant,held,cancel:c};
-    ui.fill(f,r,CARD)?;
+    if !matches!(snapshot["profile"].as_str(),Some("K01"|"K02"|"K03"|"K04"|"K05"|"K06")){ui.fill(f,r,CARD)?;}
     let id=card["id"].as_str().ok_or("E_TYPE: native card ID")?;let title=card["title"].as_str().unwrap_or("");
     let mut q=select_action(snapshot,id);
     if card["medium"]=="identity"{q["pane"]=json!("knowledge");}
@@ -1001,28 +1063,30 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],gran
 // K01's atlas is a media workspace, not a row of derivative administration
 // cards. All drawing, picking, palette/legend navigation and correspondence
 // still use the same exact native objects and revision-bound actions.
-fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,r:[f32;4],tab:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+fn atlas_surface(s:&NativeSession,snapshot:&Value,value:&Value,f:&mut Frame,r:[f32;4],_tab:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     grant.charge(1)?;if !visible(f,r){return Ok(());}check(c)?;
     let ui=Ui{session:s,grant,held,cancel:c};
     let id=value["id"].as_str().ok_or("E_TYPE: Character atlas object")?;
     let title=value["title"].as_str().unwrap_or("");
-    let mut q=select_action(snapshot,id);if tab=="identity"{q["pane"]=json!("knowledge");}
+    let role=value["role"].as_str().unwrap_or("");
+    let identity=role=="character.identity";
+    let model=role=="character.model";
+    let mut q=select_action(snapshot,id);if identity{q["pane"]=json!("knowledge");}
     ui.interaction(f,r,q.clone(),Some(("group",title)))?;
     let mut media=r;
-    if tab!="model"{
+    if !model{
         ui.text(f,r[0]+8.,r[1]+24.,17.,title,INK,r[2]-16.,Face::Sans)?;
         media=[r[0]+8.,r[1]+36.,r[2]-16.,(r[3]-36.).max(1.)];
     }
-    if tab=="identity"{
-        let bottom=media[1]+media[3]-36.;
-        ui.interaction(f,[media[0],bottom,media[2],36.],q,Some(("button","Read complete identity")))?;
-        ui.text(f,media[0],bottom+22.,14.,"Read complete identity  ›",ACCENT,media[2],Face::Sans)?;
-        media[3]=(media[3]-42.).max(1.);
+    if identity{
+        ui.interaction(f,[media[0],media[1],media[2],36.],q,Some(("button","Character information")))?;
+        ui.text(f,media[0],media[1]+22.,14.,"Character information  ›",ACCENT,media[2],Face::Sans)?;
+        media[1]+=42.;media[3]=(media[3]-42.).max(1.);
     }
     // A real model is directly orbitable; original illustrations and paired
     // item geometry retain their own selection and magnification targets.
     // Expanded pairs resolve links by exact pinned child ID.
-    if let Err(e)=draw_content(s,snapshot,value,f,media,tab=="items"||tab=="studies"||tab=="details",grant,held,c){
+    if let Err(e)=draw_content(s,snapshot,value,f,media,!model&&!identity,grant,held,c){
         if c.load(Ordering::Acquire){return Err(e);}ui.error(f,media,&e.to_string())?;
     }
     Ok(())
@@ -1046,7 +1110,8 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
         for target in edge["ports"].as_object().into_iter().flat_map(|m|m.values()){if let Some(id)=target.as_str().or_else(||target["object"].as_str()){if let Ok(record)=object(snapshot,id){if !nodes.contains_key(id){admit(id)?;nodes.insert(id.into(),body(record));}}}}
     }
     if nodes.is_empty(){return Err("E_INCOMPLETE: graph contains no native nodes".into());}
-    if nodes.len()>100_000||edges.len()>200_000{return Err("E_LIMIT: graph workspace extent".into());}
+    // Every node and edge is admitted through the current session grant;
+    // large taxonomies are browsed by the visible offset, not a content cap.
     let focus=state["graphFocus"].as_str();let mut display=BTreeSet::new();
     if let Some(focus)=focus{for edge in edges{grant.charge(1)?;
         for(from,to)in[("from","to"),("to","from")]{if edge[from]==focus{if let Some(id)=edge[to].as_str(){if !display.contains(id){admit(id)?;display.insert(id.to_owned());}}}}
@@ -1068,7 +1133,8 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
     }
     let retained_index=index_bytes.checked_add(search_bytes).ok_or("E_LIMIT: graph retained index and search")?;
     let ui=Ui{session:s,grant,held:held.checked_add(retained_index).ok_or("E_LIMIT: graph UI retention")?,cancel:c};
-    let offset=state["graphOffset"].as_u64().unwrap_or(0) as usize;
+    let offset=usize::try_from(state["graphOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX)
+        .min(display.len().saturating_sub(1));
     let list_width=if focus.is_some()&&r[2]>=620.{r[2]*0.42}else{r[2]};
     let mut search_request=action(snapshot,"viewMenu");search_request["kind"]=json!("search");search_request["object"]=card["id"].clone();
     ui.button(f,[r[0],r[1],list_width,30.],if search.is_empty(){"Search native knowledge"}else{&search},search_request,false)?;
@@ -1083,7 +1149,11 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
         ui.button(f,[r[0],y,list_width,42.],label(node),q,focus==Some(id.as_str()))?;
         if has_children{ui.text(f,r[0]+list_width-26.,y+27.,16.,"›",ACCENT,18.,Face::Sans)?;}y+=54.;
     }
-    if offset+rows<display.len(){let mut q=action(snapshot,"viewGraph");q["offset"]=json!(offset+rows);ui.button(f,[r[0],r[1]+list_height-32.,list_width,30.],"More",q,false)?;}
+    let page_y=r[1]+list_height-32.;let half=(list_width-6.)/2.;
+    if offset>0{let mut q=action(snapshot,"viewGraph");q["offset"]=json!(offset.saturating_sub(rows));
+        ui.button(f,[r[0],page_y,half,30.],"Previous",q,false)?;}
+    if offset.saturating_add(rows)<display.len(){let mut q=action(snapshot,"viewGraph");q["offset"]=json!(offset.saturating_add(rows));
+        ui.button(f,[r[0]+half+6.,page_y,half,30.],"More",q,false)?;}
     if let Some(id)=focus{if let Some(node)=nodes.get(id){
         let detail=if detail_below{[r[0],r[1]+list_height+18.,r[2],r[3]-list_height-18.]}else{[r[0]+list_width+24.,r[1],r[2]-list_width-24.,r[3]]};
         let _projection=grant.cap(available(s,held.checked_add(retained_index).and_then(|n|n.checked_add(frame_memory(f).ok()?)).ok_or("E_LIMIT: graph selection workspace")?)?)?;
@@ -1127,11 +1197,12 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     let (footer,action_h)=footer_heights(h);
     let controls_y=h-footer-action_h;
     let atlas=snapshot["profile"]=="K01"&&s.view_state["atlasTab"].is_string();
+    let quiet=matches!(snapshot["profile"].as_str(),Some("K01"|"K02"|"K03"|"K04"|"K05"|"K06"));
     let side=if w>=900.{300.}else{0.};
-    let margin=if atlas{8.}else{24.};let top=if atlas{140.}else{150.};
+    let margin=if quiet{8.}else{24.};let top=if atlas{140.}else{150.};
     let content=[margin,top,w-margin*2.-side-if side>0.{20.}else{0.},(controls_y-top).max(1.)];
-    if !atlas{grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);}
-    let inner=if atlas{content}else{[content[0]+12.,content[1]+12.,content[2]-24.,content[3]-24.]};
+    if !quiet{grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);}
+    let inner=if quiet{content}else{[content[0]+12.,content[1]+12.,content[2]-24.,content[3]-24.]};
     let context={
         let selection_bytes=value_memory(&[&selected])?;let selected_native=s.view_state["selected"]["feature"].as_str().and_then(|id|object(snapshot,id).ok()).map(body).unwrap_or(&Value::Null);
         let needed=value_memory(&[card,&selected["context"],&selected["featureRecord"],&selected["featureRelations"],&selected["correspondence"],selected_native])?.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: expanded native context")?;
@@ -1230,17 +1301,35 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     else{
         let cards=section["cards"].as_array().ok_or("E_PROFILE: native cards")?;let mut y=112.-scroll;let gap=20.;let available=width-48.;
         if descriptor["profile"]=="K01"&&s.view_state["atlasTab"].is_string(){
-            let tab=s.view_state["atlasTab"].as_str().unwrap_or("model");
+            let tab=atlas_tab(s.view_state["atlasTab"].as_str().unwrap_or("identity"));
+            let clinical=s.view_state["atlasIllustration"]=="clinical";
             y=98.-scroll;
-            let mut shown=0usize;
-            for value in cards{
-                grant.charge(1)?;
-                if !atlas_role(tab,value["role"].as_str().unwrap_or("")){continue;}
-                let row=if tab=="model"{(height-footer-98.).max(100.)}else if tab=="identity"{(height-footer-98.).max(300.)}else{(height-footer-115.).max(240.)};
-                atlas_surface(s,&snapshot,value,&mut f,[8.,y,width-16.,row],tab,&grant,held,c)?;
-                y+=row+12.;shown+=1;
+            if tab=="illustrations"{
+                let cell=(width-32.)/2.;
+                for(index,(variant,label))in [("canonical","Canonical"),("clinical","Clinical")].into_iter().enumerate(){
+                    let rect=[16.+index as f32*cell,y,cell,32.];
+                    let mut q=action(&snapshot,"viewSection");q["section"]=json!("atlas");q["atlasTab"]=json!("illustrations");q["atlasIllustration"]=json!(variant);
+                    ui.button(&mut f,rect,label,q,(variant=="clinical")==clinical)?;
+                }
+                y+=42.;
             }
-            if tab=="studies"&&section["privateClinicalPanel"].is_object(){
+            let mut shown=0usize;
+            // Rendering order comes from the signed role, not the incidental
+            // object order in the stored manifest.
+            let groups:Vec<&str>=if tab=="identity"{vec!["character.model","character.identity"]}else{
+                vec!["character.canonical","character.clinical","character.details","character.clothing","character.weapons","character.equipment"]};
+            for role in groups{
+                if !atlas_role(tab,role)||tab=="illustrations"&&(role=="character.clinical")!=clinical{continue;}
+                for value in cards.iter().filter(|v|v["role"]==role){
+                    grant.charge(1)?;
+                    let row=if role=="character.model"{((height-footer-98.)*0.63).max(140.)}
+                            else if role=="character.identity"{(height-footer-98.).max(300.)}
+                            else{(height-footer-155.).max(200.)};
+                    atlas_surface(s,&snapshot,value,&mut f,[8.,y,width-16.,row],tab,&grant,held,c)?;
+                    y+=row+12.;shown+=1;
+                }
+            }
+            if tab=="illustrations"&&clinical&&section["privateClinicalPanel"].is_object(){
                 let row=if available>=660.{540.}else{1052.};
                 let rect=[24.,y,available,row];
                 if visible(&f,rect){clinical_pair(s,&snapshot,&section["privateClinicalPanel"],&mut f,rect,&grant,held,c)?;}
@@ -1338,26 +1427,47 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
     ui.text(&mut f,24.,30.,22.,title,INK,width-48.,Face::Sans)?;let mut x=24.;
     let mut navigation_width=0.;for section in sections{navigation_width+=(ui.measured(&f,section["title"].as_str().unwrap_or(""),14.,Face::Sans)?+26.).max(80.)+8.;}
     if atlas{
-        let mut q=action(&snapshot,"conversationPrompt");q["selection"]=s.view_state["selected"].clone();q["version"]=s.view_state["version"].clone();
-        ui.interaction(&mut f,[24.,40.,width-48.,48.],q,Some(("button","Ask about or change this file")))?;
-        ui.text(&mut f,24.,69.,13.,"Ask about or change this file",MUTED,width-48.,Face::Sans)?;
+        let widths=ATLAS_TABS.iter().map(|(_,label)|ui.measured(&f,label,13.,Face::Sans).map(|w|w+20.)).collect::<Result<Vec<_>>>()?;
+        let total:f32=widths.iter().sum();let extent=(total-width+16.).max(0.);
+        let offset=s.view_state["atlasMenuScroll"].as_f64().unwrap_or(0.).clamp(0.,f64::from(extent)) as f32;
+        let mut swipe=action(&snapshot,"viewAtlasPan");swipe["offset"]=json!(offset);swipe["max"]=json!(extent);
+        ui.interaction(&mut f,[0.,40.,width,54.],swipe,None)?;
+        let mut left=8.-offset;
+        for ((id,label),cell) in ATLAS_TABS.iter().zip(widths){
+            let clipped_left=left.max(0.);let right=(left+cell).min(width);let visible_width=(right-clipped_left).max(0.);
+            if visible_width>0.{
+                let mut request=action(&snapshot,"viewSection");request["section"]=json!("atlas");request["atlasTab"]=json!(id);
+                ui.interaction(&mut f,[clipped_left,40.,visible_width,54.],request,Some(("button",*label)))?;
+                let active=s.view_state["atlasTab"]==*id;
+                if left>=0.{ui.text(&mut f,left+10.,70.,13.,label,if active{INK}else{MUTED},(right-left-10.).max(0.),Face::Sans)?;}
+                if active{ui.fill(&mut f,[clipped_left+4.,88.,(visible_width-8.).max(1.),1.],ACCENT)?;}
+            }
+            left+=cell;
+        }
+    }else if navigation_width>width-48.&&matches!(descriptor["profile"].as_str(),Some("K02"|"K03"|"K04"|"K05"|"K06")){
+        let labels=sections.iter().map(|section|ui.measured(&f,section["title"].as_str().unwrap_or(""),13.,Face::Sans).map(|w|w+16.)).collect::<Result<Vec<_>>>()?;
+        let total:f32=labels.iter().sum();let extent=(total-width+16.).max(0.);
+        let offset=s.view_state["atlasMenuScroll"].as_f64().unwrap_or(0.).clamp(0.,f64::from(extent)) as f32;
+        let mut swipe=action(&snapshot,"viewAtlasPan");swipe["offset"]=json!(offset);swipe["max"]=json!(extent);
+        ui.interaction(&mut f,[0.,40.,width,54.],swipe,None)?;
+        let mut left=8.-offset;
+        for ((i,section),cell)in sections.iter().enumerate().zip(labels){
+            let clipped=left.max(0.);let right=(left+cell).min(width);let visible_width=(right-clipped).max(0.);
+            let label=section["title"].as_str().unwrap_or("");
+            if visible_width>0.{
+                let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();
+                ui.interaction(&mut f,[clipped,40.,visible_width,54.],q,Some(("button",label)))?;
+                if left>=0.{ui.text(&mut f,left+8.,70.,13.,label,if i==current{INK}else{MUTED},(right-left-8.).max(0.),Face::Sans)?;}
+                if i==current{ui.fill(&mut f,[clipped+4.,88.,(visible_width-8.).max(1.),1.],ACCENT)?;}
+            }
+            left+=cell;
+        }
     }else if navigation_width>width-48.{let mut q=action(&snapshot,"viewMenu");q["kind"]=json!("sections");ui.button(&mut f,[24.,40.,width-48.,48.],section["title"].as_str().unwrap_or("Sections"),q,true)?;}
     else{for (i,section) in sections.iter().enumerate(){let label=section["title"].as_str().unwrap_or("");let bw=(ui.measured(&f,label,14.,Face::Sans)?+26.).max(80.);
         let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();ui.button(&mut f,[x,40.,bw,48.],label,q,i==current)?;x+=bw+8.;}}
     ui.fill(&mut f,[0.,height-footer,width,footer],BG)?;ui.interaction(&mut f,[0.,height-footer,width,footer],json!({"method":"viewState"}),None)?;
     let mut q=action(&snapshot,"conversationPrompt");q["selection"]=s.view_state["selected"].clone();q["version"]=s.view_state["version"].clone();
-    if atlas{
-        let cell=(width-12.)/5.;
-        for (index,(id,label)) in ATLAS_TABS.iter().enumerate(){
-            let left=6.+cell*index as f32;
-            let mut action=action(&snapshot,"viewSection");action["section"]=json!("atlas");action["atlasTab"]=json!(id);
-            ui.interaction(&mut f,[left,height-footer,cell,footer],action,Some(("button",*label)))?;
-            let active=s.view_state["atlasTab"]==*id;
-            let label_width=ui.measured(&f,label,13.,Face::Sans)?;
-            ui.text(&mut f,left+((cell-label_width)/2.).max(2.),height-footer+footer*0.57,13.,label,if active{INK}else{MUTED},cell-4.,Face::Sans)?;
-            if active{ui.fill(&mut f,[left+6.,height-3.,cell-12.,1.],ACCENT)?;}
-        }
-    }else{ui.button(&mut f,[24.,height-footer+4.,(width-48.).min(280.),footer-8.],"Ask about or change this file",q,false)?;}
+    ui.button(&mut f,[24.,height-footer+4.,(width-48.).min(280.),footer-8.],"Ask about or change this file",q,false)?;
     Ok((f,grant.work_used()))
 }
 
@@ -1416,7 +1526,7 @@ fn bind_media_clock(state:&mut Value,id:&str,info:&Value,seek:Option<u64>)->Resu
         let next=state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?;
         state["tick"]=json!(time/50);state["timeMs"]=json!(time);state["mediaGeneration"]=json!(next);
     }
-    state["media"]=json!(id);state["mediaRange"]=Value::Null;state["animationStudyPair"]=Value::Null;
+    state["media"]=json!(id);state["mediaDurationMs"]=info["durationMs"].clone();state["mediaRange"]=Value::Null;state["animationStudyPair"]=Value::Null;
     state["animation"]=info["animation"].clone();state["animationStart"]=info["startSeconds"].clone();
     Ok(())
 }
@@ -1599,15 +1709,22 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
     match method{
         "viewSelect"=>{state["selected"]=Value::Null;state["pairedParent"]=Value::Null;},
         "viewSection"=>{let profile=s.source.reader.manifest().manifest.profile.ok_or("E_PROFILE: native derivative")?.to_string();let definition=crate::derivatives::profile(&profile)?;
-            let id=q["section"].as_str().ok_or("E_TYPE: section")?;work.charge(4096,0)?;
+            let id=q["section"].as_str().ok_or("E_TYPE: section")?;
+            let id=if profile=="K05"&&id=="voice"{"grammar"}else{id};work.charge(4096,0)?;
             if !definition["sections"].as_array().is_some_and(|sections|sections.iter().any(|value|value["id"]==id)){return Err("E_SCOPE: derivative section".into());}
             if let Some(tab)=q.get("atlasTab"){
-                let tab=tab.as_str().ok_or("E_TYPE: Character atlas tab")?;
+                let tab=atlas_tab(tab.as_str().ok_or("E_TYPE: Character atlas tab")?);
                 if profile!="K01"||id!="atlas"||!ATLAS_TABS.iter().any(|entry|entry.0==tab){return Err("E_SCOPE: Character atlas tab".into());}
                 if let Some(previous)=state["atlasTab"].as_str().map(str::to_owned){
-                    if previous==tab{return Ok(Some(s.view_state.clone()));}
+                    if previous==tab{
+                        if let Some(variant)=q["atlasIllustration"].as_str(){
+                            if tab!="illustrations"||!matches!(variant,"canonical"|"clinical"){return Err("E_SCOPE: Character native illustration".into());}
+                            state["atlasIllustration"]=json!(variant);state["selected"]=Value::Null;state["pairedParent"]=Value::Null;state["scroll"]=json!(0);
+                        }
+                        check(c)?;let response=state.clone();work.output(&response)?;s.view_state=state;return Ok(Some(response));
+                    }
                     let mut presentation=serde_json::Map::new();
-                    for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","palettePage","legendPage"]{
+                    for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","detailPane","atlasIllustration","yaw","pitch","zoom","mode","uvSet","isolation","feature","animation","time","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
                         presentation.insert(key.to_owned(),state[key].clone());
                     }
                     state["atlasVisits"][previous.as_str()]=Value::Object(presentation);
@@ -1615,11 +1732,21 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
                 let previous=state["atlasVisits"][tab].clone();
                 state["atlasTab"]=json!(tab);
                 state["section"]=json!(id);
-                for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","palettePage","legendPage"]{
-                    state[key]=previous[key].clone();
+                for key in ["selected","pairedParent","scroll","detailScroll","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","detailPane","atlasIllustration","yaw","pitch","zoom","mode","uvSet","isolation","feature","animation","time","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
+                    if previous[key].is_null(){state.as_object_mut().ok_or("E_TYPE: presentation state")?.remove(key);}else{state[key]=previous[key].clone();}
                 }
             }else{
-                state["section"]=json!(id);state["selected"]=Value::Null;state["pairedParent"]=Value::Null;state["scroll"]=json!(0);
+                if let Some(previous)=state["section"].as_str().map(str::to_owned){
+                    if previous==id{return Ok(Some(s.view_state.clone()));}
+                    let mut presentation=serde_json::Map::new();
+                    for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{
+                        presentation.insert(key.to_owned(),state[key].clone());
+                    }
+                    state["sectionVisits"][previous.as_str()]=Value::Object(presentation);
+                }
+                let previous=state["sectionVisits"][id].clone();
+                state["section"]=json!(id);
+                for key in ["selected","pairedParent","scroll","detailScroll","detailPane","imageZoom","imagePanX","imagePanY","imageZoomObject","palettePage","legendPage","graphFocus","graphSearch","graphOffset","graphDetailScroll"]{if previous[key].is_null(){state.as_object_mut().ok_or("E_TYPE: presentation state")?.remove(key);}else{state[key]=previous[key].clone();}}
             }},
         "viewOrbit"|"viewMode"|"viewIsolate"=>{let validated=view(s,q)?;let value=validated.value();
             for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}
@@ -1631,7 +1758,9 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
                 state["authoredCameraNode"]=value["authoredCameraNode"].clone();
                 state["authoredCameraObject"]=if value["authoredCameraNode"].is_null(){Value::Null}else{q["object"].clone()};
             }},
-        "viewImage"=>{for key in["imageZoom","imagePanX","imagePanY"]{if let Some(value)=q.get(key){let number=value.as_f64().filter(|n|n.is_finite()&&n.abs()<1_000_000.).ok_or("E_RANGE: image view")?;
+        "viewImage"=>{if q["object"].is_string(){state["imageZoomObject"]=q["object"].clone();}
+            else if state["selected"]["object"].is_string(){state["imageZoomObject"]=state["selected"]["object"].clone();}
+            for key in["imageZoom","imagePanX","imagePanY"]{if let Some(value)=q.get(key){let number=value.as_f64().filter(|n|n.is_finite()&&n.abs()<1_000_000.).ok_or("E_RANGE: image view")?;
             if key=="imageZoom"&&!(0.1..=20.).contains(&number){return Err("E_RANGE: image zoom".into());}state[key]=json!(number);}}},
         "viewPalette"=>{
             let id=q["object"].as_str().ok_or("E_TYPE: actual palette owner")?;
@@ -1644,10 +1773,10 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
             state[field]=json!(page);
         },
         "viewScroll"=>{let offset=q["offset"].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=10_000_000.).ok_or("E_RANGE: view scroll")?;
-            let field=match q["area"].as_str(){None|Some("scroll")=>"scroll",Some("detailScroll")=>"detailScroll",Some("graphDetailScroll")=>"graphDetailScroll",_=>return Err("E_SCOPE: scroll panel".into())};state[field]=json!(offset);},
+            let field=match q["area"].as_str(){None|Some("scroll")=>"scroll",Some("detailScroll")=>"detailScroll",Some("graphDetailScroll")=>"graphDetailScroll",Some("atlasMenuScroll")=>"atlasMenuScroll",_=>return Err("E_SCOPE: scroll panel".into())};state[field]=json!(offset);},
         "viewGraph"=>{if let Some(value)=q.get("focus"){if !value.is_null()&&value.as_str().is_none_or(|value|value.len()>4096){return Err("E_TYPE: bounded graph focus identity".into());}state["graphFocus"]=value.clone();state["graphOffset"]=json!(0);state["graphDetailScroll"]=json!(0);}
             if let Some(value)=q.get("search"){if value.as_str().is_none_or(|v|v.len()>4096){return Err("E_LIMIT: graph search".into());}state["graphSearch"]=value.clone();}
-            if let Some(value)=q.get("offset"){if value.as_u64().is_none_or(|v|v>100_000){return Err("E_LIMIT: graph page".into());}state["graphOffset"]=value.clone();}},
+            if let Some(value)=q.get("offset"){if value.as_u64().is_none_or(|v|usize::try_from(v).is_err()){return Err("E_LIMIT: graph page".into());}state["graphOffset"]=value.clone();}},
         "toggle"=>{if state["media"].is_null(){return Err("E_UNAVAILABLE: no selected playable media".into());}state["playing"]=json!(state["playing"]!=true);},
         "tick"=>{let tick=q["tick"].as_u64().filter(|v|*v<=u32::MAX as u64).ok_or("E_RANGE: media tick")?;
             if !state["animationStudyPair"].is_object()||state["playing"]==true{
@@ -1954,8 +2083,17 @@ mod gallery_atlas_tests {
         session.request(&tab("model"),cancel.clone())?;
         let frame=render(&session,400,720,&cancel)?;
         let tabs=frame.hits.iter().filter(|h|h.action["method"]=="viewSection"&&h.action["atlasTab"].is_string()).collect::<Vec<_>>();
-        assert_eq!(tabs.len(),5);
-        assert!(tabs.iter().all(|h|h.rect[1]>630.));
+        assert_eq!(tabs.iter().map(|h|h.action["atlasTab"].as_str().unwrap()).collect::<Vec<_>>(),
+            vec!["identity","illustrations","details","attire","weapons","items"]);
+        assert!(tabs.iter().all(|h|h.rect[1]>=40.&&h.rect[1]<94.));
+        let narrow=render(&session,260,720,&cancel)?;
+        let menu=narrow.hits.iter().find(|h|h.action["method"]=="viewAtlasPan").ok_or("horizontal atlas menu")?;
+        assert!(menu.action["max"].as_f64().unwrap_or(0.)>0.);
+        let shifted=crate::scene::gesture(&narrow.hits,[250.,65.],[60.,65.]).ok_or("horizontal atlas gesture")?;
+        assert_eq!(shifted["area"],"atlasMenuScroll");
+        session.request(&shifted,cancel.clone())?;
+        let shifted=render(&session,260,720,&cancel)?;
+        assert!(shifted.hits.iter().any(|h|h.action["atlasTab"]=="items"));
         let identity_tab=tabs.iter().find(|h|h.action["atlasTab"]=="identity").ok_or("identity tab")?;
         // Visual evidence is a real native renderer output from this signed
         // anonymous fixture; it is not an Android/physical-device capture
@@ -1984,6 +2122,15 @@ mod gallery_atlas_tests {
         let state=session.request(&json!({"method":"viewState"}),cancel.clone())?;
         assert_eq!(state["selected"]["object"],authored.to_string());
         assert_eq!(state["scroll"].as_f64(),Some(12.0));
+        session.request(&tab("illustrations"),cancel.clone())?;
+        session.request(&json!({"method":"viewSection","section":"atlas","atlasTab":"illustrations","atlasIllustration":"clinical"}),cancel.clone())?;
+        session.request(&json!({"method":"viewImage","imageZoom":2.5,"imagePanX":12.,"imagePanY":-4.}),cancel.clone())?;
+        session.request(&tab("weapons"),cancel.clone())?;
+        session.request(&tab("illustrations"),cancel.clone())?;
+        let state=session.request(&json!({"method":"viewState"}),cancel.clone())?;
+        assert_eq!(state["atlasIllustration"],"clinical");
+        assert_eq!(state["imageZoom"],2.5);
+        assert_eq!(state["imagePanX"],12.);
         assert!(session.request(&tab("invented"),cancel).is_err());
         Ok(())
     }

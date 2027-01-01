@@ -46,7 +46,7 @@ internal object NexusSoundLibrary{
         val expected=when(profile){"E05"->setOf("nexus.sound-arrangement/3");"E06"->setOf("nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY);else->return null}
         if(row.optString("schema")!="nexus.generated-content/1")return null
         val native=row.optJSONObject("nativeResult")?:return null
-        if(native.optString("schema") !in expected||native.has("measuredProduction"))return null
+        if(native.optString("schema") !in expected||native.has("measuredProduction")||native.optBoolean("privateAudioComponent"))return null
         val files=row.getJSONArray("files");require(files.length()==1)
         val f=files.getJSONObject(0)
         require(f.getString("file")=="output-0.wav"&&f.getString("mime")=="audio/wav"&&f.getLong("bytes")>0&&
@@ -189,7 +189,7 @@ internal object NexusSoundLibrary{
     @Synchronized fun enqueue(c:Context,saved:NexusIntegratedResults.Saved){
         val native=original(c,saved).second
         val initiative=native.optString("originalInitiative")
-        if(initiative.isNotBlank()&&!NexusOriginalInitiative.audioSelected(c,initiative,saved.sha)){
+        if(native.optBoolean("privateAudioComponent")||initiative.isNotBlank()&&!NexusOriginalInitiative.audioSelected(c,initiative,saved.sha)){
             pendingFile(c,Pending(saved.id,saved.sha,saved.file,saved.profile)).delete()
             return
         }

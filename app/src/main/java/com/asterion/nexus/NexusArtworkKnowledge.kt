@@ -300,37 +300,54 @@ internal object NexusArtworkKnowledge {
         val rules=NexusVisualKnowledge.production(c,profile,selected.filter{it.optString("profile") in setOf("K02","K04")&&it.optBoolean("visual")},signal)
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
+    fun validateThemeCombination(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String){
+        if(selected.count{it.optString("profile")=="K03"}<2)return
+        prepare(c,selected.filter{it.optString("profile") in setOf("K01","K03")},seed,plan,signal,profile)
+    }
     fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01",
                 referenceGrid:NexusCanvasCapacity.Grid?=null,referenceWireBytes:Long=0,subordinateStylePin:JSONObject?=null,pagedMotion:Boolean=false):Prepared{
         require(profile in setOf("E01","E02","E03","E04"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
-        for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
+        for(role in setOf("K02","K04"))require(selected.count{it.getString("profile")==role}<=1)
+        val themeRows=selected.filter{it.optString("profile")=="K03"}
+        require(themeRows.size<=1||profile in setOf("E01","E02")){"This executable cannot yet reconcile multiple independent Theme scenes"}
+        require(plan.themeSelections.keys.all{key->themeRows.any{it.optString("namespace")==key}}){"A selected Theme version has no matching exact file"}
+        require(themeRows.size<=1||themeRows.all(::typedConstruction)&&themeRows.count{it.optBoolean("visual")}<=1) {
+            "Multiple Themes require independently executable construction files. Multiple independent legacy visual operators cannot yet share the Theme role."
+        }
         val sources=selected.filter{profile!="E04"||it.optString("profile")!="K06"}.map{source(c,it,signal,allowMethodology=profile in setOf("E03","E04"))}
         val evidence=JSONArray(sources.map{it.pin})
         val characters=JSONArray(sources.filter{it.pin.getString("profile")=="K01"}.map{character(c,it,signal)})
         val context=JSONObject()
         if(characters.length()>0)context.put("characters",characters)
-        val theme=sources.singleOrNull{it.pin.getString("profile")=="K03"}
+        val themes=sources.filter{it.pin.getString("profile")=="K03"}
+        val labels=mutableListOf<String>()
+        val versionLabels=mutableListOf<String>()
         var scene:JSONObject?=null
         var physicalReference:JSONObject?=null
-        if(theme!=null){
+        var verifiedEffects:JSONArray?=null
+        for(theme in themes){
+            val primary=scene==null
+            val choice=plan.themeSelections[theme.pin.getString("namespace")]
+            val selectedThemeVersion=choice?.version?:plan.themeVersion.takeIf{themes.size==1}
+            val selectedThemeScores=choice?.scores?:plan.themeScores.takeIf{themes.size==1}.orEmpty()
             // Supply the authored semantic label to the learned literal
             // conditioner as well as the actual native Theme construction.
             // The title is the selected Knowledge, never a generated prompt.
-            theme.data.optJSONObject("theme")?.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
-                ?.let{context.put("themeStudy",it)} ?: theme.row.optString("title").takeIf{it.isNotBlank()}?.let{context.put("themeStudy",it)}
+            (theme.data.optJSONObject("theme")?.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
+                ?:theme.row.optString("title").takeIf{it.isNotBlank()})?.let(labels::add)
             if("theme.construct" in theme.exports){
                 val domain=theme.data.getJSONObject("theme")
                 val versions=domain.getJSONObject("versions")
-                val version=plan.themeVersion?.also{require(versions.has(it))}?:domain.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
+                val version=selectedThemeVersion?.also{require(versions.has(it)){"The selected Theme version is no longer available"}}?:domain.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
                 val selectedVersion=versions.getJSONObject(version)
                 val construction=selectedVersion.getJSONObject("construction")
                 val frozenScores=selectedVersion.optJSONObject("composition")?.optJSONObject("scores")
                 // These are binding creation-time owner values. Adjustable
                 // runtime task-context controls remain independent; do not
                 // redraw the Theme or pass guessed values for omitted X.
-                frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
-                val requestContext=scoreContext(selectedVersion,plan.themeScores).put("characterKnowledge",characters)
+                if(primary)frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
+                val requestContext=scoreContext(selectedVersion,selectedThemeScores).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
                 val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.let{it.optJSONObject("sceneRealization")!=null||it.optJSONObject("learnedSceneRealization")!=null}==true
                 val reply=invoke(c,theme,"theme.construct",JSONObject().put("version",version)
@@ -358,11 +375,24 @@ internal object NexusArtworkKnowledge {
                 val nativeScene=if(selectedRealization!=null){
                     val witness=selectedRealization.getJSONObject("witness")
                     require(!witness.getBoolean("qualityAccepted")&&!witness.getBoolean("canonicalWrite")&&witness.getBoolean("physicalSceneUnchanged"))
-                    context.put("authoredSceneEffects",witness.getJSONArray("effects"))
+                    if(primary){verifiedEffects=witness.getJSONArray("effects");context.put("authoredSceneEffects",verifiedEffects)}
+                    else require(verifiedEffects?.let{p.canonical(it)}==p.canonical(witness.getJSONArray("effects"))){"Selected Themes disagree on verified scene effects"}
                     p.copy(originalScene).put("artworkObservation",witness.getJSONObject("artworkObservation"))
                 }else originalScene
-                scene=nativeScene
-                if(profile in setOf("E01","E02")){
+                // No fabricated merged authority: two independent signed
+                // constructions can cooperate only if both genuinely resolve
+                // to the very same complete native scene. The second proof
+                // remains separately retained. A disjoint physical merge
+                // requires authority verification over the resulting scene.
+                if(!primary){
+                    require(p.canonical(checkNotNull(scene))==p.canonical(nativeScene)){
+                        "Selected Themes resolve to different physical scenes: ${theme.row.optString("title")}. Keep the selection and change the conflicting Theme/version or controls."
+                    }
+                    require((context.optJSONObject("themeCreationScores")?.let{p.canonical(it)})==frozenScores?.let{p.canonical(it)}){
+                        "Selected Themes disagree on binding creation scores"
+                    }
+                }else scene=nativeScene
+                if(primary&&profile in setOf("E01","E02")){
                     context.put("themeAuthority",p.copy(theme.pin).put("version",version).put("constructionDigest",constructionDigest))
                     physicalReference=NexusArtworkPhysicalReference.capture(originalScene,context.getJSONObject("themeAuthority"))
                     // Optional actual observable projection from the verified
@@ -380,17 +410,18 @@ internal object NexusArtworkKnowledge {
                         frozenScores?.let{put("themeCreationScores",p.copy(it))}
                         selectedRealization?.let{put("authoredSceneRealization",it)}
                     })
-                context.put("themeVersion",version)
-                selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
-                    ?.let{context.put("themeVersionLabel",it)}
+                if(primary)context.put("themeVersion",version)
+                selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}?.let(versionLabels::add)
             }else{
                 // Older signed visual studies are still usable as the observed
                 // operators they own. Do not claim a construction they lack.
                 require(theme.row.optBoolean("visual")){"The selected Theme has no executable visual construction."}
-                context.put("themeStudy",theme.row.getString("title"))
+                labels.clear();labels.add(theme.row.getString("title"))
                 evidence.put(JSONObject().put("source",theme.pin).put("scope","legacy-visual-study"))
             }
         }
+        if(labels.isNotEmpty())context.put("themeStudy",labels.joinToString("; "))
+        if(versionLabels.isNotEmpty())context.put("themeVersionLabel",versionLabels.joinToString("; "))
         val style=sources.singleOrNull{it.pin.getString("profile")=="K04"}
         if(style!=null){
             if(profile in setOf("E01","E02")){

@@ -12,7 +12,7 @@ class NexusWritingCreativeTest {
         assertTrue(request.brief().contains("fantasy, comedy, custom genre"))
         assertFalse(request.wire().has("scores"))
         assertEquals("Genres: fantasy",NexusWritingCreative.Request(NexusWritingCreative.Kind.NOVEL,listOf("fantasy"),"",2,emptyList()).brief().lines().last())
-        assertEquals(setOf("light-novel","lyrics","game-script"),NexusWritingCreative.Kind.entries.map{it.wire}.toSet())
+        assertEquals(setOf("light-novel","lyrics","game-script","dialogue"),NexusWritingCreative.Kind.entries.map{it.wire}.toSet())
     }
     @Test fun outlineIsAnActualLiteralNotAnInventedScore(){
         fun row(text:String)=NexusWritingCreative.Outline(text,"a".repeat(64),"b".repeat(64),p.digest(text),true)

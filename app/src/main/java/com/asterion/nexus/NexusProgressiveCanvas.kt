@@ -451,7 +451,8 @@ internal object NexusProgressiveCanvas {
         val artworkCorrection=artwork==null&&pin.profile in setOf("E01","E02")&&approved?.grid?.artworkHead!=null&&
             (uri!=null||retainedEdit!=null)&&rect!=null&&measurement==null&&permit==null
         val artworkRouting=artwork!=null||artworkCorrection
-        require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
+        val independent=brief.isEmpty()&&artwork!=null&&signedTask==null&&privateReview==null&&originalInitiative==null
+        require(pin.profile in setOf("E01","E02")&&(brief.isNotBlank()||independent)&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
         if(measurement!=null)require(uri==null&&rect==null&&permit==null&&project==null&&review==null&&onSaved==null)
@@ -469,7 +470,7 @@ internal object NexusProgressiveCanvas {
             width.toLong()*height>=1048576L&&(rect==null||rect!=Rect(0,0,width,height))){
             "Open the general canvas for other dimensions, inputs, scene markup, seeds or whole-image edits."
         }
-        val scene=NexusSceneGoals.parse(brief)
+        val scene=NexusSceneGoals.parse(brief,independent)
         // Preserve the established input policy of independently measured
         // routes, even if the device has the same PNG under a general edit.
         val lossless=retainedEdit?.straightRgba==true&&route==null&&measurement==null

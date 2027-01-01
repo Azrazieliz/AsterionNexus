@@ -46,8 +46,12 @@ internal object NexusAnimationStudioJobs {
         return frames
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null,authoredRigDonor:JSONObject?=null,authoredFiniteRigMotion:JSONObject?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null,authoredRigDonor:JSONObject?=null,authoredFiniteRigMotion:JSONObject?=null,ordinaryFrames:Int?=null):String{
         require((originalInitiative==null)==(originalProducer==null))
+        if(ordinaryFrames!=null){
+            require(originalInitiative==null&&authoredDialogueClock==null&&authoredFiniteRigMotion==null)
+            NexusSpatialOutput.checkedFrames(seconds,fps,ordinaryFrames)
+        }
         authoredDialogueClock?.let{clock->
             NexusOriginalAnimationDialogue.validate(clock)
             require(originalInitiative!=null&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&format==NexusAnimationStudioPlan.Format.VIDEO&&
@@ -110,7 +114,6 @@ internal object NexusAnimationStudioJobs {
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
         require(mode==NexusAnimationStudioPlan.Mode.RIG||knowledge.none(NexusSignedRigMotion::accepts)){"Choose a 3D model for signed local joint Motion."}
         val authoredMotion=NexusAnimationStudioPlan.directScreen(mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,steps)
-        require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null||originalModel!=null){"Choose Knowledge, a plan or an original illustration"}
         require((motionSource==null)==(motionClip==null))
         if(motionSource!=null)require(mode==NexusAnimationStudioPlan.Mode.RIG&&motionClip!!>=0){"Choose an original model clip for a rig take."}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
@@ -151,10 +154,11 @@ internal object NexusAnimationStudioJobs {
             if(originalModel!=null)pending.put("ownerOriginalModel",originalModel.json()) else pending.put("model",NexusIntegratedResults.uri(c,checkNotNull(rigModel)).toString())
             motionSource?.let{pending.put("motionSource",it.json()).put("motionClip",motionClip)}
             authoredFiniteRigMotion?.let{pending.put("exactFrames",finiteRigFrames(it,seconds,fps))}
+            ordinaryFrames?.let{pending.put("ownerFrames",it)}
             q.put("pendingRig",pending)
         }else{
             val take=NexusAnimationStudioPlan.build(project,mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
-                automaticTransport=layout.optBoolean("automaticDrawingTransport"),authoredDialogueClock=authoredDialogueClock)
+                automaticTransport=layout.optBoolean("automaticDrawingTransport"),authoredDialogueClock=authoredDialogueClock,ordinaryFrames=ordinaryFrames)
             q.put("take",NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take))
         }
         val row=JSONObject().put("schema","nexus.animation-studio-job/1").put("id",id).put("request",q).put("requestDigest",p.digest(q))
@@ -180,7 +184,7 @@ internal object NexusAnimationStudioJobs {
     }
     fun latest(c:Context,project:String?)=root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}
         .mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
-        .filter{it.getJSONObject("request").getString("project")==project.orEmpty()}.maxByOrNull{it.getLong("updated")}
+        .filter{it.getJSONObject("request").let{q->q.getString("project")==project.orEmpty()&&!q.has("originalInitiative")}}.maxByOrNull{it.getLong("updated")}
     @Synchronized fun current(c:Context,id:String,generation:Long)=read(c,id)?.takeIf{it.getLong("generation")==generation&&it.getString("state") in setOf("queued","running")}
     @Synchronized fun update(c:Context,id:String,generation:Long,state:String,message:String):Boolean{
         val row=current(c,id,generation)?:return false;row.put("state",state).put("message",message.take(500)).put("updated",System.currentTimeMillis());write(c,row);return true
@@ -259,7 +263,10 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         selected.size==1&&selected.single().optBoolean("observedFiniteRigMotion")&&NexusCorpusProtocol.same(NexusResponsiveMotion.pin(selected.single()),finite.getJSONObject("motion"))&&
                         refs.length()==1&&refs.getJSONObject(0).getString("uri")==finite.getString("uri")&&refs.getJSONObject(0).getString("manifest")==finite.getJSONObject("motion").getString("manifestChunk"))
                     frames
-                }else{require(!request.has("exactFrames"));Math.multiplyExact(seconds,fps)}
+                }else{
+                    require(!request.has("exactFrames")&&(!request.has("ownerFrames")||!q.has("originalInitiative")))
+                    NexusSpatialOutput.checkedFrames(seconds,fps,request.optInt("ownerFrames").takeIf{request.has("ownerFrames")})
+                }
                 val plan=request.getString("plan");val project=q.getString("project");val steps=request.optInt("steps").takeIf{request.has("steps")}
                 val detail=request.optJSONArray("resolution")?.let{it.getInt(0) to it.getInt(1)}
                 val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
@@ -319,7 +326,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     if(legacy&&selected.none(NexusSignedRigMotion::accepts))NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 }
-                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null||plan.isNotBlank())plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null)
+                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null||plan.isNotBlank())plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null,ordinaryFrames=if(request.has("ownerFrames"))total else null)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
                 }finally{model.close()}

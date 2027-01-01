@@ -21,19 +21,23 @@ internal object NexusSoundTraining {
     private fun key(account:String,name:String)=account+":"+name
     fun status(c:Context,account:String):Status?{val db=prefs(c);return db.getString(key(account,"message"),null)?.let{Status(it,db.getBoolean(key(account,"pending"),false),db.getBoolean(key(account,"choice"),false))}}
     private fun source(c:Context,account:String)=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
-    @Synchronized fun begin(c:Context,requested:String):String?{
+    @Synchronized fun begin(c:Context,requested:String,manual:Boolean=true,automatic:Boolean=true):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
         NexusArtworkTrainingSetup.request(c,account,"E05")
-        check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for audio recordings…").putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false).putBoolean(key(account,"automatic"),true).commit())
+        check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for audio recordings…").putBoolean(key(account,"pending"),manual||status(c,account)?.pending==true).putBoolean(key(account,"choice"),false).putBoolean(key(account,"automatic"),automatic).commit())
+        if(manual){
         val work=OneTimeWorkRequestBuilder<NexusSoundTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e05-training-$account-$epoch",ExistingWorkPolicy.KEEP,work).result.get(30,TimeUnit.SECONDS)
+        }
+        if(automatic){
         val overnight=PeriodicWorkRequestBuilder<NexusSoundTrainingWorker>(15,TimeUnit.MINUTES)
             .setInputData(workDataOf("account" to account,"epoch" to epoch,"automatic" to true))
             .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniquePeriodicWork("nexus-e05-overnight-$account-$epoch",ExistingPeriodicWorkPolicy.KEEP,overnight)
+        }else WorkManager.getInstance(c).cancelUniqueWork("nexus-e05-overnight-$account-$epoch")
         return account
     }
     fun automatic(c:Context,account:String)=prefs(c).getBoolean(key(account,"automatic"),false)
@@ -42,9 +46,14 @@ internal object NexusSoundTraining {
         check(prefs(c).edit().putBoolean(key(account,"automatic"),false).commit())
         WorkManager.getInstance(c).cancelUniqueWork("nexus-e05-overnight-$account-$epoch")
     }
+    @Synchronized fun pauseCurrent(c:Context,account:String){
+        val epoch=prefs(c).getString(key(account,"epoch"),null)?:return
+        check(prefs(c).edit().putBoolean(key(account,"pending"),false).putString(key(account,"message"),"Paused; retained source checkpoints remain.").commit())
+        WorkManager.getInstance(c).cancelUniqueWork("nexus-e05-training-$account-$epoch")
+    }
     fun current(c:Context,account:String,epoch:String,background:Boolean=false)=source(c,account)?.connectionEpoch?.toString()==epoch&&
         prefs(c).getString(key(account,"epoch"),null)==epoch&&if(background)automatic(c,account)&&status(c,account)?.pending!=true else status(c,account)?.pending==true
-    @Synchronized fun record(c:Context,account:String,epoch:String,value:Status,background:Boolean=false){if(prefs(c).getString(key(account,"epoch"),null)!=epoch||background&&(!automatic(c,account)||status(c,account)?.pending==true))return
+    @Synchronized fun record(c:Context,account:String,epoch:String,value:Status,background:Boolean=false){if(prefs(c).getString(key(account,"epoch"),null)!=epoch||!background&&!prefs(c).getBoolean(key(account,"pending"),false)||background&&(!automatic(c,account)||status(c,account)?.pending==true))return
         check(prefs(c).edit().putString(key(account,"message"),value.message).putBoolean(key(account,"pending"),value.pending&&!background).putBoolean(key(account,"choice"),value.choice).commit())}
     fun advance(c:Context,account:String,epoch:String,signal:CancellationSignal,background:Boolean=false):Status{
         if(!advancing.compareAndSet(false,true))return Status("Preparing retained training",pending=true)

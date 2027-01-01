@@ -50,21 +50,18 @@ class NexusExecutableLearningActivity : ComponentActivity() {
             ?: run { finish(); return }
         val directTraining=intent.getBooleanExtra(DIRECT_TRAINING,false)
         if(directTraining&&!NexusExecutableTraining.supports(profile)){finish();return}
-        if(directTraining&&profile !in setOf("E01","E02")){
-            val account=intent.getStringExtra(TERABOX_ACCOUNT).orEmpty()
-            val project=intent.getStringExtra("project").orEmpty()
-            // Every ordinary first-use Train entry reaches the corresponding
-            // production learning workflow, never the older fixed component
-            // lesson/16-update research intake. Retained study history remains.
+        if(directTraining&&profile!="E08"){
             setContent{NexusSkin{
-                when(profile){
-                    "E03","E06","E09"->NexusSelfTrainingAction(this@NexusExecutableLearningActivity,profile,account){finish()}
-                    "E04"->NexusAnimationTrainAction(this@NexusExecutableLearningActivity,account){finish()}
-                    "E05"->NexusSoundTrainAction(this@NexusExecutableLearningActivity,account){finish()}
-                    "E07"->NexusWritingTrainAction(this@NexusExecutableLearningActivity,account){finish()}
-                    "E08"->NexusE08TrainAction(this@NexusExecutableLearningActivity,project){finish()}
-                }
+                NexusAstraTrainingWorkspace(this@NexusExecutableLearningActivity,profile,
+                    intent.getStringExtra(TERABOX_ACCOUNT).orEmpty(),{finish()})
             }}
+            return
+        }
+        // Automation retains its own native Analysis training surface. It
+        // does not appear in the creative profile selector.
+        if(directTraining&&profile=="E08"){
+            setContent{NexusSkin{NexusE08TrainAction(this@NexusExecutableLearningActivity,
+                intent.getStringExtra("project").orEmpty()){finish()}}}
             return
         }
         val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
@@ -90,84 +87,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
-                if(directTraining){
-                    var artworkComponentStudy by rememberSaveable(profile){mutableStateOf(false)}
-                    var firstTrain by rememberSaveable(profile){mutableStateOf(false)}
-                    var artworkEnabled by remember(profile){mutableStateOf(profile in setOf("E01","E02")&&NexusArtworkLearning.enabled(applicationContext,profile))}
-                    var trainingError by remember{mutableStateOf("")}
-                    val trainScope=rememberCoroutineScope()
-                    fun train(on:Boolean){
-                        trainScope.launch(kotlinx.coroutines.Dispatchers.IO){
-                            try{NexusArtworkLearning.set(applicationContext,on,cloudAccount.takeIf{it.isNotBlank()},profile)
-                                withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=on;trainingError=""}}
-                            catch(e:Exception){withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=NexusArtworkLearning.enabled(applicationContext,profile);trainingError=e.message?:"Training unavailable"}}
-                        }
-                    }
-                    LaunchedEffect(profile){if(profile in setOf("E01","E02")&&!firstTrain){firstTrain=true;train(true)}}
-                    Surface(Modifier.fillMaxSize()){
-                        Column(Modifier.fillMaxSize().safeDrawingPadding()){
-                            Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),
-                                verticalArrangement=Arrangement.spacedBy(4.dp)){
-                                TextButton(onClick={finish()}){Text("Back")}
-                                Text("Train · "+NexusInitialBaselines.profiles.getValue(profile),
-                                    style=MaterialTheme.typography.headlineSmall)
-                                if(profile in setOf("E01","E02")){
-                                    Text("Artwork learns from your verified Library originals using its full native acquisition.")
-                                    var trainingFolder by remember(profile){mutableStateOf(NexusArtworkTrainingFolder.title(applicationContext,profile))}
-                                    Text("Training source: $trainingFolder")
-                                    Row{
-                                        TextButton(onClick={NexusArtworkTrainingFolder.choose(this@NexusExecutableLearningActivity,profile){trainingFolder=NexusArtworkTrainingFolder.title(applicationContext,profile);NexusArtworkLearning.kick(applicationContext,profile)}}){Text("Change folder")}
-                                        TextButton(onClick={NexusArtworkTrainingFolder.reset(applicationContext,profile);trainingFolder=NexusArtworkTrainingFolder.title(applicationContext,profile);NexusArtworkLearning.kick(applicationContext,profile)}){Text("Default")}
-                                    }
-                                    val status by produceState("Checking Artwork learning",Unit){
-                                        while(true){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.status(applicationContext,profile)};kotlinx.coroutines.delay(1500)}
-                                    }
-                                    Text(status,style=MaterialTheme.typography.bodySmall)
-                                    if(trainingError.isNotBlank())Text(trainingError,style=MaterialTheme.typography.bodySmall)
-                                    Button(onClick={train(!artworkEnabled)}){Text(if(artworkEnabled)"Pause training" else "Train")}
-                                    TextButton(onClick={artworkComponentStudy=!artworkComponentStudy}){
-                                        Text(if(artworkComponentStudy)"Hide advanced tools" else "Advanced tools")
-                                    }
-                                    if(artworkComponentStudy){
-                                        TextButton(onClick=openCloud){Text("Saved training and progress")}
-                                        TextButton(onClick={startActivity(Intent(this@NexusExecutableLearningActivity,NexusNativeAcquisitionActivity::class.java)
-                                            .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_ARTWORK,true).putExtra(NexusNativeAcquisitionActivity.EXTRA_ARTWORK_PROFILE,profile))}){Text("Import an existing signed training approval")}
-                                    }
-                                }else{
-                                    Text("Choose the approved originals and evidence on this phone. Reviewing files does not start training.")
-                                    TextButton(onClick=openCloud){Text("Train from TeraBox")}
-                                }
-                            }
-                            if(profile=="E07"){
-                                Box(Modifier.weight(1f).fillMaxWidth()){
-                                    NexusFirstWritingPage(protect,retained=checkNotNull(writing),showAdvanced=false){result->
-                                        if(result!=null)startActivity(NexusExecutableResultsActivity.intent(
-                                            this@NexusExecutableLearningActivity,profile,project))
-                                        else finish()
-                                    }
-                                }
-                            }else{
-                                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
-                                    verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                    when(profile){
-                                        "E01","E02"->{
-                                            val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.populationSummary(applicationContext,profile)}}
-                                            summary?.let{Text(it)}
-                                            Text("Nexus initializes and trains this executable directly from the selected Library. Learning continues in the background while enabled.")
-                                        }
-                                        "E03","E04"->NexusSpatialIntakeUi(profile,protect,::completed)
-                                        "E05"->NexusSoundIntakeUi(protect,::completed,integrated=true)
-                                        "E06"->NexusVoiceIntakeUi(protect,::completed,integrated=true)
-                                        "E08"->NexusRecognitionIntakeUi(protect,::completed)
-                                    }
-                                    if(completion>0)TextButton(onClick={
-                                        startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,project))
-                                    }){Text("Open Results")}
-                                }
-                            }
-                        }
-                    }
-                } else if (libraryStudy) {
+                if (libraryStudy) {
                     if (libraryAvailable && !fixedProduction) {
                         NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile, openCloud) { finish() }
                     } else Surface(Modifier.fillMaxSize()) {

@@ -23,6 +23,10 @@ internal object NexusArtworkLibrary {
     private fun identity(saved:NexusIntegratedResults.Saved,format:NexusArtworkPlan.Format)="artwork/1/"+saved.locator+"/"+saved.sha+
         if(format==NexusArtworkPlan.Format.PNG)"" else "/"+format.wire
     private fun format(native:JSONObject)=NexusArtworkPlan.Format.fromWire(native.optJSONObject("artworkPlan")?.optString("outputFormat","png")?:"png")
+    fun publishedItem(c:Context,saved:NexusIntegratedResults.Saved):NexusRegistry.Item?{
+        val selected=format(receipt(c,saved).second)
+        return NexusRegistry(c).findSourceIdentity(KIND,"device",identity(saved,selected))?.takeIf{it.mime==selected.mime}
+    }
     fun ratingIdentity(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject?=null):String{
         val selected=format(native?:runCatching{receipt(c,saved).second}.getOrElse{comparisonSource(c,saved,CancellationSignal()).native})
         return NexusRegistry(c).findSourceIdentity(KIND,"device",identity(saved,selected))?.sha256?:saved.sha
@@ -186,8 +190,10 @@ class NexusArtworkPublicationWorker(c:Context,p:WorkerParameters):Worker(c,p){
 internal object NexusArtworkLearning {
     private fun key(profile:String):String{require(profile in setOf("E01","E02"));return profile.lowercase(java.util.Locale.ROOT)+"-library-learning"}
     private fun prefs(c:Context,profile:String)=c.getSharedPreferences(key(profile),Context.MODE_PRIVATE)
-    fun enabled(c:Context,profile:String="E01")=prefs(c,profile).getBoolean("enabled",false)
-    fun anyEnabled(c:Context)=enabled(c,"E01")||enabled(c,"E02")
+    fun automaticEnabled(c:Context,profile:String="E01")=prefs(c,profile).getBoolean("enabled",false)
+    fun enabled(c:Context,profile:String="E01")=automaticEnabled(c,profile)||prefs(c,profile).getBoolean("manualRun",false)
+    fun allowed(c:Context,profile:String)=enabled(c,profile)||explicitTrain(c,profile)
+    fun anyEnabled(c:Context)=allowed(c,"E01")||allowed(c,"E02")
     fun status(c:Context,profile:String="E01")=prefs(c,profile).getString("status","Ready when a training source is approved").orEmpty()
     fun populationSummary(c:Context,profile:String="E01"):String?{
         val account=com.openlocal.office.core.FgTeraboxClient.accounts(c).map{it.scope}.distinct().singleOrNull()?:return null
@@ -231,7 +237,7 @@ internal object NexusArtworkLearning {
         val row=NexusNativeAcquisitionJobs.read(c,id)?:return
         require(row.optString("targetDerivative")==profile)
         prefs(c,profile).edit().putString("automaticJob",id).putLong("automaticGeneration",row.getLong("generation")).putBoolean("automaticPaused",false).commit()
-        if(!enabled(c,profile))pauseDispatched(c,profile)
+        if(!allowed(c,profile))pauseDispatched(c,profile)
     }
     @Synchronized private fun pauseDispatched(c:Context,profile:String){
         val state=prefs(c,profile);val id=state.getString("automaticJob",null)?:return
@@ -244,14 +250,14 @@ internal object NexusArtworkLearning {
     /** Only resume a job paused by this switch, never a manually paused or
      * changed run. The ordinary exact Library review still owns resumption. */
     @Synchronized fun resumeDispatched(c:Context,choices:List<NexusLibraryNativeTraining.Review>,signal:CancellationSignal,profile:String="E01"):Boolean{
-        val state=prefs(c,profile);if(!enabled(c,profile)||!state.getBoolean("automaticPaused",false))return false
+        val state=prefs(c,profile);if(!allowed(c,profile)||!state.getBoolean("automaticPaused",false))return false
         val id=state.getString("automaticJob",null)?:return false;val generation=state.getLong("automaticGeneration",-1)
         val choice=choices.singleOrNull{it.job.id==id&&it.job.generation==generation&&it.job.derivative==profile}?:return false
         signal.throwIfCanceled();NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,choice,signal);trackDispatched(c,id,profile);return true
     }
     @Synchronized fun set(c:Context,on:Boolean,account:String?=null,profile:String="E01"){
         if(on){NexusArtworkTrainingSetup.request(c,account,profile);update(c,"Preparing Library training",profile)}
-        prefs(c,profile).edit().putBoolean("enabled",on).putBoolean("explicitTrain",on).commit()
+        prefs(c,profile).edit().putBoolean("enabled",on).putBoolean("explicitTrain",on).putBoolean("manualRun",false).commit()
         if(on){
             recover(c,profile)
             kick(c,profile)
@@ -264,16 +270,32 @@ internal object NexusArtworkLearning {
             pauseDispatched(c,profile)
         }
     }
+    /** Source/schedule controls never manufacture a manual start. */
+    @Synchronized fun automaticOnly(c:Context,on:Boolean,account:String?,profile:String){
+        if(on)NexusArtworkTrainingSetup.request(c,account,profile)
+        prefs(c,profile).edit().putBoolean("enabled",on).commit()
+        if(on)recover(c,profile) else WorkManager.getInstance(c).cancelUniqueWork(key(profile))
+    }
+    @Synchronized fun startNow(c:Context,account:String?,profile:String){
+        NexusArtworkTrainingSetup.request(c,account,profile)
+        prefs(c,profile).edit().putBoolean("manualRun",true).putBoolean("explicitTrain",true).putString("status","Preparing Library training").commit()
+        kick(c,profile)
+    }
     fun kick(c:Context,profile:String="E01"){
-        if(!enabled(c,profile))return
+        if(!allowed(c,profile))return
         WorkManager.getInstance(c).enqueueUniqueWork("${key(profile)}-first",ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<NexusArtworkLearningWorker>().setInputData(workDataOf("profile" to profile)).setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true).setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build())
     }
     private fun constraints()=Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
         .setRequiresStorageNotLow(true).setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()
+    internal fun finishManualIfIdle(c:Context,profile:String):Boolean{
+        if(automaticEnabled(c,profile)||explicitTrain(c,profile))return false
+        if(prefs(c,profile).getBoolean("manualRun",false)){prefs(c,profile).edit().putBoolean("manualRun",false).commit();return true}
+        return false
+    }
     fun recover(c:Context,profile:String="E01"){
-        if(!enabled(c,profile))return
+        if(!automaticEnabled(c,profile)){if(allowed(c,profile))kick(c,profile);return}
         val work=PeriodicWorkRequestBuilder<NexusArtworkLearningWorker>(15,TimeUnit.MINUTES)
             .setInputData(workDataOf("profile" to profile)).setConstraints(constraints()).build()
         WorkManager.getInstance(c).enqueueUniquePeriodicWork(key(profile),ExistingPeriodicWorkPolicy.KEEP,work)
@@ -287,7 +309,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val profile=inputData.getString("profile")?:"E01"
         require(profile in setOf("E01","E02"))
         fun update(message:String)=NexusArtworkLearning.update(c,message,profile)
-        if(!NexusArtworkLearning.enabled(c,profile))return Result.success()
+        if(!NexusArtworkLearning.allowed(c,profile))return Result.success()
         val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
             signal.throwIfCanceled()
@@ -304,6 +326,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 it.optString("state") in setOf("queued","running","waiting")}
             if(active!=null){NexusArtworkLearning.consumeTrain(c,profile);update(
                 NexusNativeAdvancePolicy.initializationText(active.optJSONObject("receipt"))?:"Training from Library");return Result.success()}
+            if(NexusArtworkLearning.finishManualIfIdle(c,profile))return Result.success()
             // Only the exact owner-accepted Artwork edition can qualify its
             // optional independent learned localization specialist.
             try{NexusArtworkLocalizerJobs.schedule(c,profile,signal)}catch(error:Exception){signal.throwIfCanceled()}
@@ -362,7 +385,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             if(prepared.isNotEmpty()){
                 signal.throwIfCanceled()
-                if(!NexusArtworkLearning.enabled(c,profile))return Result.success()
+                if(!NexusArtworkLearning.allowed(c,profile))return Result.success()
                 val next=prepared.first()
                 require(next.derivative==profile)
                 NexusPhoneBudget.ready(c,signal)
@@ -401,7 +424,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         "blocked"->"Library preparation waiting: ${existing.optString("error")}"
                         else->"Waiting for Artwork source preparation"
                     })
-                }else if(NexusArtworkLearning.enabled(c,profile)){
+                }else if(NexusArtworkLearning.allowed(c,profile)){
                     signal.throwIfCanceled()
                     val id=NexusNativePreparation.startArtwork(c,reviewed)
                     update(if(id!=null)"Preparing verified Library originals" else "Waiting for an image population")
@@ -419,7 +442,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             Result.success()
         }catch(e:Exception){
-            if(isStopped||!NexusArtworkLearning.enabled(c,profile))Result.success()else{
+            if(isStopped||!NexusArtworkLearning.allowed(c,profile))Result.success()else{
                 update("Training waiting: ${e.message?:"native acquisition unavailable"}")
                 Result.retry()
             }

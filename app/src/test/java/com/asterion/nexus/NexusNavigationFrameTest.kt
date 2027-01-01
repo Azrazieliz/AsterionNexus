@@ -181,10 +181,10 @@ class NexusNavigationFrameTest {
     @Test fun specialistScreensDoNotShowAStaleCheckedDestination(){
         val website="Download:Books|"+"1".repeat(64)
         for(screen in listOf("Core:AdvancedSearch","Library:DeviceFolders","Collections","Acquire:Pixiv",
-            "Core:PluginManager","Indexed sources:site","Download:Books",website,"Core:ReviewQueue","Transfers","Creators"))
+            "Core:PluginManager","Indexed sources:site","Download:Books",website,"Core:ReviewQueue","Transfers","Creators","Astra:Art","Astra:Executables"))
             assertNull(screen,NexusNavigationFrame.visibleChoice(screen))
         for((screen,label) in mapOf("Library" to "Gallery","Review:files" to "Review","Modules" to "Modules",
-            "Activity" to "Activity","Astra:Art" to "Art"))
+            "Activity" to "Activity","Astra:E01" to "E01"))
             assertEquals(screen,label,NexusNavigationFrame.visibleChoice(screen))
         for(route in listOf("Transfers","Creators","Indexed sources","Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video")){
             assertEquals("Modules",NexusNavigationFrame.activeSection(route))

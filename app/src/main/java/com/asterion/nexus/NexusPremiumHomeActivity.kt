@@ -248,7 +248,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         routeHistory.clear()
         routeHistory.addAll(frames)
     }
+    private fun retainLegacyAstraRoute(route:String){
+        val legacy=route.substringAfter("Astra:","")
+        if(legacy in setOf("Art","Sound","Writer","Foundry","Knowledge","Executables")){
+            getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE).edit().putString("legacyRoute",legacy).apply()
+        }
+    }
     private fun navigate(requestedRoute:String){
+        retainLegacyAstraRoute(requestedRoute)
         val route=NexusNavigationFrame.activeSection(requestedRoute)
         if(route==activeSection&&requestedRoute!="Search")return
         val previous=frame()
@@ -279,7 +286,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 NexusNavigationFrame.decode(destinationContext.getString("Library","").orEmpty()))
         }else{
             val requested=current.copy(section=fallback,query="",search=false,focus=null)
-            val saved=NexusNavigationFrame.decode(destinationContext.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
+            val raw=destinationContext.getString(NexusNavigationFrame.destination(fallback),"").orEmpty()
+            if(fallback.startsWith("Astra:"))runCatching{retainLegacyAstraRoute(org.json.JSONObject(raw).optString("section"))}
+            val saved=NexusNavigationFrame.decode(raw)
             NexusNavigationFrame.resumeDestination(requested,saved)
         }
         rememberDestination(current)
@@ -462,6 +471,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             navigation.getString("section","Library").orEmpty()
                 .takeUnless{it.isBlank()||it==NEXUS_HOME_SHELVES}?:"Library"
         val retiredCollection=NexusNavigationFrame.retiredGalleryRoute(restoredSection)
+        retainLegacyAstraRoute(restoredSection)
         activeSection=NexusNavigationFrame.activeSection(restoredSection)
         routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
             ?.mapNotNull(NexusNavigationFrame.Companion::decode)
@@ -983,7 +993,7 @@ private fun NexusHome(
         "Library" to listOf("Gallery"),
         "Organising" to NexusAutomationNavigation.sections,
         "Downloading" to listOf("Modules","Suggestions"),
-        "Astra" to listOf("Executables","Knowledge")
+        "Astra" to NexusAstraNavigation.creative
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
     var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
@@ -995,9 +1005,9 @@ private fun NexusHome(
             navigationPrefs.getString("downloading_context","Modules").orEmpty().takeIf{it in contexts.getValue("Downloading")} ?: "Modules") }
     var astraContext by rememberSaveable { mutableStateOf(
         section.takeIf{it.startsWith("Astra:")}?.substringAfter(":")
-            ?: navigationPrefs.getString("astra_context","Executables").orEmpty().takeIf{it in contexts.getValue("Astra")} ?: "Executables") }
+            ?: navigationPrefs.getString("astra_context","E01").orEmpty().takeIf{it in NexusAstraNavigation.creative} ?: "E01") }
     LaunchedEffect(section){
-        if(section.startsWith("Astra:"))astraContext=section.substringAfter(":")
+        if(section.startsWith("Astra:")&&section.substringAfter(":") in NexusAstraNavigation.creative)astraContext=section.substringAfter(":")
         when(section){
             "Home","Library:Series" -> libraryContext="Gallery"
             "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Gallery"
@@ -1108,7 +1118,7 @@ private fun NexusHome(
     val hasSearchAction=destination=="Library"||downloadSearch
     var downloadSettingsSerial by rememberSaveable{mutableIntStateOf(0)}
     var downloadSettingsOwner by remember{mutableStateOf("")}
-    LaunchedEffect(section){if(downloadSettingsOwner!=section)downloadSettingsOwner=""}
+    LaunchedEffect(section){if(downloadSettingsOwner!=section)downloadSettingsOwner="";if(section.startsWith("Astra:")){showMore=false;showTools=false;toolGroup=""}}
     fun requestDownloadSettings(){
         focus.clearFocus()
         showMore=false;showTools=false;toolGroup=""
@@ -1116,6 +1126,8 @@ private fun NexusHome(
         downloadSettingsSerial=if(downloadSettingsSerial==Int.MAX_VALUE)1 else downloadSettingsSerial+1
     }
     val context=NexusNavigationFrame.visibleChoice(section)
+    var astraChooserSerial by rememberSaveable{mutableIntStateOf(0)}
+    fun requestAstraChooser(){astraChooserSerial=if(astraChooserSerial==Int.MAX_VALUE)1 else astraChooserSerial+1;showMore=false;showTools=false;requestChrome()}
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
     fun openSpecialist(route:String){
         if(route.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.none{it.name==route.substringAfter(":")}){
@@ -1180,7 +1192,7 @@ private fun NexusHome(
     LaunchedEffect(navigationKey){
         if(navigationKey>0){
             revealFolderActions();toolGroup=""
-            if(destination=="Astra")toggleSections(destination)
+            if(destination=="Astra")requestAstraChooser()
         }
     }
     val searchOpen by rememberUpdatedState(searchSession)
@@ -1298,7 +1310,7 @@ private fun NexusHome(
             if(destination=="Library"){
                 if(galleryRoot)NexusFloatingAction("Settings","Gallery settings"){gallerySettings=true}
             }else if(downloadSearch)NexusFloatingAction("Settings","Download settings"){requestDownloadSettings()}
-            else if(destination!="Organising"||section !in NexusAutomationNavigation.sections)ViewOptions()
+            else if(destination!="Astra"&&(destination!="Organising"||section !in NexusAutomationNavigation.sections))ViewOptions()
         }
     }
     @Composable fun SectionMenu(target:String){
@@ -1334,7 +1346,7 @@ private fun NexusHome(
                 val active=target==destination
                 Box{
                     Column(Modifier.size(56.dp,56.dp).clickable(onClickLabel=workspaceLabel(target)){
-                        if(active&&target=="Astra")toggleSections(target)
+                        if(active&&target=="Astra")requestAstraChooser()
                         else if(!active)switchTo(target)
                     }.semantics{selected=active},horizontalAlignment=Alignment.CenterHorizontally,
                         verticalArrangement=Arrangement.Center){
@@ -1342,7 +1354,7 @@ private fun NexusHome(
                         Spacer(Modifier.height(6.dp))
                         Canvas(Modifier.size(4.dp)){if(active)drawCircle(NexusVisual.accent)}
                     }
-                    if(target=="Astra")SectionMenu(target)
+
                 }
             }
         }
@@ -1354,7 +1366,7 @@ private fun NexusHome(
     val setGalleryRoot:(Boolean)->Unit=remember(section){{galleryRoot=it}}
     CompositionLocalProvider(LocalNexusContextualChrome provides setContextualChrome,
         LocalNexusGalleryRoot provides setGalleryRoot,
-        LocalNexusChromeVisible provides (!searchSession&&(!workspaceSearch||fixedLibraryChrome||chromeVisible)),
+        LocalNexusChromeVisible provides (!searchSession&&(if(destination=="Astra")chromeVisible else !workspaceSearch||fixedLibraryChrome||chromeVisible)),
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
             if(immersiveWorkspace&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
@@ -1465,9 +1477,9 @@ private fun NexusHome(
             // Automation observes the entire indexed Library. Its four local
             // scroll/selection states do not follow the Gallery account filter.
             workspaceStates.SaveableStateProvider(if(section in NexusAutomationNavigation.sections)
-                "automation:"+section else if(downloadSearch)"download:"+section else section+":"+cloudMedia+":"+effectiveCloudScope){
+                "automation:"+section else if(downloadSearch)"download:"+section else if(destination=="Astra")"astra:creation" else section+":"+cloudMedia+":"+effectiveCloudScope){
             if(destination=="Astra"){
-                NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope){specialist->
+                NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope,astraChooserSerial){specialist->
                     select("Astra",specialist)
                 }
             }else if(cloudContent){
