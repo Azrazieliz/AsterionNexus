@@ -475,7 +475,7 @@ mod tests{
             assert!((6..=15).contains(&len));sizes.insert(len);
             assert_eq!(a["selectionDigest"],z["selectionDigest"]);assert_eq!(a["selection"],z["selection"]);
         }
-        assert!(sizes.len()>1);request["count"]=4;assert!(plan(&snapshot,&request,&mut b).is_err());
+        assert!(sizes.len()>1);request["count"]=json!(4);assert!(plan(&snapshot,&request,&mut b).is_err());
         Ok(())
     }
     #[test]fn interpretation_slots_do_not_redraw_frozen_atoms_or_scores(){
