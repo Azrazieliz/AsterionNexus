@@ -1120,10 +1120,22 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     return JSONObject(session.runtime.request(JSONObject().put("method","derivativeTask")
                         .put("operation",operation).put("task",opening.task).toString()))
                 }
-                NexusNativeProductionContinuation.run(opening.task,opening.spec,job.getString("mode")=="cancel",
+                val outcome=NexusNativeProductionContinuation.run(opening.task,opening.spec,job.getString("mode")=="cancel",
                     {SystemClock.elapsedRealtime()<deadline},::request){receipt->
                     NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt.put("authoritativeLiveState",false))
                 }
+                // Complete Character Creation in the same authenticated
+                // journal after background continuation, not only when the
+                // owner opens a completed TaskPanel. A stopped activation
+                // reopens the existing result rather than rerunning E01.
+                if(outcome.end==NexusNativeContinuation.End.BOUNDARY&&
+                    outcome.receipt.optJSONObject("task")?.optString("status")=="completed"&&
+                    opening.profile=="K02"&&opening.source.authority==c.packageName+".native-review"){
+                    val pin=NexusPrivateReviewSource.parse(c,opening.source)
+                    if(NexusMethodologyCharacterRetention.supported(c,pin))
+                        NexusMethodologyCharacterRetention.accept(c,pin,opening.project,session.runtime,request("result").toString(),signal)
+                }
+                outcome
             }finally{signal.setOnCancelListener(null)}
         }
     }
