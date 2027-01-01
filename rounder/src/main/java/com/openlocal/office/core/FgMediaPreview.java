@@ -36,7 +36,7 @@ public final class FgMediaPreview implements AutoCloseable {
         player = new ExoPlayer.Builder(context)
             .setLoadControl(new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(2000, 6000, 550, 1200)
-                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setTargetBufferBytes(FgAndroidPlaybackBudget.targetBytes(context,true))
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build())
             .build();

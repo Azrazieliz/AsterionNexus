@@ -172,6 +172,8 @@ public final class FgMediaPlayer implements AutoCloseable {
         player=new ExoPlayer.Builder(activity).setLoadControl(
             new androidx.media3.exoplayer.DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15_000,50_000,1_000,1_000)
+                .setTargetBufferBytes(FgAndroidPlaybackBudget.targetBytes(activity,false))
+                .setPrioritizeTimeOverSizeThresholds(false)
                 .setBackBuffer(20_000,true).build()).build();
         try {
         player.setSeekParameters(SeekParameters.EXACT);
