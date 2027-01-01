@@ -34,7 +34,9 @@ class NativeRuntimeIntegration(unittest.TestCase):
 
     def test_native_view_worker_drains_before_session_release(self):
         source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeSurface.kt").read_text()
-        self.assertIn("old.closeWithRelease{drained.countDown()}", source)
+        self.assertIn("val hold=methodologyReplayHold;methodologyReplayHold=null", source)
+        self.assertIn("if(old==null){hold?.close();drained.countDown()}", source)
+        self.assertIn("old.closeWithRelease{hold?.close();drained.countDown()}", source)
         self.assertIn("drained.await()\n                val previous=active;active=null", source)
         self.assertIn("try{drained.await();active?.close()}", source)
         self.assertIn('outState.putString("nexus.inspectedRevision",it)', source)

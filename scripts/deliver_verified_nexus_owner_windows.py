@@ -31,10 +31,11 @@ FINAL_BRANCHES = (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-2
                   "work/nexus-production-correction-20261206")
 INTERIM_INTEGRATION_BRANCH = "dot/nexus-wp09-defects-integration-20261212"
 PHYSICAL_CORRECTION_BRANCH = "work/nexus-physical-acceptance-corrections-20261212"
+CURRENT_OWNER_UPDATE_BRANCH = "dot/nexus-e03-autonomous-20261224"
 if not __debug__:
     raise RuntimeError("Nexus delivery requires integrity assertions; do not use optimized Python")
 assert BRANCH in FINAL_BRANCHES or (
-    BRANCH in (INTERIM_INTEGRATION_BRANCH, PHYSICAL_CORRECTION_BRANCH) and __name__ != "__main__"
+    BRANCH in (INTERIM_INTEGRATION_BRANCH, PHYSICAL_CORRECTION_BRANCH, CURRENT_OWNER_UPDATE_BRANCH) and __name__ != "__main__"
 ), "The WP09 integration branch is only eligible for the guarded interim delivery helper"
 HEAD = os.environ["NEXUS_DELIVERY_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", HEAD)

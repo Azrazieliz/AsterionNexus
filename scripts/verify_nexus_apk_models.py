@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare APK model and taxonomy bytes to validated build inputs; no placeholders."""
 import hashlib
+import gzip
 import json
 import pathlib
 import sys
@@ -79,6 +80,84 @@ NEXUS_GRAPHS = {
 }
 
 
+# Current continuation banks carry committed, explicitly reviewed symbolic graphs
+# and authored numerical exercises only. The first hash pins APK/source bytes;
+# the second also pins the canonical decompressed graph required by the consumer.
+# Neither an unexpected asset nor a newly authored personal parameter store can
+# enter this namespace just because it happens to be in the checkout.
+NEXUS_CONTINUATION_GRAPHS = {
+    'assets/asterion/creator-construction-pairs-v1.json': ('471a7d8866bc5c97887274986d345829eeae1e47de10622b00e2aaede5cab53a', '471a7d8866bc5c97887274986d345829eeae1e47de10622b00e2aaede5cab53a'),
+    'assets/asterion/creator-graphs-v10.json': ('c95e3bd4570a441692c46d99123abeb14c131a120c4f85732256be67dce91c4b', 'c95e3bd4570a441692c46d99123abeb14c131a120c4f85732256be67dce91c4b'),
+    'assets/asterion/creator-graphs-v8.json': ('07d9b6d246677cb087a3917d89915c3787b1408a7cfdac3f9c740dfd2e0f2db8', '07d9b6d246677cb087a3917d89915c3787b1408a7cfdac3f9c740dfd2e0f2db8'),
+    'assets/asterion/creator-graphs-v9.json': ('d030639738666f5e9d75af257669c8206800919d26f3b90dc674f7ed4c2060d8', 'd030639738666f5e9d75af257669c8206800919d26f3b90dc674f7ed4c2060d8'),
+    'assets/asterion/recognition-graphs-frontier-v1.json': ('cc714ce87ba2cc0c434756a1d04ff1eacb6920fb9fa9cc20a64bb090694d79e6', 'cc714ce87ba2cc0c434756a1d04ff1eacb6920fb9fa9cc20a64bb090694d79e6'),
+    'assets/asterion/recognition-graphs-studio-v1.json': ('be4331100ee4ad6bb0dd4dd251ba20eb0525ed6dbd8df75a2dccdd7842e16c37', 'be4331100ee4ad6bb0dd4dd251ba20eb0525ed6dbd8df75a2dccdd7842e16c37'),
+    'assets/asterion/recognition-library-graphs-frontier-v1.json': ('ebd29ee8608b451eed6f8793b35f8a78dce8e6fbe10b1083d0d8d66e6d95d93d', 'ebd29ee8608b451eed6f8793b35f8a78dce8e6fbe10b1083d0d8d66e6d95d93d'),
+    'assets/asterion/recognition-library-graphs-studio-v1.json': ('52166b04f69fbcd619ff2b62b987b263883dbd472ac7ab84e8ddf7ef1658fede', '52166b04f69fbcd619ff2b62b987b263883dbd472ac7ab84e8ddf7ef1658fede'),
+    'assets/asterion/voice-graphs-concert48k-v1.json': ('c13c9551d46abd67522236fd9b8c768921a4da50cb6a98378954037641ac4f43', 'c13c9551d46abd67522236fd9b8c768921a4da50cb6a98378954037641ac4f43'),
+    'assets/asterion/voice-graphs-concert48k-v2.json.gz': ('a9226addf79a21564dadd0d94a5cef058a8733afff1c6faf8a15d8e5094d4dc9', '20b7b53e0ab41d3f5f3d396ee606b7e937e05c493e901689e265e68263fe21d2'),
+    'assets/asterion/voice-graphs-concert48k-v3.json.gz': ('d199f04bd20a0c46d41e3975cfb8648dd6d85ab230f71e5830d5eb881eb1a6a9', '9666d480d3c67658704c6ffbc758113fa7a69d3871c3e6877156e3489efd4379'),
+    'assets/asterion/voice-graphs-concert48k-v4.json.gz': ('93abd04a289b9b8a65df9746d108fb0c89724064763c32cab9a7974136765b7c', '1a9b13c37168a77fc0b76c5de31975a387a4b8f37367e54c7b0e1287143b33b5'),
+    'assets/asterion/voice-graphs-concert48k-v5.json.gz': ('9a7449d43e84ce1e52d7acc8839e6bea849427fdd55c6f54a19b961af122ca08', 'f213169c2f30e755e4aa096e5317dc14afbcb51bbf8bac7396763c1afdc8c721'),
+    'assets/asterion/voice-graphs-concert48k-v6.json.gz': ('2d9affb0fedfccbf89bf6b6537805706f94d7d25123b710594e708dc5a39aaf0', '6adab990c29fac315ff65f59bd7dd01e30d15db26aace817d1d450bc0e2e6ba2'),
+    'assets/asterion/voice-graphs-concert48k-v7.json.gz': ('e7bc4d539e5b0059256034d9eb815991c70a34e578e3e5c8a724f608c96b6023', '55eb51e714c0ea3e0c23a7402f1c8f9351e0631ead27f0354abc25bc57875fb1'),
+    'assets/asterion/voice-graphs-concert48k-v8.json.gz': ('48db8f43c9119c129fced47e52a996f595041b88f2ce32052edb62e67448fed3', '1bd9eebc8be96909e1ba3af25efc838d1f2fff790ba6f860f7adc4ffea95cb2b'),
+    'assets/asterion/voice-graphs-concert48k-v9-delivery.json.gz': ('e3fe60519b95aec59618209bce67be45e24405a7b3de7d18ed70c06d979bd843', '1ab8e73e836a58fdbf5e009d05da26acba35e3c49447ec67a8aa76d53e301b93'),
+    'assets/asterion/voice-graphs-concert48k-v9-mixed-codec.json.gz': ('a32492ad69317200f3914f762e7f5afe9421e1820520117b8caf96351948fe36', '9ab4f87c589c5c6370d985c0e6b14d9cd2f06b221b832e015405a38f5bf4f4b2'),
+    'assets/asterion/voice-graphs-concert48k-v9.json.gz': ('2862f71708a1a557d889d7a21ab8bfcb4374402dd44c854d9268a95b9e6ae75a', '0eb0e728e3d39680b693aeb773de11b836d95d6cbf885dbb51a860ba6e8e7947'),
+    'assets/asterion/voice-graphs-orchestral48k-v1.json.gz': ('ade8896dbebd541d17ab2b21b661954b530c3ca9399dc3314901b96c2d4e1331', 'e0d9f95b718b4c6cad82bfed771d0e3884e318697ebb2a074678a52db9e159e4'),
+    'assets/asterion/voice-graphs-orchestral48k-v2-delivery.json.gz': ('fe7e7b9da7951304b3dc5ec22b1845f810efe70e86f042f9cb1a8381f430eb37', '30a7fc6203d533eac248a32c27cfab1b3ec9e1b8415f3402507d215654702d6e'),
+    'assets/asterion/voice-graphs-orchestral48k-v2-mixed-codec.json.gz': ('c87227d9e22c4534ee9e245a5a1a6e5c9cff4861be9ee1b3b47dd27fea97beb8', '1aedde01183685dc262c4f1b2d08a98bcbd2746f752330551a8201515deadeb5'),
+    'assets/asterion/voice-graphs-orchestral48k-v2.json.gz': ('29cdb41c18d01623f9b72ec6f796627d56622d5caf5d52e7709821fffb0956f4', '0a432e7f43f4d95805e0ec1d054785001dcd39e26f3eefdabeae5b9902f9b79c'),
+    'assets/asterion/voice-graphs-studio48k-v10.json.gz': ('cbbe2590a3f6419d86878d9ebfdb5e41fe60234cc6e40f0278c4ba4163eab7ce', '74cb6e43c725c8d3ae11b0b7e1aa9a31cd3abb21322a6398ba3077fb69c4ef87'),
+    'assets/asterion/voice-graphs-studio48k-v11-delivery.json.gz': ('21c953b30a607bde70857648f9bc7fd223ae6a8056326d584477557654b3bc56', '6c406db365e5864c1d6159dde8a405bf3ad0e0c0b79fc5df8e90df9caa355b95'),
+    'assets/asterion/voice-graphs-studio48k-v11-mixed-codec.json.gz': ('cb3bb1abd66a6acb4a0eaa901e278a106ddf5c39861640afc7bc0d3823c21a42', '73081b6381d5d5fdd8b2f2fa1b3a9304661f78666e7f472aa4c1e97bcb063372'),
+    'assets/asterion/voice-graphs-studio48k-v11.json.gz': ('7d04b02b7e7dbf4f32643bfc2ca2a541bc09d644cf4865d44291e0b4512110b4', '341d6483bef9703c782501c4e2f73aa771e2d881bce982b840d4920db23cada4'),
+    'assets/asterion/voice-graphs-studio48k-v3.json': ('7e3f9eeb7042d7be23250262ceffb66f147e7945a9d44c445f7e9bcb5b7f0889', '7e3f9eeb7042d7be23250262ceffb66f147e7945a9d44c445f7e9bcb5b7f0889'),
+    'assets/asterion/voice-graphs-studio48k-v4.json.gz': ('7884a2f1ed104304f5e9369234363e019785ffc8f6d7e66ec72898cc36cbc631', 'a6f859612d8d86ba1c2974298c46d2b67099ecdebaf3a3aaad21b58976032b21'),
+    'assets/asterion/voice-graphs-studio48k-v5.json.gz': ('174a4f04cff41d79e9908af5f6b2f222236138c6766b588575bcdfb28c61cecf', '353abf0374c60e22b955fbf46d969b26c026498e2840f9dad3591ef7a50b4d4c'),
+    'assets/asterion/voice-graphs-studio48k-v6.json.gz': ('61c73403f663317c721c22542c8ef68ae44e6482403576725d214cdbbfd8cd4f', '639eeced10fb8f8a466cde0cf8ba877ce73695b9d2be0535a2df3cdb41df98c6'),
+    'assets/asterion/voice-graphs-studio48k-v7.json.gz': ('a4544c078028105a15242155d69c91f171aebe2a2877b5057f37519d3c39cf6f', '3d98ab9ce8c0d2eed9fb8a0acf8e98f9cdb48c9ede54e69bb64a51a4be6be767'),
+    'assets/asterion/voice-graphs-studio48k-v8.json.gz': ('d853f550c4c83478c1223f7ff6c88fcee4e0a1df6a7eecb5783f2c449095d288', '21490a8e145ed556161f6f0540239d498a561de753e35a882cff5e172b9cda0c'),
+    'assets/asterion/voice-graphs-studio48k-v9.json.gz': ('faad8e7383d31e562172f1be4f211136eb2f4324bdbfac6ef4dc5b31f7eda5b4', '541446252a648648f56a0d25621ede7f8edda567be2690ab0b0a1bbbf30ee8c1'),
+    'assets/asterion/voice-graphs-symphonic48k-v1.json': ('a93b44866d44f254c25f0d2472ae9f5ac76b65874c1a0503711c5d476535ecd2', 'a93b44866d44f254c25f0d2472ae9f5ac76b65874c1a0503711c5d476535ecd2'),
+    'assets/asterion/voice-graphs-symphonic48k-v2.json.gz': ('8c59355ac60d9228e23c2346481559aa47164351921a9d9bcc4891fb5a2dd892', '90432b136ac8d68d4c6bc04cd9ccdc0a5b828e3e07541cc435728afecc1ea139'),
+    'assets/asterion/voice-graphs-symphonic48k-v3.json.gz': ('810efef03a07477278d3d3ab785af0d71a3fcca44ebdcd9dab078f4c9bdb17b8', '72f84e023fe446ac75092f05d9797ce915932acd244978e2f17e32fd5f67169e'),
+    'assets/asterion/voice-graphs-symphonic48k-v4.json.gz': ('17fee96bc649ff729e16dcbb366c2fc6bebf562170872499cc21afeedfcf7c3d', '29ffa5ccc8583c18af310d7b70329bdad5c5c6d3a5c07d0820302373403ef515'),
+    'assets/asterion/voice-graphs-symphonic48k-v5.json.gz': ('d0672995244e54e90b61f8922ae873c19fabc9542d6fe9e56f3bb27ca3148a32', 'd00e7f603b0e2d2b85ee4e69513242d303781a1347fccb773848fd62bf80aa04'),
+    'assets/asterion/voice-graphs-symphonic48k-v6.json.gz': ('b1dc3a7b88d157b758c7df2cf7944a78d1bfa84707799b175cccb5695ae3036c', 'c6991e63fc72690e7d4c0759e4b0e28bdda10bc117001042f084bcab4cd3e44d'),
+    'assets/asterion/voice-graphs-symphonic48k-v7.json.gz': ('6d29680c45409867daaec5a7c1319819ba8a8e6b6fe033af03a9cc7454561b79', 'deea5ded4bca2522883f782c54410034777eca8968342ce68eca3c7c10b14f4d'),
+    'assets/asterion/voice-graphs-symphonic48k-v8.json.gz': ('874ba1fffd34954c81231e5a411306f59dbf1b7474d8e94fadc228cad15b6775', '41da3f67d30478a2a24129446eb2b9ce5742c1947c5bf46ec5909624ef6652d6'),
+    'assets/asterion/voice-graphs-symphonic48k-v9-delivery.json.gz': ('c554144b7c0df4be9eb92bd8a9dc8a91bd00302e9e293ffb35bddb3f209c9513', '572ae4bd44ee8753e26e9aecc2ccba90c52171a97f8e7b7e7b1afdc805e8b113'),
+    'assets/asterion/voice-graphs-symphonic48k-v9-mixed-codec.json.gz': ('fc46b5721ed624df1890f35916cb805b75f434a9845e0bf5b6c11ff1784fe000', '146b19022e8da951376dd82a9f85d8ad6aea8156f5a9e1698b891367e118e1f1'),
+    'assets/asterion/voice-graphs-symphonic48k-v9.json.gz': ('4899cb1989c52ed80920241f3ae8ed1614d896c54b7722a3c30e6406d064409f', 'bfdd66c1fad53686451c61c9d43faac2733f414686a386dd017932570ca79e94'),
+    'assets/asterion/voice-studio-acoustic-lab.json': ('282a28ae45caff9b99938d1d0cd1b04a81a717dca5f272005b4eed8179d07ee7', '282a28ae45caff9b99938d1d0cd1b04a81a717dca5f272005b4eed8179d07ee7'),
+    'assets/asterion/voice-studio-spectral-lab.json': ('698d63239a176a6ed7a1afb7c2133659ac3d3664471d16161e83dd9c4616c36f', '698d63239a176a6ed7a1afb7c2133659ac3d3664471d16161e83dd9c4616c36f'),
+    'assets/asterion/writing-graphs-v5.json': ('e7a72a9d9ef94f8a3768636ec44b2e5ec7b3918c8f000d2e2344cb4d7b323d1d', 'e7a72a9d9ef94f8a3768636ec44b2e5ec7b3918c8f000d2e2344cb4d7b323d1d'),
+    'assets/asterion/writing-graphs-v6.json': ('54f28cfe6c67a195f259fa4591ecd7545932528d176ea5c8903a39b220558a41', '54f28cfe6c67a195f259fa4591ecd7545932528d176ea5c8903a39b220558a41'),
+    'assets/asterion/writing-graphs-v7.json': ('3b0cf260be43c62d71be90040c14bab64718bd51738713cf6f079639c937d029', '3b0cf260be43c62d71be90040c14bab64718bd51738713cf6f079639c937d029'),
+    'assets/asterion/writing-library-graphs-v5.json': ('ed9c471cbf14b27f65bb6f5ee3d5d12588c55b544d8b070e6063ec6becab365b', 'ed9c471cbf14b27f65bb6f5ee3d5d12588c55b544d8b070e6063ec6becab365b'),
+    'assets/asterion/writing-library-graphs-v6.json': ('b313ceff9bb5e816ceff18ebe1afae0bb739d56dc5dee78f6b59e23e1d904ed2', 'b313ceff9bb5e816ceff18ebe1afae0bb739d56dc5dee78f6b59e23e1d904ed2'),
+    'assets/asterion/writing-library-graphs-v7.json': ('9177ef377e8d97315a508a00ef1fad3f71db0cf6926678a48cd56a2dc79c81e1', '9177ef377e8d97315a508a00ef1fad3f71db0cf6926678a48cd56a2dc79c81e1'),
+}
+ALL_NEXUS_GRAPH_PINS = {name: pin for name, (_, pin) in NEXUS_GRAPHS.items()} | {
+    name: pin for name, (pin, _) in NEXUS_CONTINUATION_GRAPHS.items()}
+
+METHODOLOGY_ROOT = "assets/nexus-owner-methodologies/"
+METHODOLOGY_MANIFEST_PIN = "cdc091173f6499e9c0e06b0c8c2d8319dafcd60d3329a9c4d57cc7d22392e324"
+METHODOLOGY_NAMESPACES = {
+    'character': '526907ae-5640-49d5-94c1-10ae1cf28836',
+    'theme': '898739a6-7dc7-478f-937a-a1eeadd4d047',
+    'outfit': '6b8713b3-5fc0-432a-adbc-d69377db0985',
+    'weapon': 'f2252233-c3f2-4c36-a86b-826f7c12fca0',
+    'creature': 'd660abdf-381e-43bc-9b6b-d7b620ed4992',
+    'transformation': '64c58f23-65e0-4370-80a7-9842ba960e6c',
+    'mutation': '6c822019-0b27-44f7-9743-85e27fd945c4',
+    'alternateuniverse': 'cc63fb42-8897-4a2d-b1ef-d14f455883aa',
+    'feminisation': '620d1126-b8a5-4ebf-bf64-787c2241bdb5',
+}
+
+
 def file_hash(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -118,8 +197,9 @@ def source_assets(fusion=FUSION, app=APP):
         entries[f"assets/video-models/{name}"] = app / "video-models" / name
     wheel = "yt_dlp-2026.10.26-py3-none-any.whl"
     entries[f"assets/{wheel}"] = app / wheel
-    for name in NEXUS_GRAPHS:
+    for name in ALL_NEXUS_GRAPH_PINS:
         entries[name] = app / name.removeprefix("assets/")
+    entries.update(methodology_assets(app))
     return entries
 
 
@@ -128,15 +208,84 @@ def verify_asterion_assets(apk, sources, expected_runtime):
     namespace = "assets/asterion/"
     actual = {name for name in apk.namelist() if name.startswith(namespace) and not name.endswith("/")}
     upstream = {name for name in expected_runtime if name.startswith(namespace)}
-    graphs = set(NEXUS_GRAPHS)
+    graphs = set(ALL_NEXUS_GRAPH_PINS)
     runtime.require(graphs.isdisjoint(upstream) and actual == upstream | graphs,
                     "APK Asterion asset inventory differs from the admitted runtime and Nexus source")
-    for name, (title, pin) in NEXUS_GRAPHS.items():
+    for name, pin in ALL_NEXUS_GRAPH_PINS.items():
         source = sources.get(name)
         runtime.require(source is not None and source.is_file() and not source.is_symlink()
                         and source.stat().st_size == apk.getinfo(name).file_size
                         and file_hash(source) == pin == entry_hash(apk, name),
-                        f"APK {title} graph differs from the approved Nexus operators")
+                        "APK graph differs from the approved Nexus operators: " + name)
+        if name.endswith(".gz"):
+            with gzip.open(source, "rb") as decoded:
+                logical = hashlib.file_digest(decoded, "sha256").hexdigest()
+            runtime.require(logical == NEXUS_CONTINUATION_GRAPHS[name][1],
+                            "Canonical graph differs from its approved runtime pin: " + name)
+
+
+def methodology_assets(app=APP):
+    root = app / "nexus-owner-methodologies"
+    manifest_path = root / "manifest.json"
+    runtime.require(manifest_path.is_file() and not manifest_path.is_symlink()
+                    and file_hash(manifest_path) == METHODOLOGY_MANIFEST_PIN,
+                    "Missing or changed exact owner methodology manifest")
+    manifest = runtime.read_meta(manifest_path)
+    packages = manifest.get("packages", [])
+    runtime.require(manifest.get("schema") == "nexus.owner-methodology-bundle/1"
+                    and len(packages) == len(METHODOLOGY_NAMESPACES)
+                    and {row.get("source"): row.get("namespace") for row in packages} == METHODOLOGY_NAMESPACES,
+                    "All nine exact owner methodology identities must ship")
+    entries = {METHODOLOGY_ROOT + "manifest.json": manifest_path}
+    for row in packages:
+        compressed = bytearray()
+        for i, chunk in enumerate(row["chunks"]):
+            name = chunk["asset"]
+            runtime.require(name == f'{row["source"]}.json.gz.{i:04d}',
+                            "Unexpected or reordered owner methodology chunk")
+            path = root / name
+            runtime.require(path.is_file() and not path.is_symlink()
+                            and 0 < path.stat().st_size == chunk["bytes"] <= 128 << 10
+                            and file_hash(path) == chunk["sha256"],
+                            "Missing or altered methodology chunk: " + name)
+            compressed.extend(path.read_bytes())
+            entries[METHODOLOGY_ROOT + name] = path
+        runtime.require(len(compressed) == row["compressedBytes"]
+                        and hashlib.sha256(compressed).hexdigest() == row["compressedSha256"],
+                        "Owner methodology compressed payload differs: " + row["source"])
+        raw = gzip.decompress(compressed)
+        runtime.require(len(raw) == row["bytes"] and hashlib.sha256(raw).hexdigest() == row["sha256"],
+                        "Owner methodology uncompressed payload differs: " + row["source"])
+        literal = runtime.parse_meta(raw)
+        runtime.require(literal.get("profile") == "K02" and literal.get("namespace") == row["namespace"],
+                        "Owner methodology payload identity differs: " + row["source"])
+    actual = {METHODOLOGY_ROOT + p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    runtime.require(actual == set(entries), "Unexpected source files in owner methodology package directory")
+    return entries
+
+
+def verify_methodology_assets(apk, sources):
+    required = methodology_assets()
+    actual = {name for name in apk.namelist() if name.startswith(METHODOLOGY_ROOT) and not name.endswith("/")}
+    runtime.require(actual == set(required), "APK owner methodology inventory differs from all nine exact sources")
+    for name, canonical in required.items():
+        source = sources.get(name)
+        runtime.require(source == canonical and source.stat().st_size == apk.getinfo(name).file_size
+                        and file_hash(source) == entry_hash(apk, name),
+                        "APK changed exact owner methodology bytes: " + name)
+
+
+def verify_native_abi_inventory(apk, profile):
+    _, expected = runtime.runtime_profile(profile)
+    actual = {name.split("/")[1] for name in apk.namelist()
+              if name.startswith("lib/") and name.endswith(".so") and len(name.split("/")) >= 3}
+    # ARM64-only profiles must never carry another ABI. Preserve the existing
+    # desktop dual-package behavior, which can include additional third-party
+    # library ABIs, while the actual Files runtime closure stays exactly pinned.
+    if len(expected) == 1:
+        runtime.require(actual == expected, "APK native ABI set differs from admitted " + profile + " profile")
+    runtime.require(all(f"lib/{abi}/libasterion_store.so" in apk.namelist() for abi in expected),
+                    "APK is missing the Asterion runtime for a required ABI")
 
 
 def verified_runtime(sdk=SDK_OUTPUT):
@@ -165,6 +314,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
         names = apk.namelist()
         runtime.require(len(names) == len(set(names)), "Duplicate APK ZIP entries")
         verify_asterion_assets(apk, sources, expected_runtime)
+        verify_methodology_assets(apk, sources)
         runtime_members = {name for name in names if not name.endswith("/") and (
             name.startswith("assets/asterion/qairt/") or name == runtime.RECEIPT_ASSET
             or (name.startswith("lib/") and name.rsplit("/", 1)[-1] in runtime.RUNTIME | runtime.QNN))}
@@ -178,11 +328,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
         assert not RETIRED_VISUAL_ASSETS.intersection(names), "Retired classifier assets in E08-only release"
         required = set(sources) | native | set(expected_runtime) | first_files
         assert required <= set(names), sorted(required - set(names))
-        if profile == "phone":
-            assert not any(n.startswith("lib/") and n.endswith(".so") and
-                           not n.startswith("lib/arm64-v8a/") for n in names), "Unexpected ABI in phone APK"
-        else:
-            assert {"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names)
+        verify_native_abi_inventory(apk, profile)
         digests = {}
         for name in sorted(required):
             info = apk.getinfo(name)

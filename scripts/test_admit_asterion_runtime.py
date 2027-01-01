@@ -327,7 +327,7 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertIn(apk_guard.ANIMATION_GRAPH, graphs)
         self.assertIn(apk_guard.RECOGNITION_GRAPH, graphs)
         self.assertEqual(len({pin for _, pin in graphs.values()}), len(graphs))
-        sources = {name: apk_guard.APP / name.removeprefix("assets/") for name in graphs}
+        sources = {name: apk_guard.APP / name.removeprefix("assets/") for name in apk_guard.ALL_NEXUS_GRAPH_PINS}
         for name, (title, pin) in graphs.items():
             directory=apk_guard.ROOT / "app/src/main/java/com/asterion/nexus"
             # Display labels changed as the retained architecture bank grew.

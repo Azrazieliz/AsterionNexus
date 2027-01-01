@@ -6,6 +6,7 @@ Presence is not admission: the existing hash, ABI and signer checks still run.
 """
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -61,9 +62,11 @@ def main():
     prepared = env_path("ASTERION_PREPARED_RUNTIME_DIR")
     if prepared and args.stage == "release":
         need(Path(prepared).is_dir(), "The private prepared native runtime directory.")
-        if env_path("ASTERION_PREPARED_RUNTIME_PROFILE") == "ndk":
-            need(bool(env_path("ASTERION_PREPARED_RUNTIME_AAR_SHA256") and
-                      env_path("ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256")),
+        profile = env_path("ASTERION_PREPARED_RUNTIME_PROFILE") or "phone"
+        need(profile in {"phone", "ndk", "ndk-arm64"}, "A supported private runtime profile.")
+        if profile in {"ndk", "ndk-arm64"}:
+            need(all(re.fullmatch(r"[a-f0-9]{64}", env_path(name) or "") for name in
+                     ("ASTERION_PREPARED_RUNTIME_AAR_SHA256", "ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256")),
                  "The exact private NDK AAR and receipt hashes for reuse.")
     else:
         qnn_root = env_path("QNN_SDK_ROOT")
@@ -82,14 +85,21 @@ def main():
             ("app/src/main/assets/video-models/transnetv2.json", "Scene-cut model manifest"),
             ("app/src/main/assets/video-models/LICENSE-TransNetV2.txt", "Scene-cut model license"),
             ("app/src/main/cpp/third_party/sentencepiece/CMakeLists.txt", "Native SentencePiece source"),
+            ("app/src/main/assets/yt_dlp-2026.10.26-py3-none-any.whl", "Pinned original extractor wheel"),
         ]:
             need(file(root / relative), label + ".")
-        for code in ("ja", "ko"):
+        for code in ("ja", "ko", "zh"):
             model = root / "app/src/main/assets/translation-models" / code
             names = ("manifest.json", "encoder.onnx", "decoder.onnx", "source.spm",
                      "target.spm", "vocab.json", "config.json")
             absent = [name for name in names if not file(model / name)]
             need(not absent, "Offline translation " + code + ": " + ", ".join(absent) + ".")
+        ovest_root = root / "app/src/main/assets/ovest-models/whisper-small-int8"
+        ovest_names = ("manifest.json", "encoder.onnx", "decoder.onnx", "config.json",
+                       "generation_config.json", "preprocessor_config.json", "tokenizer.json",
+                       "LICENSE-OVEST-Whisper.txt")
+        absent = [name for name in ovest_names if not file(ovest_root / name)]
+        need(not absent, "Offline OVEST: " + ", ".join(absent) + ".")
         print("A signed update still requires the retained Nexus signer. No signing material was opened.")
     if missing:
         print("Missing local inputs:")
