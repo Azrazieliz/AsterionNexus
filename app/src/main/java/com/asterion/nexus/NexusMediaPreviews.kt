@@ -220,6 +220,29 @@ internal object NexusMediaPreviews {
         catch(_:Exception){null}
         catch(_:OutOfMemoryError){null}
 
+    /** An already open full-size viewer needs only existing local pixels.
+     * Never create a competing second original read/decoder on a cache miss.
+     * A device revision observation may be recovered without opening bytes. */
+    suspend fun selectedPrepared(context:Context,item:NexusGalleryItem):Bitmap?=try{
+        runInterruptible(quickDispatcher){
+            val uri=item.uri
+            when{
+                uri.authority==FgTeraboxDocumentsProvider.AUTHORITY->cachedCloudDisk(context,uri)
+                uri.authority==context.packageName+".library"->{
+                    val selected=NexusLibraryProvider.selectedOriginal(context,uri)
+                    NexusContentThumbnail.loadChecked(context,selected,retainedPin=NexusLibraryProvider.retainedPin(context,uri),cachedOnly=true)
+                }
+                else->{
+                    val revision=item.deviceImage?.let{NexusDeviceRevision.Observation(it.bytes,it.modified).revision(uri)}
+                        ?:NexusDeviceRevision.read(context,uri)?.takeIf{item.deviceImage?.matches(it.size(),it.modified())!=false}
+                    revision?.let{NexusDevicePreviews.cached(context,uri,item.title,item.mime,it.size(),it.modified())}
+                }
+            }
+        }
+    }catch(cancelled:CancellationException){throw cancelled}
+    catch(_:Exception){null}
+    catch(_:OutOfMemoryError){null}
+
     /** Deliver the first attributable thumbnail before scheduling a bounded
      * original-quality upgrade. The original viewer remains independent.
      * Cancellation does not discard pixels already delivered to the view. */
@@ -315,8 +338,16 @@ internal object NexusMediaPreviews {
                 // qualified prepared pixels. An unauthenticated quick
                 // publisher tile cannot stand in for that revision.
                 cachedCloudDisk(context,uri,false,actualSize,revision,id)
-                    ?:if(allowOriginal)FgRounderOriginalPreviews(context,cloud).prepareOriginalPreview(path,actualSize,revision,id,checksum)
+                    ?:if(allowOriginal&&NexusUgoiraDrawable.supports(path))
+                        NexusCloudPreviewSource(scope,path,path.substringAfterLast('/'),actualSize,revision,id,checksum,false).produce(context,cloud)
+                            ?:throw java.io.IOException("Animation preview unavailable")
+                    else if(allowOriginal)FgRounderOriginalPreviews(context,cloud).prepareOriginalPreview(path,actualSize,revision,id,checksum)
                     else throw java.io.IOException("Exact preview not prepared yet")
+            }else if(NexusUgoiraDrawable.supports(path)&&revision>0&&id.isNotEmpty()&&actualSize>0){
+                cachedCloudDisk(context,uri,false,actualSize,revision,id)
+                    ?:if(allowOriginal)NexusCloudPreviewSource(scope,path,path.substringAfterLast('/'),actualSize,revision,id,checksum,false).produce(context,cloud)
+                        ?:throw java.io.IOException("Animation preview unavailable")
+                    else throw java.io.IOException("Animation preview not prepared yet")
             }else FgRounderOriginalPreviews(context,cloud).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,allowOriginal)
             cloud.requireScope(scope)
             return bitmap

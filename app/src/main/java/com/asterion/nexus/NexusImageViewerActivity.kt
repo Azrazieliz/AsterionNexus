@@ -63,7 +63,7 @@ class NexusImageViewerActivity : ComponentActivity() {
                 val app=this@NexusImageViewerActivity.applicationContext
                 val warm=remember(item.key){if(readOnly)null else NexusMediaPreviews.cachedSelection(app,item.uri)}
                 val thumbnail by produceState<android.graphics.Bitmap?>(warm,item.key){
-                    if(!readOnly&&warm==null)value=NexusMediaPreviews.thumbnailOnly(app,item.uri)
+                    if(!readOnly&&warm==null)value=NexusMediaPreviews.selectedPrepared(app,item)
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0E1013))){
                     val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)

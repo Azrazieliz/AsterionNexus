@@ -23,13 +23,21 @@ internal object NexusDevicePreviewPreparation{
     private const val NEXT_JOB=9565
     private const val WATCHDOG=9566
     private val P=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,2){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,3){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(collection TEXT PRIMARY KEY,request_key TEXT NOT NULL,inventory TEXT NOT NULL DEFAULT '',epoch TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,next_ordinal INTEGER NOT NULL DEFAULT 0,ready INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE retry(collection TEXT NOT NULL REFERENCES work(collection) ON DELETE CASCADE,ordinal INTEGER NOT NULL,attempt INTEGER NOT NULL,next_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(collection,ordinal))")
             db.execSQL("CREATE INDEX retry_due ON retry(collection,next_at,ordinal)")
             results(db)
+            animationGap(db,false)
+        }
+        private fun animationGap(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS animation_gap(collection TEXT PRIMARY KEY REFERENCES work(collection) ON DELETE CASCADE,inventory TEXT NOT NULL,cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL)")
+            if(legacy){
+                db.execSQL("INSERT OR IGNORE INTO animation_gap SELECT collection,inventory,0,next_ordinal FROM work WHERE inventory<>'' AND next_ordinal>0")
+                db.execSQL("UPDATE work SET state='queued',next_at=0 WHERE enabled=1 AND state IN ('prepared','unresolved originals') AND EXISTS(SELECT 1 FROM animation_gap g WHERE g.collection=work.collection)")
+            }
         }
         private fun results(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS prepared_rows(collection TEXT NOT NULL REFERENCES work(collection) ON DELETE CASCADE,inventory TEXT NOT NULL,ordinal INTEGER NOT NULL,ready INTEGER NOT NULL,PRIMARY KEY(collection,inventory,ordinal))")
@@ -42,6 +50,7 @@ internal object NexusDevicePreviewPreparation{
                 // individual failed attempts are retained.
                 db.execSQL("UPDATE work SET next_ordinal=0,ready=0,skipped=0,next_at=0,state=CASE WHEN enabled=1 THEN 'queued' ELSE state END")
             }
+            if(old<3)animationGap(db,true)
         }
     }
     private data class Work(val collection:String,val request:String,val inventory:String,val epoch:String,val next:Long)
@@ -82,6 +91,7 @@ internal object NexusDevicePreviewPreparation{
                         try{
                             db.execSQL("DELETE FROM retry WHERE collection=?",arrayOf(id))
                             db.execSQL("DELETE FROM prepared_rows WHERE collection=?",arrayOf(id))
+                            db.execSQL("DELETE FROM animation_gap WHERE collection=?",arrayOf(id))
                             db.execSQL("UPDATE work SET request_key=?,inventory=?,epoch=?,next_ordinal=0,ready=0,skipped=0,state='queued',next_at=0 WHERE collection=? AND enabled=1",
                                 arrayOf(UUID.randomUUID().toString(),latest.orEmpty(),UUID.randomUUID().toString(),id))
                             db.setTransactionSuccessful()
@@ -201,6 +211,26 @@ internal object NexusDevicePreviewPreparation{
                     if(error in setOf("UNAVAILABLE","RESOURCE"))NexusCorpusInventory.resume(c,owner,w.inventory)
                     else {state(db,w,"source changed",Long.MAX_VALUE);continue}
                 }
+                val gap=db.rawQuery("SELECT inventory,cursor,ceiling FROM animation_gap WHERE collection=?",arrayOf(w.collection)).use{r->
+                    if(r.moveToFirst())Triple(r.getString(0),r.getLong(1),r.getLong(2))else null}
+                if(gap!=null){
+                    if(gap.first!=w.inventory||gap.second>=gap.third){
+                        db.delete("animation_gap","collection=?",arrayOf(w.collection))
+                    }else{
+                        val missing=NexusCorpusInventory.previewAnimationRows(c,owner,w.inventory,gap.second,gap.third,2)
+                        if(missing.isEmpty())db.delete("animation_gap","collection=?",arrayOf(w.collection))
+                        else for(e in missing){
+                            if(SystemClock.elapsedRealtime()>=deadline)break
+                            // The old decoder failed for this ZIP-backed
+                            // animation. Its prior retry or skipped receipt
+                            // is resolved by the new producer independently
+                            // of the ordinary inventory continuation.
+                            apply(c,db,w,s,e,0,false,stop)
+                            active(db,w,stop)
+                            db.execSQL("UPDATE animation_gap SET cursor=? WHERE collection=? AND inventory=?",arrayOf(e.ordinal+1,w.collection,w.inventory))
+                        }
+                    }
+                }
                 val retries=db.rawQuery("SELECT ordinal,attempt FROM retry WHERE collection=? AND next_at<=? ORDER BY next_at,ordinal LIMIT 2",arrayOf(w.collection,System.currentTimeMillis().toString())).use{r->
                     buildList{while(r.moveToNext())add(r.getLong(0) to r.getInt(1))}
                 }
@@ -220,7 +250,9 @@ internal object NexusDevicePreviewPreparation{
                             arrayOf(e.ordinal+1,w.collection,w.epoch))
                     }else apply(c,db,w,s,e,0,true,stop)
                 }
-                if(entries.isNotEmpty()){state(db,w,"preparing",0);continue}
+                if(entries.isNotEmpty()||db.rawQuery("SELECT 1 FROM animation_gap WHERE collection=? LIMIT 1",arrayOf(w.collection)).use{it.moveToFirst()}){
+                    state(db,w,"preparing",0);continue
+                }
                 val retry=db.rawQuery("SELECT COUNT(*),MIN(next_at) FROM retry WHERE collection=?",arrayOf(w.collection)).use{it.moveToFirst();it.getLong(0) to if(it.isNull(1))Long.MAX_VALUE else it.getLong(1)}
                 val complete=inventory.getString("state")=="READY"&&w.next==inventory.getLong("observedAssetCount")
                 when{

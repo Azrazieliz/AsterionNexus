@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.mutableStateMapOf
-import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -35,12 +34,13 @@ internal object NexusPreviewRestoration {
                 c,file.scope,version.path,version.size)?.takeIf{it.objectId==version.objectId.toString()&&
                     it.modified==version.modified}?.checksum
             val exact=version.withObservedChecksum(checksum)
-            val actualUri=FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,exact)
-            val pixels=if(kind=="book")
-                NexusBookCovers.load(c,actualUri,title,exact.size,exact.modified,exact.objectId.toString(),true)
-            else FgRounderOriginalPreviews(c,client).restoreOriginalPreview(
-                exact.path,exact.size,exact.modified,exact.objectId.toString(),exact.md5)
-            check(pixels.width>0&&pixels.height>0)
+            val source=NexusCloudPreviewSource(file.scope,exact.path,exact.path.substringAfterLast('/'),exact.size,exact.modified,
+                exact.objectId.toString(),exact.md5,kind=="book")
+            // Every format repairs through the same actual persistent
+            // producer used by ordinary Gallery background preparation.
+            // Never send an animation archive, audio or mesh to ImageDecoder.
+            val pixels=source.produce(c,client,true)?:throw IOException("Original-derived preview unavailable")
+            check(pixels.width>0&&pixels.height>0&&source.hasDurable(c)){"The persistent preview was not verified"}
             client.requireScope(file.scope)
         }else if(uri.authority==c.packageName+".library"){
             if(uri.getQueryParameter("location")==null)throw IOException("Select the exact registered original location in Library")

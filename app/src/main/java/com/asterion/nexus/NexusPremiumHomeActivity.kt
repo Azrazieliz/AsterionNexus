@@ -2547,7 +2547,7 @@ internal object NexusContentThumbnail {
             !registry.hasVerifiedCloudLocation(remote))return false
         val item=registry.findSourceRevision("cloud-verified",source.scope,"terabox:"+source.scope+":"+fsId,remote.sha256)?:return false
         val mediaMatches=when(source.kind){
-            "original-still"->item.mime.startsWith("image/")
+            "original-still"->item.mime.startsWith("image/")||NexusUgoiraDrawable.supports(item.displayName,item.mime)
             "visible"->item.mime.startsWith("video/")
             "audio-cover"->item.mime.startsWith("audio/")
             else->false
@@ -2635,19 +2635,21 @@ internal object NexusContentThumbnail {
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
     internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
-            !item.mime.contains("pdf")&&!illustratedZip(context,item)&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName))return null
+            !NexusUgoiraDrawable.supports(item.displayName,item.mime)&&!item.mime.contains("pdf")&&!illustratedZip(context,item)&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName))return null
         return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
             if(item.sourceKind=="cloud-verified"&&!retainedPin)return loadSharedCloud(context,item,regenerate,cachedOnly)
             if(cachedOnly){
-                if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.scopeActive(context,item.accountKey))return null
-                val cached=if(item.mime.startsWith("video/"))
-                    com.openlocal.office.core.FgDerivedPreviewCache.loadValidated(context,identity(item),null,false){
+                if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(context,item.accountKey))return null
+                val pinKey=if(retainedPin)com.openlocal.office.core.FgDerivedPreviewCache.identity(
+                    "registry-retained-pin-v1",item.accountKey,item.locationId.toString(),item.sha256,item.mime)else null
+                fun retained(key:String)=if(item.mime.startsWith("video/"))
+                    com.openlocal.office.core.FgDerivedPreviewCache.loadValidated(context,key,null,false){
                         com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
-                    else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))
-                return cached?:cachedSignal(context,item)
+                    else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,key)
+                return pinKey?.let(::retained)?:retained(identity(item))?:cachedSignal(context,item,retainedPin)
             }
             // Authorization must precede even a decoded memory hit.
             val uri=NexusLibraryProvider.uriForCollection(context,item.sha256,item.locationId,retainedPin)
@@ -2658,7 +2660,9 @@ internal object NexusContentThumbnail {
             remote?.let{client!!.requireScope(it.account)}
             var duration=-1L
             val generator=com.openlocal.office.core.FgDerivedPreviewCache.Generator{
-            val image=if(NexusFilamentPreview.supports(item.displayName)){
+            val image=if(NexusUgoiraDrawable.supports(item.displayName,item.mime)){
+                NexusUgoiraDrawable.preview(context,uri)
+            }else if(NexusFilamentPreview.supports(item.displayName)){
                 NexusFilamentPreview.extract(context,uri,item.displayName)
             }else if(NexusMeshPreview.supports(item.displayName)){
                 NexusMeshPreview.extract(context,uri,item.displayName,item.mime,item.sha256,item.length)

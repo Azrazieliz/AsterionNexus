@@ -446,6 +446,18 @@ internal object NexusCorpusInventory{
         P.require(result.withIndex().all{(index,e)->e.ordinal==first+index},"INTEGRITY","Preview observation lost ordinal continuity")
         scope(c,p,get(db,id));result
     }
+    /** One-time preview producer migration over an exact retained device
+     * observation. This is a filtered metadata cursor, not a rescan of the
+     * connected folder or a new inventory request. */
+    internal fun previewAnimationRows(c:Context,p:NexusPartnerBridge.Partner,id:String,first:Long,before:Long,limit:Int):List<Entry> = Journal(c).use{h->
+        val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
+        P.require(s.kind=="device-tree"&&s.inherited&&i.purpose=="library_read","PERMISSION","Expected retained device observation")
+        P.require(i.state in setOf("READY","PENDING","SCANNING")&&first in 0..before&&before<=i.count&&limit in 1..128,"STATE","Animation preview inventory cursor unavailable")
+        val result=db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? AND " +
+            "(mime='image/x-ugoira' OR LOWER(display_name) LIKE '%.ugoira.zip' OR LOWER(display_name) LIKE '%.ugoira') ORDER BY ordinal LIMIT ?",
+            arrayOf(id,first.toString(),before.toString(),limit.toString())).use{rows->buildList{while(rows.moveToNext())add(entry(rows))}}
+        scope(c,p,get(db,id));result
+    }
     /** Host-local literal metadata query. This is not a new native
      * intelligence protocol; the pinned upstream has no matching search
      * operation. No source scan, original read or verification is started. */

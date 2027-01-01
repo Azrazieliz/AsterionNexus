@@ -19,6 +19,7 @@ import java.io.InterruptedIOException
 internal object NexusDevicePreviews {
     private val P=NexusCorpusProtocol
     internal fun kind(name:String,mime:String):String?=when{
+        NexusUgoiraDrawable.supports(name,mime)->"ugoira"
         mime.startsWith("image/")->"still"
         mime.startsWith("video/")->"video"
         mime.startsWith("audio/")->"audio"
@@ -40,6 +41,7 @@ internal object NexusDevicePreviews {
         measured:java.util.function.LongConsumer=java.util.function.LongConsumer{}):Bitmap?{
         checkThread()
         return when(kind){
+            "ugoira"->NexusUgoiraDrawable.preview(c,uri)
             "still"->FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(c.contentResolver,uri))
             "video"->{
                 val decoder=MediaMetadataRetriever()

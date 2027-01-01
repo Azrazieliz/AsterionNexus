@@ -29,6 +29,19 @@ internal class NexusUgoiraDrawable private constructor(
     private data class Manifest(val bytes:Long,val sha:String,val frames:List<Frame>)
     companion object{
         fun supports(name:String)=name.endsWith(".ugoira.zip",true)||name.endsWith(".ugoira",true)
+        fun supports(name:String,mime:String)=supports(name)||mime.equals("image/x-ugoira",true)
+        /** A prepared tile uses the very same verified archive and publisher
+         * frame roster as ordinary playback, never ImageDecoder on a ZIP or
+         * a server-provided thumbnail. The returned bitmap owns its pixels. */
+        fun preview(context:Context,uri:android.net.Uri):Bitmap{
+            var owned:Bitmap?=null
+            try{return NexusOriginalImage.decode(context,uri,IntSize(1920,1920),ugoiraExpected=true).use{decoded->
+                decoded.withSource{
+                    val animation=decoded.drawable as? NexusUgoiraDrawable?:throw IOException("Original Ugoira frame unavailable")
+                    animation.firstFrame().also{owned=it}
+                }
+            }}catch(e:Throwable){owned?.recycle();throw e}
+        }
         private fun manifest(input:InputStream):Manifest{
             var schema="";var extent=-1L;var sha="";val frames=ArrayList<Frame>();val names=hashSetOf<String>()
             JsonReader(input.reader(Charsets.UTF_8)).use{r->

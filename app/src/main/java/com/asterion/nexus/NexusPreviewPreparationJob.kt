@@ -81,7 +81,7 @@ internal object NexusPreviewPreparation {
     private val visibleRequests=android.util.LruCache<String,Long>(512)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,16){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,17){
         init {setWriteAheadLoggingEnabled(true)}
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
@@ -93,6 +93,7 @@ internal object NexusPreviewPreparation {
             createProofGap(db,false)
             createCoverage(db,false)
             createBookCoverage(db,false)
+            createAnimationCoverage(db,false)
             createQualityAgenda(db,false)
             createBannerAdoption(db)
             createIntegrityFrontiers(db)
@@ -164,6 +165,11 @@ internal object NexusPreviewPreparation {
             db.execSQL(if(legacy)"INSERT OR IGNORE INTO registry_book_preview_gap SELECT 1,0,cursor FROM registry_frontier WHERE id=1"
                 else "INSERT OR IGNORE INTO registry_book_preview_gap VALUES(1,0,0)")
         }
+        private fun createAnimationCoverage(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS registry_animation_preview_gap(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL)")
+            db.execSQL(if(legacy)"INSERT OR IGNORE INTO registry_animation_preview_gap SELECT 1,0,cursor FROM registry_frontier WHERE id=1"
+                else "INSERT OR IGNORE INTO registry_animation_preview_gap VALUES(1,0,0)")
+        }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
             if(old<2){
                 createRegistryTables(db)
@@ -201,6 +207,7 @@ internal object NexusPreviewPreparation {
             if(old<14)db.execSQL("CREATE INDEX IF NOT EXISTS preview_banner_ready ON preview_results(scope,path) WHERE ready=1")
             if(old<15)createBannerAdoption(db)
             if(old<16)createIntegrityFrontiers(db)
+            if(old<17)createAnimationCoverage(db,true)
         }
     }
     /** Only previously verified durable results participate in the ordinary
@@ -333,7 +340,7 @@ internal object NexusPreviewPreparation {
     }
     data class RegistryStatus(val ready:Long,val visited:Long,val pending:Long,val recovering:Boolean)
     fun registryStatus(c:Context)=Db(c).use{h->
-        h.readableDatabase.rawQuery("SELECT ready,visited,(SELECT COUNT(*) FROM registry_retries),((SELECT cursor<ceiling FROM registry_coverage_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_book_preview_gap WHERE id=1)) FROM registry_preview_counts WHERE id=1",null).use{
+        h.readableDatabase.rawQuery("SELECT ready,visited,(SELECT COUNT(*) FROM registry_retries),((SELECT cursor<ceiling FROM registry_coverage_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_book_preview_gap WHERE id=1) OR (SELECT cursor<ceiling FROM registry_animation_preview_gap WHERE id=1)) FROM registry_preview_counts WHERE id=1",null).use{
             it.moveToFirst();RegistryStatus(it.getLong(0),it.getLong(1),it.getLong(2),it.getInt(3)!=0)
         }
     }
@@ -875,14 +882,18 @@ internal object NexusPreviewPreparation {
             catch(e:Exception){record(item,false,e,attempt)}
         }
         fun inspectHistorical(item:NexusRegistry.Item,frontier:String="registry_coverage_gap"){
-            require(frontier in setOf("registry_coverage_gap","registry_book_preview_gap"))
+            require(frontier in setOf("registry_coverage_gap","registry_book_preview_gap","registry_animation_preview_gap"))
             // No original read during the historical coverage repair.
             val available=try{ready(item)}catch(e:InterruptedIOException){throw e}catch(e:InterruptedException){throw e}catch(_:Exception){false}
             db.beginTransactionNonExclusive()
             try{
                 val pending=db.rawQuery("SELECT 1 FROM registry_retries WHERE location=? AND sha=?",arrayOf(item.locationId.toString(),item.sha256)).use{it.moveToFirst()}
                 if(!available&&!pending)db.execSQL("INSERT OR REPLACE INTO registry_retries VALUES(?,?,0,0)",arrayOf(item.locationId,item.sha256))
-                registryOutcome(db,item,available&&!pending)
+                val repaired=available&&pending&&frontier=="registry_animation_preview_gap"&&item.sourceKind!="cloud-verified"
+                if(repaired)db.execSQL("DELETE FROM registry_retries WHERE location=? AND sha=?",arrayOf(item.locationId,item.sha256))
+                if(!available&&pending&&frontier=="registry_animation_preview_gap"&&item.sourceKind!="cloud-verified")
+                    db.execSQL("UPDATE registry_retries SET retry_at=0 WHERE location=? AND sha=?",arrayOf(item.locationId,item.sha256))
+                registryOutcome(db,item,available&&(!pending||repaired))
                 db.execSQL("UPDATE "+frontier+" SET cursor=? WHERE id=1",arrayOf(item.locationId))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -926,12 +937,12 @@ internal object NexusPreviewPreparation {
         // a process/worker interruption never needs an in-memory epoch.
         val first=db.rawQuery("SELECT next_lane FROM registry_added_preview_frontier WHERE id=1",null)
             .use{it.moveToFirst();it.getInt(0)}
-        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%6))
+        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%7))
         var more=false
-        for(offset in 0..5){
+        for(offset in 0..6){
             if(stop()||Thread.currentThread().isInterrupted)return false
             if(SystemClock.elapsedRealtime()>=deadline)return true
-            when((first+offset)%6){
+            when((first+offset)%7){
                 0->{
                     val due=db.rawQuery("SELECT location,sha,attempt FROM registry_retries WHERE retry_at<=? ORDER BY retry_at,location LIMIT 4",
                         arrayOf(System.currentTimeMillis().toString())).use{rows->
@@ -993,6 +1004,19 @@ internal object NexusPreviewPreparation {
                     more=more||page.more
                 }
                 4->{integrityRegistry()}
+                5->{
+                    val (cursor,ceiling)=db.rawQuery("SELECT cursor,ceiling FROM registry_animation_preview_gap WHERE id=1",null)
+                        .use{it.moveToFirst();it.getLong(0) to it.getLong(1)}
+                    if(cursor>=ceiling)continue
+                    val page=registry.previewAnimationCandidatesThrough(cursor,ceiling,16)
+                    for(item in page.items){
+                        if(stop()||Thread.currentThread().isInterrupted)return false
+                        if(SystemClock.elapsedRealtime()>=deadline)return true
+                        inspectHistorical(item,"registry_animation_preview_gap")
+                    }
+                    db.execSQL("UPDATE registry_animation_preview_gap SET cursor=? WHERE id=1",arrayOf(page.cursor))
+                    more=more||page.more
+                }
                 else->{
                     val cursor=db.rawQuery("SELECT cursor FROM registry_frontier WHERE id=1",null).use{it.moveToFirst();it.getLong(0)}
                     val page=registry.previewCandidatesAfter(cursor,16)

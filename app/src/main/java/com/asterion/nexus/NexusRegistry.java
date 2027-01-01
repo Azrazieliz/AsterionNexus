@@ -4493,7 +4493,8 @@ public final class NexusRegistry {
     // art-package producers. Keep this exact subset separate for one-time
     // historical catch-up; do not revisit the entire retained Library.
     private static final String BOOK_PREVIEW_ADDED="(LOWER(l.display_name) LIKE '%.cbz' OR (l.source_kind='nexus-comic-release' AND LOWER(l.display_name) LIKE '%.zip'))";
-    private static final String ADDED_PREVIEW_FORMATS=BOOK_PREVIEW_ADDED+" OR LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.obj.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.fb2' OR LOWER(l.display_name) LIKE '%.mobi' OR LOWER(l.display_name) LIKE '%.azw' OR LOWER(l.display_name) LIKE '%.azw3'";
+    private static final String ANIMATION_PREVIEW_ADDED="(o.mime='image/x-ugoira' OR LOWER(l.display_name) LIKE '%.ugoira.zip' OR LOWER(l.display_name) LIKE '%.ugoira')";
+    private static final String ADDED_PREVIEW_FORMATS=BOOK_PREVIEW_ADDED+" OR "+ANIMATION_PREVIEW_ADDED+" OR LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.obj.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.fb2' OR LOWER(l.display_name) LIKE '%.mobi' OR LOWER(l.display_name) LIKE '%.azw' OR LOWER(l.display_name) LIKE '%.azw3'";
     private static final String ORIGINAL_PREVIEW_FORMATS="o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR o.mime LIKE 'audio/%' OR o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR o.mime LIKE '%comic%' OR o.mime IN ('application/x-cbz','application/x-cbr','application/vnd.rar') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.txt' OR LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.doc' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.csv' OR LOWER(l.display_name) LIKE '%.xlsx'";
     /** Metadata-only incremental coverage of registered preview-bearing originals. */
     public BookSeedPage previewCandidatesAfter(long after,int limit){
@@ -4513,6 +4514,12 @@ public final class NexusRegistry {
      * already behind the retained preview frontier, not unrelated media. */
     public BookSeedPage previewNewBookCandidatesThrough(long after,long ceiling,int limit){
         BookSeedPage page=previewCandidates(after,ceiling,limit,BOOK_PREVIEW_ADDED+" AND NOT ("+ORIGINAL_PREVIEW_FORMATS+")",true);
+        return page.more?page:new BookSeedPage(page.items,ceiling,false);
+    }
+    /** A historical timed animation could have a generic ZIP MIME or an
+     * interrupted ordinary-image preview. Revisit only that exact subset. */
+    public BookSeedPage previewAnimationCandidatesThrough(long after,long ceiling,int limit){
+        BookSeedPage page=previewCandidates(after,ceiling,limit,ANIMATION_PREVIEW_ADDED,true);
         return page.more?page:new BookSeedPage(page.items,ceiling,false);
     }
     private BookSeedPage previewCandidates(long after,long maximum,int limit,boolean addedOnly){
