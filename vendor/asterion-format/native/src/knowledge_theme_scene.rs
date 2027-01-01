@@ -711,6 +711,11 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             "semantic":"spatial","type":"separation","ports":{"first":{"requires":{"/fragment/role":"prop"}},"last":{"requires":{"/fragment/role":"prop"}}},
             "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"separate-x","from":"first","to":"last","minimum":0.15}}}}});
         let rows=super::super::interpretations::interpretations(&method,&selection,2,&mut b)?.unwrap();
+        assert_eq!(rows.len(),2);
+        // Keep both exact directional alternatives, never their impossible
+        // simultaneous reciprocal clearance. Only one fits the fixed image
+        // bounds of the subsequent actual observation.
+        for row in &rows{assert_eq!(row["sceneRealization"]["effects"].as_object().unwrap().len(),1);}
         let native=json!({"props":{"first":{"bounds":[0.4,0.2,0.6,0.4],"swatch":"ff0000"},
             "last":{"bounds":[0.5,0.2,0.7,0.4],"swatch":"00ff00"}}});
         let mut outcomes=Vec::new();

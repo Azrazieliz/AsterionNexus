@@ -248,6 +248,48 @@ fn coherent(edges:&[&Instance],b:&mut Budget<'_>)->Result<bool>{
         }
         if visited!=nodes.len(){return Ok(false);}
     }
+    // Authored directional scene effects imply executable orders even
+    // when the source has no separate "orders" declaration. A pair of
+    // reciprocal clearances is impossible for nondegenerate regions;
+    // a directional contact likewise requires positive center distance.
+    // Zero-margin alignment/ordering can coexist, so only reject cycles
+    // with an actual strict edge. Preserve the authored role and effect
+    // unchanged rather than synthesizing an additional signed relation.
+    let mut spatial:BTreeMap<&str,Vec<(&str,&str,u64)>>=BTreeMap::new();
+    for edge in edges{
+        for(axis,from,to)in &edge.orders{
+            if matches!(axis.as_str(),"horizontal"|"vertical"){
+                spatial.entry(axis).or_default().push((from,to,1));
+            }
+        }
+        let Some(effect)=&edge.scene_effect else{continue};
+        let minimum=effect["minimum"].as_f64().unwrap_or(0.);
+        let ordered=match effect["kind"].as_str(){
+            Some("left")=>Some(("horizontal",u64::from(minimum>0.))),
+            Some("above")=>Some(("vertical",u64::from(minimum>0.))),
+            Some("separate-x")=>Some(("horizontal",1)),
+            Some("separate-y")=>Some(("vertical",1)),
+            Some("touch")=>match effect["touchAxis"].as_str(){Some("horizontal")=>Some(("horizontal",1)),Some("vertical")=>Some(("vertical",1)),_=>None},
+            _=>None,
+        };
+        if let Some((axis,strict))=ordered{
+            b.branch()?;
+            spatial.entry(axis).or_default().push((operative::field(&effect["from"],"atom")?,operative::field(&effect["to"],"atom")?,strict));
+        }
+    }
+    for orders in spatial.values(){
+        let mut rank=orders.iter().flat_map(|(a,z,_)|[(*a,0u64),(*z,0u64)]).collect::<BTreeMap<_,_>>();
+        for step in 0..rank.len(){
+            let mut changed=false;
+            for &(a,z,strict)in orders{
+                b.charge(1,0)?;
+                let need=rank[a].checked_add(strict).ok_or("E_LIMIT: authored geometric order")?;
+                if need>rank[z]{*rank.get_mut(z).unwrap()=need;changed=true;}
+            }
+            if !changed{break;}
+            if step+1==rank.len(){return Ok(false);}
+        }
+    }
     // Relative visual area is a quantitative relationship, not an
     // extra arbitrary spatial order. A ratio product greater than one around a cycle
     // would require a region to be strictly larger than itself. Detect
