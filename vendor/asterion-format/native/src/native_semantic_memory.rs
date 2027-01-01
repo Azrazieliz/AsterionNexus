@@ -452,7 +452,6 @@ mod indexed_provenance_tests{
     #[test]
     fn exact_scoped_relation_index_retains_independent_proofs_and_dependency_tiers()->Result<()>{
         let cancel=AtomicBool::new(false);
-        let mut b=Budget::new(Default::default(),&cancel);
         let alias=atom("alias","scene-one",entity("Neri"),entity("N-17"));
         let relationship=atom("knows","scene-one",entity("N-17"),entity("Ivo"));
         let wanted=atom("knows","scene-one",entity("Neri"),entity("Ivo"));
@@ -470,8 +469,16 @@ mod indexed_provenance_tests{
             "variables":{"a":"person","x":"person","z":"person"},
             "premises":[atom("alias","scene-one",a.clone(),x.clone()),atom("knows","scene-one",x,z.clone())],
             "conclusion":atom("knows","scene-one",a,z)});
-        let initial=reason(&Value::Null,&json!({"signatures":{"alias":["person","person"],"knows":["person","person"]},
-            "addFacts":records,"addRules":[rule],"queries":[wanted,independent],"limits":{"joins":64}}),&mut b)?;
+        let request=json!({"signatures":{"alias":["person","person"],"knows":["person","person"]},
+            "addFacts":records,"addRules":[rule],"queries":[wanted,independent],"limits":{"joins":64}});
+        // Admit the actual 400 unrelated retained records across the three
+        // distinct revision computations; do not make a one-million-unit
+        // interactive query default masquerade as an adequate fixture grant.
+        // The small explicit 64-join frontier stays unchanged.
+        let extent=crate::native_program::value_bytes(&request,256<<20,0)?;
+        let grant=extent.checked_mul(32).ok_or("E_LIMIT: semantic fixture work extent")?;
+        let mut b=Budget::new(operative::Limits{work:grant,..Default::default()},&cancel);
+        let initial=reason(&Value::Null,&request,&mut b)?;
         assert_eq!(initial["complete"],true);
         assert_eq!(initial["answers"][0]["established"]["value"],"supported");
         assert_eq!(initial["answers"][0]["attributed"]["value"],"refuted");
