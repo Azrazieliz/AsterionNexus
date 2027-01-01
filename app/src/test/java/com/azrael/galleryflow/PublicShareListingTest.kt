@@ -49,6 +49,37 @@ class PublicShareListingTest {
         assertEquals(listOf(1,2),calls)
     }
 
+
+    @Test fun deepShareAndLatePageBeyondHistoricalLimitsAreActuallyInspected(){
+        val calls=mutableListOf<Pair<String,Int>>()
+        val resolver=TeraBoxResolver(object:HttpClient(){
+            override fun textResponse(url:String,referer:String?,accept:String,timeoutMs:Int):TextResponse{
+                if(url==share)return TextResponse("""<script>window.jsToken="fixture-token";</script>""",share,"text/html")
+                val query=URI(url).rawQuery.split('&').associate{val p=it.split('=',limit=2);p[0] to java.net.URLDecoder.decode(p[1],"UTF-8")}
+                val directory=query["dir"].orEmpty();val page=query.getValue("page").toInt()
+                calls.add(directory to page)
+                val depth=directory.count{it=='/'}
+                val list=JSONArray()
+                if(depth<7){
+                    val child=directory+"/nested"
+                    list.put(JSONObject().put("fs_id","folder-$depth").put("path",child).put("server_filename","nested").put("isdir",1))
+                }else if(page<=105){
+                    list.put(item(1000+page,"row-$page.txt"))
+                }else list.put(item(4000,"actual.zip",archive))
+                return TextResponse(JSONObject().put("errno",0).put("list",list).put("has_more",depth==7&&page<=105).toString(),url,"application/json")
+            }
+        })
+        assertEquals(archive,resolver.resolvePublicShareTarget(share,requireArchive=true).url)
+        assertEquals(113,calls.size)
+        assertEquals(106,calls.last().second)
+    }
+
+    @Test fun changedNonArchiveNameForSameIdentityCannotAuthorizeAnArchive(){
+        val rows=JSONArray().put(item(5,"rename.txt")).put(item(5,"actual.zip",archive))
+        assertThrows(AdapterException::class.java){
+            TeraBoxResolver(fake(mapOf(1 to rows),mutableListOf())).resolvePublicShareTarget(share,requireArchive=true)
+        }
+    }
     @Test fun authorizedEmptyListingDoesNotTryAlternateHosts(){
         val calls=mutableListOf<Int>()
         assertThrows(InteractiveProviderRequiredException::class.java){

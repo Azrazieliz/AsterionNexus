@@ -20,7 +20,10 @@ class TeraBoxResolver(private val http: HttpClient) {
     internal fun resolvePublicShareTarget(url:String,referer:String?=null,
                                           requireArchive:Boolean=false,
                                           openedLanding:HttpClient.TextResponse?=null):ResolvedGalleryOriginal {
-        val budget=GalleryAcquisitionBudget()
+        // Each request still has its ordinary finite timeout and cancellation.
+        // A complete large share is not an error merely because its inventory
+        // takes longer than one foreground metadata window.
+        val budget=GalleryAcquisitionBudget(durationMs=Long.MAX_VALUE)
         val landing=openedLanding?:http.textResponse(url,referer,timeoutMs=budget.nextTimeoutMs())
         if(!http.isTeraBoxHost(runCatching{URI(landing.finalUrl).host}.getOrNull().orEmpty()) ||
             !secureFileUrl(landing.finalUrl) || (requireArchive && !http.isReal4khdBridge(landing.finalUrl)))
@@ -56,10 +59,8 @@ class TeraBoxResolver(private val http: HttpClient) {
             jsToken = jsToken,
             shortUrl = shortUrl,
             logId = publishedLogId(html),
-            directory = null,
-            depth = 0,
             budget = budget,
-            visitedDirectories=hashSetOf()
+            requireArchive=requireArchive
         )
         if (files.isEmpty()) {
             throw InteractiveProviderRequiredException(
@@ -121,112 +122,163 @@ class TeraBoxResolver(private val http: HttpClient) {
         jsToken: String,
         shortUrl: String,
         logId: String?,
-        directory: String?,
-        depth: Int,
         budget:GalleryAcquisitionBudget,
-        visitedDirectories:MutableSet<String>
+        requireArchive:Boolean
     ): List<RemoteFile> {
-        budget.nextTimeoutMs()
-        if(depth>4)throw AdapterException("Share directory depth exceeds the bounded listing limit")
-        if(!visitedDirectories.add(directory.orEmpty()))return emptyList()
-        val queries=shareListQueries(jsToken,shortUrl,directory,logId)
-        val hosts=linkedSetOf(apiBase(sharePage),"https://www.1024tera.com",
-            "https://www.terabox.com","https://www.terabox.app")
+        // Iterative physical directory traversal, exact page-loop detection,
+        // and bounded per-page memory. Neither depth nor page count determines
+        // completeness. The available heap remains a genuine safety limit.
+        val visitedDirectories=HashSet<String>().apply{add("")}
+        val pending=java.util.ArrayDeque<String>().apply{add("")}
+        data class Candidate(var row:RemoteFile,var archive:Boolean,var conflict:Boolean=false)
+        val observations=HashMap<String,Candidate>()
+        var firstArchive:RemoteFile?=null
+        var firstMedia:RemoteFile?=null
+        var biggest:RemoteFile?=null
+        var knownRoute:ListRoute?=null
         var lastError="Share listing unavailable"
-        fun fetch(route:ListRoute,page:Int):JSONObject?{
-            val query=shareListQueries(jsToken,shortUrl,directory,logId,page)[route.variant]
-            val response=try{
-                http.textResponse("${route.base}/share/list?$query",sharePage,
-                    "application/json,text/plain,*/*",timeoutMs=budget.nextTimeoutMs())
-            }catch(t:Exception){
-                if(t is SyncCancelledException||t is InterruptedException||
-                    t is GalleryMetadataTimeoutException||Thread.currentThread().isInterrupted||
-                    com.asterion.nexus.NexusDownloadRecovery.requirement(t)!=null)throw t
-                if(t is HttpStatusException&&t.code in setOf(401,403,429))throw t
-                lastError="Share-list request failed: "+t.javaClass.simpleName
-                return null
-            }
-            if(response.finalUrl!=route.base+"/share/list?"+query)
-                throw AdapterException("Share listing redirected; reopen the publisher link")
-            val json=try{JSONObject(response.body)}catch(_:org.json.JSONException){
-                lastError="Share-list response was not JSON";return null
-            }
-            val errno=json.optInt("errno",-1)
-            if(errno!=0){
-                if(errno in setOf(400141,4000020,400210))throw InteractiveProviderRequiredException(
-                    "TeraBox",sharePage,"Share requires its normal website verification.")
-                lastError="Public share-list error $errno"
-                return null
-            }
-            if(json.optJSONArray("list")==null){
-                lastError="Share-list response omitted file metadata";return null
-            }
-            return json
-        }
-
-        // Discover the supported first-party request form once. Once a
-        // directory's page 1 succeeds, keep its route for all later pages.
-        // An authorized empty page is not a reason to try other hosts.
-        var route:ListRoute?=null
-        var first:JSONObject?=null
-        routeSearch@for(base in hosts)for(variant in queries.indices){
-            val candidate=ListRoute(base,variant)
-            val page=fetch(candidate,1)?:continue
-            route=candidate;first=page
-            break@routeSearch
-        }
-        val selected=route?:throw AdapterException(lastError)
-        var json=checkNotNull(first)
-        val files=ArrayList<RemoteFile>()
-        val seenPages=HashSet<List<String>>()
-        var pageNumber=1
-        while(true){
+        while(pending.isNotEmpty()){
             budget.nextTimeoutMs()
-            val list=json.getJSONArray("list")
-            val fingerprint=ArrayList<String>()
-            for(i in 0 until list.length()){
-                val item=list.optJSONObject(i)?:throw AdapterException("Invalid share file metadata")
-                val isDir=item.optInt("isdir",0)==1||item.optString("isdir")=="1"
-                val path=item.optString("path")
-                val name=item.optString("server_filename").ifBlank{path.substringAfterLast('/')}
-                val id=item.optString("fs_id").takeIf{it.isNotBlank()&&it!="0"}
-                    ?:path.takeIf{it.isNotBlank()}
-                    ?: (directory.orEmpty()+"/"+name)
-                fingerprint.add((if(isDir)"directory:" else "file:")+id)
-                if(isDir){
-                    if(path.isBlank())throw AdapterException("Share directory metadata is incomplete")
-                    files+=listFiles(sharePage,jsToken,shortUrl,logId,path,depth+1,budget,visitedDirectories)
-                }else{
-                    val size=when(val value=item.opt("size")){
-                        is Number->value.toLong()
-                        is String->value.toLongOrNull()?:0L
-                        else->0L
-                    }
-                    // Retain unavailable files as metadata so uniqueness is
-                    // established over the complete share, not usable links.
-                    if(name.isBlank())throw AdapterException("Share file name is missing; cannot verify the selected archive")
-                    val link=sequenceOf("dlink","downloadUrl","download_url","directUrl","direct_url")
-                        .map{item.optString(it)}.firstOrNull(::secureFileUrl).orEmpty()
-                    val md5=item.optString("md5").lowercase(Locale.ROOT)
-                        .takeIf{it.matches(Regex("[0-9a-f]{32}"))}
-                    files+=RemoteFile(name,link,size,id,path.takeIf{it.isNotBlank()},md5)
+            val directory=pending.removeFirst().ifBlank{null}
+            val queries=shareListQueries(jsToken,shortUrl,directory,logId)
+            val hosts=linkedSetOf(apiBase(sharePage),"https://www.1024tera.com",
+                "https://www.terabox.com","https://www.terabox.app")
+            var pageCharacters=0
+            fun fetch(route:ListRoute,page:Int):JSONObject?{
+                val query=shareListQueries(jsToken,shortUrl,directory,logId,page)[route.variant]
+                val response=try{
+                    http.textResponse("${route.base}/share/list?$query",sharePage,
+                        "application/json,text/plain,*/*",timeoutMs=budget.nextTimeoutMs())
+                }catch(t:Exception){
+                    if(t is SyncCancelledException||t is InterruptedException||
+                        t is GalleryMetadataTimeoutException||Thread.currentThread().isInterrupted||
+                        com.asterion.nexus.NexusDownloadRecovery.requirement(t)!=null)throw t
+                    if(t is HttpStatusException&&t.code in setOf(401,403,429))throw t
+                    lastError="Share-list request failed: "+t.javaClass.simpleName
+                    return null
                 }
+                if(response.finalUrl!=route.base+"/share/list?"+query)
+                    throw AdapterException("Share listing redirected; reopen the publisher link")
+                pageCharacters=response.body.length
+                val json=try{JSONObject(response.body)}catch(_:org.json.JSONException){
+                    lastError="Share-list response was not JSON";return null
+                }
+                val errno=json.optInt("errno",-1)
+                if(errno!=0){
+                    if(errno in setOf(400141,4000020,400210))throw InteractiveProviderRequiredException(
+                        "TeraBox",sharePage,"Share requires its normal website verification.")
+                    lastError="Public share-list error $errno"
+                    return null
+                }
+                if(json.optJSONArray("list")==null){
+                    lastError="Share-list response omitted file metadata";return null
+                }
+                return json
             }
-            if(list.length()>0&&!seenPages.add(fingerprint))
-                throw AdapterException("Share listing repeated a page; original identity is incomplete")
-            val more=when(val flag=json.opt("has_more")?:json.opt("hasMore")){
-                is Boolean->flag
-                is Number->flag.toInt()!=0
-                is String->when(flag.lowercase(Locale.ROOT)){"1","true"->true;"0","false"->false;else->list.length()>=100}
-                else->list.length()>=100
+
+            // Discover the supported first-party request form once. Once a
+            // directory's page 1 succeeds, keep its route for all later pages.
+            // An authorized empty page is not a reason to try other hosts.
+            var route:ListRoute?=null
+            var first:JSONObject?=null
+            val candidates=linkedSetOf<ListRoute>()
+            knownRoute?.takeIf{it.variant in queries.indices}?.let(candidates::add)
+            for(base in hosts)for(variant in queries.indices)candidates.add(ListRoute(base,variant))
+            for(candidate in candidates){
+                val page=fetch(candidate,1)?:continue
+                route=candidate;first=page
+                break
             }
-            if(!more)return files
-            if(list.length()==0||pageNumber>=100)
-                throw AdapterException("Share listing did not complete within the bounded page limit")
-            pageNumber++
-            SyncControl.updateMessage("Reading publisher share · page "+pageNumber)
-            json=fetch(selected,pageNumber)?:throw AdapterException("Share page $pageNumber unavailable: $lastError")
+            val selected=route?:throw AdapterException(lastError)
+            knownRoute=selected
+            var json=checkNotNull(first)
+            val seenPages=HashSet<String>()
+            var pageNumber=1
+            while(true){
+                budget.nextTimeoutMs()
+                val runtime=Runtime.getRuntime()
+                val available=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
+                // The currently loaded publisher response and its next decoded
+                // page need heap simultaneously. Retain the working edition and
+                // fail recoverably on real memory pressure rather than OOM.
+                val nextPageReserve=32L*pageCharacters.coerceAtLeast(1)
+                if(available<nextPageReserve)throw AdapterException("Share continuation awaits more working memory")
+                val list=json.getJSONArray("list")
+                val fingerprint=ArrayList<String>()
+                for(i in 0 until list.length()){
+                    val item=list.optJSONObject(i)?:throw AdapterException("Invalid share file metadata")
+                    val isDir=item.optInt("isdir",0)==1||item.optString("isdir")=="1"
+                    val path=item.optString("path")
+                    val name=item.optString("server_filename").ifBlank{path.substringAfterLast('/')}
+                    val id=item.optString("fs_id").takeIf{it.isNotBlank()&&it!="0"}
+                        ?:path.takeIf{it.isNotBlank()}
+                        ?: (directory.orEmpty()+"/"+name)
+                    fingerprint.add((if(isDir)"directory:" else "file:")+id)
+                    if(isDir){
+                        if(path.isBlank())throw AdapterException("Share directory metadata is incomplete")
+                        if(visitedDirectories.add(path))pending.addLast(path)
+                    }else{
+                        val size=when(val value=item.opt("size")){
+                            is Number->value.toLong()
+                            is String->value.toLongOrNull()?:0L
+                            else->0L
+                        }
+                        // Retain unavailable files as metadata so uniqueness is
+                        // established over the complete share, not usable links.
+                        if(name.isBlank())throw AdapterException("Share file name is missing; cannot verify the selected archive")
+                        val link=sequenceOf("dlink","downloadUrl","download_url","directUrl","direct_url")
+                            .map{item.optString(it)}.firstOrNull(::secureFileUrl).orEmpty()
+                        val md5=item.optString("md5").lowercase(Locale.ROOT)
+                            .takeIf{it.matches(Regex("[0-9a-f]{32}"))}
+                        val row=RemoteFile(name,link,size,id,path.takeIf{it.isNotBlank()},md5)
+                        if(requireArchive){
+                            // A repeated exact identity can expose its link later.
+                            // Preserve all conflicting name/extent/path/digest
+                            // facts, even if an earlier row was a nonarchive.
+                            val observed=observations[id]
+                            if(observed==null)observations[id]=Candidate(row,isArchive(name))
+                            else{
+                                val old=observed.row
+                                observed.archive=observed.archive||isArchive(name)
+                                observed.conflict=observed.conflict||old.name!=name||
+                                    old.size>0&&size>0&&old.size!=size||
+                                    old.path!=null&&row.path!=null&&old.path!=row.path||
+                                    old.md5!=null&&md5!=null&&old.md5!=md5
+                                observed.row=old.copy(url=row.url.ifBlank{old.url},size=old.size.takeIf{it>0}?:size,
+                                    path=old.path?:row.path,md5=old.md5?:md5)
+                            }
+                        }else if(link.isNotBlank()){
+                            if(firstArchive==null&&isArchive(name))firstArchive=row
+                            if(firstMedia==null&&isMedia(name))firstMedia=row
+                            if(biggest==null||size>checkNotNull(biggest).size)biggest=row
+                        }
+                    }
+                }
+                val pageHash=java.security.MessageDigest.getInstance("SHA-256")
+                for(identity in fingerprint){
+                    val data=identity.toByteArray(Charsets.UTF_8)
+                    pageHash.update(java.nio.ByteBuffer.allocate(4).putInt(data.size).array());pageHash.update(data)
+                }
+                val key=java.util.Base64.getEncoder().encodeToString(pageHash.digest())
+                if(list.length()>0&&!seenPages.add(key))
+                    throw AdapterException("Share listing repeated a page; original identity is incomplete")
+                val more=when(val flag=json.opt("has_more")?:json.opt("hasMore")){
+                    is Boolean->flag
+                    is Number->flag.toInt()!=0
+                    is String->when(flag.lowercase(Locale.ROOT)){"1","true"->true;"0","false"->false;else->list.length()>=100}
+                    else->list.length()>=100
+                }
+                if(!more)break
+                if(list.length()==0)throw AdapterException("Share announced more pages without file metadata")
+                pageNumber=Math.addExact(pageNumber,1)
+                SyncControl.updateMessage("Reading publisher share · page "+pageNumber)
+                json=fetch(selected,pageNumber)?:throw AdapterException("Share page $pageNumber unavailable: $lastError")
+            }
         }
+        return if(requireArchive)observations.values.filter{it.archive}.map{
+            if(it.conflict)throw AdapterException("TeraBox archive changed during inspection; reopen this album")
+            it.row
+        } else listOfNotNull(firstArchive,firstMedia,biggest).distinct()
     }
 
     /** Equivalent first-party public-share forms, in conservative order.
@@ -235,7 +287,7 @@ class TeraBoxResolver(private val http: HttpClient) {
     internal fun shareListQueries(
         token:String,shortUrl:String,dir:String?,publishedLogId:String?=null,page:Int=1
     ):List<String> {
-        require(token.length in 4..512 && shortUrl.length in 3..250 && page in 1..100)
+        require(token.length in 4..512 && shortUrl.length in 3..250 && page>=1)
         val standard=linkedMapOf(
             "app_id" to "250528",
             "jsToken" to token,
