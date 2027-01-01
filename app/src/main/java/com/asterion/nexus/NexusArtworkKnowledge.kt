@@ -340,18 +340,19 @@ internal object NexusArtworkKnowledge {
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
     fun validateThemeControls(c:Context,selected:List<JSONObject>,plan:NexusArtworkPlan,signal:CancellationSignal){
-        val row=selected.singleOrNull{it.optString("profile")=="K03"}?:return
-        val choice=plan.themeSelections[row.getString("namespace")]?:return
+        for(row in selected.filter{it.optString("profile")=="K03"}){
+        val choice=plan.themeSelections[row.getString("namespace")]?:continue
         val actual=source(c,row,signal)
         if("theme.construct" !in actual.exports){
             require(choice.version==null&&choice.scores.isEmpty()&&choice.choices.isEmpty()){"This Theme has no editable native construction controls"}
-            return
+            continue
         }
         val theme=actual.data.getJSONObject("theme")
         val versions=theme.getJSONObject("versions")
         val version=choice.version?:theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
         require(versions.has(version)){"The selected Theme version is no longer available"}
         scoreContext(versions.getJSONObject(version),choice.scores,choice.choices)
+        }
     }
     fun validateThemeCombination(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String){
         if(selected.count{it.optString("profile")=="K03"}<2)return
@@ -363,7 +364,6 @@ internal object NexusArtworkKnowledge {
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K04"))require(selected.count{it.getString("profile")==role}<=1)
         val themeRows=selected.filter{it.optString("profile")=="K03"}
-        require(themeRows.size<=1||profile in setOf("E01","E02")){"This executable cannot yet reconcile multiple independent Theme scenes"}
         require(plan.themeSelections.keys.all{key->themeRows.any{it.optString("namespace")==key}}){"A selected Theme version has no matching exact file"}
         require(themeRows.size<=1||themeRows.all(::typedConstruction)&&themeRows.count{it.optBoolean("visual")}<=1) {
             "Multiple Themes require independently executable construction files. Multiple independent legacy visual operators cannot yet share the Theme role."
@@ -376,6 +376,8 @@ internal object NexusArtworkKnowledge {
         val themes=sources.filter{it.pin.getString("profile")=="K03"}
         val labels=mutableListOf<String>()
         val versionLabels=mutableListOf<String>()
+        val spatialCombination=themes.size>1&&profile in setOf("E03","E04")
+        val themeSources=JSONArray()
         var scene:JSONObject?=null
         var physicalReference:JSONObject?=null
         var verifiedEffects:JSONArray?=null
@@ -399,7 +401,7 @@ internal object NexusArtworkKnowledge {
                 // These are binding creation-time owner values. Adjustable
                 // runtime task-context controls remain independent; do not
                 // redraw the Theme or pass guessed values for omitted X.
-                if(primary)frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
+                if(primary&&!spatialCombination)frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
                 val requestContext=scoreContext(selectedVersion,selectedThemeScores,choice?.choices.orEmpty()).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
                 val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.let{it.optJSONObject("sceneRealization")!=null||it.optJSONObject("learnedSceneRealization")!=null}==true
@@ -437,7 +439,9 @@ internal object NexusArtworkKnowledge {
                 // to the very same complete native scene. The second proof
                 // remains separately retained. A disjoint physical merge
                 // requires authority verification over the resulting scene.
-                if(!primary){
+                if(!primary&&spatialCombination){
+                    scene=NexusSpatialThemeComposition.combine(checkNotNull(scene),nativeScene)
+                }else if(!primary){
                     require(p.canonical(checkNotNull(scene))==p.canonical(nativeScene)){
                         "Selected Themes resolve to different physical scenes: ${theme.row.optString("title")}. Keep the selection and change the conflicting Theme/version or controls."
                     }
@@ -463,7 +467,12 @@ internal object NexusArtworkKnowledge {
                         frozenScores?.let{put("themeCreationScores",p.copy(it))}
                         selectedRealization?.let{put("authoredSceneRealization",it)}
                     })
-                if(primary)context.put("themeVersion",version)
+                if(primary&&!spatialCombination)context.put("themeVersion",version)
+                if(spatialCombination)themeSources.put(JSONObject().put("authority",theme.pin)
+                    .put("version",version).put("constructionDigest",constructionDigest).apply{
+                        frozenScores?.let{put("creationScores",p.copy(it))}
+                        put("taskContext",requestContext.apply{remove("characterKnowledge")})
+                    })
                 selectedVersion.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}?.let(versionLabels::add)
             }else{
                 // Older signed visual studies are still usable as the observed
@@ -472,6 +481,15 @@ internal object NexusArtworkKnowledge {
                 labels.clear();labels.add(theme.row.getString("title"))
                 evidence.put(JSONObject().put("source",theme.pin).put("scope","legacy-visual-study"))
             }
+        }
+        if(spatialCombination){
+            // Each exact native source is separately verified by its own
+            // signed closure. This is a structural compatible union, not
+            // evidence that its combined rendering or physics is qualified.
+            context.put("themeConstructionSources",themeSources).put("themeComposition",JSONObject()
+                .put("schema","nexus.independent-theme-composition/1")
+                .put("nativeSceneSha256",p.digest(checkNotNull(scene)))
+                .put("jointPhysicalQualification",false))
         }
         if(labels.isNotEmpty())context.put("themeStudy",labels.joinToString("; "))
         if(versionLabels.isNotEmpty())context.put("themeVersionLabel",versionLabels.joinToString("; "))

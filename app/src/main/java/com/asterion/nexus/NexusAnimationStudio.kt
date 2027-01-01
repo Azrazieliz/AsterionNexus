@@ -213,7 +213,7 @@ import org.json.JSONObject
             run{
                 val id=row.getString("namespace")
                 selected=if(selected.any{it.getString("sha256")==row.getString("sha256")})selected.filterNot{it.getString("namespace")==id}
-                    else selected.filterNot{it.getString("namespace")==id||(role !in setOf("K01","K06")&&it.getString("profile")==role)}+row
+                    else selected.filterNot{it.getString("namespace")==id||(role !in setOf("K01","K03","K06")&&it.getString("profile")==role)}+row
                 missingSelections=missingSelections.filterNot{it.first.optString("namespace")==id}
                 draft.choose(selected+missingSelections.map{it.first})
                 selectionUnavailable=missingSelections.isNotEmpty()||draft.text("retainedModel").isNotBlank()&&rigModel==null

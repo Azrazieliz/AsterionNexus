@@ -114,7 +114,7 @@ internal object NexusGeometryProduction {
             require(actual.optString("project").let{it.isBlank()||it==project.orEmpty()})
             actual
         }
-        for(role in roles.drop(1))require(exact.count{it.getString("profile")==role}<=1)
+        for(role in listOf("K02","K04"))require(exact.count{it.getString("profile")==role}<=1)
         return exact
     }
     fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
@@ -420,7 +420,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
             run{
                 val id=row.getString("namespace")
                 selected=if(selected.any{it.getString("sha256")==row.getString("sha256")})selected.filterNot{it.getString("namespace")==id}
-                    else selected.filterNot{it.getString("namespace")==id||(role!="K01"&&it.getString("profile")==role)}+row
+                    else selected.filterNot{it.getString("namespace")==id||(role !in setOf("K01","K03")&&it.getString("profile")==role)}+row
                 missingSelections=missingSelections.filterNot{it.first.optString("namespace")==id}
                 draft.choose(selected+missingSelections.map{it.first})
                 selectionUnavailable=missingSelections.isNotEmpty()
