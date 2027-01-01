@@ -20,7 +20,14 @@ pub(super) fn topology(arch:&Value)->Result<usize>{
     if arch["programs"].as_object().is_none_or(|m|m.len()!=1)||digest(&arch["boundaries"])?!=BOUNDARIES{return Err("E_MODEL: exact Writing continuation boundaries".into())}
     let g=digest(&arch["programs"]["writing.library-continuation"])?;
     let Some((i,(_,parameters,limits,owned,names)))=APPROVED.iter().enumerate().find(|(_,r)|r.0==g)else{return Err("E_MODEL: approved native Writing continuation graph".into())};
-    if digest(&arch["parameters"])?!=*parameters||digest(&arch["limits"])?!=*limits||
+    let actual_parameters=digest(&arch["parameters"])?;
+    // The checked-in v7 shared parameter catalog is independently reproduced
+    // byte-for-byte by export_nexus_writing_library.py and is an exact subset
+    // of the full v7 target. Preserve the previously admitted signed catalog
+    // as well; neither pin admits an arbitrary same-size replacement.
+    let exact_parameters=actual_parameters==*parameters||
+        (i==6&&actual_parameters=="fe8280c192e4cc8fa5466001c6fd8186ea7e1fbb7ea8566c7ae9f1732e91c43d");
+    if !exact_parameters||digest(&arch["limits"])?!=*limits||
         digest(&source["ownedArchitecture"])?!=*owned||digest(&source["parameterNames"])?!=*names{
         return Err("E_MODEL: exact approved Writing continuation parameter/architecture roster".into())
     }
@@ -97,6 +104,10 @@ pub(super) fn transferred_count(source:&Value)->Result<usize>{
             let target=full["architecture"]["parameters"].as_object().unwrap();
             assert!(architecture["parameters"].as_object().unwrap().iter().all(|(k,v)|target.get(k)==Some(v)));
             let mut changed=architecture.clone();changed["source"]["ownedArchitecture"]["depth"]=json!(99);
+            assert!(topology(&changed).is_err());
+            let mut changed=architecture.clone();
+            let parameter=changed["parameters"].as_object_mut().unwrap().values_mut().next().unwrap();
+            parameter["trainable"]=json!(!parameter["trainable"].as_bool().unwrap());
             assert!(topology(&changed).is_err());
         }Ok(())
     }

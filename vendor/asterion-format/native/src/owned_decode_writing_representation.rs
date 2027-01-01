@@ -12,7 +12,7 @@ pub(super) fn masked_encoder(graph:&Value,input:&str,pad:usize,extent:usize)->bo
     let Some(rows)=graph["nodes"].as_array()else{return false};
     if extent<2||graph["inputs"].as_object().is_none_or(|v|v.len()!=1)||
         graph["inputs"][input]["shape"]!=json!([1,extent]){return false;}
-    let mut pad_masks=BTreeSet::<&str>::new();let mut masks=BTreeSet::<&str>::new();let mut attention=0usize;
+    let mut pad_masks=BTreeSet::<&str>::new();let mut masks=BTreeSet::<&str>::new();let mut row_masks=BTreeSet::<&str>::new();let mut attention=0usize;
     for row in rows{
         let Some(id)=row["id"].as_str()else{return false};
         let Some(op)=row["op"].as_str()else{return false};
@@ -27,8 +27,10 @@ pub(super) fn masked_encoder(graph:&Value,input:&str,pad:usize,extent:usize)->bo
             },
             "reshape"=>{
                 if args.len()!=1||!args[0].as_str().is_some_and(|id|pad_masks.contains(id))||
-                    shape!=&json!([1,1,1,extent])||row["attrs"]["shape"]!=*shape{return false}
-                masks.insert(id);
+                    row["attrs"]["shape"]!=*shape{return false}
+                if shape==&json!([1,1,1,extent]){masks.insert(id);}
+                else if shape==&json!([1,extent,1]){row_masks.insert(id);}
+                else{return false}
             },
             "attention"=>{
                 if args.len()!=4||!args[3].as_str().is_some_and(|id|masks.contains(id)){return false}
@@ -40,6 +42,14 @@ pub(super) fn masked_encoder(graph:&Value,input:&str,pad:usize,extent:usize)->bo
             "embedding"|"add"|"rms_norm"|"linear"|"silu"|"mul"=>{},
             _=>return false,
         }
+        // The actual encoder's final per-token mask is a separate broadcast
+        // [1, rows, 1], not an attention-key mask. Admit that row-local
+        // multiplication only; a reduction or key-mask misuse is unsafe.
+        if args.iter().any(|a|a.as_str().is_some_and(|v|row_masks.contains(v)))&&
+            (op!="mul"||args.len()!=2||args.iter().filter(|a|a.as_str().is_some_and(|v|row_masks.contains(v))).count()!=1){
+            return false;
+        }
+        if args.iter().any(|a|a.as_str().is_some_and(|v|masks.contains(v)))&&op!="attention"{return false}
         // Except the mask constructions, every transient must stay on the
         // same exact token axis. A hidden reduction across rows is refused.
         if !matches!(op,"not_equal"|"reshape")&&
@@ -145,6 +155,11 @@ pub(super) fn pool(output:&Tensor,token_count:usize,b:&mut Budget,c:&AtomicBool)
             let mut changed=encoder.clone();
             let attention=changed["nodes"].as_array_mut().unwrap().iter_mut().find(|r|r["op"]=="attention").unwrap();
             attention["inputs"].as_array_mut().unwrap().pop();
+            assert!(!masked_encoder(&changed,"tokens",0,2944));
+            let mut changed=encoder.clone();
+            let row_mask=changed["nodes"].as_array_mut().unwrap().iter_mut()
+                .find(|r|r["op"]=="reshape"&&r["shape"]==json!([1,2944,1])).unwrap();
+            row_mask["shape"]=json!([1,1,2944]);row_mask["attrs"]["shape"]=row_mask["shape"].clone();
             assert!(!masked_encoder(&changed,"tokens",0,2944));
         }
         Ok(())
