@@ -286,6 +286,7 @@ jobs:
           python3 -m unittest test_knowledge_portable.PortableKnowledgeTests.test_authored_fixed_only_selection_does_not_draw_or_materialize_unknown_input -v || status=1
           python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_direct_signed_methodology_constructs_over_64_concepts_and_reopens_once -v || status=1
           python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_independent_signed_population_keeps_scoped_repeated_selections_and_exact_artifacts -v || status=1
+          python3 -m unittest test_methodology_laboratory.MethodologyLaboratoryTests.test_signed_scoped_semantic_evidence_retracts_only_dependent_conclusions -v || status=1
           python3 ../../scripts/check_owner_k02_bundles.py --native-library "$ASTERION_NATIVE_LIBRARY" || status=1
           if (( status != 0 )); then exit "$status"; fi
           echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"

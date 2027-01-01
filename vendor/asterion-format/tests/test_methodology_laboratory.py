@@ -51,7 +51,7 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         self.resources = {"work": 80_000_000, "read_bytes": 256 << 20, "output_bytes": 16 << 20,
             "memory_bytes": 256 << 20, "wall_nanos": 120_000_000_000, "cpu_nanos": 120_000_000_000}
 
-    def fixture(self, *, role_search=False, repair=False, assignments=8, materialize=False, reject_leaf=False, direct=False):
+    def fixture(self, *, role_search=False, repair=False, assignments=8, materialize=False, reject_leaf=False, direct=False, semantic_probe=False):
         profile_code = "K02" if direct else "K07"
         item = WorkItem("authored-Laboratory-regression", profile_code, "original", None, (), self.namespace,
             "local-mathematical-fixture", ("native-law-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
@@ -195,6 +195,12 @@ class MethodologyLaboratoryTests(unittest.TestCase):
                 "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy")
             assembly.object("methodology/laboratory", "methodology:laboratory", {"selectionPolicy": methodology["selectionPolicy"],
                 "actions": {"Create": {"operation": "methodology.produce", "taskOperation": "methodology.produce-task"}}}, role="methodology.laboratory")
+        if semantic_probe:
+            # Exercise the actual signed portable instruction with an open
+            # typed semantic request, rather than a host-side replacement.
+            assembly.program("reason-probe", Program(R(result={"op": "semantic.reason",
+                "state": I("/state"), "request": I("/request")})),
+                ordinary_contract("semantic-probe", "reason", ["state", "request"], ["result"], nullable=["state"]))
         assembly.object("asterion.profile", "asterion:profile", {"content": assembly.content, "data": {"methodology": methodology}, "operations": assembly.operations})
         native = assembly.finish()
         exports = {**native["exports"], "asterion.profile": {"object": profile, "contract": ordinary_contract("regression", "profile", [], ["native"]),
@@ -501,3 +507,51 @@ class MethodologyLaboratoryTests(unittest.TestCase):
             self.assertIsNone(evidence["mixedInteraction"])
             self.assertEqual(evidence["incompleteCounterfactuals"][0]["mask"], 0)
 
+    def test_signed_scoped_semantic_evidence_retracts_only_dependent_conclusions(self):
+        # A relational arithmetic fixture isn't natural-language recognition.
+        # It qualifies exact source custody, context and retraction on the
+        # actual signed instruction from a reopened file.
+        self.fixture(direct=True, semantic_probe=True)
+        def entity(name):
+            return {"type": "person", "entity": name}
+        def atom(predicate, scope, left, right, negative=False):
+            return {"predicate": predicate, "scope": scope, "negative": negative, "arguments": [left, right]}
+        def source(identity, origin, observed):
+            return {"id": identity, "origin": origin, "sources": ["passage:" + identity], "atom": observed}
+        alias = atom("alias", "scene-one", entity("Neri"), entity("N-17"))
+        relation = atom("knows", "scene-one", entity("N-17"), entity("Ivo"))
+        wanted = atom("knows", "scene-one", entity("Neri"), entity("Ivo"))
+        independent = atom("knows", "scene-two", entity("Neri"), entity("Ivo"))
+        opposing = {**wanted, "negative": True}
+        records = [source("alias-attestation-a", "observed", alias), source("alias-attestation-b", "observed", alias),
+            source("alias-hypothesis", "hypothesis", alias), source("relation", "observed", relation),
+            source("same-label-other-scope", "observed", independent), source("mistaken-attribution", "source-assertion", opposing)]
+        for index in range(400):
+            records.append(source(f"other-{index}", "observed", atom("knows", "unrelated", entity(f"person-{index}"), entity("Ivo"))))
+        a, x, z = ({"var": label} for label in ("a", "x", "z"))
+        rule = {"id": "scoped-alias-rule", "origin": "observed", "sources": ["authored:scope-rule"],
+            "variables": {"a": "person", "x": "person", "z": "person"},
+            "premises": [atom("alias", "scene-one", a, x), atom("knows", "scene-one", x, z)],
+            "conclusion": atom("knows", "scene-one", a, z)}
+        def call(state, request):
+            with self.open() as session:
+                return session.request({"method": "nativeInvoke", "operation": "reason-probe",
+                    "inputs": {"state": state, "request": request}})["result"]["result"]
+        initial = call(None, {"signatures": {"alias": ["person", "person"], "knows": ["person", "person"]},
+            "addFacts": records, "addRules": [rule], "queries": [wanted, independent], "limits": {"joins": 64}})
+        self.assertTrue(initial["complete"])
+        self.assertEqual(initial["answers"][0]["established"]["value"], "supported")
+        self.assertEqual(initial["answers"][0]["attributed"]["value"], "refuted")
+        base = next(f for f in initial["conclusions"] if f["atom"] == alias and f["evidenceTier"] == 0)
+        self.assertEqual(base["proof"]["record"], "alias-attestation-a")
+        self.assertEqual(base["additionalSourceProofs"][0]["record"], "alias-attestation-b")
+        inferred = next(f for f in initial["conclusions"] if f["atom"] == wanted and f["evidenceTier"] == 2)
+        self.assertEqual(inferred["proof"]["premiseTiers"], [2, 0])
+        first = call(initial["memory"], {"baseRevision": initial["memory"]["revision"],
+            "removeFacts": ["alias-attestation-a"], "queries": [wanted, independent], "limits": {"joins": 64}})
+        self.assertEqual(first["answers"], initial["answers"])
+        next_revision = call(first["memory"], {"baseRevision": first["memory"]["revision"],
+            "removeFacts": ["alias-attestation-b"], "queries": [wanted, independent], "limits": {"joins": 64}})
+        self.assertEqual(next_revision["answers"][0]["established"]["value"], "unknown")
+        self.assertEqual(next_revision["answers"][0]["hypothetical"]["value"], "supported")
+        self.assertEqual(next_revision["answers"][1], initial["answers"][1])
