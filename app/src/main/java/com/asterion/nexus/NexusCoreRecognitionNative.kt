@@ -338,10 +338,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 val current=semanticTerm(reader,pin,family,term,signal,signal::throwIfCanceled)?:continue
                 val name=current.takeIf{it.optString("lifecycle")=="active"}?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:continue
                 names[term]=JSONObject().put("name",name).put("taxonomyScope",current.optString("taxonomyScope"))
-                if(current.optString("taxonomyScope")=="image"&&p.sha.matches(current.optString("entryDigest")))
-                    names.getValue(term).put("taxonomyPin",JSONObject().put("schema","nexus.signed-k07-image-term/1").put("namespace",pin.namespace)
+                if(current.optString("taxonomyScope") in setOf("image","subject")&&p.sha.matches(current.optString("entryDigest")))
+                    names.getValue(term).put("taxonomyPin",JSONObject().put("schema","nexus.signed-k07-${current.getString("taxonomyScope")}-term/1").put("namespace",pin.namespace)
                         .put("revision",pin.revision).put("sha256",pin.sha).put("entryDigest",current.getString("entryDigest"))
-                        .put("term",term).put("family",family).put("name",name).put("scope","image").put("canonicalWrite",false))
+                        .put("term",term).put("family",family).put("name",name).put("scope",current.getString("taxonomyScope")).put("canonicalWrite",false))
             }
         }
         require(catalog()==pin)
@@ -809,6 +809,18 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             signal.throwIfCanceled();current();require(ordinaryCurrent(ref))
             return CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),emptyList(),null,true,evidence.toString(),null)
         }
+        // Acquire the ordinary raw proposal before opening the signed
+        // E08 task, so both native models never compete for resident memory.
+        // Its actual bounds can then be checked against the signed task's
+        // original-coordinate support during that same existing opening.
+        val ordinarySemantic=try{
+            NexusRawOrdinaryE08Motifs.semanticQuery(c,original.file,original.sha,original.bytes,signal)?.also{
+                try{ordinarySemanticNames(it,signal)}catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();current()}
+            }
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();current();null}
+        current()
         var localTaxonomy:NexusPrivateReviewSource.Binding?=null
         val base=open(ref,signal,current){native,pin,card,roster,rows->
             localTaxonomy=rows.single{it.profile=="K07"}
@@ -1055,6 +1067,23 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     val row=observedTags.getJSONObject(i);row.put("name",knownNames[row.getString("term")]?:row.getString("term"))
                 }
                 evidence.put("nativeSubjectSlots",slots)
+                ordinarySemantic?.let{semantic->
+                    try{
+                        NexusE08SubjectAssociation.associate(semantic,original.sha,rows.single{it.profile=="K07"}.sha,
+                            task.id,id,checkpoint,slots,groups,{region->
+                                signal.throwIfCanceled();current()
+                                val root="/payload/measurements/measurements/$region"
+                                val source=query(native,pin,id,"$root/source") as? JSONObject?:return@associate null
+                                val encoding=query(native,pin,id,"$root/support/sourcePixelIndexEncoding") as? String?:return@associate null
+                                val extent=query(native,pin,id,"$root/support/sourceExtent") as? JSONArray?:return@associate null
+                                val runs=query(native,pin,id,"$root/support/sourcePixelRuns") as? JSONArray?:return@associate null
+                                val count=(query(native,pin,id,"$root/support/sourcePixelCount") as? Number)?.toLong()?:return@associate null
+                                JSONObject().put("source",source.getString("sha256")).put("encoding",encoding).put("extent",extent)
+                                    .put("runs",runs).put("count",count)
+                            }){signal.throwIfCanceled();current()}
+                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();current()}
+                }
             }
             evidence.put("acceptedTags",observedTags)
             if(state=="grounded-interpretation")try{
@@ -1068,10 +1097,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),tags,null,
                 state!="grounded-interpretation",evidence.toString(),filing)
         }
-        // The signed E08 session is closed before the separate acquired
-        // raw encoder evaluates its already-qualified local contrasts.
-        // This releases the ordinary model's native memory and avoids a
-        // second original acquisition. Failure does not block ordinary E08.
+        // The signed E08 session has closed. Optional additional acquired
+        // contrast routes can use the same staged original without competing
+        // for its native memory; failure does not block ordinary E08.
         val evidence=base.nativeRecognition?.let(::JSONObject)?:return base
         val families=NexusRawAttributeEvidence.unresolved(evidence)
         val taxonomy=localTaxonomy
@@ -1085,15 +1113,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             try{NexusE08RawApertures.provisional(c,original.file,original.sha,original.bytes,taxonomy,families,signal,current)}
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();current();null}
-        val ordinarySemantic=try{NexusRawOrdinaryE08Motifs.semanticQuery(c,original.file,original.sha,original.bytes,signal)}
-            catch(cancel:android.os.OperationCanceledException){throw cancel}
-            catch(_:Exception){signal.throwIfCanceled();current();null}
         if(provisional==null&&named==null&&ordinarySemantic==null)return base
         current()
-        ordinarySemantic?.let{
-            try{ordinarySemanticNames(it,signal)}catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
-            evidence.put("ordinarySemanticCandidates",it)
-        }
+        ordinarySemantic?.let{evidence.put("ordinarySemanticCandidates",it)}
         provisional?.let{evidence.put("provisionalLocalAttributes",it)}
         named?.let{evidence.put("groundedOpenConcepts",it)}
         return base.copy(receiptSha=p.digest(evidence),nativeRecognition=evidence.toString())

@@ -503,7 +503,7 @@ internal object NexusE08OrdinarySemantic {
             if(!complete)break
         }
         return JSONObject().put("schema","nexus.e08-ordinary-semantic-candidates/1").put("source",query.sha)
-            .put("bankScope",scope).put("basis",basis).put("testedModels",tested).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
+            .put("bankScope",scope).put("basis",basis).put("sourceExtent",query.projection.getJSONArray("sourceExtent")).put("testedModels",tested).put("observations",JSONArray(observations.values.toList())).put("retrievalComplete",complete)
             .put("canonicalWrite",false).put("automaticFilingAuthority",false).put("semanticLabelEstablished",false)
     }
 }

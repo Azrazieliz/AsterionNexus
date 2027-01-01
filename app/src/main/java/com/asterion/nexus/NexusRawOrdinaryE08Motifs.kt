@@ -712,7 +712,19 @@ internal object NexusRawOrdinaryE08Motifs {
         val query=NexusE08OrdinarySemantic.Source(0,sha,bytes,pin,value)
         NexusE08OrdinarySemantic.observe(c,db,scope,b.key,query,signal,{id->semanticSource(db,scope,b.key,id)}){source,models->
             run(c,b,"semantic-observe",JSONArray().put(source),signal){it.put("models",models)}.getJSONObject("ordinarySemantic")
-        }?.also{if(expected!=null)require(semanticSelection(c)==expected)}
+        }?.also{
+            // ImageDecoder may apply EXIF rotation/transpose; the signed
+            // E08 original-run frame must not be equated to an oriented
+            // rectangle without independently checking identity orientation.
+            val normal=runCatching{
+                val exif=android.media.ExifInterface(file.absolutePath)
+                val orientation=exif.getAttribute(android.media.ExifInterface.TAG_ORIENTATION)
+                orientation==null||orientation.toIntOrNull()==android.media.ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(false)
+            it.put("coordinateFrameVerified",normal)
+            if(normal)it.put("coordinateFrame","original-top-left-y-down-unrotated")
+            if(expected!=null)require(semanticSelection(c)==expected)
+        }
     }
 
     /** Reuse already staged exact original bytes, including when a legacy

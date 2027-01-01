@@ -42,10 +42,12 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
         if(!active)return true
         // Unknown canonical metadata cannot prove either positive or negative membership.
         if(facts==null)return false
+        val inferredAttributes=facts.inferredSubjectTags.values.flatten().toSet()
+        val allSubjectAttributes=facts.subjectAttributeTags+inferredAttributes
         fun test(t:NexusGalleryTerm,subject:Set<String>?=null)=when(t.kind){
             "series"->t.id in facts.series
             "character"->t.id in facts.characters
-            "tag"->t.id in (if(subject!=null&&t.id in facts.subjectAttributeTags)subject else facts.tags+facts.inferredImageTags)
+            "tag"->t.id in (if(subject!=null&&t.id in allSubjectAttributes)subject else facts.tags+facts.inferredImageTags+inferredAttributes)
             else->false
         }
         fun accepts(subject:Set<String>?):Boolean {
@@ -54,13 +56,13 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
                 terms.filter{it.condition==NexusGalleryCondition.NOT}.none{test(it,subject)}&&
                 (alternatives.isEmpty()||alternatives.any{test(it,subject)})
         }
-        if(!sameSubject||terms.none{it.kind=="tag"&&it.id in facts.subjectAttributeTags})return accepts(null)
+        if(!sameSubject||terms.none{it.kind=="tag"&&it.id in allSubjectAttributes})return accepts(null)
         // Multiple character requirements remain whole-image requirements.
         // If a specific character was selected, however, the same-subject
         // trait conjunction has to be witnessed on a selected character.
         val requested=terms.filter{it.kind=="character"&&it.condition!=NexusGalleryCondition.NOT}.map{it.id}.toSet()
         return facts.subjectTags.withIndex().any{(i,tags)->
-            (requested.isEmpty()||facts.subjectCharacters.getOrNull(i)?.let(requested::contains)==true)&&accepts(tags)
+            (requested.isEmpty()||facts.subjectCharacters.getOrNull(i)?.let(requested::contains)==true)&&accepts(tags+facts.inferredSubjectTags[i].orEmpty())
         }
     }
     companion object {

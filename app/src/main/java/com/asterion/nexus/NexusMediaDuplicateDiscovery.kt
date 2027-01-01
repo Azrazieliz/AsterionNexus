@@ -25,7 +25,7 @@ internal object NexusMediaDuplicateDiscovery {
             .replace(Regex("(?i)[\\[(_ .-]+(?:2160p|1080p|720p|480p|4k|uhd|fhd|hd)[\\])_ .-]*$"),"")
             .trim()
         fun json()=JSONObject().put("account",account).put("path",path).put("id",id).put("bytes",bytes)
-            .put("modified",modified).put("md5",md5).put("mime",mime)
+            .put("modified",FgCloudRevision.canonicalMillis(modified)).put("md5",md5).put("mime",mime)
         companion object{
             fun row(q:android.database.Cursor)=Member(q.getString(0),q.getString(1),q.getLong(2),q.getLong(3),q.getLong(4),q.getString(5),q.getString(6))
         }
@@ -35,11 +35,10 @@ internal object NexusMediaDuplicateDiscovery {
     private val flac=setOf("audio/flac","audio/x-flac")
     private val wav=setOf("audio/wav","audio/x-wav","audio/wave","audio/vnd.wave")
     private val mp3=setOf("audio/mpeg","audio/mp3","audio/x-mp3")
-    private val supported=video+packetAudio+flac+wav+mp3
-    private fun supported(m:Member)=m.mime in supported
-    private fun family(m:Member)=if(m.mime in video)"video" else "audio"
+    private fun supported(m:Member)=m.mime.startsWith("audio/")||m.mime.startsWith("video/")
+    private fun family(m:Member)=if(m.mime.startsWith("video/"))"video" else "audio"
     private const val fields="scope,path,id,bytes,modified,md5,mime"
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_media_duplicate_discovery.sqlite",null,2){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_media_duplicate_discovery.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
             db.execSQL("""CREATE TABLE members(scope TEXT NOT NULL,id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -49,6 +48,7 @@ internal object NexusMediaDuplicateDiscovery {
             db.execSQL("CREATE INDEX members_due ON members(scope,complete,retry_at,id)")
             db.execSQL("CREATE TABLE pair(key TEXT PRIMARY KEY,state TEXT NOT NULL,proof TEXT)")
             mp3Coverage(db,false)
+            reviewSchema(db,false)
         }
         private fun mp3Coverage(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS mp3_coverage(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '')")
@@ -56,9 +56,24 @@ internal object NexusMediaDuplicateDiscovery {
             // Retain every prior proof and the normal catalogue cursor.
             if(legacy)db.execSQL("INSERT OR IGNORE INTO mp3_coverage(scope,generation,through_revision) SELECT scope,generation,revision FROM frontier")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion==1&&newVersion==2);mp3Coverage(db,true)
+        private fun reviewSchema(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS decoded_review(key TEXT PRIMARY KEY,scope TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,updated INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS decoded_review_queue ON decoded_review(state,scope,updated,key)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS decoded_review_reconcile ON decoded_review(scope,key) WHERE state='pending'")
+            db.execSQL("CREATE TABLE IF NOT EXISTS decoded_review_cursor(scope TEXT PRIMARY KEY,after_key TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS decoded_coverage(scope TEXT NOT NULL,kind TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,kind))")
+            if(legacy)for(kind in listOf("audio","video"))db.execSQL("INSERT OR IGNORE INTO decoded_coverage(scope,kind,generation,through_revision) SELECT scope,?,generation,revision FROM frontier",arrayOf(kind))
         }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            check(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion<2)mp3Coverage(db,true)
+            reviewSchema(db,true)
+        }
+    }
+    private fun clocks(m:Member)=listOf(m.modified,m.modified/1000L,FgCloudRevision.canonicalMillis(m.modified))
+        .distinct().filter{it>0&&FgCloudRevision.canonicalMillis(it)==FgCloudRevision.canonicalMillis(m.modified)}
+    private fun indexedCurrent(index:FgTeraboxSearchIndex,generation:Int,m:Member)=clocks(m).any{
+        index.duplicateMemberCurrent(generation,m.path,m.id,m.bytes,it,m.md5)
     }
     private fun active(current:()->Boolean){if(!current()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media comparison paused")}
     private fun allowed(m:Member,roots:List<String>)=roots.none{it=="/"||m.path==it||m.path.startsWith(it.trimEnd('/')+"/")}&&
@@ -180,12 +195,86 @@ internal object NexusMediaDuplicateDiscovery {
         }
         return null
     }
+    data class ReviewCase(val key:String,val account:String,val firstUri:android.net.Uri,val firstName:String,
+                          val secondUri:android.net.Uri,val secondName:String,val witness:JSONObject,val state:String,val updated:Long,val available:Boolean)
+    private fun member(o:JSONObject)=Member(o.getString("account"),o.getString("path"),o.getLong("id"),o.getLong("bytes"),
+        o.getLong("modified"),o.getString("md5"),o.getString("mime"))
+    private fun reviewCase(c:Context,key:String,body:String,state:String,updated:Long):ReviewCase?{
+        val value=JSONObject(body);val left=member(value.getJSONObject("first"));val right=member(value.getJSONObject("second"))
+        fun retained(m:Member,sha:String):Boolean{
+            val row=NexusRegistry(c).remote(m.account,m.id)?:return false
+            val indexed=FgTeraboxSearchIndex.cachedPreviewMetadata(c,m.account,m.path,m.bytes)?:return false
+            return indexed.objectId==m.id.toString()&&indexed.checksum==m.md5&&FgCloudRevision.canonicalMillis(indexed.modified)==FgCloudRevision.canonicalMillis(m.modified)&&
+                row.path==m.path&&row.length==m.bytes&&row.md5==m.md5&&row.sha256==sha&&
+                NexusRegistry(c).hasVerifiedCloudLocation(row)&&com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,m.account)
+        }
+        val available=retained(left,value.getString("firstSha"))&&retained(right,value.getString("secondSha"))
+        return ReviewCase(key,left.account,left.uri,left.path.substringAfterLast('/'),right.uri,right.path.substringAfterLast('/'),
+            value.getJSONObject("witness"),state,updated,available)
+    }
+    private fun reviewQuery(c:Context,accounts:Set<String>,state:String,offset:Long,limit:Int,key:String?=null):List<ReviewCase>{
+        if(accounts.isEmpty())return emptyList()
+        return Store(c).use{h->
+            val args=accounts.toList()+state+(if(key!=null)listOf(key)else emptyList())+listOf(limit.toString(),offset.toString())
+            h.readableDatabase.rawQuery("SELECT key,body,state,updated FROM decoded_review WHERE scope IN ("+accounts.joinToString(","){"?"}+") AND state=?"+
+                (if(key!=null)" AND key=?" else "")+(if(state=="pending")" ORDER BY updated,key" else " ORDER BY updated DESC,key")+" LIMIT ? OFFSET ?",args.toTypedArray()).use{q->
+                buildList{while(q.moveToNext())reviewCase(c,q.getString(0),q.getString(1),q.getString(2),q.getLong(3))?.let(::add)}
+            }
+        }
+    }
+    fun reviewCount(c:Context,accounts:Set<String>):Long{
+        if(accounts.isEmpty())return 0L
+        return Store(c).use{h->h.readableDatabase.rawQuery("SELECT COUNT(*) FROM decoded_review WHERE state='pending' AND scope IN ("+accounts.joinToString(","){"?"}+")",
+            accounts.toTypedArray()).use{q->q.moveToFirst();q.getLong(0)}}
+    }
+    fun reviewAt(c:Context,accounts:Set<String>,offset:Long)=reviewQuery(c,accounts,"pending",offset,1).firstOrNull()
+    fun reviewAnchor(c:Context,accounts:Set<String>,key:String):Pair<Long,ReviewCase>?{
+        val row=reviewQuery(c,accounts,"pending",0,1,key).firstOrNull()?:return null
+        val rank=Store(c).use{h->h.readableDatabase.rawQuery("SELECT COUNT(*) FROM decoded_review WHERE state='pending' AND scope IN ("+accounts.joinToString(","){"?"}+") AND (updated<? OR (updated=? AND key<?))",
+            (accounts.toList()+listOf(row.updated.toString(),row.updated.toString(),row.key)).toTypedArray()).use{it.moveToFirst();it.getLong(0)}}
+        return rank to row
+    }
+    fun reviewHistory(c:Context,accounts:Set<String>)=(reviewQuery(c,accounts,"kept",0,50)+reviewQuery(c,accounts,"related",0,50)).sortedByDescending{it.updated}
+    fun decideReview(c:Context,row:ReviewCase,decision:String):Boolean{
+        if(decision !in setOf("kept","related","pending"))return false
+        if(decision=="pending"&&row.state=="pending"||decision!="pending"&&row.state!="pending")return false
+        return Store(c).use{h->
+            val current=h.readableDatabase.rawQuery("SELECT body FROM decoded_review WHERE key=? AND state=? AND updated=?",arrayOf(row.key,row.state,row.updated.toString())).use{if(it.moveToFirst())it.getString(0)else null}?:return@use false
+            val exact=reviewCase(c,row.key,current,row.state,row.updated)?:return@use false
+            if(!exact.available||exact.firstUri!=row.firstUri||exact.secondUri!=row.secondUri)return@use false
+            val stored=JSONObject(current)
+            val a=member(stored.getJSONObject("first"));val b=member(stored.getJSONObject("second"))
+            if(!runCatching{NexusCloudIdentity.selected(c,exact.firstUri)==a.remote&&NexusCloudIdentity.selected(c,exact.secondUri)==b.remote}.getOrDefault(false))return@use false
+            val values=android.content.ContentValues().apply{put("state",decision);put("updated",System.currentTimeMillis())}
+            h.writableDatabase.update("decoded_review",values,"key=? AND state=? AND updated=?",arrayOf(row.key,row.state,row.updated.toString()))==1
+        }
+    }
+    private fun offerReview(db:SQLiteDatabase,key:String,a:Member,b:Member,left:Exact,right:Exact,current:()->Boolean):Boolean{
+        // Unsupported or interrupted decoding remains retryable; only an
+        // actual completed negative comparison may close this candidate.
+        val witness=NexusMediaReviewAgreement.compare(left.file,right.file){!current()}?:return false
+        active(current)
+        val body=JSONObject().put("first",a.json()).put("second",b.json()).put("firstSha",left.sha).put("secondSha",right.sha)
+            .put("witness",witness)
+        fun identity(m:Member,sha:String)=JSONObject().put("id",m.id).put("bytes",m.bytes).put("md5",m.md5).put("sha",sha)
+        val stable=NexusCorpusProtocol.digest(JSONObject().put("scope",a.account).put("first",identity(a,left.sha)).put("second",identity(b,right.sha)))
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""INSERT INTO decoded_review VALUES(?,?,?,'pending',?)
+                ON CONFLICT(key) DO UPDATE SET body=excluded.body,state=CASE WHEN decoded_review.state='superseded' THEN 'pending' ELSE decoded_review.state END
+                WHERE decoded_review.body<>excluded.body""",
+                arrayOf(stable,a.account,body.toString(),System.currentTimeMillis()))
+            db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'review',NULL)",arrayOf(key))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
     private fun evaluate(c:Context,db:SQLiteDatabase,m:Member,n:Member,current:()->Boolean):Boolean{
         val (a,b)=if(m.id<n.id)m to n else n to m
         if(family(a)!=family(b))return true
         val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("kind","actual-media-equivalence/2"))
         val row=db.rawQuery("SELECT state,proof FROM pair WHERE key=?",arrayOf(key)).use{q->if(q.moveToFirst())q.getString(0) to q.getString(1)else null}
-        if(row?.first in setOf("different","removed"))return true
+        if(row?.first in setOf("distinct-checked","removed","review"))return true
         val activity=com.ailm.android.runtime.NexusAutomationActivityJournal.begin(c,
             com.ailm.android.runtime.NexusAutomationActivityJournal.Source(a.uri.toString(),a.path,family(a),
                 a.account,a.id,a.bytes,a.modified,a.md5),"Duplicates","Comparing actual media originals",
@@ -195,8 +284,11 @@ internal object NexusMediaDuplicateDiscovery {
             val samePublisherMember=NexusDownloadV11Store(c).use{
                 b.id in it.mediaDuplicatePeers(a.account,a.id,a.bytes,a.md5,b.id-1L,1)
             }
+            var offered=false
             val observed=original(c,a,current){left->original(c,b,current){right->
-                compare(a,b,left,right,samePublisherMember,current)?.let{proof->
+                val proof=if(row?.first=="different")null else compare(a,b,left,right,samePublisherMember,current)
+                if(proof==null&&left.sha!=right.sha)offered=offerReview(db,key,a,b,left,right,current)
+                proof?.let{
                     val donor=if(proof.donorFirst)left else right;val keeper=if(proof.donorFirst)right else left
                     JSONObject().put("schema","asterion.verified-media-duplicate/1").put("donorFirst",proof.donorFirst)
                         .put("donorSha",donor.sha).put("survivorSha",keeper.sha).put("method",proof.method)
@@ -205,14 +297,17 @@ internal object NexusMediaDuplicateDiscovery {
                 }
             }}
             active(current)
-            if(observed==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key))
-                activity?.finish("Distinct originals retained");return true}
+            if(observed==null){
+                if(!offered)db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'distinct-checked',NULL)",arrayOf(key))
+                activity?.finish(if(offered)"Decoded similarity requires review" else "No equivalent rendition established",if(offered)"unresolved" else "complete")
+                return true
+            }
             observed.also{db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'proved',?)",arrayOf(key,it.toString()))}
         }
         val drop=if(evidence.getBoolean("donorFirst"))a else b
         val keeper=if(drop==a)b else a
         active(current)
-        val proof=NexusCloudOperations.Cleanup("media-duplicate",evidence.getString("donorSha"),keeper.remote,keeper.modified,
+        val proof=NexusCloudOperations.Cleanup("media-duplicate",evidence.getString("donorSha"),keeper.remote,FgCloudRevision.canonicalMillis(keeper.modified),
             evidence.getString("survivorSha"),evidence.toString())
         val result=NexusCloudOperations.deleteAutomaticallyVerified(c,drop.uri,drop.remote,NexusCorpusProtocol.digest(evidence),proof,{!current()},current)
         if(result.state in setOf("DELETED","RESTORED")){
@@ -236,7 +331,7 @@ internal object NexusMediaDuplicateDiscovery {
             val media=row.media
             val id=media.objectId.toLongOrNull()?:continue
             val md5=media.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}?:continue
-            val m=Member(account,media.path,id,media.size,FgCloudRevision.canonicalMillis(media.modified),md5,FgTeraboxClient.mime(media.name))
+            val m=Member(account,media.path,id,media.size,media.modified,md5,FgTeraboxClient.mime(media.name))
             if(m.bytes<=0||m.id<=0||m.modified<=0||!supported(m)||mp3Only&&m.mime !in mp3||!allowed(m,roots))continue
             db.execSQL("""INSERT INTO members(scope,id,path,bytes,modified,md5,mime,stem,family) VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(scope,id) DO UPDATE SET path=excluded.path,bytes=excluded.bytes,modified=excluded.modified,
@@ -268,6 +363,52 @@ internal object NexusMediaDuplicateDiscovery {
         }finally{db.endTransaction()}
         return selected.size==256
     }
+    private fun reconcileReviewPage(db:SQLiteDatabase,index:FgTeraboxSearchIndex,account:String,generation:Int,current:()->Boolean):Boolean{
+        val after=db.rawQuery("SELECT after_key FROM decoded_review_cursor WHERE scope=?",arrayOf(account)).use{
+            if(it.moveToFirst())it.getString(0)else ""
+        }
+        val page=db.rawQuery("SELECT key,body FROM decoded_review WHERE scope=? AND state='pending' AND key>? ORDER BY key LIMIT 32",arrayOf(account,after)).use{
+            q->buildList{while(q.moveToNext())add(q.getString(0) to q.getString(1))}
+        }
+        fun gone(m:Member)=!indexedCurrent(index,generation,m)&&clocks(m).any{
+            index.duplicateMemberSuperseded(generation,m.path,m.id,m.bytes,it,m.md5)
+        }
+        for((key,body) in page){
+            active(current)
+            val pair=JSONObject(body)
+            if(gone(member(pair.getJSONObject("first")))||gone(member(pair.getJSONObject("second"))))
+                db.execSQL("UPDATE decoded_review SET state='superseded' WHERE key=? AND state='pending' AND body=?",arrayOf(key,body))
+            db.execSQL("INSERT OR REPLACE INTO decoded_review_cursor VALUES(?,?)",arrayOf(account,key))
+        }
+        if(page.size<32)db.execSQL("INSERT OR REPLACE INTO decoded_review_cursor VALUES(?, '')",arrayOf(account))
+        return page.size==32
+    }
+    private fun decodedCoveragePage(db:SQLiteDatabase,index:FgTeraboxSearchIndex,account:String,generation:Int,roots:List<String>,current:()->Boolean):Boolean{
+        val cursor=db.rawQuery("SELECT kind,generation,through_revision,revision,path FROM decoded_coverage WHERE scope=? ORDER BY kind LIMIT 1",arrayOf(account)).use{
+            if(it.moveToFirst())it.getString(0) to Mp3Cursor(it.getInt(1),it.getLong(2),it.getLong(3),it.getString(4))else null
+        }?:return false
+        val (kind,position)=cursor
+        if(position.generation!=generation){db.delete("decoded_coverage","scope=? AND kind=?",arrayOf(account,kind));return true}
+        val page=if(kind=="audio")index.audioObservationMetadataPage(generation,position.revision,position.path,256)
+            else index.videoObservationMetadataPage(generation,position.revision,position.path,256)
+        val selected=page.takeWhile{it.revision<=position.through}
+        db.beginTransactionNonExclusive()
+        try{
+            admit(db,account,selected,roots,false,current)
+            for(row in selected){
+                active(current)
+                // Revisit previous exact-only candidate pairs once for this
+                // new evidence method; earlier resolved proofs remain intact.
+                val id=row.media.objectId.toLongOrNull()?:continue
+                db.execSQL("UPDATE members SET complete=0,after_peer=0 WHERE scope=? AND id=? AND complete=1",arrayOf(account,id))
+            }
+            if(selected.size<256)db.delete("decoded_coverage","scope=? AND kind=?",arrayOf(account,kind))
+            else selected.last().let{db.execSQL("UPDATE decoded_coverage SET revision=?,path=? WHERE scope=? AND kind=?",
+                arrayOf(it.revision,it.media.path,account,kind))}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         if(!keepGoing())return Slice(false)
         var more=false;var retryAt=0L
@@ -297,14 +438,16 @@ internal object NexusMediaDuplicateDiscovery {
                         // Independently catch up the old audio roster; this
                         // call must run even when the ordinary page is full.
                         val mp3More=mp3CoveragePage(db,index,account,frontier.generation,excludedRoots,keepGoing)
-                        more=more||page.size==256||mp3More
+                        val reviewMore=decodedCoveragePage(db,index,account,frontier.generation,excludedRoots,keepGoing)
+                        more=more||page.size==256||mp3More||reviewMore
+                        if(frontier.complete){val pendingReviewSweep=reconcileReviewPage(db,index,account,frontier.generation,keepGoing);more=more||pendingReviewSweep}
                         val now=System.currentTimeMillis()
                         val work=db.rawQuery("SELECT $fields,after_peer FROM members WHERE scope=? AND complete=0 AND retry_at<=? ORDER BY retry_at,id LIMIT 1",
                             arrayOf(account,now.toString())).use{q->if(q.moveToFirst())Member.row(q) to q.getLong(7)else null}
                         if(work!=null){
                             val (m,after)=work
                             fun valid(member:Member)=keepGoing()&&allowed(member,excluded(account))&&
-                                index.duplicateMemberCurrent(frontier.generation,member.path,member.id,member.bytes,member.modified,member.md5)
+                                indexedCurrent(index,frontier.generation,member)
                             if(!valid(m)){
                                 // A paused switch is not proof of departure.
                                 // Preserve the exact pending member and its keyset.

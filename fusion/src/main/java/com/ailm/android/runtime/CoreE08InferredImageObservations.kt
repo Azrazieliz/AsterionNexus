@@ -9,8 +9,10 @@ import org.json.JSONObject
 internal object CoreE08InferredImageObservations {
     private val sha = Regex("[a-f0-9]{64}")
     data class Observation(val term:String,val name:String,val model:String,val bank:String,val basis:String,
-                           val confidence:Double,val margin:Double,val evidence:String,val taxonomy:String)
-    fun parse(body:JSONObject,source:String):List<Observation> {
+                           val confidence:Double,val margin:Double,val evidence:String,val taxonomy:String,
+                           val subjectIndex:Int?=null,val group:String?=null)
+    fun parse(body:JSONObject,source:String,subjectReceipt:JSONObject?=null):List<Observation> {
+        val scope=if(subjectReceipt==null)"image" else "subject"
         val bank=body.optString("bankScope").takeIf{it.isNotBlank()}?:return emptyList()
         val basis=body.optString("basis").takeIf(sha::matches)?:return emptyList()
         if(body.optString("schema")!="nexus.e08-ordinary-semantic-candidates/1"||body.optString("source")!=source||
@@ -25,10 +27,10 @@ internal object CoreE08InferredImageObservations {
             val q=row.optJSONObject("qualification")?:return@mapNotNull null
             val confidence=row.optDouble("confidence",Double.NaN);val margin=row.optDouble("margin",Double.NaN)
             val bounds=row.optJSONArray("sourceBounds")?:return@mapNotNull null
-            if(family in setOf("CH","SE","RT")||name.isBlank()||!sha.matches(model)||row.optString("taxonomyScope")!="image"||
+            if(family in setOf("CH","SE","RT")||name.isBlank()||!sha.matches(model)||row.optString("taxonomyScope")!=scope||
                 row.optString("scope")!="local-candidate"||row.opt("canonicalWrite")!=false||
-                row.opt("semanticLabelEstablished")!=false||pin.optString("schema")!="nexus.signed-k07-image-term/1"||
-                pin.optString("scope")!="image"||pin.optString("term")!=term||pin.optString("family")!=family||pin.optString("name")!=name||
+                row.opt("semanticLabelEstablished")!=false||pin.optString("schema")!="nexus.signed-k07-$scope-term/1"||
+                pin.optString("scope")!=scope||pin.optString("term")!=term||pin.optString("family")!=family||pin.optString("name")!=name||
                 pin.opt("canonicalWrite")!=false||!sha.matches(pin.optString("sha256"))||!sha.matches(pin.optString("entryDigest"))||
                 q.opt("admitted")!=true||q.opt("heldUsedByFit")!=false||q.opt("heldSourceGroupsIndependent")!=true||
                 q.opt("semanticAccuracyEstablished")!=false||q.opt("localizedRegionGroundTruth")!=false||q.opt("absenceIsUnknown")!=true||
@@ -39,8 +41,49 @@ internal object CoreE08InferredImageObservations {
                 confidence>(q.optJSONObject("study")?.optDouble("conservativeLift90",0.0)?:0.0)+1e-12||
                 bounds.length()!=4||(0..3).any{!bounds.optDouble(it,Double.NaN).isFinite()||bounds.optDouble(it)<0.0}||
                 bounds.optDouble(2)<=0.0||bounds.optDouble(3)<=0.0)return@mapNotNull null
-            Observation(term,name,model,bank,basis,confidence,margin,row.toString(),pin.getString("sha256"))
-        }.groupBy{it.term to it.model}.mapNotNull{(_,rows)->rows.maxWithOrNull(compareBy<Observation>{it.confidence}.thenBy{it.margin})}
+            val subject=if(subjectReceipt!=null)subject(row,subjectReceipt,body,source)?:return@mapNotNull null else null
+            Observation(term,name,model,bank,basis,confidence,margin,row.toString(),pin.getString("sha256"),subject?.first,subject?.second)
+        }.groupBy{Triple(it.term,it.model,it.subjectIndex)}.mapNotNull{(_,rows)->rows.maxWithOrNull(compareBy<Observation>{it.confidence}.thenBy{it.margin})}
+    }
+    private fun subject(row:JSONObject,receipt:JSONObject,body:JSONObject,source:String):Pair<Int,String>?{
+        val a=row.optJSONObject("subjectAssociation")?:return null
+        val index=a.optInt("subjectIndex",-1);val group=a.optString("group")
+        val slot=receipt.optJSONArray("nativeSubjectSlots")?.optJSONObject(index)?:return null
+        val actual=receipt.optJSONArray("subjects")?.optJSONObject(index)?:return null
+        val checkpoint=receipt.optJSONObject("checkpoint")?:return null
+        val digest=java.security.MessageDigest.getInstance("SHA-256").digest(NexusCorpusFusion.canonical(checkpoint).toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt()and 255)}
+        val bounds=row.optJSONArray("sourceBounds")?:return null
+        val extent=body.optJSONArray("sourceExtent")?:return null
+        if(extent.length()!=2||bounds.length()!=4)return null
+        val valid=runCatching{bounds.getLong(0)>=0&&bounds.getLong(1)>=0&&bounds.getLong(2)>0&&bounds.getLong(3)>0&&
+            Math.addExact(bounds.getLong(0),bounds.getLong(2))<=extent.getLong(1)&&Math.addExact(bounds.getLong(1),bounds.getLong(3))<=extent.getLong(0)}.getOrDefault(false)
+        if(!valid)return null
+        val area=runCatching{Math.multiplyExact(bounds.getLong(2),bounds.getLong(3))}.getOrNull()?:return null
+        if(receipt.optString("interpretation")!="grounded-interpretation"||receipt.optJSONObject("original")?.optString("sha256")!=source||
+            a.optString("schema")!="nexus.e08-inferred-subject-aperture/1"||a.optString("source")!=source||group.isBlank()||
+            a.optString("task").isBlank()||a.optString("object").isBlank()||a.optString("task")!=receipt.optString("task")||a.optString("object")!=receipt.optString("object")||a.optString("checkpoint")!=digest||
+            slot.optInt("subjectIndex",-1)!=index||slot.optString("group")!=group||actual.optString("subject")!=group||
+            body.opt("coordinateFrameVerified")!=true||body.optString("coordinateFrame")!="original-top-left-y-down-unrotated"||
+            a.opt("coordinateFrameVerified")!=true||a.opt("allGroundedSubjectsChecked")!=true||
+            a.opt("semanticGroundTruth")!=false||a.opt("canonicalIdentity")!=false||a.opt("canonicalWrite")!=false||
+            !sha.matches(a.optString("sourceSupportDigest"))||a.optString("sourceSupportDigestKind")!="sha256-framed-native-source-runs/1"||a.optInt("supportRegion",-1)<0||
+            a.optJSONArray("sourceExtent")?.toString()!=body.optJSONArray("sourceExtent")?.toString()||
+            area<=0||a.optLong("aperturePixels",-1)!=area||a.optLong("otherSubjectSupport",-1)!=0L||
+            a.optLong("subjectSupportLowerBound",-1) !in (area/2+1)..area)return null
+        val family=row.optJSONObject("taxonomyPin")?.optString("family")?:return null
+        val members=actual.optJSONArray("members")?:return null
+        for(i in 0 until members.length()){
+            val fields=members.optJSONObject(i)?.optJSONObject("characterization")?.optJSONArray("rows")?:continue
+            for(j in 0 until fields.length()){
+                val field=fields.optJSONObject(j)?:continue
+                if(field.optString("family")!=family)continue
+                val observed=field.optJSONObject("observation")?:continue
+                if(observed.optString("status") in setOf("accepted","not-visible","inapplicable")||
+                    observed.optString("visibility")=="not-visible"||observed.optString("applicability")=="inapplicable")return null
+            }
+        }
+        return index to group
     }
     fun schema(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_inferred_epoch(slot INTEGER PRIMARY KEY,epoch INTEGER NOT NULL)")
@@ -50,6 +93,14 @@ internal object CoreE08InferredImageObservations {
             term TEXT NOT NULL,name TEXT NOT NULL,model TEXT NOT NULL,bank TEXT NOT NULL,basis TEXT NOT NULL,
             confidence REAL NOT NULL,margin REAL NOT NULL,evidence TEXT NOT NULL,taxonomy TEXT NOT NULL,PRIMARY KEY(image_id,term,model))""")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_inferred_model ON nexus_e08_inferred_image_observation(bank,basis,model)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_e08_inferred_subject_observation(
+            image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,source_sha TEXT NOT NULL,proof TEXT NOT NULL,
+            subject_index INTEGER NOT NULL,group_id TEXT NOT NULL,term TEXT NOT NULL,name TEXT NOT NULL,model TEXT NOT NULL,
+            bank TEXT NOT NULL,basis TEXT NOT NULL,confidence REAL NOT NULL,margin REAL NOT NULL,evidence TEXT NOT NULL,taxonomy TEXT NOT NULL,
+            PRIMARY KEY(image_id,subject_index,term,model))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_inferred_subject_model ON nexus_e08_inferred_subject_observation(bank,basis,model)")
+        for(event in listOf("INSERT","UPDATE","DELETE"))db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_e08_inferred_subject_change_$event AFTER $event ON nexus_e08_inferred_subject_observation
+            BEGIN UPDATE nx_e08_inferred_epoch SET epoch=epoch+1 WHERE slot=1; END""")
         for(event in listOf("INSERT","UPDATE","DELETE"))db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_e08_inferred_change_$event AFTER $event ON nexus_e08_inferred_image_observation
             BEGIN UPDATE nx_e08_inferred_epoch SET epoch=epoch+1 WHERE slot=1; END""")
     }
@@ -63,6 +114,35 @@ internal object CoreE08InferredImageObservations {
             db.execSQL("""INSERT OR REPLACE INTO nexus_e08_inferred_image_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 arrayOf(image,source,proof,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
         }
+    }
+    /** Subject inference is bound to the exact accepted signed aperture
+     * receipt. A new interpretation must independently reassign it. */
+    fun replaceSubjects(db:SQLiteDatabase,image:Int,source:String,proof:String,receipt:JSONObject){
+        if(receipt.optBoolean("ordinaryWeakSemanticOnly"))return
+        db.delete("nexus_e08_inferred_subject_observation","image_id=?",arrayOf(image.toString()))
+        val body=receipt.optJSONObject("ordinarySemanticCandidates")?:return
+        for(row in parse(body,source,receipt)){
+            db.execSQL("""INSERT OR REPLACE INTO nexus_e08_inferred_subject_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                arrayOf(image,source,proof,row.subjectIndex,row.group,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
+        }
+    }
+    fun retainedSubjects(db:SQLiteDatabase,image:Int,source:String,projection:CoreOwnerArtworkEvidence.GalleryProjection?):List<Observation>{
+        if(projection==null||projection.sha!=source||!sha.matches(source)||!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_model'",null).use{it.moveToFirst()})return emptyList()
+        return db.rawQuery("""SELECT a.term,a.name,a.model,a.bank,a.basis,a.confidence,a.margin,a.evidence,a.taxonomy,a.subject_index,a.group_id
+            FROM nexus_e08_inferred_subject_observation a
+            JOIN nx_e08_semantic_model m ON m.scope=a.bank AND m.basis=a.basis AND m.concept=a.term AND m.id=a.model
+            JOIN nx_e08_semantic_taxonomy t_head ON t_head.scope=a.bank AND t_head.basis=a.basis AND t_head.head=a.taxonomy
+            WHERE a.image_id=? AND a.source_sha=? AND a.proof=?
+            AND NOT EXISTS(SELECT 1 FROM nexus_e08_owner_field_decisions d WHERE d.image_id=a.image_id
+                AND d.source_sha=a.source_sha AND d.term=a.term AND d.scope='character_observed' AND d.group_id=a.group_id)
+            ORDER BY a.subject_index,a.term,a.confidence DESC,a.margin DESC""",arrayOf(image.toString(),source,projection.proof)).use{r->buildList{
+            val seen=hashSetOf<Pair<Int,String>>()
+            while(r.moveToNext()){
+                val index=r.getInt(9);val term=r.getString(0);val accepted=projection.subjects[index]?:continue
+                if(term in accepted||!seen.add(index to term))continue
+                add(Observation(term,r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getDouble(5),r.getDouble(6),r.getString(7),r.getString(8),index,r.getString(10)))
+            }
+        }}
     }
     /** Current model row + original fingerprint, owner rejection and signed
      * tag authority are checked in the same indexed read. Unqualified,

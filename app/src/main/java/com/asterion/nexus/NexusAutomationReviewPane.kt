@@ -75,6 +75,11 @@ private sealed interface ReviewCard {
         override val title=row.path().substringAfterLast('/')
         override val reason=row.reason()
     }
+    data class DecodedMedia(val row:NexusMediaDuplicateDiscovery.ReviewCase):ReviewCard{
+        override val key="decoded:"+row.key
+        override val title=row.firstName
+        override val reason="Possible equivalent recording or video"
+    }
     data class VideoJunk(val row:NexusVideoFrameAutomation.JunkSuggestion):ReviewCard{
         override val key="video:"+row.account+":"+row.fsId+":"+row.sha
         override val title=row.path.substringAfterLast('/')
@@ -88,6 +93,7 @@ private fun readReview(c:Context,queue:String,position:Long,key:String,signal:Ca
     val registry=NexusRegistry(c);val accounts=reviewAccounts(c)
     val core=NexusImmersiveReview.counts()
     val duplicates=registry.organizationReviewCount(accounts,"duplicates")
+    val decoded=NexusMediaDuplicateDiscovery.reviewCount(c,accounts)
     val others=registry.organizationReviewCount(accounts,"other")
     val naming=registry.organizationReviewCount(accounts,"identification")
     val coreTotal=core[queue]?:0
@@ -95,7 +101,7 @@ private fun readReview(c:Context,queue:String,position:Long,key:String,signal:Ca
     val videos=if(includeVideos)NexusVideoFrameAutomation.reviewSuggestionQueue(c,accounts,videoOffset,
         if(queue=="junk")1 else 0,signal,true,key.takeIf{queue=="junk"})else null
     val counts=core.toMutableMap().apply{
-        put("duplicates",getValue("duplicates")+duplicates)
+        put("duplicates",getValue("duplicates")+duplicates+decoded)
         put("other",getValue("other")+others)
         put("identification",getValue("identification")+naming)
         put("junk",getValue("junk")+(videos?.count?:0))
@@ -121,6 +127,11 @@ private fun readReview(c:Context,queue:String,position:Long,key:String,signal:Ca
             }
         }
     }
+    if(queue=="duplicates"&&key.startsWith("decoded:")){
+        NexusMediaDuplicateDiscovery.reviewAnchor(c,accounts,key.removePrefix("decoded:"))?.let{(rank,row)->
+            return ReviewSnapshot(counts,coreTotal+duplicates+rank,ReviewCard.DecodedMedia(row),videos!=null)
+        }
+    }
     if(queue=="junk"&&videos?.anchor!=null){
         val (rank,row)=videos.anchor
         return ReviewSnapshot(counts,coreTotal+rank,ReviewCard.VideoJunk(row),true)
@@ -130,7 +141,9 @@ private fun readReview(c:Context,queue:String,position:Long,key:String,signal:Ca
         return ReviewSnapshot(counts,result.position,result.item?.let{ReviewCard.Core(it)},videos!=null)
     }
     val item=when(queue){
-        "duplicates","other","identification"->registry.organizationReviews(accounts,1,index-coreTotal,queue).firstOrNull()?.let{ReviewCard.Organization(it)}
+        "duplicates"->if(index-coreTotal<duplicates)registry.organizationReviews(accounts,1,index-coreTotal,queue).firstOrNull()?.let{ReviewCard.Organization(it)}
+            else NexusMediaDuplicateDiscovery.reviewAt(c,accounts,index-coreTotal-duplicates)?.let{ReviewCard.DecodedMedia(it)}
+        "other","identification"->registry.organizationReviews(accounts,1,index-coreTotal,queue).firstOrNull()?.let{ReviewCard.Organization(it)}
         "junk"->if(videoOffset==index-coreTotal)videos?.rows?.firstOrNull()?.let{ReviewCard.VideoJunk(it)}
             else NexusVideoFrameAutomation.reviewSuggestionQueue(c,accounts,index-coreTotal,1,signal,false).rows.firstOrNull()?.let{ReviewCard.VideoJunk(it)}
         else->null
@@ -153,6 +166,7 @@ internal fun NexusAutomationReviewPane(onCoreRoute:(String)->Unit){
     var history by rememberSaveable{mutableStateOf(false)}
     var past by remember{mutableStateOf<List<Map<String,Any>>>(emptyList())}
     var pastOrganization by remember{mutableStateOf<List<NexusRegistry.OrganizationReviewDecision>>(emptyList())}
+    var pastDecoded by remember{mutableStateOf<List<NexusMediaDuplicateDiscovery.ReviewCase>>(emptyList())}
     var pastVideo by remember{mutableStateOf<List<Pair<NexusVideoFrameAutomation.JunkDecision,String?>>>(emptyList())}
     var choiceMenu by remember{mutableStateOf(false)}
     var moreMenu by remember{mutableStateOf(false)}
@@ -184,6 +198,7 @@ internal fun NexusAutomationReviewPane(onCoreRoute:(String)->Unit){
                         })
                 }
                 past=core;pastOrganization=files;pastVideo=videos
+                pastDecoded=withContext(Dispatchers.IO){NexusMediaDuplicateDiscovery.reviewHistory(app,reviewAccounts(app))}
                 return@LaunchedEffect
             }
             val retained=saved(queue)
@@ -209,6 +224,7 @@ internal fun NexusAutomationReviewPane(onCoreRoute:(String)->Unit){
                 core["junk"]=(core["junk"]?:0L)+previous.videoCount
                 for(kind in listOf("identification","duplicates","other"))
                     core[kind]=(core[kind]?:0L)+registry.organizationReviewCount(accounts,kind)
+                core["duplicates"]=(core["duplicates"]?:0L)+NexusMediaDuplicateDiscovery.reviewCount(app,accounts)
                 core
             }}.getOrNull()
             if(updated!=null&&queue.isBlank()&&!history)snapshot=previous.copy(counts=updated)
@@ -276,6 +292,17 @@ internal fun NexusAutomationReviewPane(onCoreRoute:(String)->Unit){
                         }},stay=true)})
                     }
                 }
+                items(pastDecoded,key={"decoded:"+it.key}){row->
+                    Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text(row.firstName,color=NexusVisual.text)
+                            Text(if(row.state=="related")"Related versions, both originals retained" else "Distinct originals retained",color=NexusVisual.muted,fontSize=12.sp)
+                        }
+                        ReviewAction("Reopen",!busy&&row.available,{decide({withContext(Dispatchers.IO){
+                            NexusMediaDuplicateDiscovery.decideReview(app,row,"pending")
+                        }},stay=true)})
+                    }
+                }
                 items(pastVideo,key={it.first.event}){(decision,path)->
                     Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
@@ -332,6 +359,7 @@ internal fun NexusAutomationReviewPane(onCoreRoute:(String)->Unit){
                     onLater={advance(true)},onDetails={onCoreRoute("Review:details")},onMessage={problem=it})
                 is ReviewCard.Organization->OrganizationCase(current.row,queue,busy,
                     onDecision={work->decide(work)},onLater={advance(true)},onDetails={onCoreRoute("Review:rating")},onMessage={problem=it})
+                is ReviewCard.DecodedMedia->DecodedMediaCase(current.row,busy,{work->decide(work)},{advance(true)},{problem=it})
                 is ReviewCard.VideoJunk->VideoJunkCase(current.row,busy,{work->decide(work)},{advance(true)},{problem=it})
             }
         }else Box(Modifier.align(Alignment.Center).padding(24.dp),contentAlignment=Alignment.Center){
@@ -667,6 +695,39 @@ private fun exactCloud(c:Context,account:String,path:String,id:Long,bytes:Long):
     val current=NexusCloudIdentity.selected(c,uri)
     if(current.fsId!=id||current.bytes!=bytes)return null
     return ReviewMedia(uri,path.substringAfterLast('/'),FgTeraboxClient.mime(path))
+}
+
+@Composable
+private fun DecodedMediaCase(row:NexusMediaDuplicateDiscovery.ReviewCase,busy:Boolean,
+    onDecision:(suspend ()->Boolean)->Unit,onLater:()->Unit,onMessage:(String)->Unit){
+    val app=LocalContext.current.applicationContext
+    val mimeA=FgTeraboxClient.mime(row.firstName);val mimeB=FgTeraboxClient.mime(row.secondName)
+    val a=row.takeIf{it.available}?.let{ReviewMedia(it.firstUri,it.firstName,mimeA)}
+    val b=row.takeIf{it.available}?.let{ReviewMedia(it.secondUri,it.secondName,mimeB)}
+    var reference by rememberSaveable(row.key){mutableStateOf(false)}
+    Box(Modifier.fillMaxSize()){
+        // Switch actual viewers, rather than simultaneously playing two
+        // overlaid audio/video originals. The ordinary viewer retains its
+        // exact source progress and controls.
+        key(reference){ReviewOriginal(if(reference)b else a,if(reference)row.secondName else row.firstName,Modifier.fillMaxSize(),onMessage)}
+        Box(Modifier.align(Alignment.BottomCenter)){
+            ReviewOverlay(if(reference)row.secondName else row.firstName,"Possible equivalent media"){
+                if(!row.available)Text("An exact original is temporarily unavailable. No deletion is authorized.",color=NexusVisual.muted,fontSize=12.sp)
+                else{
+                    val w=row.witness
+                    Text("Actual decoded evidence · "+w.optInt("visualFrames")+" visual frames · "+w.optInt("audioWindows")+" audio windows",color=NexusVisual.muted,fontSize=12.sp)
+                    Text("Similarity is uncertain. Distinct cuts, performances, subtitles or treatments may remain.",color=NexusVisual.muted,fontSize=12.sp)
+                    ReviewAction(if(reference)"Show first original" else "Show comparison original",!busy,{reference=!reference})
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    ReviewAction("Keep both",!busy&&row.available,{onDecision{withContext(Dispatchers.IO){NexusMediaDuplicateDiscovery.decideReview(app,row,"kept")}}},NexusVisual.text)
+                    ReviewAction("Later",!busy,onLater,NexusVisual.muted)
+                    ReviewAction("Related · retain",!busy&&row.available,{onDecision{withContext(Dispatchers.IO){NexusMediaDuplicateDiscovery.decideReview(app,row,"related")}}})
+                }
+                Text("Neither decision retires an original. Verified duplicate cleanup remains independent.",color=NexusVisual.muted,fontSize=12.sp)
+            }
+        }
+    }
 }
 
 @Composable
