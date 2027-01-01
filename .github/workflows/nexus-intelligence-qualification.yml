@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   source-verification:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-jvm-qualify]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -63,23 +63,58 @@ jobs:
           :app:compileDebugKotlin :app:compileDebugJavaWithJavac
           --stacktrace
       - name: Exercise only newly changed intelligence and retention consumers
-        run: >
-          gradle --no-daemon --max-workers=1
-          -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8"
-          -Pkotlin.compiler.execution.strategy=in-process
-          -PnexusSourceVerification=true
-          :app:testDebugUnitTest
-          --tests '*NexusArtworkOriginalSelectionTest'
-          --tests '*NexusComicHistoricalCorrespondenceTest'
-          --tests '*NexusConditionalPreferenceTest'
-          --tests '*NexusMixedReadablePassagesTest'
-          --tests '*NexusVoiceOriginalRelationMemoryTest'
-          --tests '*NexusWritingContextualRecallTest'
-          --tests '*NexusWritingSemanticRecallTest'
-          --tests '*NexusMethodologyDerivativeTest'
-          --tests '*NexusMethodologyCharacterReplayTest'
-          --tests '*NexusMethodologyOutputAuthorityTest'
-          --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Gradle includes task-local --tests arguments in startParameter.taskNames.
+          # Apply the same exact class filters through an isolated init script so
+          # the source-only task whitelist remains untouched and APK tasks stay forbidden.
+          filter="$RUNNER_TEMP/nexus-intelligence-jvm.gradle"
+          cat > "$filter" <<'GRADLE'
+          gradle.beforeProject { p ->
+              if (p.path == ':app') {
+                  p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { t ->
+                      if (t.name == 'testDebugUnitTest') {
+                          t.filter {
+                              setFailOnNoMatchingTests(true)
+                              includeTestsMatching '*NexusArtworkOriginalSelectionTest'
+                              includeTestsMatching '*NexusComicHistoricalCorrespondenceTest'
+                              includeTestsMatching '*NexusConditionalPreferenceTest'
+                              includeTestsMatching '*NexusMixedReadablePassagesTest'
+                              includeTestsMatching '*NexusVoiceOriginalRelationMemoryTest'
+                              includeTestsMatching '*NexusWritingContextualRecallTest'
+                              includeTestsMatching '*NexusWritingSemanticRecallTest'
+                              includeTestsMatching '*NexusMethodologyDerivativeTest'
+                              includeTestsMatching '*NexusMethodologyCharacterReplayTest'
+                              includeTestsMatching '*NexusMethodologyOutputAuthorityTest'
+                          }
+                      }
+                  }
+              }
+          }
+          GRADLE
+          gradle --no-daemon --max-workers=1 \
+            -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            -PnexusSourceVerification=true --init-script "$filter" \
+            :app:testDebugUnitTest --stacktrace
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          names = {'NexusArtworkOriginalSelectionTest', 'NexusComicHistoricalCorrespondenceTest',
+                   'NexusConditionalPreferenceTest', 'NexusMixedReadablePassagesTest',
+                   'NexusVoiceOriginalRelationMemoryTest', 'NexusWritingContextualRecallTest',
+                   'NexusWritingSemanticRecallTest', 'NexusMethodologyDerivativeTest',
+                   'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
+          ran = set()
+          for file in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root = ET.parse(file).getroot()
+              if int(root.get('tests', '0')) > int(root.get('skipped', '0')):
+                  ran.add(root.get('name', '').split('.')[-1])
+          if names != ran:
+              raise SystemExit(f'Intelligence JVM execution mismatch: missing {names-ran}, unexpected {ran-names}')
+          print(f'Executed {len(ran)} exact changed test classes.')
+          PYTHON
       - name: Verify all exact owner methodology source inventories
         if: always()
         run: python3 scripts/check_owner_k02_bundles.py
