@@ -80,13 +80,28 @@ fn fits<'a>(pairs:&[AlignedRow<'a>],left:&Field<'_>,right:Option<&Field<'_>>,out
     }
     // Existing dimensional and joint search, not a second numeric engine.
     let (base,factors,_)=measured_terms(&measured,out.unit,&dummy,b)?;
+    // Preserve affine laws over the directly measured ports before greedy
+    // search over dimensional products/quotients. A coincidentally stronger
+    // nonlinear correlation may otherwise prevent an ordinary two-port
+    // relation from ever reaching independent whole-collection replay.
+    // These are fit-only alternatives, not selected using held observations.
+    let mut direct=Vec::new();
+    for feature in &measured{
+        b.branch()?;
+        if let Some(scale)=dimensional_conversion(&feature.unit,None,out.unit)?{
+            b.charge(feature.values.len()as u64,0)?;
+            direct.push((scaled_expression(feature.expr.clone(),scale),feature.values.iter().map(|x|x*scale).collect()));
+        }
+    }
+    let tolerance=out.tolerance.unwrap_or(0.0);
+    let mut direct_laws=joint_affine(&target,&dummy,&direct,b)?;
+    direct_laws.sort_by(order);
     let (mut beam,_)=numeric_frontier(&target,&dummy,&base,&factors,scope.terms,b)?;
     let joint=joint_affine(&target,&dummy,&base,b)?;
     for c in joint{if !beam.iter().any(|old|old.expr==c.expr){beam.push(c);}}
     beam.sort_by(order);
-    let tolerance=out.tolerance.unwrap_or(0.0);
     let mut result=Vec::new();
-    for c in beam{
+    for c in direct_laws.into_iter().chain(beam){
         if c.fit<=tolerance&&c.values.iter().all(|v|v.is_finite()){
             // A real numeric port declared as an integer is copied exactly
             // by the structural branch; no floating output coercion.
