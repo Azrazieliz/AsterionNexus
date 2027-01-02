@@ -10,6 +10,10 @@ final class NexusStructuredStore implements Closeable {
     static final int FACTS=36, RAW=8192, LINE_STEP=256;
     private final RandomAccessFile data,index,raw,lineIndex;
     private final File directory;
+    private final NexusStructuredProjection.LayoutStudy layoutStudy=new NexusStructuredProjection.LayoutStudy(Math.max(4096L,Runtime.getRuntime().freeMemory()/64));
+    private long layoutFactCount=-1;
+    private NexusStructuredProjection.Format layoutFormat;
+    private NexusStructuredProjection.Interpretation layout;
     private long facts,chars,lines=1,lastCheck,bytesSinceCheck,notices;
     private boolean lastCR,closed;
     NexusStructuredStore(File directory)throws IOException{
@@ -57,7 +61,11 @@ final class NexusStructuredStore implements Closeable {
         if(facts%FACTS==0){index.seek(index.length());index.writeLong(data.getFilePointer());}
         string(data,fact.path());string(data,fact.label());data.writeByte(fact.kind().ordinal());string(data,fact.value());
         data.writeLong(fact.source().offset());data.writeLong(fact.source().line());data.writeLong(fact.source().column());
-        data.writeInt(fact.part());data.writeBoolean(fact.last());facts++;if(fact.kind()==NexusStructuredProjection.Kind.NOTICE)notices++;
+        data.writeInt(fact.part());data.writeBoolean(fact.last());facts++;layoutStudy.observe(fact);if(fact.kind()==NexusStructuredProjection.Kind.NOTICE)notices++;
+    }
+    synchronized NexusStructuredProjection.Interpretation interpretation(NexusStructuredProjection.Format format){
+        if(layoutFactCount!=facts||layoutFormat!=format){layout=layoutStudy.result(format);layoutFactCount=facts;layoutFormat=format;}
+        return layout;
     }
     synchronized long factCount(){return facts;}
     synchronized long notices(){return notices;}

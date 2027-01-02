@@ -480,6 +480,19 @@ def voice_program(namespace, plan, operations):
             samples=get(var("source"),"/audio/shape/2"),sourceFeatureFactor=const(plan["source_feature_factor"]),
             sampleRate=const(plan["sample_rate"]),maximumUnits=const(plan["phone_capacity"]),
             minimumMargin=const(recognizer["minimumPhoneMargin"]))} if phone_observation else const(None)
+        if phone_observation and "acousticPhoneModel" in recognizer:
+            fit=recognizer["acousticPhoneModel"]
+            # Proposed regions are acoustic CTC extents only, never the
+            # transcript or expected phone. The independently source-fitted
+            # observer sees only original PCM and its exact timing support.
+            corroboration={"op":"signal.observe-vocal-phones","request":record(
+                policy=const("asterion.voice-acoustic-phone-observer/1"),mode=const("observe"),
+                model=const(fit["model"]),modelDigest=const(fit["modelDigest"]),
+                sourceRoot=get(var("source"),"/sourceSha256"),sampleRate=const(plan["sample_rate"]),
+                audio=get(var("source"),"/audio"),intervals=map_(get(var("ctcPhones"),"/units"),"region",
+                    record(startSample=get(var("region"),"/startSample"),endSample=get(var("region"),"/endSample"))))}
+            phones=bind([("ctcPhones",phones),("corroboration",corroboration)],merge(var("ctcPhones"),
+                record(acousticEvidence=var("corroboration"))))
         recognizer_owner={"op":"native.query","request":record(operation=const("manifestMetadata"),namespace=const(namespace),revision=const("self"))}
         body=bind([("source_handles",array(get(inputs,"/audioResource"))),("source",source_audio),
             ("recognizer",recognizer_owner),*transcription_bindings,("observations",candidates),("accepted",accepted)],

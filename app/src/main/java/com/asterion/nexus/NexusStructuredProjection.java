@@ -963,24 +963,83 @@ final class NexusStructuredProjection {
 
     /** A layout hint is explicitly interpretive. The source order remains
      * available regardless of the choice; nothing is dropped or auto-reordered. */
-    enum Layout { DOCUMENT, TABLE, CHRONOLOGICAL, RECORDS }
-    record Interpretation(Layout layout,String evidence){}
-    static Interpretation interpret(List<Fact> window,Format format){
-        if(format==Format.CSV||format==Format.TSV||format==Format.SQLITE)return new Interpretation(Layout.TABLE,"Source contains tabular rows.");
-        int repeated=0,timestamps=0,leaves=0;
-        Set<String> paths=new HashSet<>();
-        for(Fact f:window){
-            if(f.kind==Kind.ROW)repeated++;
-            if(f.structural()||f.kind==Kind.FIELD||f.kind==Kind.COMMENT)continue;
-            leaves++;
-            String shape=f.path.replaceAll("/[0-9]+(?=/|$)","/*");
-            if(!paths.add(shape))repeated++;
-            // A date is interpreted only from the actual unambiguous shape of
-            // a value, not from an assumed domain or a label alone.
-            if(f.value.matches("\\d{4}-\\d{2}-\\d{2}(?:[T ][0-9:.+-]+Z?)?"))timestamps++;
+    enum Layout { DOCUMENT, TABLE, CHRONOLOGICAL, RECORDS, NARRATIVE }
+    record Interpretation(Layout layout,String evidence,String headingShape,String proseShape){
+        Interpretation(Layout layout,String evidence){this(layout,evidence,"","");}
+    }
+    private static final Pattern RECORD_COMPONENT=Pattern.compile("/(?:[0-9]+|item@[0-9]+)(?=/|$)");
+    static String recordShape(String path){return RECORD_COMPONENT.matcher(path).replaceAll("/*");}
+    static boolean dateValue(String value){
+        if(value.length()<10||value.charAt(4)!='-'||value.charAt(7)!='-')return false;
+        try{java.time.LocalDate.parse(value);return true;}catch(java.time.format.DateTimeParseException absent){}
+        String iso=value.replace(' ','T');
+        try{java.time.OffsetDateTime.parse(iso);return true;}catch(java.time.format.DateTimeParseException absent){}
+        try{java.time.LocalDateTime.parse(iso);return true;}catch(java.time.format.DateTimeParseException absent){return false;}
+    }
+    /** Incremental structural and content evidence, independent of display
+     * page boundaries. No new fields, record roles or time order are written
+     * back into the original. Only observed field shapes and bounded value
+     * fingerprints are retained; all actual facts are independently stored. */
+    static final class LayoutStudy {
+        final long budget;long used,repeated,timestamps,leaves;
+        private final Map<String,FieldProfile> fields=new LinkedHashMap<>();
+        private static final class FieldProfile{
+            final String group;String priorRecord="";long count,shortText,prose;final Set<String> distinct=new HashSet<>();boolean exactDistinct=true;
+            FieldProfile(String group){this.group=group;}
         }
-        if(timestamps>=2&&repeated>=2)return new Interpretation(Layout.CHRONOLOGICAL,"Repeated structures contain several date-like values; displayed in source order.");
-        if(repeated>=2&&leaves>0)return new Interpretation(Layout.RECORDS,"Repeated record structure found in this part of the source.");
-        return new Interpretation(Layout.DOCUMENT,"Hierarchical fields and source order retained.");
+        LayoutStudy(long budget){this.budget=Math.max(1024,budget);}
+        void observe(Fact f){
+            if(f.kind==Kind.ROW)repeated++;
+            if(f.structural()||f.kind==Kind.FIELD||f.kind==Kind.COMMENT||f.kind==Kind.NOTICE)return;
+            leaves++;if(f.part!=1||!f.last)return;
+            if(dateValue(f.value))timestamps++;
+            String shape=recordShape(f.path),parent=f.path.contains("/")?f.path.substring(0,f.path.lastIndexOf('/')):"";
+            if(shape.equals(f.path)||parent.isEmpty())return;
+            FieldProfile profile=fields.get(shape);
+            if(profile==null){long cost=256L+4L*shape.length();if(cost>budget-used)return;used+=cost;
+                fields.put(shape,profile=new FieldProfile(recordShape(parent)));}
+            if(profile.priorRecord.equals(parent))return;
+            if(profile.count>0)repeated++;profile.priorRecord=parent;profile.count++;
+            if(f.kind!=Kind.STRING||f.value.isBlank()||dateValue(f.value))return;
+            int chars=f.value.codePointCount(0,f.value.length());
+            long letters=f.value.codePoints().filter(Character::isLetter).count();
+            boolean languageLike=letters*2L>=chars&&(f.value.codePoints().anyMatch(c->Character.isWhitespace(c)||".,;!?。！？、".indexOf(c)>=0)||
+                f.value.codePoints().anyMatch(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN||Character.UnicodeScript.of(c)==Character.UnicodeScript.HIRAGANA||Character.UnicodeScript.of(c)==Character.UnicodeScript.HANGUL));
+            if(chars<=32)profile.shortText++;
+            if(chars>24&&languageLike)profile.prose++;
+            if(profile.exactDistinct&&!profile.distinct.contains(f.value)){
+                long cost=64L+2L*f.value.length();
+                if(cost>budget-used)profile.exactDistinct=false;else{profile.distinct.add(f.value);used+=cost;}
+            }
+        }
+        Interpretation result(Format format){
+            if(format==Format.CSV||format==Format.TSV||format==Format.SQLITE)return new Interpretation(Layout.TABLE,"Source contains tabular rows.");
+            // Detect independently repeated labels and prose-bearing fields by
+            // their observed role distribution, not field names like speaker,
+            // author or message. This is a narrative presentation suggestion,
+            // not a claim that the records are a conversation.
+            Map<String,List<Map.Entry<String,FieldProfile>>> proseByGroup=new HashMap<>();
+            for(var field:fields.entrySet()){
+                FieldProfile p=field.getValue();if(p.exactDistinct&&p.count>=4&&p.prose*4L>=p.count*3L)proseByGroup.computeIfAbsent(p.group,unused->new ArrayList<>()).add(field);
+            }
+            String heading="",prose="";long strongest=0;boolean tied=false;
+            for(var label:fields.entrySet()){
+                FieldProfile a=label.getValue();if(!a.exactDistinct||a.count<4||a.shortText*4L<a.count*3L||a.distinct.size()<2||a.distinct.size()*2L>a.count)continue;
+                for(var body:proseByGroup.getOrDefault(a.group,List.of())){
+                    FieldProfile b=body.getValue();if(a==b||b.count*4L<a.count*3L||a.count*4L<b.count*3L||b.distinct.size()<=a.distinct.size())continue;
+                    long strength=Math.min(a.shortText,b.prose);
+                    if(strength>strongest){strongest=strength;heading=label.getKey();prose=body.getKey();tied=false;}
+                    else if(strength==strongest)tied=true;
+                }
+            }
+            if(strongest>0&&!tied)return new Interpretation(Layout.NARRATIVE,"Repeated short labels and prose-bearing fields; exact record order retained.",heading,prose);
+            if(timestamps>=2&&repeated>=2)return new Interpretation(Layout.CHRONOLOGICAL,"Repeated structures contain several valid calendar/time values; displayed in source order.");
+            if(repeated>=2&&leaves>0)return new Interpretation(Layout.RECORDS,"Repeated record structure found in this source.");
+            return new Interpretation(Layout.DOCUMENT,"Hierarchical fields and source order retained.");
+        }
+    }
+    static Interpretation interpret(List<Fact> window,Format format){
+        LayoutStudy study=new LayoutStudy(Math.max(4096L,Runtime.getRuntime().freeMemory()/64));
+        for(Fact f:window)study.observe(f);return study.result(format);
     }
 }

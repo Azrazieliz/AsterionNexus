@@ -682,15 +682,17 @@ internal object NexusDownloadV11Web : Adapter {
             if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
             // Only names explicitly attached to the selected work or to
             // its actual creator/performer objects become alias evidence.
-            val aliases=(strings(first.opt("alternateName"))+
+            val aliases=(strings(first.opt("alternateName"))+NexusDownloadSearchRelevance.declaredReadingNames(first)+
                 listOf("creator","author","byArtist","actor","performer").flatMap{field->
-                    objects(first.opt(field)).flatMap{person->strings(person.opt("alternateName"))}
+                    objects(first.opt(field)).flatMap{person->strings(person.opt("alternateName"))+
+                        NexusDownloadSearchRelevance.declaredReadingNames(person)}
                 }).filter(String::isNotBlank).distinct()
             if(aliases.isNotEmpty())put("aliases",JSONArray(aliases))
             val exactHandles=linkedSetOf<String>()
             val typedAliases=listOf("creator","author","byArtist","actor","performer").flatMap{field->
                 objects(first.opt(field)).map{person->
-                    val names=listOfNotNull(opt(person,"name"))+strings(person.opt("alternateName"))
+                    val names=listOfNotNull(opt(person,"name"))+strings(person.opt("alternateName"))+
+                        NexusDownloadSearchRelevance.declaredReadingNames(person)
                     val profile=listOfNotNull(opt(person,"url"),opt(person,"@id")).mapNotNull{stable(doc.location(),it)}
                         .mapNotNull{NexusDownloadSearchRelevance.creatorProfileHandle(doc.location(),it)}.distinct()
                     // A single typed selected creator profile is direct
@@ -710,7 +712,8 @@ internal object NexusDownloadV11Web : Adapter {
                 else null
             relAuthor?.getOrNull(1)?.let(exactHandles::add)
             if(exactHandles.isNotEmpty())put("publisherCreatorHandles",JSONArray(exactHandles.toList()))
-            val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName")))+typedAliases+listOfNotNull(relAuthor))
+            val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName"))+
+                NexusDownloadSearchRelevance.declaredReadingNames(first))+typedAliases+listOfNotNull(relAuthor))
                 .map{it.filter(String::isNotBlank).distinct()}.filter{it.size>1}
             if(aliasGroups.isNotEmpty())put("searchIdentityAliases",JSONArray(aliasGroups.map{JSONArray(it)}))
             if(selected.isNotEmpty()){

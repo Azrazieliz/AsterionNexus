@@ -1962,12 +1962,16 @@ class ExecutableNativeConstructor:
                                 nullable=("pronunciationContext","lexicalScope","sourceWork"))})
                     if "blind_voice_observer" in profile:
                         recognizer=profile["blind_voice_observer"]
-                        if (not isinstance(recognizer,dict) or set(recognizer) not in ({"maximumAudioBytes"},{"maximumAudioBytes","minimumPhoneMargin"}) or
+                        if (not isinstance(recognizer,dict) or set(recognizer) not in ({"maximumAudioBytes"},{"maximumAudioBytes","minimumPhoneMargin"},
+                                    {"maximumAudioBytes","minimumPhoneMargin","acousticPhoneModel"}) or
                                 type(recognizer["maximumAudioBytes"]) is not int or
                                 not 0<recognizer["maximumAudioBytes"]<=profile["maximum_source_bytes"] or
                                 "minimumPhoneMargin" in recognizer and (type(recognizer["minimumPhoneMargin"]) not in (int,float) or
                                     not math.isfinite(recognizer["minimumPhoneMargin"]) or recognizer["minimumPhoneMargin"]<0)):
                             raise OwnedFault("invalid_profile","A blind native recognizer needs its exact bounded original-byte domain")
+                        if "acousticPhoneModel" in recognizer:
+                            from .voice_alignment_observer import fitted_acoustic_policy
+                            fitted_acoustic_policy(recognizer["acousticPhoneModel"],actual,set(inventory))
                         blind_operation="observe/blind-voice-transcription/"+label
                         blind_contract=contract(blind_operation,["audioResource","audioSha256"],
                             ["state","transcript","phones","recognizer","alternatives","source","claimsIndependentAcceptance","requiresSeparatedEvaluator"],

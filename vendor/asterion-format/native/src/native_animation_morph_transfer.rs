@@ -151,7 +151,7 @@ fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->V
 }
 pub(super) struct Motion{
     source:usize,target:usize,source_default:Vec<f32>,target_default:Vec<f32>,mapping:Vec<(usize,usize,f64)>,
-    surface_witnesses:usize,oriented_surface:bool,
+    surface_witnesses:usize,surface_alignment:Option<&'static str>,
     times:Vec<f32>,values:Vec<f32>,scheme:&'static str,baseline:Vec<Vec<f64>>,pub(super) track:Track,
 }
 impl Motion{
@@ -168,20 +168,25 @@ impl Motion{
         if active.is_empty(){return Ok(None);}
         let mut possible=Vec::new();
         for (index,z)in target.shapes.iter().enumerate(){
-            let result=b.with_live_scope(|b|->Result<Option<(usize,Vec<(usize,usize,f64)>,usize,bool)>>{
+            let result=b.with_live_scope(|b|->Result<Option<(usize,Vec<(usize,usize,f64)>,usize,Option<&'static str>)>>{
                 if same_surface(a,z,b,c)?{
-                    return Ok(correspond_bases(a,z,&active,None,b,c)?.map(|rows|(index,rows,0,false)));
+                    return Ok(correspond_bases(a,z,&active,None,b,c)?.map(|rows|(index,rows,0,None)));
                 }
                 let direct=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize)>>{
                     let Some(relation)=correspondence::Relation::build(a,z,b,c)?else{return Ok(None)};
                     Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len())))
                 })?;
-                if let Some((rows,count))=direct{return Ok(Some((index,rows,count,false)))}
-                let Some((source,targets))=correspondence::oriented_frames(a,z,b,c)?else{return Ok(None)};
+                if let Some((rows,count))=direct{return Ok(Some((index,rows,count,None)))}
+                let Some((source,targets,alignment))=correspondence::oriented_frames(a,z,b,c)?else{return Ok(None)};
                 let mut selected:Option<(Vec<(usize,usize,f64)>,usize)>=None;
+                let Some(prepared)=correspondence::PreparedFrames::new(a,z,[source,targets[0]],b,c)?else{return Ok(None)};
+                let probes=if alignment=="reciprocal-facet-normal-sampled-surface"{
+                    correspondence::PreparedFrames::source_field_probes(a,source,&active,b,c)?
+                }else{Vec::new()};
                 for target in targets{
                     let measured=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize)>>{
-                        let Some(relation)=correspondence::Relation::build_in_frames(a,z,[source,target],b,c)?else{return Ok(None)};
+                        if !prepared.plausible_fields(z,target,&probes,b,c)?{return Ok(None)}
+                        let Some(relation)=prepared.relation(a,z,[source,target],b,c)?else{return Ok(None)};
                         Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len())))
                     })?;
                     if let Some((rows,count))=measured{
@@ -193,7 +198,7 @@ impl Motion{
                         }else{selected=Some((rows,count))}
                     }
                 }
-                Ok(selected.map(|(rows,count)|(index,rows,count,true)))
+                Ok(selected.map(|(rows,count)|(index,rows,count,Some(alignment))))
             })?;
             if let Some(result)=result{possible.push(result);}
         }
@@ -203,7 +208,7 @@ impl Motion{
             possible.retain(|(i,_,_,_)|a.name.is_some()&&a.name==target.shapes[*i].name);
         }
         if possible.len()!=1{return Ok(None);}
-        let (target_index,mapping,surface_witnesses,oriented_surface)=possible.pop().unwrap();let z=&target.shapes[target_index];
+        let (target_index,mapping,surface_witnesses,surface_alignment)=possible.pop().unwrap();let z=&target.shapes[target_index];
         let mut baseline=Vec::new();
         for part in &z.parts{
             let faces=b.with_live_scope(|b|->Result<Vec<f64>>{
@@ -215,7 +220,7 @@ impl Motion{
             b.reserve(faces.len()as u64*8)?;baseline.push(faces);
         }
         Ok(Some(Self{source:source_node,target:target_index,source_default:a.default.clone(),target_default:z.default.clone(),
-            mapping,surface_witnesses,oriented_surface,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
+            mapping,surface_witnesses,surface_alignment,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
     }
     pub(super) fn target_node(&self)->usize{self.track.node}
     pub(super) fn agrees(&self,a:&[f32],z:&[f32])->bool{
@@ -300,7 +305,7 @@ impl Motion{
             "originalInterpolation":self.scheme,"exportedInterpolation":scheme,"originalCurveClockQualified":qualified,"originalKeyCount":self.times.len(),
             "actualMorphBasisCorrespondence":self.mapping.iter().map(|(s,t,r)|json!({"sourceBasis":s,"targetBasis":t,"coefficientScale":r})).collect::<Vec<_>>(),
             "relativeToOriginalTargetRestWeights":true,"independentUnseenMorphMeaningClaimed":false,
-            "surfaceCorrespondence":if self.oriented_surface{"reciprocal-principal-frame-sampled-surface"}else if self.surface_witnesses>0{"reciprocal-sampled-original-surface"}else{"exact-original-vertex-incidence"},
+            "surfaceCorrespondence":self.surface_alignment.unwrap_or_else(||if self.surface_witnesses>0{"reciprocal-sampled-original-surface"}else{"exact-original-vertex-incidence"}),
             "reciprocalVertexEdgeInteriorFieldWitnesses":self.surface_witnesses})
     }
 }

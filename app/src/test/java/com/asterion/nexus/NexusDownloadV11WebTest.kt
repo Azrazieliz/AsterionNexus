@@ -76,6 +76,20 @@ class NexusDownloadV11WebTest {
         assertFalse(NexusDownloadSearchRelevance.qualifiedWork("unrelated","Artwork",otherFacts,emptyList()))
     }
 
+    @Test fun explicitReadingAndTransliterationBelongToSelectedPublisherPerson(){
+        val url="https://publisher.example.org/work/readings"
+        val doc=Jsoup.parse("""<article><script type="application/ld+json">{"@graph":[
+            {"@type":"ImageGallery","url":"$url","name":"Garden","author":
+                {"@type":"Person","name":"星野","nameKana":"ほしの","romanizedName":"Hoshino"},
+                "associatedMedia":{"@type":"ImageObject","contentUrl":"$url/full.png"}},
+            {"@type":"Person","url":"https://publisher.example.org/other","name":"別人","romanizedName":"WrongPerson"}
+            ]}</script></article>""",url)
+        val facts=NexusDownloadV11Web.info(doc,NexusDownloadV11Web.subjects(doc))
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("ホシノ","Garden",facts,emptyList()))
+        assertTrue(NexusDownloadSearchRelevance.qualifiedWork("Hoshino","Garden",facts,emptyList()))
+        assertFalse(NexusDownloadSearchRelevance.qualifiedWork("WrongPerson","Garden",facts,emptyList()))
+    }
+
     @Test fun explicitAudioCreditScopeIsNotInferredFromNamesOrAlbum(){
         val recording=JSONObject("""{"@type":"MusicRecording","recordingId":"r-1",
             "byArtist":{"name":"Neutral ensemble","@id":"ensemble-id"},

@@ -150,6 +150,30 @@ internal object NexusVoiceObservations {
         require(source.getString("sha256")==sha&&source.getLong("observedSamples")>0&&source.getInt("originalSampleRate")>0&&source.getInt("observationSampleRate")>0)
         require(received.getString("state") in setOf("unambiguous-observation","unresolved","ambiguous","incomplete-frontier"))
         require((received.getString("state")=="unambiguous-observation")==!received.isNull("transcript"))
+        // An independently source-fitted phonetic law is optional. It may
+        // corroborate actual CTC regions, never manufacture a transcript,
+        // speaker identity or independent acceptance. The exact region
+        // roster must agree with the blind CTC observation being retained.
+        received.optJSONObject("phones")?.optJSONObject("acousticEvidence")?.let{acoustic->
+            val phones=received.getJSONObject("phones")
+            require(acoustic.getString("policy")=="asterion.voice-acoustic-phone-observer/1"&&p.sha.matches(acoustic.getString("modelDigest"))&&
+                !acoustic.getBoolean("usesLiteralText")&&!acoustic.getBoolean("claimsIdentity")&&!acoustic.getBoolean("claimsCanonicalPronunciation")&&
+                !acoustic.getBoolean("claimsIntelligibility")&&acoustic.getInt("sampleRate")==source.getInt("observationSampleRate")&&
+                acoustic.getLong("samples")==source.getLong("observedSamples"))
+            acoustic.getBoolean("sourceIndependent")
+            val original=phones.getJSONArray("units");val verified=acoustic.getJSONArray("units")
+            require(original.length()==verified.length())
+            var end=0L
+            for(i in 0 until verified.length()){
+                val a=original.getJSONObject(i);val z=verified.getJSONObject(i)
+                val start=z.getLong("startSample");val last=z.getLong("endSample")
+                require(start>=end&&last>start&&last<=source.getLong("observedSamples")&&start==a.getLong("startSample")&&last==a.getLong("endSample"))
+                val accepted=z.getBoolean("accepted")
+                require(if(accepted)!z.isNull("phone")&&z.getLong("phone")>0&&!z.isNull("margin") else z.isNull("phone"))
+                if(!z.isNull("margin"))require(z.getDouble("margin").isFinite()&&z.getDouble("margin")>=0.0)
+                end=last
+            }
+        }
         // Never keep a transient native lease or working resource locator.
         val copy=p.copy(received);copy.getJSONObject("source").remove("resource")
         return copy

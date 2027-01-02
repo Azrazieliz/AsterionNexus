@@ -15,6 +15,21 @@ internal object NexusDownloadSearchRelevance {
         .lowercase(Locale.ROOT)
     private fun tokens(value:String) = words.findAll(normalize(value)).map{it.value}.toList()
     private fun compact(value:String)=tokens(value).joinToString("")
+    private val eastAsianScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL)
+    private fun unsegmented(value:String)=value.codePoints().anyMatch{Character.UnicodeScript.of(it) in eastAsianScripts}
+    /** Standard hiragana/katakana orthography variants, not inferred
+     * readings of kanji or a claim that different people are identical. */
+    private fun kana(value:String,katakana:Boolean)=buildString{
+        value.codePoints().forEach{cp->
+            appendCodePoint(when{
+                katakana&&(cp in 0x3041..0x3096||cp in 0x309d..0x309e)->cp+0x60
+                !katakana&&(cp in 0x30a1..0x30f6||cp in 0x30fd..0x30fe)->cp-0x60
+                else->cp
+            })
+        }
+    }
+    private fun spellingForms(value:String)=listOf(normalize(value),kana(normalize(value),false),kana(normalize(value),true)).distinct()
     private fun urlEvidence(value:String):String = runCatching {
         val uri=URI(value)
         URLDecoder.decode(uri.rawPath.orEmpty().replace("+","%2B"),"UTF-8")+" "+
@@ -33,29 +48,34 @@ internal object NexusDownloadSearchRelevance {
         val original=words.findAll(query.trim()).map{it.value}.toList()
         val normalized=tokens(query)
         if(normalized.isEmpty())return null
-        val alternatives=listOf(original,normalized,normalized.takeIf{it.size>1}?.joinToString("")?.let(::listOf).orEmpty())
+        val variants=spellingForms(query).map(::tokens)
+        val alternatives=(listOf(original,normalized)+variants+variants.filter{it.size>1}.map{listOf(it.joinToString(""))})
             .filter{it.isNotEmpty()}.distinct()
-        val cjkScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA)
         return alternatives.joinToString(" OR "){parts->
             parts.joinToString(" "){word->
-                val prefix=word.any{Character.UnicodeScript.of(it.code) in cjkScripts}
+                val prefix=unsegmented(word)
                 "\""+word+(if(prefix)"*" else "")+"\""
             }.let{if(alternatives.size>1&&parts.size>1)"($it)"else it}
         }
     }
     fun correspondence(query:String, fields:Iterable<String>):Int {
-        val q=tokens(query)
+        val raw=fields.toList()
+        val exact=tokenCorrespondence(tokens(query),raw.map(::tokens))
+        if(exact>=95)return exact
+        val folded=tokenCorrespondence(tokens(kana(normalize(query),false)),
+            raw.map{tokens(kana(normalize(it),false))})
+        return maxOf(exact,(folded-5).coerceAtLeast(0))
+    }
+    private fun tokenCorrespondence(q:List<String>,fields:List<List<String>>):Int {
         if(q.isEmpty())return 0
         val compactQuery=q.joinToString("")
-        val normalized=fields.map(::tokens).filter{it.isNotEmpty()}
+        val normalized=fields.filter{it.isNotEmpty()}
         if(normalized.any{it==q})return 100
         if(normalized.any{it.joinToString("")==compactQuery})return 95
         if(normalized.any{f->f.windowed(q.size).any{it==q}})return 90
         // Japanese / Chinese unsegmented names can be embedded in titles.
         // Do not match arbitrary Latin prefixes inside unrelated product names.
-        val cjk=compactQuery.any{Character.UnicodeScript.of(it.code) in setOf(
-            Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA)}
-        if(cjk&&normalized.any{it.joinToString("").contains(compactQuery)})return 85
+        if(unsegmented(compactQuery)&&normalized.any{it.joinToString("").contains(compactQuery)})return 85
         if(normalized.any{f->
             // Exact adjacent lexical components also match a username
             // split by spaces, punctuation or width variants.
@@ -82,6 +102,19 @@ internal object NexusDownloadSearchRelevance {
     fun work(query:String,title:String,fields:Iterable<String>,url:String):Int=
         if(exactUrl(query,url))100 else if(isLocator(query.trim()))0 else
             correspondence(query,(listOf(title)+fields).filterNot(::isLocator))
+
+    /** Only explicit reading/transliteration attributes of the selected
+     * publisher entity; homophones are search leads, not canonical merges.
+     * Never invent a pronunciation of an unfamiliar Han name. */
+    fun declaredReadingNames(entity:JSONObject):List<String> = buildList{
+        fun read(value:Any?){
+            when(value){
+                is String->value.trim().takeIf{it.isNotBlank()&&!it.any(Char::isISOControl)&&!isLocator(it)}?.let(::add)
+                is JSONArray->for(i in 0 until value.length())read(value.opt(i))
+            }
+        }
+        for(key in listOf("phoneticName","nameKana","nameReading","romanizedName","transliteration"))read(entity.opt(key))
+    }.distinct()
 
     /** Typed entity descriptors only. Arbitrary provenance, URLs, serialized
      * transport fields, and JSON object keys cannot qualify a work. */
@@ -141,7 +174,7 @@ internal object NexusDownloadSearchRelevance {
     fun normalizedVariants(query:String):List<String>{
         if(isLocator(query.trim())||query.trim().startsWith("www.",true)||query.contains("://"))return emptyList()
         val n=normalize(query).trim()
-        return listOf(n,tokens(query).joinToString(" "),compact(query))
+        return (listOf(n,tokens(query).joinToString(" "),compact(query))+spellingForms(query).map(String::trim))
             .filter{it.isNotBlank()&&it!=query.trim()}.distinct()
     }
     /** Alternative retrieval wording for an index that returned no

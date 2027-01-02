@@ -16,6 +16,7 @@ impl Frame{
     fn direct(s:&Shape)->Self{Self{center:s.center,radius:s.span,axes:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]}}
     fn point(self,p:Vec3)->Vec3{self.vector(sub(p,self.center))}
     fn vector(self,p:Vec3)->Vec3{self.axes.map(|axis|dot(axis,p)/self.radius)}
+    fn from_chart(self,p:Vec3)->Vec3{self.axes.iter().zip(p).fold(ZERO,|sum,(&axis,v)|add(sum,scale(axis,v)))}
 }
 fn moments(shape:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<Frame>>{
     let mut mass=0.;let mut first=ZERO;let mut second=[[0.;3];3];
@@ -71,15 +72,89 @@ fn moments(shape:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<Frame>>{
     if norm(third)<1.-TOL{return Ok(None)}
     Ok(Some(Frame{center:add(shape.center,scale(center,shape.span)),radius:trace.sqrt()*shape.span,axes:[first,second,third]}))
 }
-pub(super) fn oriented_frames(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Frame,[Frame;4])>>{
-    let Some(left)=moments(a,b,c)?else{return Ok(None)};
-    let Some(right)=moments(z,b,c)?else{return Ok(None)};
-    // Eigenvector signs are not semantic. Enumerate all proper rotations
-    // compatible with the measured axes, then let complete geometric and
-    // field evidence identify a unique receiving law.
-    let frames=[[1.,1.,1.],[1.,-1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.]].map(|sign|
-        Frame{axes:std::array::from_fn(|i|scale(right.axes[i],sign[i])),..right});
-    Ok(Some((left,frames)))
+// A uniform surface can have tied principal moments while its actual
+// planar direction distribution is sharply constrained (a symmetric
+// object is a common example). A second, independently geometry-grounded
+// frame hypothesis uses aggregate unoriented facet normals. Coplanar
+// subdivisions merge by measured area rather than triangle counts.
+const FACET_TOL:f64=16.*TOL;
+struct FacetSupport{direction:Vec3,weighted:Vec3,area:f64}
+fn facet_key(v:Vec3)->[i32;3]{v.map(|x|(x/FACET_TOL).floor()as i32)}
+fn facet_supports(shape:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Frame,Vec<FacetSupport>)>>{
+    let mut support=Vec::<FacetSupport>::new();let mut buckets=std::collections::BTreeMap::<[i32;3],Vec<usize>>::new();
+    let mut mass=0.;let mut first=ZERO;let mut second=0.;
+    for part in &shape.parts{for &face in &part.faces{
+        b.charge(192,c)?;
+        let p=face.map(|v|scale(sub(point(part.world,part.base[v]),shape.center),1./shape.span));
+        let normal=cross(sub(p[1],p[0]),sub(p[2],p[0]));let norm2=norm(normal);
+        if !norm2.is_finite()||norm2<=0.{return Ok(None)}
+        let area=norm2*0.5;let direction=scale(normal,1./norm2);
+        let sum=add(add(p[0],p[1]),p[2]);mass+=area;first=add(first,scale(sum,area/3.));
+        // Exact integrated squared radius, invariant to subdividing a face.
+        second+=area*(dot(sum,sum)+p.iter().map(|q|dot(*q,*q)).sum::<f64>())/12.;
+        let mut nearest=None::<(usize,f64,f64)>;
+        for sign in [1.,-1.]{let axis=scale(direction,sign);let key=facet_key(axis);
+            for i in -1..=1{for j in -1..=1{for k in -1..=1{
+                b.charge(12,c)?;
+                if let Some(rows)=buckets.get(&[key[0]+i,key[1]+j,key[2]+k]){
+                    for &index in rows{b.charge(32,c)?;let distance=norm(sub(axis,support[index].direction));
+                        if distance<=FACET_TOL&&nearest.is_none_or(|(_,old,_)|distance<old){nearest=Some((index,distance,sign));}
+                    }
+                }
+            }}}
+        }
+        if let Some((index,_,sign))=nearest{let row=&mut support[index];row.area+=area;row.weighted=add(row.weighted,scale(direction,sign*area));}
+        else{
+            b.reserve(192)?;let index=support.len();support.push(FacetSupport{direction,weighted:scale(direction,area),area});
+            buckets.entry(facet_key(direction)).or_default().push(index);
+        }
+    }}
+    if !mass.is_finite()||mass<=0.{return Ok(None)}
+    let center=scale(first,1./mass);let trace=second/mass-dot(center,center);
+    if !trace.is_finite()||trace<=0.{return Ok(None)}
+    for row in &mut support{let length=norm(row.weighted);if !length.is_finite()||length<=0.{return Ok(None)}
+        row.direction=scale(row.weighted,1./length);row.area/=mass;}
+    Ok(Some((Frame{center:add(shape.center,scale(center,shape.span)),radius:trace.sqrt()*shape.span,axes:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]},support)))
+}
+fn pair_axes(first:Vec3,second:Vec3)->Option<[Vec3;3]>{
+    let perpendicular=sub(second,scale(first,dot(first,second)));let length=norm(perpendicular);
+    if !length.is_finite()||length<=FACET_TOL{return None}
+    let v=scale(perpendicular,1./length);Some([first,v,cross(first,v)])
+}
+fn facet_frames(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Frame,Vec<Frame>)>>{
+    let Some((left,sources))=facet_supports(a,b,c)?else{return Ok(None)};
+    let Some((right,targets))=facet_supports(z,b,c)?else{return Ok(None)};
+    b.charge((sources.len()as u64).checked_mul(96).ok_or("E_LIMIT: facet anchor selection")?,c)?;
+    let Some(first)=sources.iter().max_by(|a,z|a.area.total_cmp(&z.area))else{return Ok(None)};
+    let Some(second)=sources.iter().filter(|v|pair_axes(first.direction,v.direction).is_some())
+        .max_by(|a,z|(a.area*norm(cross(first.direction,a.direction))).total_cmp(&(z.area*norm(cross(first.direction,z.direction)))))else{return Ok(None)};
+    let axes=pair_axes(first.direction,second.direction).ok_or("E_INVARIANT: independent facet frame")?;
+    let wanted=dot(first.direction,second.direction);let mut frames=Vec::new();
+    // Equal-area supports may be geometrically symmetric. Explore every
+    // compatible orientation, then require a single actual displacement law
+    // after reciprocal geometry + field witnesses. No arbitrary orientation.
+    for u in &targets{b.charge(32,c)?;if (u.area-first.area).abs()>FACET_TOL{continue}
+        for v in &targets{b.charge(64,c)?;if (v.area-second.area).abs()>FACET_TOL{continue}
+            for i in [-1.,1.]{for j in [-1.,1.]{b.charge(64,c)?;
+                let a=scale(u.direction,i);let z=scale(v.direction,j);
+                if (dot(a,z)-wanted).abs()>FACET_TOL{continue}
+                if let Some(axes)=pair_axes(a,z){b.reserve(std::mem::size_of::<Frame>()as u64*2)?;frames.push(Frame{axes,..right});}
+            }}
+        }
+    }
+    Ok((!frames.is_empty()).then_some((Frame{axes,..left},frames)))
+}
+pub(super) fn oriented_frames(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Frame,Vec<Frame>,&'static str)>>{
+    if let (Some(left),Some(right))=(moments(a,b,c)?,moments(z,b,c)?){
+        // Eigenvector signs are not semantic. Enumerate all proper rotations
+        // compatible with the measured axes, then let complete geometric and
+        // field evidence identify a unique receiving law.
+        b.reserve(4*std::mem::size_of::<Frame>()as u64)?;
+        let frames=[[1.,1.,1.],[1.,-1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.]].into_iter().map(|sign|
+            Frame{axes:std::array::from_fn(|i|scale(right.axes[i],sign[i])),..right}).collect();
+        return Ok(Some((left,frames,"reciprocal-principal-frame-sampled-surface")))
+    }
+    Ok(facet_frames(a,z,b,c)?.map(|(left,frames)|(left,frames,"reciprocal-facet-normal-sampled-surface")))
 }
 
 #[derive(Clone,Copy)] struct Anchor{part:usize,vertices:[usize;3],w:[f64;3]}
@@ -174,38 +249,83 @@ fn barycentric(p:Vec3,points:[Vec3;3])->Option<[f64;3]>{
     let observed=points.iter().zip(w).fold(ZERO,|r,(&p,w)|add(r,scale(p,w)));
     (norm(sub(observed,p))<=TOL).then_some(w)
 }
-pub(super) struct Relation{witnesses:Vec<(Anchor,Anchor)>,frames:[Frame;2]}
-impl Relation{
-    pub(super) fn build(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
-        Self::build_in_frames(a,z,[Frame::direct(a),Frame::direct(z)],b,c)
+pub(super) struct PreparedFrames{indexes:[Surface;2],normalization:[Frame;2]}
+impl PreparedFrames{
+    pub(super) fn new(a:&Shape,z:&Shape,frames:[Frame;2],b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        // All candidate orientations share the same invariant center and
+        // radius. Build in their neutral world-axis chart once. Query each
+        // physical orientation by orthogonally mapping the probe back into
+        // that chart; actual geometric and displacement witnesses remain
+        // in the selected candidate frames.
+        let normalization=frames.map(|f|Frame{axes:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],..f});
+        let Some(left)=Surface::make(a,normalization[0],b,c)?else{return Ok(None)};
+        let Some(right)=Surface::make(z,normalization[1],b,c)?else{return Ok(None)};
+        Ok(Some(Self{indexes:[left,right],normalization}))
     }
-    pub(super) fn build_in_frames(a:&Shape,z:&Shape,frames:[Frame;2],b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
-        let Some(left)=Surface::make(a,frames[0],b,c)?else{return Ok(None)};
-        let Some(right)=Surface::make(z,frames[1],b,c)?else{return Ok(None)};
+    fn same_normalization(&self,frames:[Frame;2])->bool{
+        frames.iter().zip(self.normalization).all(|(f,n)|f.center==n.center&&f.radius==n.radius)
+    }
+    pub(super) fn relation(&self,a:&Shape,z:&Shape,frames:[Frame;2],b:&mut Numeric,c:&AtomicBool)->Result<Option<Relation>>{
+        if !self.same_normalization(frames){return Err("E_BINDING: independent surface index normalization".into())}
         let mut witnesses=Vec::new();
-        for (side,(source,target)) in [(a,&right),(z,&left)].into_iter().enumerate(){
+        for (side,source) in [a,z].into_iter().enumerate(){
+            let target=&self.indexes[1-side];
             let mut probe=|sample:Anchor,b:&mut Numeric|->Result<bool>{
-                let p=sample.point(source,frames[side]); b.charge(96,c)?;
+                let observation=sample.point(source,frames[side]);
+                let p=if frames[1-side].axes==self.normalization[1-side].axes{b.charge(96,c)?;observation}else{
+                    b.charge(128,c)?;frames[1-side].from_chart(observation)
+                };
                 target.visit(p,b,c,|other,b|{
                     b.reserve(2*std::mem::size_of::<(Anchor,Anchor)>() as u64)?;
                     witnesses.push(if side==0{(sample,other)}else{(other,sample)});Ok(())
                 })
             };
             for (part,surface) in source.parts.iter().enumerate(){
-                // Retain every original vertex, including unused vertices.
-                for v in 0..surface.base.len(){
-                    if !probe(Anchor{part,vertices:[v;3],w:[1.,0.,0.]},b)?{return Ok(None)}
-                }
-                // Independent interiors and edges prevent identical vertex
-                // rosters with incompatible face connectivity from passing.
-                for &vertices in &surface.faces{
-                    for w in [[1./3.;3],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.5]]{
-                        if !probe(Anchor{part,vertices,w},b)?{return Ok(None)}
-                    }
-                }
+                for v in 0..surface.base.len(){if !probe(Anchor{part,vertices:[v;3],w:[1.,0.,0.]},b)?{return Ok(None)}}
+                for &vertices in &surface.faces{for w in [[1./3.;3],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.5]]{
+                    if !probe(Anchor{part,vertices,w},b)?{return Ok(None)}
+                }}
             }
         }
-        Ok((!witnesses.is_empty()).then_some(Self{witnesses,frames}))
+        Ok((!witnesses.is_empty()).then_some(Relation{witnesses,frames}))
+    }
+    pub(super) fn source_field_probes(a:&Shape,frame:Frame,active:&BTreeSet<usize>,b:&mut Numeric,c:&AtomicBool)->Result<Vec<(Vec3,Vec3)>>{
+        let mut probes=Vec::new();b.reserve((active.len()as u64).checked_mul(64).ok_or("E_LIMIT: source facet field discriminators")?)?;
+        for &basis in active{
+            let mut best=None::<(Anchor,Vec3,f64)>;
+            for (part,surface) in a.parts.iter().enumerate(){for v in 0..surface.base.len(){
+                b.charge(64,c)?;let anchor=Anchor{part,vertices:[v;3],w:[1.,0.,0.]};let value=anchor.field(a,basis,frame);let length=norm(value);
+                if length>0.&&length.is_finite()&&best.is_none_or(|(_,_,old)|length>old){best=Some((anchor,value,length));}
+            }}
+            if let Some((anchor,value,length))=best{probes.push((anchor.point(a,frame),scale(value,1./length)));}
+        }Ok(probes)
+    }
+    pub(super) fn plausible_fields(&self,z:&Shape,target:Frame,probes:&[(Vec3,Vec3)],b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+        // A nonzero source extremum requires at least one receiving basis
+        // with a parallel/antiparallel displacement at each coincident
+        // witness. Only impossible candidates are rejected here; every
+        // surviving orientation still faces the complete reciprocal test.
+        for &(point,direction) in probes{
+            b.charge(64,c)?;b.reserve(z.default.len()as u64)?;
+            let mut possible=vec![true;z.default.len()];
+            let found=self.indexes[1].visit(target.from_chart(point),b,c,|anchor,b|{
+                for (basis,allowed) in possible.iter_mut().enumerate(){if *allowed{
+                    b.charge(96,c)?;let field=anchor.field(z,basis,target);let length=norm(field);
+                    if !length.is_finite()||length==0.||norm(cross(direction,scale(field,1./length)))>8.*TOL{*allowed=false;}
+                }}Ok(())
+            })?;
+            if !found||!possible.into_iter().any(|allowed|allowed){return Ok(false)}
+        }Ok(true)
+    }
+}
+pub(super) struct Relation{witnesses:Vec<(Anchor,Anchor)>,frames:[Frame;2]}
+impl Relation{
+    pub(super) fn build(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        Self::build_in_frames(a,z,[Frame::direct(a),Frame::direct(z)],b,c)
+    }
+    pub(super) fn build_in_frames(a:&Shape,z:&Shape,frames:[Frame;2],b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        let Some(prepared)=PreparedFrames::new(a,z,frames,b,c)?else{return Ok(None)};
+        prepared.relation(a,z,frames,b,c)
     }
     pub(super) fn len(&self)->usize{self.witnesses.len()}
     pub(super) fn coefficient(&self,a:&Shape,z:&Shape,s:usize,t:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<f64>>{
@@ -283,7 +403,7 @@ impl Relation{
                 assert!(!same_surface(&a,&case,&mut b,&c)?);
                 let actual=if rotations{
                     let mut accepted:Option<f64>=None;
-                    if let Some((source,targets))=oriented_frames(&a,&case,&mut b,&c)?{
+                    if let Some((source,targets,_))=oriented_frames(&a,&case,&mut b,&c)?{
                         for target in targets{
                             let current=b.with_live_scope(|b|->Result<Option<f64>>{
                                 if let Some(r)=Relation::build_in_frames(&a,&case,[source,target],b,&c)?{r.coefficient(&a,&case,0,0,b,&c)}else{Ok(None)}
@@ -301,6 +421,88 @@ impl Relation{
         assert_eq!((tp,missed,fp,tn),(100,0,0,200));
         assert!(worst<1e-10);
         Ok(())
+    }
+    fn remeshed(source:&Shape,gains:&[f64],offset:Vec3)->Shape{
+        let part=&source.parts[0];let mut points=part.base.clone();let mut fields=part.deltas.iter().map(|d|d.clone().expect("observed positional target")).collect::<Vec<_>>();
+        let mut faces=Vec::new();for &f in &part.faces{
+            let center=points.len();points.push(scale(f.into_iter().fold(ZERO,|sum,i|add(sum,part.base[i])),1./3.));
+            for (field,original) in fields.iter_mut().zip(&part.deltas){let original=original.as_ref().unwrap();
+                field.push(scale(f.into_iter().fold(ZERO,|sum,i|add(sum,original[i])),1./3.));}
+            faces.extend([[f[0],f[1],center],[f[1],f[2],center],[f[2],f[0],center]]);
+        }
+        faces.reverse();for (field,&gain) in fields.iter_mut().zip(gains){for row in field{*row=scale(*row,gain);}}
+        let mut out=shape(points,faces,fields[0].clone(),1.4,offset);fields.reverse();out.parts[0].deltas=fields.into_iter().map(Some).collect();out.default=source.default.clone();out
+    }
+    fn complete_frame_laws(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<(usize,usize,f64)>,&'static str)>>{
+        let active=(0..a.default.len()).collect::<BTreeSet<_>>();let Some((source,targets,method))=oriented_frames(a,z,b,c)?else{return Ok(None)};
+        let mut selected:Option<Vec<(usize,usize,f64)>>=None;
+        let Some(prepared)=PreparedFrames::new(a,z,[source,targets[0]],b,c)?else{return Ok(None)};
+        let probes=PreparedFrames::source_field_probes(a,source,&active,b,c)?;
+        for target in targets{
+            let measured=b.with_live_scope(|b|->Result<Option<Vec<(usize,usize,f64)>>>{
+                if !prepared.plausible_fields(z,target,&probes,b,c)?{return Ok(None)}
+                let Some(relation)=prepared.relation(a,z,[source,target],b,c)?else{return Ok(None)};
+                correspond_bases(a,z,&active,Some(&relation),b,c)
+            })?;
+            if let Some(rows)=measured{
+                if let Some(old)=&selected{if old.len()!=rows.len()||old.iter().zip(&rows).any(|(a,z)|a.0!=z.0||a.1!=z.1||(a.2-z.2).abs()>EPS*a.2.abs().max(z.2.abs())){return Ok(None)}}
+                else{selected=Some(rows);}
+            }
+        }Ok(selected.map(|rows|(rows,method)))
+    }
+    #[test]fn covariance_tied_surfaces_use_geometric_facet_frames_without_weakening_field_evidence()->Result<()>{
+        let points=vec![[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]];
+        let faces=vec![[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,4,5],[0,5,1],[3,2,6],[3,6,7],[0,3,7],[0,7,4],[1,5,6],[1,6,2]];
+        let field=points.iter().map(|p|[0.13+0.07*p[0]+0.03*p[1],0.04*p[0]-0.11*p[2],0.09*p[1]+0.05*p[2]]).collect();
+        let a=shape(points,faces,field,1.,ZERO);let c=AtomicBool::new(false);
+        for k in 0..8{let mut b=Numeric::new(1<<24,1<<28);assert!(moments(&a,&mut b,&c)?.is_none());
+            let z=rotated(remeshed(&a,&[1.2],[-2.,3.,1.]),0.19+k as f64*0.17,0.41,0.72);
+            assert!(Relation::build(&a,&z,&mut b,&c)?.is_none());
+            let (rows,method)=complete_frame_laws(&a,&z,&mut b,&c)?.ok_or("E_TEST: covariance-tied rotated physical transfer")?;
+            assert_eq!(method,"reciprocal-facet-normal-sampled-surface");assert!((rows[0].2-1./1.2).abs()<1e-10);
+            let mut bad=rotated(remeshed(&a,&[1.2],[-2.,3.,1.]),0.19+k as f64*0.17,0.41,0.72);
+            bad.parts[0].deltas[0].as_mut().unwrap()[8][0]+=0.12;
+            assert!(complete_frame_laws(&a,&bad,&mut b,&c)?.is_none());
+        }Ok(())
+    }
+    #[test]
+    #[ignore="requires independently authored authorized GLB supplied as ASTERION_TEST_TIED_SURFACE_GLB"]
+    fn independently_authored_covariance_tied_morph_geometry_recovers_held_out_orientations()->Result<()>{
+        let c=AtomicBool::new(false);let raw=std::fs::read(std::env::var("ASTERION_TEST_TIED_SURFACE_GLB")?)?;
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TEST: embedded independent geometry")?;
+        let doc=gltf::Gltf::from_slice(&raw)?.document;
+        let primitive=doc.meshes().flat_map(|m|m.primitives()).find(|p|p.mode()==gltf::mesh::Mode::Triangles&&p.morph_targets().len()>1).ok_or("E_TEST: actual observed multi-target surface")?;
+        let reader=primitive.reader(|_|Some(bin));let points=reader.read_positions().ok_or("E_TEST: actual independent positions")?.map(|p|p.map(f64::from)).collect::<Vec<_>>();
+        let codes=reader.read_indices().ok_or("E_TEST: actual independent face incidence")?.into_u32().map(|v|v as usize).collect::<Vec<_>>();
+        let faces=codes.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect();
+        let fields=reader.read_morph_targets().map(|(p,_,_)|p.ok_or("E_TEST: actual independent positional target").map(|v|v.map(|p|p.map(f64::from)).collect::<Vec<_>>())).collect::<std::result::Result<Vec<_>,_>>()?;
+        let mut a=shape(points,faces,fields[0].clone(),1.,ZERO);a.default=vec![0.;fields.len()];a.parts[0].deltas=fields.into_iter().map(Some).collect();
+        let mut baseline=Numeric::new(1<<27,1<<30);assert!(moments(&a,&mut baseline,&c)?.is_none(),"test source must have tied measured principal moments");
+        let mut accepted=0;let mut rejected=0;let mut maximum=0f64;let mut max_work=0u64;let mut max_bytes=0u64;
+        for k in 0..24{
+            let angles=[0.21+k as f64*0.137,0.32+k as f64*0.077,0.61+k as f64*0.193];
+            let gains=(0..a.default.len()).map(|i|0.7+(k+1)as f64*0.037+i as f64*0.23).collect::<Vec<_>>();
+            let build=||rotated(remeshed(&a,&gains,[-2.,3.,1.]),angles[0],angles[1],angles[2]);
+            let mut b=Numeric::new(1<<27,1<<30);let z=build();
+            assert!(Relation::build(&a,&z,&mut b,&c)?.is_none());
+            let (rows,method)=complete_frame_laws(&a,&z,&mut b,&c)?.ok_or("E_TEST: independent covariance-tied rotated geometry")?;
+            assert_eq!(method,"reciprocal-facet-normal-sampled-surface");for (s,t,r) in rows{assert_eq!(t,a.default.len()-1-s);let error=(r-1./gains[s]).abs();maximum=maximum.max(error);assert!(error<1e-6);}
+            accepted+=1;
+            let mut bad_field=build();let center=a.parts[0].base.len();bad_field.parts[0].deltas[0].as_mut().unwrap()[center][2]+=a.span*0.1;
+            assert!(complete_frame_laws(&a,&bad_field,&mut b,&c)?.is_none());rejected+=1;
+            let mut bad_geometry=build();bad_geometry.parts[0].base[center][2]+=a.span*0.08;
+            let part=&bad_geometry.parts[0];let low=std::array::from_fn(|i|part.base.iter().map(|p|point(part.world,*p)[i]).fold(f64::INFINITY,f64::min));
+            let high=std::array::from_fn(|i|part.base.iter().map(|p|point(part.world,*p)[i]).fold(f64::NEG_INFINITY,f64::max));
+            bad_geometry.center=scale(add(low,high),0.5);bad_geometry.span=norm(sub(high,low));
+            assert!(complete_frame_laws(&a,&bad_geometry,&mut b,&c)?.is_none());rejected+=1;
+            if k==0{
+                let mut duplicate=build();let repeated=duplicate.parts[0].deltas[0].clone();duplicate.parts[0].deltas.push(repeated);duplicate.default.push(0.);
+                assert!(complete_frame_laws(&a,&duplicate,&mut b,&c)?.is_none(),"equal receiving field ambiguity must remain unresolved");
+            }
+            max_work=max_work.max(b.work);max_bytes=max_bytes.max(b.peak_bytes);
+        }
+        eprintln!("independent authored covariance-tied model: {accepted} rotated/remeshed positives, {rejected} deceptive negatives, coefficient error={maximum:.10}, work={max_work}, peak={max_bytes}");
+        assert_eq!((accepted,rejected),(24,48));Ok(())
     }
     #[test]fn coincident_surfaces_require_every_displacement_witness()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<24);

@@ -2,6 +2,7 @@ package com.asterion.nexus;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
@@ -54,6 +55,12 @@ final class NexusOfflineHtmlPolicy {
     static String projectMime(String path,boolean projectGranted){
         String known=mime(path);if(known!=null||!projectGranted)return known;
         return Set.of("bin","dat","asterion","astk","asta","glb").contains(extension(path))?"application/octet-stream":null;
+    }
+    /** Decode only the already verified compressed SVG payload; caller
+     * streams it to a resource-accounted private display file. */
+    static InputStream svgz(InputStream source)throws IOException{
+        try{return new java.util.zip.GZIPInputStream(source);}
+        catch(IOException invalid){source.close();throw invalid;}
     }
     static boolean safeMime(String type){
         if(type==null)return false;
@@ -195,6 +202,43 @@ final class NexusOfflineHtmlPolicy {
             "style-src "+sources+" 'unsafe-inline'; img-src "+sources+"; font-src "+sources+"; media-src "+sources+"; "+
             "connect-src "+sources+"; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; "+
             "base-uri "+bases+"; form-action 'none'; manifest-src 'none'; prefetch-src 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
+    }
+    private static String scriptLiteral(String value){
+        // Encode all source characters as Unicode escapes. A saved address
+        // cannot break out of a JavaScript string or supply authored code.
+        StringBuilder out=new StringBuilder("\"");
+        for(int i=0;i<value.length();i++){
+            int c=value.charAt(i);out.append("\\u");for(int shift=12;shift>=0;shift-=4)out.append("0123456789abcdef".charAt((c>>shift)&15));
+        }
+        return out.append('"').toString();
+    }
+    /** Document-start batches retain exact archive aliases in a private
+     * closure. Individual script messages stay below ordinary IPC sizes;
+     * no archive roster is truncated. Unknown file/cid addresses fail before
+     * the platform fetch/XHR; all synthetic requests remain native-fenced. */
+    static List<String> archiveAliasScripts(Map<String,String> aliases){
+        if(aliases.isEmpty())return List.of();
+        ArrayList<String> scripts=new ArrayList<>();String key="__nexusArchiveAliasStage";
+        scripts.add("Object.defineProperty(globalThis,'"+key+"',{value:new Map(),configurable:true});");
+        StringBuilder batch=new StringBuilder();
+        for(var alias:aliases.entrySet()){
+            String addition="globalThis."+key+".set("+scriptLiteral(alias.getKey())+","+scriptLiteral(alias.getValue())+");";
+            if(batch.length()>0&&batch.length()+addition.length()>64*1024){scripts.add(batch.toString());batch.setLength(0);}
+            batch.append(addition);
+        }
+        if(batch.length()>0)scripts.add(batch.toString());
+        scripts.add("(()=>{const aliases=globalThis."+key+";delete globalThis."+key+";"+
+            "const translate=raw=>{if(typeof raw!=='string'||!/^\\s*(file|cid):/i.test(raw))return raw;"+
+            "const hash=raw.indexOf('#'),literal=hash<0?raw:raw.slice(0,hash),target=aliases.get(literal);"+
+            "return target===undefined?null:target+(hash<0?'':raw.slice(hash));};"+
+            "const originalFetch=globalThis.fetch;if(typeof originalFetch==='function'){Object.defineProperty(globalThis,'fetch',{value:function(input,options){"+
+            "const request=typeof Request!=='undefined'&&input instanceof Request;const raw=request?input.url:typeof URL!=='undefined'&&input instanceof URL?String(input):input;"+
+            "const target=translate(raw);if(target===null)return Promise.reject(new TypeError('Saved resource unavailable'));"+
+            "return Reflect.apply(originalFetch,this,[target===raw?input:request?new Request(target,input):target,options]);},writable:false,configurable:false});}"+
+            "if(typeof XMLHttpRequest!=='undefined'){const originalOpen=XMLHttpRequest.prototype.open;Object.defineProperty(XMLHttpRequest.prototype,'open',{value:function(method,address,...rest){"+
+            "const target=translate(String(address));if(target===null)throw new TypeError('Saved resource unavailable');return Reflect.apply(originalOpen,this,[method,target,...rest]);},writable:false,configurable:false});}"+
+            "})();");
+        return scripts;
     }
     /** Installed by AndroidX at document start in every frame, before any
      * authored code. Block WebRTC/DataChannel/STUN and socket APIs which

@@ -35,6 +35,21 @@ public final class NexusStructuredProjectionTest {
         assertEquals(Layout.CHRONOLOGICAL,interpret(rows,Format.JSONL).layout());
         assertTrue(get(rows,"/0/when",Kind.STRING).source().offset()<get(rows,"/1/when",Kind.STRING).source().offset());
     }
+    @Test public void unfamiliarNarrativeFieldsAreDiscoveredAcrossDistantPages()throws Exception{
+        StringBuilder json=new StringBuilder();
+        for(int i=0;i<16;i++)json.append("{\"kappa\":\"").append(i%2==0?"North":"South").append("\",\"mu\":\"This unique observation describes the sequence number ").append(i).append(" with a specific outcome.\",\"other\":").append(i).append("}\n");
+        var rows=parse(Format.JSONL,json.toString());
+        File dir=java.nio.file.Files.createTempDirectory("structured-narrative").toFile();
+        try(NexusStructuredStore store=new NexusStructuredStore(dir)){
+            for(Fact f:rows)store.append(f);
+            var inferred=store.interpretation(Format.JSONL);
+            assertEquals(Layout.NARRATIVE,inferred.layout());assertEquals("/*/kappa",inferred.headingShape());assertEquals("/*/mu",inferred.proseShape());
+            assertTrue(store.pages()>2);assertEquals("North",get(store.page(0),"/0/kappa",Kind.STRING).value());
+            assertEquals(rows.size(),store.factCount());
+        }finally{for(File f:dir.listFiles())f.delete();dir.delete();}
+        var invalid=parse(Format.JSONL,"{\"when\":\"2025-99-99\"}\n{\"when\":\"2024-02-31\"}\n");
+        assertNotEquals(Layout.CHRONOLOGICAL,interpret(invalid,Format.JSONL).layout());
+    }
     @Test public void malformedJSONLDoesNotHideLaterRecords()throws Exception{
         var rows=parse(Format.JSONL,"{\"a\":1}\n{\"bad\":\"unterminated\n{\"b\":2}\r\n");
         assertEquals("1",get(rows,"/0/a",Kind.NUMBER).value());

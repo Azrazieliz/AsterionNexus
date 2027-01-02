@@ -148,6 +148,15 @@ public class NexusOfflineHtmlTest {
         assertFalse(text.toString().contains("color:red"));assertTrue(text.toString().contains("Diagram internals"));
     }
 
+    @Test public void svgzDerivativeDecodesAndRejectsDamagedTrailer()throws Exception{
+        byte[] svg="<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0 L40 40'/></svg>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ByteArrayOutputStream encoded=new ByteArrayOutputStream();try(var gzip=new java.util.zip.GZIPOutputStream(encoded)){gzip.write(svg);}
+        byte[] bytes=encoded.toByteArray();try(var in=NexusOfflineHtmlPolicy.svgz(new ByteArrayInputStream(bytes))){assertArrayEquals(svg,in.readAllBytes());}
+        byte[] broken=bytes.clone();broken[broken.length-8]^=1;
+        try(var in=NexusOfflineHtmlPolicy.svgz(new ByteArrayInputStream(broken))){in.readAllBytes();fail("Accepted changed compressed SVG checksum");}
+        catch(IOException expected){}
+    }
+
     @Test public void authorizedProjectBinaryDataIsOpaqueNotNavigableOrScriptMime()throws Exception{
         for(String path:List.of("kinetic/Aperture.asterion","kinetic/Mechanism.astk","kinetic/Palette.asta","geometry/model.glb","data/payload.bin")){
             assertNull(NexusOfflineHtmlPolicy.projectMime(path,false));
@@ -160,10 +169,11 @@ public class NexusOfflineHtmlTest {
 
     @Test public void passiveAnalysisUsesAuthoredAlternativesButNotUrlsOrScripts()throws Exception{
         String source="<p>Measured river flow</p><figure><img src='private/report.png' ALT='Section A &amp; B: 14.2 m³/s' alt='false duplicate' /><figcaption>Observed after rain.</figcaption></figure>"
-            +"<template><img alt='inactive hidden'></template><script>window.fake='<img alt=notEvidence>';</script><img alt=diagram><img src='secret.png'>";
+            +"<template><img alt='inactive hidden'></template><script>window.fake='<img alt=notEvidence>';</script><img alt=diagram><img src='secret.png'><svg aria-label='Tidal sectors'></svg><canvas ARIA-LABEL='Measured flow chart'></canvas>";
         StringBuilder text=new StringBuilder();NexusHtmlTextStream.projectEvidence(new StringReader(source),text::append);
         assertTrue(text.toString().contains("[Authored image alternative: Section A & B: 14.2 m³/s]"));
         assertTrue(text.toString().contains("Observed after rain."));assertTrue(text.toString().contains("[Authored image alternative: diagram]"));
+        assertTrue(text.toString().contains("[Authored graphic label: Tidal sectors]"));assertTrue(text.toString().contains("[Authored graphic label: Measured flow chart]"));
         for(String absent:new String[]{"private/report.png","false duplicate","inactive hidden","notEvidence","secret.png"})assertFalse(text.toString().contains(absent));
         StringBuilder ordinary=new StringBuilder();NexusHtmlTextStream.project(new StringReader(source),ordinary::append);
         assertFalse(ordinary.toString().contains("Authored image alternative"));

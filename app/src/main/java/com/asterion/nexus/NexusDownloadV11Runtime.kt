@@ -802,6 +802,9 @@ internal object NexusDownloadV11Runtime {
         val revision=NexusPersonalUnderstanding.revision(c)
         var changed=false
         NexusDownloadV11Store(c).use{store->
+            checkActive(stop)
+            if(store.repairMediaAliasIndex())changed=true
+
             // Process a changed typed dependency via the existing catalogue
             // index first. This includes formerly ineligible items. The
             // revision frontier is held until its current page finishes.

@@ -150,5 +150,34 @@ class SemanticRecovery(unittest.TestCase):
         db.close()
 
 
+class QualifiedFamilyRecovery(unittest.TestCase):
+    def test_exact_active_receipt_restore_is_idempotent_and_does_not_change_cursor(self):
+        with tempfile.TemporaryDirectory() as f:
+            path=Path(f)/'family.sqlite';db=sqlite3.connect(path)
+            db.execute('CREATE TABLE images(image_id INTEGER PRIMARY KEY)');db.execute('INSERT INTO images VALUES(1)')
+            for table in ('nx_e08_semantic_inference_cursor(', 'nexus_e08_inferred_image_observation(', 'nexus_e08_inferred_subject_observation('):
+                db.execute(block(CORE,'CREATE TABLE IF NOT EXISTS '+table))
+            db.execute(block(APP,'CREATE TABLE IF NOT EXISTS nx_e08_semantic_model('))
+            db.execute(block(APP,'CREATE TABLE IF NOT EXISTS nx_e08_semantic_taxonomy('))
+            active=block(CORE,'SELECT 1 FROM nx_e08_semantic_model m JOIN nx_e08_semantic_taxonomy t')
+            insert=block(CORE,'INSERT OR IGNORE INTO nexus_e08_inferred_image_observation VALUES')
+            subject=block(CORE,'INSERT OR IGNORE INTO nexus_e08_inferred_subject_observation VALUES')
+            original,model,basis,taxonomy=ident(4),ident(5),ident(6),ident(7)
+            db.execute('INSERT INTO nx_e08_semantic_model VALUES(?,?,?,?,?,?)',('scope',basis,'BG001',model,'{}',0))
+            db.execute('INSERT INTO nx_e08_semantic_taxonomy VALUES(?,?,?)',('scope',basis,taxonomy))
+            self.assertTrue(db.execute(active,(taxonomy,'scope',basis,'BG001',model)).fetchone())
+            self.assertFalse(db.execute(active,(ident(8),'scope',basis,'BG001',model)).fetchone())
+            self.assertFalse(db.execute(active,(taxonomy,'scope',basis,'BG001',ident(9))).fetchone())
+            db.execute('INSERT INTO nx_e08_semantic_inference_cursor VALUES(?,?,?,?,?,?,?,?,?,?)',(1,'scope',basis,original,ident(10),1,ident(11),0,'',ident(12)))
+            image=(1,original,ident(13),'BG001','term',model,'scope',basis,.1,.2,'{}',taxonomy)
+            db.execute(insert,image);db.execute(insert,(1,original,ident(14),*image[3:]))
+            values=(1,original,ident(13),0,'group','BG001','term',model,'scope',basis,.1,.2,'{}',taxonomy)
+            db.execute(subject,values);db.execute(subject,(1,original,ident(14),*values[3:]))
+            db.commit();db.close();db=sqlite3.connect(path)
+            self.assertEqual(db.execute('SELECT proof FROM nexus_e08_inferred_image_observation').fetchall(),[(ident(13),)])
+            self.assertEqual(db.execute('SELECT proof FROM nexus_e08_inferred_subject_observation').fetchall(),[(ident(13),)])
+            self.assertEqual(db.execute('SELECT after_model,finished,proof FROM nx_e08_semantic_inference_cursor').fetchall(),[(ident(11),0,ident(12))])
+            db.close()
+
 if __name__ == '__main__':
     unittest.main()

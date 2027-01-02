@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,29) {
+    context.applicationContext,"nexus-download-revision11.db",null,30) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -132,6 +132,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         reopenUnqualifiedSearches(db)
         upgradeGalleryGamePathIndex(db)
         upgradeTorrentChoices(db)
+        NexusDownloadAliasIndex.install(db)
     }
     /** A local contextual override is not a removal tombstone. Retain the
      * exact immutable descriptor witness independently of its receiving
@@ -287,7 +288,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..28&&newVersion==29){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..29&&newVersion==30){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -331,6 +332,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 json_extract(CASE WHEN json_valid(evidence) THEN evidence ELSE '{}' END,'$.ownerSelectedRetainedBytes'),0))""")
         upgradeGalleryGamePathIndex(db)
         upgradeTorrentChoices(db)
+        NexusDownloadAliasIndex.install(db)
     }
     /** Historic observations are preserved as discovery history, but only a
      * current adapter proof may admit them as results. */
@@ -1235,11 +1237,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             // operators; prefix search on each actual Unicode token.
             val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(query.orEmpty()).map{it.value}.toList()
             if(tokens.isEmpty())return emptyList()
-            where.add("works_media_search MATCH ?")
-            args.add(tokens.joinToString(" "){ "\"${it}*\"" })
+            where.add("(w.rowid IN (SELECT docid FROM works_media_search WHERE works_media_search MATCH ?) OR w.rowid IN (SELECT docid FROM works_media_alias_search WHERE works_media_alias_search MATCH ?))")
+            val match=tokens.joinToString(" "){ "\"${it}*\"" }
+            args.add(match);args.add(match)
         }
         val db=readableDatabase
-        return this.query(db,"SELECT w.* FROM works w"+(if(hasQuery)" JOIN works_media_search ON works_media_search.docid=w.rowid" else "")+
+        return this.query(db,"SELECT w.* FROM works w"+
             (if(where.isEmpty())"" else " WHERE "+where.joinToString(" AND "))+
             " ORDER BY w.changed DESC,w.id LIMIT ? OFFSET ?",args+listOf(limit.toString(),offset.toString())){work(db,it)}
     }
@@ -1268,6 +1271,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             if(mediaMatch!=null){
                 choices.add("w.rowid IN (SELECT docid FROM works_media_search WHERE works_media_search MATCH ?)")
                 args.add(mediaMatch)
+                choices.add("w.rowid IN (SELECT docid FROM works_media_alias_search WHERE works_media_alias_search MATCH ?)")
+                args.add(mediaMatch)
             }
             if(observedMatches){
                 choices.add("EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id)")
@@ -1290,8 +1295,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val q=NexusDownloadSearchRelevance.normalize(term.trim())
         return """(CASE WHEN lower(w.title)=? THEN 120 WHEN instr(lower(w.title),?)>0 THEN 100
             WHEN EXISTS(SELECT 1 FROM search_results sr WHERE sr.work_id=w.id AND sr.qualified=1 AND sr.query=? AND sr.module=w.module AND sr.source_id=w.source_id) THEN 80
-            WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END
-            + CASE WHEN w.module='Games' AND lower(COALESCE(json_extract(CASE WHEN json_valid(w.metadata) THEN w.metadata ELSE '{}' END,'$.language'),'')) IN ('en','eng','english','en-us','en-gb') THEN 5 ELSE 0 END + $currentCutPreferenceRank)""" to listOf(q,q,term.trim(),q,currentBrowser())
+            WHEN instr(lower(COALESCE((SELECT descriptors FROM works_media_search WHERE docid=w.rowid),'')),?)>0
+              OR instr(lower(COALESCE((SELECT descriptors FROM works_media_alias_search WHERE docid=w.rowid),'')),?)>0 THEN 60 ELSE 20 END
+            + CASE WHEN w.module='Games' AND lower(COALESCE(json_extract(CASE WHEN json_valid(w.metadata) THEN w.metadata ELSE '{}' END,'$.language'),'')) IN ('en','eng','english','en-us','en-gb') THEN 5 ELSE 0 END + $currentCutPreferenceRank)""" to listOf(q,q,term.trim(),q,q,currentBrowser())
     }
     fun catalogueSlice(module:String?,sourceId:String?,query:String?,observedMatches:Boolean,
                        after:CatalogueCursor?,limit:Int=80):CatalogueSlice{
@@ -2663,6 +2669,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         throw ConcurrentModificationException("Preference descriptors changed during verification")
     }
+    fun repairMediaAliasIndex(limit:Int=512):Boolean=tx{db->NexusDownloadAliasIndex.advance(db,limit)}
     /** Durable bounded catalogue cursor; no scan of Library originals. */
     fun preferenceWindow(module:String,after:String,limit:Int,dependency:String?=null,domain:String=module):List<String>{
         require(limit>0)

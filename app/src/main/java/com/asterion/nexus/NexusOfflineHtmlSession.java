@@ -335,6 +335,7 @@ final class NexusOfflineHtmlSession implements Closeable {
     }
     Set<String> origins(){return mimeArchive==null?Set.of():mimeArchive.renderingOrigins(host);}
     Set<String> virtualBases(){return mimeArchive==null?Set.of():mimeArchive.virtualOrigins(host);}
+    List<String> dynamicAliasScripts(){return mimeArchive==null?List.of():NexusOfflineHtmlPolicy.archiveAliasScripts(mimeArchive.dynamicAliases(host));}
     boolean owns(URI requested){
         var archive=mimeArchive;
         return archive==null?NexusOfflineHtmlPolicy.own(requested,host):archive.owns(requested,host);
@@ -433,7 +434,7 @@ final class NexusOfflineHtmlSession implements Closeable {
             ready=cached.get(path);if(ready!=null)return ready;
             mount=new Mount(host,cloudRoot,tree,fileRoot,zip);key=mount.origin+"\n"+path;
             type=NexusOfflineHtmlPolicy.projectMime(path,mount.cloudRoot!=null||mount.tree!=null||mount.fileRoot!=null||mount.zip!=null);
-            if(type==null||"image/svg+xml".equals(type)&&"svgz".equals(NexusOfflineHtmlPolicy.extension(path)))throw new FileNotFoundException("Unsupported local web resource");
+            if(type==null)throw new FileNotFoundException("Unsupported local web resource");
             existing=loading.putIfAbsent(key,future);
         }
         if(existing!=null){
@@ -446,6 +447,16 @@ final class NexusOfflineHtmlSession implements Closeable {
             Resource resource=resource(mount,path,type);
             try(InputStream in=resource.input()){
                 staged=store(in,resource.length(),null,resource.checksum());
+                if("image/svg+xml".equals(type)&&"svgz".equals(NexusOfflineHtmlPolicy.extension(path))){
+                    // The exact compressed original is verified first. A
+                    // private display derivative is decoded through the same
+                    // resource-aware streaming store, including gzip trailer
+                    // validation and cleanup, never sent as mislabeled XML.
+                    File compressed=staged;
+                    try(InputStream decoded=NexusOfflineHtmlPolicy.svgz(new FileInputStream(compressed))){
+                        staged=store(decoded,-1,null,null);
+                    }finally{if(!compressed.equals(staged))compressed.delete();}
+                }
                 active();if(mount.zip!=null)source.check();
                 synchronized(mountLock){
                     active();if(!mount.origin.equals(host))throw new IOException("Project scope changed");

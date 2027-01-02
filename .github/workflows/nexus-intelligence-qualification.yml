@@ -102,6 +102,11 @@ jobs:
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusDownloadPreferenceIdentityTest'
                                   includeTestsMatching '*NexusDownloadSourceReviewIdentityTest'
+                                  includeTestsMatching '*NexusVoiceObservationsTest'
+                                  includeTestsMatching '*NexusDownloadSearchAliasIndexTest'
+                                  includeTestsMatching '*NexusDownloadV11WebTest'
+                                  includeTestsMatching '*NexusDownloadSearchRelevanceTest'
+                                  includeTestsMatching '*NexusDownloadSearchExpansionTest'
                                   includeTestsMatching '*NexusE08OrdinarySemanticTest'
                                   includeTestsMatching '*NexusE08SubjectAssociationTest'
                                   includeTestsMatching '*NexusCreatorMethodologyIntelligenceTest'
@@ -125,14 +130,23 @@ jobs:
                           }
                       }
                   }
+              } else if (p.path == ':fusion' && System.getenv('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101') {
+                  p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { t ->
+                      if (t.name == 'testDebugUnitTest') t.filter {
+                          setFailOnNoMatchingTests(true)
+                          includeTestsMatching '*CoreE08InferredImageObservationsTest'
+                      }
+                  }
               }
           }
           GRADLE
+          jvm_tasks=(:app:testDebugUnitTest)
+          if [[ "$GITHUB_REF_NAME" == 'dot/nexus-final-consolidation-20270101' ]]; then jvm_tasks+=(:fusion:testDebugUnitTest); fi
           gradle --no-daemon --max-workers=1 \
             -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process \
             -PnexusSourceVerification=true --init-script "$filter" \
-            :app:testDebugUnitTest --stacktrace
+            "${jvm_tasks[@]}" --stacktrace
           python3 - <<'PYTHON'
           from pathlib import Path
           import xml.etree.ElementTree as ET
@@ -143,11 +157,12 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.add('CoreE08InferredImageObservationsTest')
           ran = set()
           executed = 0
           skipped = 0
-          for file in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+          for file in [f for module in ('app','fusion') for f in Path(module+'/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]:
               root = ET.parse(file).getroot()
               if int(root.get('tests', '0')) > int(root.get('skipped', '0')):
                   ran.add(root.get('name', '').split('.')[-1])
@@ -177,6 +192,8 @@ jobs:
           python3 scripts/test_nexus_offline_html_kinetic.py
           python3 scripts/test_nexus_document_report_context.py
           python3 scripts/test_nexus_e08_hard_control_nomination.py
+          python3 scripts/test_nexus_download_alias_index.py
+          python3 scripts/test_nexus_structured_actual_ledger.py
       - name: Verify all exact owner methodology source inventories
         if: always()
         run: python3 scripts/check_owner_k02_bundles.py
@@ -293,6 +310,9 @@ jobs:
               support_conditioning_is_invariant_to_hidden_source_and_protected_parent_codes
               fractional_source_coverage_retains_visible_weight_without_filling_transparency
               composed_dynamic_morph_validates_actual_skinned_faces_and_rejects_new_collapse
+              covariance_tied_surfaces_use_geometric_facet_frames_without_weakening_field_evidence
+              cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
+              fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
             )
           fi
           for test in \

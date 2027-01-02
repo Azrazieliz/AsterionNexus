@@ -213,7 +213,7 @@ public final class NexusStructuredFileActivity extends Activity {
                     ui.post(()->{if(closed||request!=renderToken)return;displayPending=false;showRaw(value);updateControls();});
                 }else{
                     List<Fact> rows=s.page(page);
-                    Interpretation layout=interpret(rows,format);
+                    Interpretation layout=s.interpretation(format);
                     ui.post(()->{if(closed||request!=renderToken)return;displayPending=false;showFacts(rows,layout,exact);updateControls();});
                 }
             }catch(Exception e){ui.post(()->{if(closed||request!=renderToken)return;displayPending=false;status.setText("Could not read the prepared source section");});}
@@ -231,8 +231,8 @@ public final class NexusStructuredFileActivity extends Activity {
         TextView note=text(exact?"Original logical cells • storage types and source locations": "Presentation · "+interpretation.evidence(),12,NexusViewRoles.MUTED);
         note.setPadding(0,0,0,dp(12));panel.addView(note);
         if(!exact&&interpretation.layout()==Layout.TABLE){showTable(rows);scroll.post(()->scroll.scrollTo(0,y));return;}
-        if(!exact&&(interpretation.layout()==Layout.RECORDS||interpretation.layout()==Layout.CHRONOLOGICAL)){
-            showRecords(rows,interpretation.layout()==Layout.CHRONOLOGICAL);scroll.post(()->scroll.scrollTo(0,y));return;
+        if(!exact&&(interpretation.layout()==Layout.RECORDS||interpretation.layout()==Layout.CHRONOLOGICAL||interpretation.layout()==Layout.NARRATIVE)){
+            showRecords(rows,interpretation);scroll.post(()->scroll.scrollTo(0,y));return;
         }
         for(Fact f:rows){
             if(!exact&&(f.kind()==Kind.FIELD||f.kind()==Kind.END))continue;
@@ -254,30 +254,31 @@ public final class NexusStructuredFileActivity extends Activity {
      * heading is suggested from actual values, never a domain-specific schema
      * or invented relationship. Every original field and coordinate remains
      * visible under the entry and source order is not rewritten. */
-    private void showRecords(List<Fact> rows,boolean chronological){
+    private void showRecords(List<Fact> rows,Interpretation interpretation){
         String parent=null;
         List<Fact> fields=new ArrayList<>();
         for(Fact f:rows){
             if(f.kind()==Kind.FIELD)continue;
             if(f.structural()){
-                drawRecord(parent,fields,chronological);fields.clear();parent=null;
+                drawRecord(parent,fields,interpretation);fields.clear();parent=null;
                 if(f.kind()!=Kind.END){
                     TextView group=text(f.displayLabel()+"  "+f.path(),14,NexusViewRoles.MUTED);panel.addView(group);panel.addView(sourceLink(f));
                 }
                 continue;
             }
             String p=f.path().contains("/")?f.path().substring(0,f.path().lastIndexOf('/')):"";
-            if(!Objects.equals(parent,p)&&!fields.isEmpty()){drawRecord(parent,fields,chronological);fields.clear();}
+            if(!Objects.equals(parent,p)&&!fields.isEmpty()){drawRecord(parent,fields,interpretation);fields.clear();}
             parent=p;fields.add(f);
         }
-        drawRecord(parent,fields,chronological);
+        drawRecord(parent,fields,interpretation);
     }
-    private void drawRecord(String parent,List<Fact> fields,boolean chronological){
+    private void drawRecord(String parent,List<Fact> fields,Interpretation interpretation){
         if(fields.isEmpty())return;
         // Deliberately keep insertion order. A chronological suggestion does
         // not reorder unsorted timestamps or assume missing time/subject.
         Fact lead=null;
-        if(chronological)lead=fields.stream().filter(f->f.value().matches("\\d{4}-\\d{2}-\\d{2}(?:[T ][0-9:.+-]+Z?)?")).findFirst().orElse(null);
+        if(interpretation.layout()==Layout.CHRONOLOGICAL)lead=fields.stream().filter(f->dateValue(f.value())).findFirst().orElse(null);
+        if(interpretation.layout()==Layout.NARRATIVE)lead=fields.stream().filter(f->recordShape(f.path()).equals(interpretation.headingShape())).findFirst().orElse(null);
         if(lead==null)lead=fields.stream().filter(f->f.kind()==Kind.STRING&&f.part()==1&&f.last()&&!f.value().isBlank()&&f.value().length()<=64)
             .min(Comparator.comparingInt(f->f.value().length())).orElse(null);
         TextView heading=text(lead==null?Objects.toString(parent,""):lead.value(),19,NexusViewRoles.ACCENT);
@@ -285,7 +286,8 @@ public final class NexusStructuredFileActivity extends Activity {
         if(lead!=null)panel.addView(text("Suggested heading from "+lead.label()+" · "+parent,12,NexusViewRoles.MUTED));
         for(Fact f:fields){
             TextView label=text(f.displayLabel()+(f.part()>1?" · part "+f.part():""),13,NexusViewRoles.MUTED);panel.addView(label);
-            TextView value=text(displayValue(f),16,NexusViewRoles.TEXT);value.setTextIsSelectable(true);panel.addView(value);
+            boolean primary=interpretation.layout()==Layout.NARRATIVE&&recordShape(f.path()).equals(interpretation.proseShape());
+            TextView value=text(displayValue(f),primary?18:16,NexusViewRoles.TEXT);value.setTextIsSelectable(true);panel.addView(value);
             panel.addView(sourceLink(f));
         }
     }

@@ -21,6 +21,33 @@ def observer_policy(value,evidence):
     return value
 
 
+def fitted_acoustic_policy(value,evidence,phones):
+    """The native fitted observer is an optional additional calibrated law,
+    never a replacement for the signed voice model or evidence authority."""
+    if not isinstance(value,dict) or set(value)!={"model","modelDigest"} or not isinstance(value["modelDigest"],str) or len(value["modelDigest"])!=64 or any(c not in "0123456789abcdef" for c in value["modelDigest"]):
+        raise OwnedFault("unavailable_alignment_calibration","Acoustic observer needs its exact signed native fit result")
+    model=value["model"]
+    if (not isinstance(model,dict) or model.get("policy")!="asterion.voice-acoustic-phone-observer/1" or model.get("qualified") is not True or
+            model.get("claimsCanonicalPronunciation") is not False or model.get("claimsSpeakerIdentity") is not False):
+        raise OwnedFault("unavailable_alignment_calibration","An unqualified candidate cannot authorize phonetic observations")
+    roots=model.get("roots")
+    if not isinstance(roots,dict) or set(roots)!={"fit","calibration","validation"} or any(not isinstance(v,list) or not v for v in roots.values()):
+        raise OwnedFault("unavailable_alignment_calibration","Acoustic observer needs separated actual source roots")
+    annotation_roots=model.get("annotationRoots")
+    if not isinstance(annotation_roots,dict) or set(annotation_roots)!=set(roots) or any(not isinstance(v,list) or not v for v in annotation_roots.values()):
+        raise OwnedFault("unavailable_alignment_calibration","Acoustic observer needs exact independent annotation roots")
+    flattened=[root for group in [*roots.values(),*annotation_roots.values()] for root in group]
+    authorized=set(evidence)
+    if isinstance(evidence,dict):
+        authorized.update(row.get("sha256") for row in evidence.values() if isinstance(row,dict) and isinstance(row.get("sha256"),str))
+    if len(set(flattened))!=len(flattened) or not set(flattened)<=authorized:
+        raise OwnedFault("unavailable_alignment_calibration","Acoustic observation cannot invent or reuse independent source authority")
+    examples=model.get("examples")
+    if not isinstance(examples,list) or not examples or any(not isinstance(row,dict) or type(row.get("phone")) is not int or row["phone"] not in phones for row in examples):
+        raise OwnedFault("unavailable_alignment_calibration","Acoustic observer phone identities must match the signed owner inventory")
+    return value
+
+
 def transcript_bindings(namespace,operation,inputs,maximum):
     source=get(inputs,"/transcriptResource")
     capture={"op":"native.query","request":scoped_request(source,operation=const("resourceInfo"),id=get(source,"/object"))}

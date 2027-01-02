@@ -142,4 +142,34 @@ class CoreE08InferredImageObservationsTest {
         global.put("sourceBounds",JSONArray(listOf(0,0,40,30))).put("region",1)
         assertTrue(CoreE08InferredImageObservations.parse(candidate,source).isEmpty())
     }
+    @Test fun independentlyAdmittedInteractionAndRelativeModesReachWeakObservations(){
+        val families=mapOf("orthogonal-aperture-interactions/1" to "conservative-recorded-positive-vs-unlabeled-interaction-local-association",
+            "leave-one-aperture-out-contrast/1" to "conservative-recorded-positive-vs-unlabeled-relative-local-association")
+        for((family,kind) in families){
+            val row=model().put("featureFamily",family).put("confidenceKind",kind)
+            row.getJSONObject("qualification").put("confidenceKind",kind)
+            assertEquals(1,CoreE08InferredImageObservations.parse(body(row),source).size)
+            row.getJSONObject("qualification").put("confidenceKind","conservative-recorded-positive-vs-unlabeled-local-association")
+            assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+            row.getJSONObject("qualification").put("confidenceKind",kind)
+            row.put("scope","image-candidate").put("region",-1)
+            assertTrue(CoreE08InferredImageObservations.parse(body(row).put("sourceExtent",JSONArray(listOf(20,20))),source).isEmpty())
+        }
+    }
+    @Test fun jointUnionQualificationCannotInflateIndividualConfidence(){
+        val row=model();val q=row.getJSONObject("qualification")
+        q.put("jointFixedModeRequalification",true).put("jointUnionAdjustedConservativeLift",0.11)
+            .put("jointUnionStudy",JSONObject().put("conservativeLift90",0.12))
+        assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+        row.put("confidence",0.1)
+        assertEquals(1,CoreE08InferredImageObservations.parse(body(row),source).size)
+        q.remove("jointUnionStudy")
+        assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+        q.remove("jointFixedModeRequalification")
+        q.put("initialJointBankQualified",true).put("initialUnionAdjustedConservativeLift",0.08)
+            .put("initialUnionStudy",JSONObject().put("conservativeLift90",0.12))
+        assertTrue(CoreE08InferredImageObservations.parse(body(row),source).isEmpty())
+        row.put("confidence",0.07)
+        assertEquals(1,CoreE08InferredImageObservations.parse(body(row),source).size)
+    }
 }

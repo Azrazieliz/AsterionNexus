@@ -107,7 +107,12 @@ object StandaloneRuntime {
         if(!::database.isInitialized||nativeSeriesBackfillComplete||!nativeSeriesBackfillRunning.compareAndSet(false,true))return
         runtimeScope.launch(Dispatchers.IO){
             try{
-                while(backfillNativeSeriesPage()){kotlinx.coroutines.yield()}
+                var series=true;var inferred=true
+                while(series||inferred){
+                    if(series)series=backfillNativeSeriesPage()
+                    if(inferred)inferred=backfillInferredFamilyPage()
+                    kotlinx.coroutines.yield()
+                }
                 nativeSeriesBackfillComplete=true
             }catch(failure:Exception){Log.w("AsterionAutomation","Native Series metadata recovery will resume.",failure)}
             finally{nativeSeriesBackfillRunning.set(false)}
@@ -164,6 +169,44 @@ object StandaloneRuntime {
             }
             val finished=ids.size<64
             execSQL("UPDATE fusion_native_series_backfill SET after_image=?,complete=? WHERE slot=1",
+                arrayOf(ids.lastOrNull()?:state.first,if(finished)1 else 0))
+            !finished
+        }
+    }
+
+    /** The ordinary semantic collector previously omitted two admitted
+     * native representation families. Reopen only exact current retained
+     * Analysis receipts, in the existing IO metadata recovery worker. The
+     * original, owner edits, signed Gallery projection, model custody and
+     * in-flight semantic retrieval cursor are never rewritten. */
+    private fun backfillInferredFamilyPage():Boolean{
+        val db=database.writableDatabase
+        return db.transaction(exclusive=false){
+            val state=rawQuery("SELECT after_image,complete FROM nx_e08_inferred_family_recovery WHERE slot=1",null).use{r->
+                check(r.moveToFirst());r.getInt(0) to r.getInt(1)
+            }
+            if(state.second!=0)return@transaction false
+            val ids=rawQuery("""SELECT DISTINCT image_id FROM fusion_native_recognition_evidence
+                WHERE image_id>? ORDER BY image_id LIMIT 64""",arrayOf(state.first.toString())).use{rows->
+                buildList{while(rows.moveToNext())add(rows.getInt(0))}}
+            for(image in ids){
+                val pin=readNexusRatingSource(this,image)?:continue
+                val sha=pin.sha256?:continue
+                val revision=ReviewProcessing.revision(image,pin)?:continue
+                if(nexusArtworkCatalogStore().hasSourceConflict(image)||CoreE08Junk.suppressMembership(this,image,sha,revision))continue
+                val subjectProof=CoreOwnerArtworkEvidence.retainedGalleryProjection(this,image,sha)?.proof
+                rawQuery("""SELECT n.proof,n.evidence FROM fusion_native_recognition_evidence n
+                    JOIN fusion_owner_analysis_evidence a ON a.image_id=n.image_id AND a.source_revision=n.source_revision
+                    AND a.edition=n.edition AND a.authority=n.authority AND a.proof=n.proof
+                    WHERE n.image_id=? AND n.source_revision=? ORDER BY n.edition,n.authority""",arrayOf(image.toString(),revision)).use{r->
+                    while(r.moveToNext()){
+                        val proof=r.getString(0);val evidence=runCatching{JSONObject(r.getString(1))}.getOrNull()?:continue
+                        CoreE08InferredImageObservations.recoverFamilies(this,image,sha,proof,evidence,subjectProof)
+                    }
+                }
+            }
+            val finished=ids.size<64
+            execSQL("UPDATE nx_e08_inferred_family_recovery SET after_image=?,complete=? WHERE slot=1",
                 arrayOf(ids.lastOrNull()?:state.first,if(finished)1 else 0))
             !finished
         }

@@ -2,6 +2,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
+#[path="vocal_acoustic_model.rs"]mod acquired;
 
 fn extent(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual vocal alignment extent")?)?)}
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual vocal alignment array".into())}
@@ -9,6 +10,10 @@ fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual
 /// Observe the acoustic alphabet alone, without a supplied text, label path,
 /// lexicon or speaker identity. Collapse repeats only across consecutive frames.
 pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if input["policy"]==acquired::POLICY{return match input["mode"].as_str(){
+        Some("fit")=>acquired::fit(input,b,c),Some("observe")=>acquired::observe(input,b,c),
+        _=>Err("E_SCOPE: exact fitted acoustic Voice operation".into())};}
+
     let tensors=&input["logits"];let shape=rows(&tensors["shape"])?;
     if shape.len()!=3||shape[0]!=1{return Err("E_SHAPE: actual batch-time-phone logits".into());}
     let time=extent(&shape[1])?;let classes=extent(&shape[2])?;let pcm=extent(&input["samples"])?;

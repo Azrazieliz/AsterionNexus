@@ -8,6 +8,26 @@ import org.json.JSONObject
  * content-classification decision, or preference answer. */
 internal object CoreE08InferredImageObservations {
     private val sha = Regex("[a-f0-9]{64}")
+    // These are actual native ordinary representation families. They are
+    // still independently qualified weak PU associations, never canonical
+    // semantic labels or whole-subject masks. Keep this explicit roster
+    // aligned with native AssociationScope::confidence_kind.
+    private val recoveredFamilies=setOf("orthogonal-aperture-interactions/1","leave-one-aperture-out-contrast/1")
+    private fun confidenceBound(q:JSONObject,confidence:Double):Boolean{
+        val bounds=mutableListOf(q.optDouble("heldAdjustedConservativeLift",Double.NaN),
+            q.optJSONObject("study")?.optDouble("conservativeLift90",Double.NaN)?:Double.NaN)
+        // Native serving confidence is also bounded by its admitted union,
+        // not merely the individually successful component. Legacy modes
+        // without these flags retain their exact prior interpretation.
+        if(q.opt("jointFixedModeRequalification")==true){
+            bounds+=q.optDouble("jointUnionAdjustedConservativeLift",Double.NaN)
+            bounds+=q.optJSONObject("jointUnionStudy")?.optDouble("conservativeLift90",Double.NaN)?:Double.NaN
+        }else if(q.opt("initialJointBankQualified")==true){
+            bounds+=q.optDouble("initialUnionAdjustedConservativeLift",Double.NaN)
+            bounds+=q.optJSONObject("initialUnionStudy")?.optDouble("conservativeLift90",Double.NaN)?:Double.NaN
+        }
+        return bounds.all{it.isFinite()&&it>0.0&&confidence<=it+1e-12}
+    }
     data class Observation(val term:String,val name:String,val model:String,val bank:String,val basis:String,
                            val confidence:Double,val margin:Double,val evidence:String,val taxonomy:String,
                            val subjectIndex:Int?=null,val group:String?=null)
@@ -35,6 +55,8 @@ internal object CoreE08InferredImageObservations {
                 full&&familyKind.isEmpty()->"conservative-recorded-positive-vs-unlabeled-whole-image-association"
                 !full&&familyKind.isEmpty()->"conservative-recorded-positive-vs-unlabeled-local-association"
                 !full&&familyKind=="adjacent-two-hop-apertures/1"->"conservative-recorded-positive-vs-unlabeled-contextual-local-association"
+                !full&&familyKind=="orthogonal-aperture-interactions/1"->"conservative-recorded-positive-vs-unlabeled-interaction-local-association"
+                !full&&familyKind=="leave-one-aperture-out-contrast/1"->"conservative-recorded-positive-vs-unlabeled-relative-local-association"
                 else->return@mapNotNull null
             }
             // Context support is a different serving representation, not
@@ -57,8 +79,7 @@ internal object CoreE08InferredImageObservations {
                 q.optJSONArray("studyConfounders")?.length()!=0||q.optJSONArray("heldConfounders")?.length()!=0||
                 row.optString("confidenceKind")!=confidenceKind||
                 !confidence.isFinite()||confidence<=0.0||confidence>1.0||!margin.isFinite()||margin<=0.0||
-                confidence>q.optDouble("heldAdjustedConservativeLift",0.0)+1e-12||
-                confidence>(q.optJSONObject("study")?.optDouble("conservativeLift90",0.0)?:0.0)+1e-12||
+                !confidenceBound(q,confidence)||
                 bounds.length()!=4||(0..3).any{!bounds.optDouble(it,Double.NaN).isFinite()||bounds.optDouble(it)<0.0}||
                 bounds.optDouble(2)<=0.0||bounds.optDouble(3)<=0.0)return@mapNotNull null
             val subject=if(subjectReceipt!=null)subject(row,subjectReceipt,body,source)?:return@mapNotNull null else null
@@ -152,6 +173,13 @@ internal object CoreE08InferredImageObservations {
     fun schema(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_inferred_epoch(slot INTEGER PRIMARY KEY,epoch INTEGER NOT NULL)")
         db.execSQL("INSERT OR IGNORE INTO nx_e08_inferred_epoch VALUES(1,0)")
+        // Repair the prior downstream omission from exact retained receipts,
+        // in bounded background pages. Never trigger original retrieval for
+        // a projection-only migration or mark missing historical pages as
+        // reconstructed.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_inferred_family_recovery(slot INTEGER PRIMARY KEY CHECK(slot=1),
+            after_image INTEGER NOT NULL,complete INTEGER NOT NULL)""")
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_inferred_family_recovery VALUES(1,0,0)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_inference_generation(scope TEXT NOT NULL,basis TEXT NOT NULL,
             generation INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_inference_cursor(
@@ -229,6 +257,35 @@ internal object CoreE08InferredImageObservations {
         for(row in parsed){
             db.execSQL("""INSERT OR REPLACE INTO nexus_e08_inferred_image_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 arrayOf(image,source,proof,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
+        }
+    }
+    /** Restore only the previously dropped producer families, and only
+     * with their exact retained native receipt, current model digest and
+     * current signed K07 head. INSERT OR IGNORE cannot rewrite a newer
+     * accepted observation or a semantic cursor. Owner corrections remain
+     * authoritative at the existing retained reads. A retained final page
+     * cannot invent observations from earlier unavailable partial pages.
+     */
+    fun recoverFamilies(db:SQLiteDatabase,image:Int,source:String,proof:String,receipt:JSONObject,subjectProof:String?){
+        check(db.inTransaction())
+        if(!sha.matches(source)||!sha.matches(proof)||receipt.optString("schema")!="nexus.core-native-recognition/1"||
+            receipt.optJSONObject("original")?.optString("sha256")!=source||
+            !db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_model'",null).use{it.moveToFirst()})return
+        val body=receipt.optJSONObject("ordinarySemanticCandidates")?:return
+        fun active(row:Observation):Boolean{
+            if(JSONObject(row.evidence).optString("featureFamily") !in recoveredFamilies)return false
+            return db.rawQuery("""SELECT 1 FROM nx_e08_semantic_model m JOIN nx_e08_semantic_taxonomy t
+                ON t.scope=m.scope AND t.basis=m.basis AND t.head=?
+                WHERE m.scope=? AND m.basis=? AND m.concept=? AND m.id=?""",arrayOf(row.taxonomy,row.bank,row.basis,row.term,row.model)).use{it.moveToFirst()}
+        }
+        for(row in parse(body,source).filter(::active)){
+            db.execSQL("""INSERT OR IGNORE INTO nexus_e08_inferred_image_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                arrayOf(image,source,proof,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
+        }
+        if(subjectProof!=proof||receipt.optBoolean("ordinaryWeakSemanticOnly"))return
+        for(row in parse(body,source,receipt).filter(::active)){
+            db.execSQL("""INSERT OR IGNORE INTO nexus_e08_inferred_subject_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                arrayOf(image,source,proof,row.subjectIndex,row.group,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
         }
     }
     /** Subject inference is bound to the exact accepted signed aperture
