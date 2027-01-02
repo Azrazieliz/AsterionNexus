@@ -503,10 +503,21 @@ internal object NexusPreferenceTiers {
     fun relationship(context:Context,terms:List<Term>):Pair<List<Score>,Score>{
         val selection=terms.map{it.copy(key=norm(it.key))}.distinctBy{it.category to it.key}
         require(selection.all{it.category in categoryIds})
-        refresh(context)
-        return NexusPersonalUnderstanding.tierWrite(context){db->
-            while(refreshBatch(db)){} // fence changes committed after the earlier drain
-            terms.map{scoreFor(db,it)} to intersect(db,selection)
+        // The entire Library's dirty source queue must never be drained
+        // while holding the final Laboratory writer transaction. A large
+        // incoming correction burst would otherwise prevent independent
+        // acquisition, owner feedback and Automation updates from committing.
+        // Retry through the ordinary small durable transactions if a newer
+        // event races the snapshot. Only a wholly caught-up snapshot may
+        // yield the individual and combined scores together.
+        while(true){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preference projection interrupted")
+            refresh(context)
+            val result=NexusPersonalUnderstanding.tierWrite(context){db->
+                val pending=db.rawQuery("SELECT 1 FROM tier_dirty LIMIT 1",null).use{it.moveToFirst()}
+                if(pending)null else terms.map{scoreFor(db,it)} to intersect(db,selection)
+            }
+            if(result!=null)return result
         }
     }
 }

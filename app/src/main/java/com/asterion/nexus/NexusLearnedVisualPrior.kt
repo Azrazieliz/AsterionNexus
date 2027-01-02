@@ -95,7 +95,7 @@ internal object NexusLearnedVisualPrior {
             for(a in 0 until d){val i=slots[a];r[a]+=row.rhs[i]*norm;for(z in a until d){val j=slots[z];val value=row.gram[min(i,j)*DIM+max(i,j)]*norm;g[a*d+z]+=value;if(a!=z)g[z*d+a]+=value}}
         };return g to r
     }
-    private fun solve(matrix:DoubleArray,rhs:DoubleArray,ridge:Double):DoubleArray?{
+    internal fun solve(matrix:DoubleArray,rhs:DoubleArray,ridge:Double):DoubleArray?{
         val d=rhs.size;val a=matrix.copyOf();val z=rhs.copyOf();for(i in 0 until d)a[i*d+i]+=ridge
         // Positive definite ridge system solved in place. Pivot ties keep
         // deterministic canonical feature order; no unbounded inverse.

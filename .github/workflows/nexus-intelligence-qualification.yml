@@ -107,6 +107,7 @@ jobs:
                                   includeTestsMatching '*NexusEpubReadingScriptsTest'
                                   includeTestsMatching '*NexusWritingAssertionLessonTest'
                                   includeTestsMatching '*NexusLearnedVisualPriorTest'
+                                  includeTestsMatching '*NexusLearnedViewSupportTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusArtworkVisitCoverageTest'
                                   includeTestsMatching '*NexusArtworkPackedHeldoutMetricsTest'
@@ -263,6 +264,7 @@ jobs:
           python3 scripts/test_nexus_raw_video_checkpoint.py
           python3 scripts/test_nexus_video_junk_family_recovery.py
           python3 scripts/test_nexus_download_review_rows.py
+          python3 scripts/test_nexus_tier_snapshot_recovery.py
           PYTHONPATH=vendor/asterion-format python3 -m unittest discover -s vendor/asterion-format/tests -p test_vocal_acoustic_admission.py
           python3 scripts/test_nexus_release_inventory.py
           python3 scripts/test_admit_asterion_runtime.py NativeHandoffTests.test_only_exact_nexus_graphs_and_admitted_aar_assets_can_ship
