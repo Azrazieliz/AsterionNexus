@@ -606,14 +606,26 @@ impl NativeSession{
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||!matches!(m.profile,Some(Profile::Executable(7))){
             return Err("E_PERMISSION: signed standalone Writing edition required".into())
         }
-        let output=self.entailment_output(&q["case"],&json!(vec![0u8;32]),b,cancel)?;
+        // Preserve the established fixed seed irrespective of optional caller
+        // fields, and expose its exact value for reproducibility observations.
+        let seed=json!(vec![0u8;32]);
+        let output=self.entailment_output(&q["case"],&seed,b,cancel)?;
         let (_,scores)=tensor(&output["outputs"]["logits"],2,3)?;
         if scores.len()!=3{return Err("E_SHAPE: entailment logits".into())}
         let best=scores.iter().copied().fold(f64::NEG_INFINITY,f64::max);
         let mut winners=scores.iter().enumerate().filter(|(_,v)|**v==best);
         let index=winners.next().ok_or("E_NUMERIC: missing score")?.0;
         let label=if winners.next().is_some(){"ambiguous"}else{["entailed","contradicted","unknown"][index]};
-        let result=json!({"revision":self.source.revision(),"label":label,"logits":scores,
+        // Keep the full dispatch receipt hash for operational evidence. It
+        // includes measured wall times, cache observations and resource use;
+        // reopening need not reproduce those observations byte-for-byte.
+        // The separate prediction identity binds the complete actual tensor
+        // output to its signed producer, exact input and fixed seed instead.
+        let prediction=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),
+            "program":output["program"],"numericPolicy":output["numericPolicy"],
+            "case":q["case"],"seed":seed,"outputs":output["outputs"]});
+        let result=json!({"revision":self.source.revision(),"label":label,"logits":scores,"seed":seed,
+            "predictionDigest":operative::digest_metered("routed-entailment-prediction/1",&prediction,&mut |n|b.charge(n,0))?,
             "outputDigest":operative::digest_metered("production-probe",&output,&mut |n|b.charge(n,0))?});
         b.output(&result)?;Ok(result)
     }

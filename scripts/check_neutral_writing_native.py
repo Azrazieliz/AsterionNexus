@@ -130,17 +130,33 @@ def run(export, library):
         need(receipt["candidateSha256"]==sha(package.read_bytes()),"Package bytes changed")
         revision=receipt["revision"]
         outcomes=[]
+        stable_seed=[0]*32
+        def digest_pin(value):
+            return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value) and value!="0"*64
+        def stable(row):
+            # IEEE representations preserve even a signed-zero regression.
+            return (row["family"],row["expected"],row["actual"],row["predictionDigest"],
+                tuple(struct.pack("<d",value) for value in row["logits"]))
         for attempt in range(2):
             rows=[]
             with provider.open(package,trustedKeys=trust,compute=True,budget=budget) as reopened:
                 need(reopened.request({"method":"derivativeValidate"})["state"]=="structurally-admissible","Signed edition did not reopen")
                 for case in expected:
-                    out=reopened.request({"method":"nativeRoutedEntailment","expected":revision,"case":case["input"]})
-                    need(out["revision"]==revision and out["label"] in ("entailed","contradicted","unknown","ambiguous") and
-                         len(out["logits"])==3 and all(math.isfinite(x) for x in out["logits"]),"Incomplete actual prediction")
-                    rows.append({"family":case["family"],"expected":case["expected"],"actual":out["label"],"outputDigest":out["outputDigest"]})
+                    out=reopened.request({"method":"nativeRoutedEntailment","expected":revision,"case":case["input"],"seed":stable_seed})
+                    need(out["revision"]==revision and out["seed"]==stable_seed and out["label"] in ("entailed","contradicted","unknown","ambiguous") and
+                         len(out["logits"])==3 and all(math.isfinite(x) for x in out["logits"]) and
+                         digest_pin(out["predictionDigest"]) and digest_pin(out["outputDigest"]),"Incomplete actual prediction")
+                    row={"family":case["family"],"expected":case["expected"],"actual":out["label"],"logits":out["logits"],
+                        "predictionDigest":out["predictionDigest"],"outputDigest":out["outputDigest"]}
+                    rows.append(row)
+                    print(json.dumps({"reopen":attempt,"signedRevision":revision,"modelRevision":registry["modelRevision"],
+                        "sourceCourse":held["sourceCourse"],"caseSha256":sha(json.dumps(case["input"],sort_keys=True).encode()),
+                        "seed":stable_seed,"observation":row},sort_keys=True),flush=True)
             if attempt==0:outcomes=rows
-            else:need(outcomes==rows,"Reopening changed actual independent observations")
+            else:
+                need([stable(row) for row in outcomes]==[stable(row) for row in rows],"Reopening changed actual independent predictions or their exact source binding")
+                print(json.dumps({"reopeningPredictionIdentical":True,"fullOperationalReceiptIdentical":
+                    [a["outputDigest"]==z["outputDigest"] for a,z in zip(outcomes,rows)]}),flush=True)
         correctness=sum(row["expected"]==row["actual"] for row in outcomes)
         ambiguous=sum(row["actual"]=="ambiguous" for row in outcomes)
         print(json.dumps({"scope":"public-domain literal entailment", "actualNative":True,"androidJNIQualified":False,
