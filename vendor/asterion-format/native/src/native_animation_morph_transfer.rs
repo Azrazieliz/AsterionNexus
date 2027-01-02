@@ -151,7 +151,7 @@ fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->V
 }
 pub(super) struct Motion{
     source:usize,target:usize,source_default:Vec<f32>,target_default:Vec<f32>,mapping:Vec<(usize,usize,f64)>,
-    surface_witnesses:usize,surface_alignment:Option<&'static str>,
+    surface_witnesses:usize,surface_alignment:Option<&'static str>,basis_fit:Option<Value>,
     times:Vec<f32>,values:Vec<f32>,scheme:&'static str,baseline:Vec<Vec<f64>>,pub(super) track:Track,
 }
 impl Motion{
@@ -166,49 +166,66 @@ impl Motion{
             for k in 0..width{if key[k]!=(if tangent{0.}else{a.default[k]}){active.insert(k);}}
         }
         if active.is_empty(){return Ok(None);}
-        let mut possible=Vec::new();
-        for (index,z)in target.shapes.iter().enumerate(){
-            let result=b.with_live_scope(|b|->Result<Option<(usize,Vec<(usize,usize,f64)>,usize,Option<&'static str>)>>{
-                if same_surface(a,z,b,c)?{
-                    return Ok(correspond_bases(a,z,&active,None,b,c)?.map(|rows|(index,rows,0,None)));
-                }
-                let direct=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize)>>{
-                    let Some(relation)=correspondence::Relation::build(a,z,b,c)?else{return Ok(None)};
-                    Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len())))
-                })?;
-                if let Some((rows,count))=direct{return Ok(Some((index,rows,count,None)))}
-                let Some((source,targets,alignment))=correspondence::oriented_frames(a,z,b,c)?else{return Ok(None)};
-                let mut selected:Option<(Vec<(usize,usize,f64)>,usize)>=None;
-                let Some(prepared)=correspondence::PreparedFrames::new(a,z,[source,targets[0]],b,c)?else{return Ok(None)};
-                let probes=if alignment=="reciprocal-facet-normal-sampled-surface"{
-                    correspondence::PreparedFrames::source_field_probes(a,source,&active,b,c)?
-                }else{Vec::new()};
-                for target in targets{
-                    let measured=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize)>>{
-                        if !prepared.plausible_fields(z,target,&probes,b,c)?{return Ok(None)}
-                        let Some(relation)=prepared.relation(a,z,[source,target],b,c)?else{return Ok(None)};
-                        Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len())))
+        let mut possible=Vec::new();let mut ambiguous_exact=BTreeSet::new();
+        // Preserve the established exact receiving path globally: no mixed
+        // fit can consume its budget or introduce a second candidate while
+        // any exact 1:1 target is independently available.
+        for mixed in [false,true]{
+            for (index,z)in target.shapes.iter().enumerate(){
+                if mixed&&(z.default.len()<2||ambiguous_exact.contains(&index)){continue}
+                let mut ambiguous=false;
+                let result=b.with_live_scope(|b|->Result<Option<(usize,Vec<(usize,usize,f64)>,usize,Option<&'static str>,Option<Value>)>>{
+                    let same=same_surface(a,z,b,c)?;
+                    if same&&!mixed{return Ok(correspond_bases(a,z,&active,None,b,c)?.map(|rows|(index,rows,0,None,None)))}
+                    let direct=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize,Option<Value>)>>{
+                        let Some(relation)=correspondence::Relation::build(a,z,b,c)?else{return Ok(None)};
+                        if mixed{Ok(relation.fit_subspace(a,z,&active,b,c)?.map(|(rows,proof)|(rows,relation.len(),Some(proof))))}
+                        else{Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len(),None)))}
                     })?;
-                    if let Some((rows,count))=measured{
-                        // Unresolved orientation signs are only harmless
-                        // when they imply identical actual coefficient laws.
-                        if let Some((old,_))=&selected{
-                            if old.len()!=rows.len()||old.iter().zip(&rows).any(|(a,z)|a.0!=z.0||a.1!=z.1||
-                                (a.2-z.2).abs()>EPS*(a.2.abs().max(z.2.abs()))){return Ok(None)}
-                        }else{selected=Some((rows,count))}
+                    if let Some((rows,count,proof))=direct{return Ok(Some((index,rows,count,None,proof)))}
+                    // The exact same world/incidence chart must not invent
+                    // another symmetric orientation to resolve ambiguity.
+                    if same{return Ok(None)}
+                    let Some((source,targets,alignment))=correspondence::oriented_frames(a,z,b,c)?else{return Ok(None)};
+                    let Some(prepared)=correspondence::PreparedFrames::new(a,z,[source,targets[0]],b,c)?else{return Ok(None)};
+                    let probes=if !mixed&&alignment=="reciprocal-facet-normal-sampled-surface"{
+                        correspondence::PreparedFrames::source_field_probes(a,source,&active,b,c)?
+                    }else{Vec::new()};
+                    let mut selected:Option<(Vec<(usize,usize,f64)>,usize,Option<Value>)>=None;
+                    for &target in &targets{
+                        let measured=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,usize,Option<Value>)>>{
+                            if !mixed&&!prepared.plausible_fields(z,target,&probes,b,c)?{return Ok(None)}
+                            let Some(relation)=prepared.relation(a,z,[source,target],b,c)?else{return Ok(None)};
+                            if mixed{Ok(relation.fit_subspace(a,z,&active,b,c)?.map(|(rows,proof)|(rows,relation.len(),Some(proof))))}
+                            else{Ok(correspond_bases(a,z,&active,Some(&relation),b,c)?.map(|rows|(rows,relation.len(),None)))}
+                        })?;
+                        if let Some((rows,count,proof))=measured{
+                            let retained=(rows.len()as u64).checked_mul(32).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: qualified positional coefficient retention")?;
+                            b.reserve(retained)?;
+                            if let Some((old,_,_))=&selected{
+                                if old.len()!=rows.len()||old.iter().zip(&rows).any(|(a,z)|a.0!=z.0||a.1!=z.1||
+                                    (a.2-z.2).abs()>EPS*(a.2.abs().max(z.2.abs()))){ambiguous=true;return Ok(None)}
+                                b.release(retained);
+                            }else{selected=Some((rows,count,proof))}
+                        }
                     }
+                    Ok(selected.map(|(rows,count,proof)|(index,rows,count,Some(alignment),proof)))
+                })?;
+                if ambiguous&&!mixed{b.reserve(64)?;ambiguous_exact.insert(index);}
+                if let Some(result)=result{
+                    b.reserve((result.1.len()as u64).checked_mul(32).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: retained original receiving basis candidate")?)?;
+                    possible.push(result);
                 }
-                Ok(selected.map(|(rows,count)|(index,rows,count,Some(alignment))))
-            })?;
-            if let Some(result)=result{possible.push(result);}
+            }
+            if !possible.is_empty(){break}
         }
         if possible.len()>1{
             // Name may resolve duplicate physical instances only after each
             // candidate independently proves its vertex and basis law.
-            possible.retain(|(i,_,_,_)|a.name.is_some()&&a.name==target.shapes[*i].name);
+            possible.retain(|(i,_,_,_,_)|a.name.is_some()&&a.name==target.shapes[*i].name);
         }
         if possible.len()!=1{return Ok(None);}
-        let (target_index,mapping,surface_witnesses,surface_alignment)=possible.pop().unwrap();let z=&target.shapes[target_index];
+        let (target_index,mapping,surface_witnesses,surface_alignment,basis_fit)=possible.pop().unwrap();let z=&target.shapes[target_index];
         let mut baseline=Vec::new();
         for part in &z.parts{
             let faces=b.with_live_scope(|b|->Result<Vec<f64>>{
@@ -220,7 +237,7 @@ impl Motion{
             b.reserve(faces.len()as u64*8)?;baseline.push(faces);
         }
         Ok(Some(Self{source:source_node,target:target_index,source_default:a.default.clone(),target_default:z.default.clone(),
-            mapping,surface_witnesses,surface_alignment,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
+            mapping,surface_witnesses,surface_alignment,basis_fit,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
     }
     pub(super) fn target_node(&self)->usize{self.track.node}
     pub(super) fn agrees(&self,a:&[f32],z:&[f32])->bool{
@@ -257,11 +274,13 @@ impl Motion{
     }
     pub(super) fn values(&self,time:f64)->Result<Vec<f32>>{
         let source=sample_vector(&self.times,&self.values,self.source_default.len(),self.scheme,time);
-        let mut out=self.target_default.clone();
-        for &(s,t,r)in &self.mapping{
-            out[t]=(f64::from(self.target_default[t])+r*(source[s]-f64::from(self.source_default[s])))as f32;
-            if !out[t].is_finite(){return Err("E_NUMERIC: original transformed morph weight".into());}
-        }Ok(out)
+        let mut out=self.target_default.iter().copied().map(f64::from).collect::<Vec<_>>();
+        // Independent source directions can contribute to one receiving
+        // physical basis. Sum all deltas relative to the original target
+        // rest coefficient exactly once, then materialize portable weights.
+        for &(s,t,r)in &self.mapping{out[t]+=r*(source[s]-f64::from(self.source_default[s]));}
+        let out=out.into_iter().map(|v|v as f32).collect::<Vec<_>>();
+        if out.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original transformed morph weight".into());}Ok(out)
     }
     pub(super) fn verify(&self,catalog:&Catalog,world:&[Matrix],weights:&[f32],b:&mut Numeric,c:&AtomicBool)->Result<Option<usize>>{
         let shape=&catalog.shapes[self.target];let mut checked=0;
@@ -304,7 +323,7 @@ impl Motion{
         json!({"sourceNode":self.source,"targetNode":self.track.node,"path":"weights",
             "originalInterpolation":self.scheme,"exportedInterpolation":scheme,"originalCurveClockQualified":qualified,"originalKeyCount":self.times.len(),
             "actualMorphBasisCorrespondence":self.mapping.iter().map(|(s,t,r)|json!({"sourceBasis":s,"targetBasis":t,"coefficientScale":r})).collect::<Vec<_>>(),
-            "relativeToOriginalTargetRestWeights":true,"independentUnseenMorphMeaningClaimed":false,
+            "relativeToOriginalTargetRestWeights":true,"independentUnseenMorphMeaningClaimed":false,"actualMorphBasisSubspaceFit":self.basis_fit,
             "surfaceCorrespondence":self.surface_alignment.unwrap_or_else(||if self.surface_witnesses>0{"reciprocal-sampled-original-surface"}else{"exact-original-vertex-incidence"}),
             "reciprocalVertexEdgeInteriorFieldWitnesses":self.surface_witnesses})
     }

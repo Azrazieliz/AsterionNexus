@@ -4,6 +4,7 @@
 //! interiors. Ambiguous coincident sheets must agree in the actual field;
 //! the first nearest triangle alone is not admissible evidence.
 use super::*;
+#[path="native_animation_surface_subspace.rs"]mod subspace;
 
 const TOL:f64=32.*f32::EPSILON as f64;
 
@@ -327,6 +328,11 @@ impl Relation{
         let Some(prepared)=PreparedFrames::new(a,z,frames,b,c)?else{return Ok(None)};
         prepared.relation(a,z,frames,b,c)
     }
+    pub(super) fn fit_subspace(&self,a:&Shape,z:&Shape,active:&BTreeSet<usize>,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<(usize,usize,f64)>,serde_json::Value)>>{
+        Ok(subspace::fit(self,a,z,active,b,c)?.map(|fit|(fit.rows,serde_json::json!({"schema":"asterion.e04-actual-positional-basis-reconciliation/1",
+            "independentSpatialFitWitnesses":fit.fit_witnesses,"independentSpatialHeldWitnesses":fit.held_witnesses,"completeReciprocalWitnesses":fit.validated_witnesses,
+            "qualifiedTargetRank":fit.target_rank,"maximumRelativeDisplacementError":fit.maximum_relative_error,"independentAnatomicalMeaningClaimed":false}))))
+    }
     pub(super) fn len(&self)->usize{self.witnesses.len()}
     pub(super) fn coefficient(&self,a:&Shape,z:&Shape,s:usize,t:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<f64>>{
         let mut numerator=0.;let mut denominator=0.;let mut observed=0.;let mut extent=0f64;
@@ -366,9 +372,7 @@ impl Relation{
                 [factor*r[1][0],factor*r[1][1],factor*r[1][2],offset[1]],
                 [factor*r[2][0],factor*r[2][1],factor*r[2][2],offset[2]],[0.,0.,0.,1.]];
         }
-        let part=&shape.parts[0];let low=std::array::from_fn(|i|part.base.iter().map(|p|point(part.world,*p)[i]).fold(f64::INFINITY,f64::min));
-        let high=std::array::from_fn(|i|part.base.iter().map(|p|point(part.world,*p)[i]).fold(f64::NEG_INFINITY,f64::max));
-        shape.center=scale(add(low,high),0.5);shape.span=norm(sub(high,low));shape
+        let(center,span)=shape_bounds(&shape.parts);shape.center=center;shape.span=span;shape
     }
     #[test]fn principal_geometry_frames_generalize_independent_rotations()->Result<()>{
         exercise(true)
@@ -422,16 +426,25 @@ impl Relation{
         assert!(worst<1e-10);
         Ok(())
     }
+    fn shape_bounds(parts:&[Part])->(Vec3,f64){
+        let low=std::array::from_fn(|i|parts.iter().flat_map(|part|part.base.iter().map(|p|point(part.world,*p)[i])).fold(f64::INFINITY,f64::min));
+        let high=std::array::from_fn(|i|parts.iter().flat_map(|part|part.base.iter().map(|p|point(part.world,*p)[i])).fold(f64::NEG_INFINITY,f64::max));
+        (scale(add(low,high),0.5),norm(sub(high,low)))
+    }
     fn remeshed(source:&Shape,gains:&[f64],offset:Vec3)->Shape{
-        let part=&source.parts[0];let mut points=part.base.clone();let mut fields=part.deltas.iter().map(|d|d.clone().expect("observed positional target")).collect::<Vec<_>>();
-        let mut faces=Vec::new();for &f in &part.faces{
-            let center=points.len();points.push(scale(f.into_iter().fold(ZERO,|sum,i|add(sum,part.base[i])),1./3.));
-            for (field,original) in fields.iter_mut().zip(&part.deltas){let original=original.as_ref().unwrap();
-                field.push(scale(f.into_iter().fold(ZERO,|sum,i|add(sum,original[i])),1./3.));}
-            faces.extend([[f[0],f[1],center],[f[1],f[2],center],[f[2],f[0],center]]);
+        let world=[[1.4,0.,0.,offset[0]],[0.,1.4,0.,offset[1]],[0.,0.,1.4,offset[2]],[0.,0.,0.,1.]];let mut parts=Vec::new();
+        for part in &source.parts{
+            let mut points=part.base.clone();let mut fields=part.deltas.iter().map(|d|d.clone().expect("observed positional target")).collect::<Vec<_>>();
+            let mut faces=Vec::new();for &f in &part.faces{
+                let center=points.len();points.push(scale(f.into_iter().fold(ZERO,|sum,i|add(sum,part.base[i])),1./3.));
+                for (field,original) in fields.iter_mut().zip(&part.deltas){let original=original.as_ref().unwrap();
+                    field.push(scale(f.into_iter().fold(ZERO,|sum,i|add(sum,original[i])),1./3.));}
+                faces.extend([[f[0],f[1],center],[f[1],f[2],center],[f[2],f[0],center]]);
+            }
+            faces.reverse();for (field,&gain) in fields.iter_mut().zip(gains){for row in field{*row=scale(*row,gain);}}
+            fields.reverse();parts.push(Part{influences:vec![vec![];points.len()],palette:vec![],base:points,world,faces,deltas:fields.into_iter().map(Some).collect()});
         }
-        faces.reverse();for (field,&gain) in fields.iter_mut().zip(gains){for row in field{*row=scale(*row,gain);}}
-        let mut out=shape(points,faces,fields[0].clone(),1.4,offset);fields.reverse();out.parts[0].deltas=fields.into_iter().map(Some).collect();out.default=source.default.clone();out
+        let(center,span)=shape_bounds(&parts);Shape{node:0,name:None,default:source.default.clone(),parts,center,span}
     }
     fn complete_frame_laws(a:&Shape,z:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<(usize,usize,f64)>,&'static str)>>{
         let active=(0..a.default.len()).collect::<BTreeSet<_>>();let Some((source,targets,method))=oriented_frames(a,z,b,c)?else{return Ok(None)};
@@ -503,6 +516,132 @@ impl Relation{
         }
         eprintln!("independent authored covariance-tied model: {accepted} rotated/remeshed positives, {rejected} deceptive negatives, coefficient error={maximum:.10}, work={max_work}, peak={max_bytes}");
         assert_eq!((accepted,rejected),(24,48));Ok(())
+    }
+    fn mix_two(mut shape:Shape)->Shape{
+        for part in &mut shape.parts{let fields=&mut part.deltas;fields.reverse();
+        let first=fields[0].as_ref().unwrap().clone();let second=fields[1].as_ref().unwrap().clone();
+        // B0=1.2 F0+0.2 F1; B1=0.3 F0+0.9 F1. No source
+        // displacement is one scalar receiving field.
+        fields[0]=Some(first.iter().zip(&second).map(|(&a,&z)|add(scale(a,1.2),scale(z,0.2))).collect());
+        fields[1]=Some(first.iter().zip(&second).map(|(&a,&z)|add(scale(a,0.3),scale(z,0.9))).collect());}shape
+    }
+    fn expect_mixed(rows:&[(usize,usize,f64)])->f64{
+        let det=1.2*0.9-0.2*0.3;let expected=[[0.9/det,-0.2/det],[-0.3/det,1.2/det]];
+        assert_eq!(rows.len(),4);rows.iter().map(|&(s,t,r)|(r-expected[s][t]).abs()).fold(0.,f64::max)
+    }
+    #[test]fn mixed_positional_basis_qualifies_independent_regions_and_full_rank_only()->Result<()>{
+        let points=vec![[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]];
+        let faces=vec![[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,4,5],[0,5,1],[3,2,6],[3,6,7],[0,3,7],[0,7,4],[1,5,6],[1,6,2]];
+        let field=points.iter().map(|p|[0.13+0.07*p[0]+0.03*p[1],0.04*p[0]-0.11*p[2],0.09*p[1]+0.05*p[2]]).collect();
+        let next=points.iter().map(|p|[-0.03+0.04*p[2],0.09+0.1*p[1],0.03*p[0]-0.12*p[1]]).collect();
+        let mut a=shape(points,faces,field,1.,ZERO);a.default.push(0.);a.parts[0].deltas.push(Some(next));
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<28);let active=BTreeSet::from([0,1]);
+        let z=mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.]));let relation=Relation::build(&a,&z,&mut b,&c)?.unwrap();
+        assert!(correspond_bases(&a,&z,&active,Some(&relation),&mut b,&c)?.is_none());
+        let(rows,proof)=relation.fit_subspace(&a,&z,&active,&mut b,&c)?.ok_or("E_TEST: full-rank mixed actual basis")?;
+        assert!(expect_mixed(&rows)<1e-10);assert_eq!(proof["qualifiedTargetRank"],2);assert!(proof["independentSpatialFitWitnesses"].as_u64().unwrap_or(0)>0);assert!(proof["independentSpatialHeldWitnesses"].as_u64().unwrap_or(0)>0);
+        let mut rank=mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.]));rank.parts[0].deltas[1]=rank.parts[0].deltas[0].clone();
+        assert!(Relation::build(&a,&rank,&mut b,&c)?.unwrap().fit_subspace(&a,&rank,&active,&mut b,&c)?.is_none());
+        let mut corrupted=mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.]));let part=&mut corrupted.parts[0];
+        let held=(a.parts[0].base.len()..part.base.len()).find(|&i|part.base[i][0]>0.5).unwrap();part.deltas[0].as_mut().unwrap()[held][1]+=0.09;
+        assert!(Relation::build(&a,&corrupted,&mut b,&c)?.unwrap().fit_subspace(&a,&corrupted,&active,&mut b,&c)?.is_none());
+        // Actual Motion consumer: both simultaneous donor coefficients
+        // must accumulate into both receiving rest-relative coefficients.
+        let mut target=mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.]));target.default=vec![0.1,-0.05];let world=[target.parts[0].world];
+        let receiver=Catalog{shapes:vec![target]};let donor=Catalog{shapes:vec![a]};
+        let motion=Motion::new(&donor,&receiver,0,vec![0.,1.],vec![0.,0.,0.2,0.7],"LINEAR",&world,&mut b,&c)?.ok_or("E_TEST: production mixed positional motion")?;
+        let expected=[0.1+0.2*0.9/1.02-0.7*0.3/1.02,-0.05-0.2*0.2/1.02+0.7*1.2/1.02];
+        let values=motion.values(1.)?;for (a,z) in values.iter().zip(expected){assert!((f64::from(*a)-z).abs()<2e-6);}
+        assert_eq!(motion.values(0.)?,vec![0.1,-0.05]);assert_eq!(motion.evidence("LINEAR",true)["actualMorphBasisSubspaceFit"]["qualifiedTargetRank"],2);
+        // A newly available mixed target must not compete with an exact
+        // established receiving basis, regardless of catalogue order.
+        let mixed=mix_two(remeshed(&donor.shapes[0],&[1.,1.],[-2.,3.,1.]));
+        let mut exact=remeshed(&donor.shapes[0],&[1.,1.],[-4.,1.,2.]);exact.node=1;
+        let world=[mixed.parts[0].world,exact.parts[0].world];let receiver=Catalog{shapes:vec![mixed,exact]};
+        let priority=Motion::new(&donor,&receiver,0,vec![0.,1.],vec![0.,0.,0.2,0.7],"LINEAR",&world,&mut b,&c)?.ok_or("E_TEST: exact original target outranks mixed candidate")?;
+        assert_eq!(priority.target_node(),1);assert!(priority.evidence("LINEAR",true)["actualMorphBasisSubspaceFit"].is_null());assert_eq!(priority.values(1.)?,vec![0.7,0.2]);
+        Ok(())
+    }
+    #[test]
+    #[ignore="requires independently authored authorized GLB supplied as ASTERION_TEST_TIED_SURFACE_GLB"]
+    fn independently_authored_morph_fields_reconcile_mixed_target_bases_with_held_out_geometry()->Result<()>{
+        let c=AtomicBool::new(false);let raw=std::fs::read(std::env::var("ASTERION_TEST_TIED_SURFACE_GLB")?)?;
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TEST: embedded independent geometry")?;
+        let doc=gltf::Gltf::from_slice(&raw)?.document;
+        let primitive=doc.meshes().flat_map(|m|m.primitives()).find(|p|p.mode()==gltf::mesh::Mode::Triangles&&p.morph_targets().len()==2).ok_or("E_TEST: actual observed two-target evaluation surface")?;
+        let reader=primitive.reader(|_|Some(bin));let points=reader.read_positions().ok_or("E_TEST: actual independent positions")?.map(|p|p.map(f64::from)).collect::<Vec<_>>();
+        let codes=reader.read_indices().ok_or("E_TEST: actual independent face incidence")?.into_u32().map(|v|v as usize).collect::<Vec<_>>();
+        let faces=codes.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect();
+        let fields=reader.read_morph_targets().map(|(p,_,_)|p.ok_or("E_TEST: actual independent positional target").map(|v|v.map(|p|p.map(f64::from)).collect::<Vec<_>>())).collect::<std::result::Result<Vec<_>,_>>()?;
+        let mut a=shape(points,faces,fields[0].clone(),1.,ZERO);a.default=vec![0.;2];a.parts[0].deltas=fields.into_iter().map(Some).collect();
+        let active=BTreeSet::from([0,1]);let mut positive=0usize;let mut negative=0usize;let mut maxerr=0f64;let mut fit=0u64;let mut held=0u64;let mut total=0u64;
+        for trial in 0..12{
+            let build=||rotated(mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.])),0.21+trial as f64*0.137,0.32+trial as f64*0.077,0.61+trial as f64*0.193);
+            let evaluate=|z:&Shape,b:&mut Numeric|->Result<Option<(Vec<(usize,usize,f64)>,serde_json::Value)>>{
+                let Some((source,targets,_))=oriented_frames(&a,z,b,&c)?else{return Ok(None)};
+                let Some(prepared)=PreparedFrames::new(&a,z,[source,targets[0]],b,&c)?else{return Ok(None)};let mut law=None::<(Vec<(usize,usize,f64)>,serde_json::Value)>;
+                for target in targets{
+                    let candidate=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,serde_json::Value)>>{
+                        let Some(r)=prepared.relation(&a,z,[source,target],b,&c)?else{return Ok(None)};
+                        assert!(correspond_bases(&a,z,&active,Some(&r),b,&c)?.is_none());r.fit_subspace(&a,z,&active,b,&c)
+                    })?;
+                    if let Some((rows,proof))=candidate{if let Some((old,_))=&law{if old.len()!=rows.len()||old.iter().zip(&rows).any(|(x,y)|x.0!=y.0||x.1!=y.1||(x.2-y.2).abs()>EPS*x.2.abs().max(y.2.abs())){return Ok(None)}}else{law=Some((rows,proof));}}
+                }Ok(law)
+            };
+            let mut b=Numeric::new(1<<27,1<<31);let direct=mix_two(remeshed(&a,&[1.,1.],[-2.+trial as f64*0.07,3.,1.]));
+            let relation=Relation::build(&a,&direct,&mut b,&c)?.unwrap();assert!(correspond_bases(&a,&direct,&active,Some(&relation),&mut b,&c)?.is_none());
+            let(rows,proof)=relation.fit_subspace(&a,&direct,&active,&mut b,&c)?.ok_or("E_TEST: independently authored aligned mixed receiving basis")?;
+            maxerr=maxerr.max(expect_mixed(&rows));fit+=proof["independentSpatialFitWitnesses"].as_u64().unwrap();held+=proof["independentSpatialHeldWitnesses"].as_u64().unwrap();total+=proof["completeReciprocalWitnesses"].as_u64().unwrap();positive+=1;
+            // Actual symmetric geometry alone has multiple different
+            // admissible full-rank coefficient laws after rotation. Never
+            // silently choose one just because the fit is numerically exact.
+            assert!(evaluate(&build(),&mut b)?.is_none());negative+=1;
+            let mut bad=mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.]));let center=a.parts[0].base.len();bad.parts[0].deltas[1].as_mut().unwrap()[center][2]+=a.span*0.1;
+            assert!(Relation::build(&a,&bad,&mut b,&c)?.unwrap().fit_subspace(&a,&bad,&active,&mut b,&c)?.is_none());negative+=1;
+        }
+        eprintln!("independent mixed actual authored symmetric fields: {positive} aligned positives, {negative} corrupted or orientation-ambiguous negatives, coefficient max={maxerr:.10}, independent fit={fit}, held={held}, complete={total}");
+        assert_eq!((positive,negative),(12,24));assert!(maxerr<1e-6&&fit>0&&held>0&&total>0);Ok(())
+    }
+    #[test]
+    #[ignore="requires independently authored authorized complex GLB supplied as ASTERION_TEST_COMPLEX_MORPH_GLB"]
+    fn independently_authored_complex_mixed_basis_transfers_rotated_geometry()->Result<()>{
+        let c=AtomicBool::new(false);let raw=std::fs::read(std::env::var("ASTERION_TEST_COMPLEX_MORPH_GLB")?)?;
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();let doc=gltf::Gltf::from_slice(&raw)?.document;
+        let mesh=doc.meshes().find(|m|m.primitives().all(|p|p.mode()==gltf::mesh::Mode::Triangles&&p.morph_targets().len()==3)).ok_or("E_TEST: actual observed complex 3-target mesh")?;let mut parts=Vec::new();
+        let identity=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        for p in mesh.primitives(){let r=p.reader(|_|Some(bin));let base=r.read_positions().unwrap().map(|v|v.map(f64::from)).collect::<Vec<_>>();
+            let codes=r.read_indices().unwrap().into_u32().map(|v|v as usize).collect::<Vec<_>>();let faces=codes.chunks_exact(3).map(|v|[v[0],v[1],v[2]]).collect();
+            let deltas=r.read_morph_targets().map(|(p,_,_)|p.map(|v|v.map(|p|p.map(f64::from)).collect())).collect();parts.push(Part{influences:vec![vec![];base.len()],palette:vec![],base,world:identity,faces,deltas});}
+        let(center,span)=shape_bounds(&parts);let a=Shape{node:0,name:None,default:vec![0.;3],parts,center,span};let active=BTreeSet::from([0,1,2]);
+        let mix=|mut z:Shape|{for p in &mut z.parts{let d=&mut p.deltas;d.reverse();let fields=d.iter().map(|x|x.as_ref().unwrap().clone()).collect::<Vec<_>>();
+            for i in 0..3{let gain=[0.2,0.3,0.4][i];d[i]=Some(fields[i].iter().zip(&fields[(i+1)%3]).map(|(&a,&z)|add(a,scale(z,gain))).collect());}}
+            z};
+        let det=1.+0.2*0.3*0.4;let expected=[[1./det,-0.2/det,0.06/det],[0.12/det,1./det,-0.3/det],[-0.4/det,0.08/det,1./det]];
+        let mut positive=0usize;let mut negative=0usize;let mut maxerr=0f64;let mut held=0u64;let mut fit=0u64;let mut full=0u64;
+        let evaluate=|z:&Shape,b:&mut Numeric|->Result<Option<(Vec<(usize,usize,f64)>,serde_json::Value)>>{
+            let Some((source,targets,_))=oriented_frames(&a,z,b,&c)?else{return Ok(None)};
+            let Some(prepared)=PreparedFrames::new(&a,z,[source,targets[0]],b,&c)?else{return Ok(None)};let mut law=None::<(Vec<(usize,usize,f64)>,serde_json::Value)>;
+            for target in targets{
+                let candidate=b.with_live_scope(|b|->Result<Option<(Vec<(usize,usize,f64)>,serde_json::Value)>>{
+                    let Some(r)=prepared.relation(&a,z,[source,target],b,&c)?else{return Ok(None)};
+                    assert!(correspond_bases(&a,z,&active,Some(&r),b,&c)?.is_none());r.fit_subspace(&a,z,&active,b,&c)
+                })?;
+                if let Some((rows,proof))=candidate{if let Some((old,_))=&law{if old.len()!=rows.len()||old.iter().zip(&rows).any(|(x,y)|x.0!=y.0||x.1!=y.1||(x.2-y.2).abs()>EPS*x.2.abs().max(y.2.abs())){return Ok(None)}}else{law=Some((rows,proof));}}
+            }Ok(law)
+        };
+        for trial in 0..4{
+            let build=||rotated(mix(remeshed(&a,&[1.,1.,1.],[-2.,3.,1.])),0.24+trial as f64*0.22,0.45+trial as f64*0.11,0.61+trial as f64*0.13);
+            let mut b=Numeric::new(1<<29,1<<35);let(rows,proof)=evaluate(&build(),&mut b)?.ok_or("E_TEST: independently authored rotated complex mixed basis")?;
+            assert_eq!(rows.len(),9);for (s,t,r) in rows{maxerr=maxerr.max((r-expected[s][t]).abs());}held+=proof["independentSpatialHeldWitnesses"].as_u64().unwrap();fit+=proof["independentSpatialFitWitnesses"].as_u64().unwrap();full+=proof["completeReciprocalWitnesses"].as_u64().unwrap();positive+=1;
+            let mut bad=build();bad.parts[0].deltas[0].as_mut().unwrap()[a.parts[0].base.len()][1]+=a.span*0.07;assert!(evaluate(&bad,&mut b)?.is_none());negative+=1;
+        }
+        eprintln!("independent complex actual morph subspace: {positive} rotated/remeshed positives, {negative} corrupted field negatives, coefficient max={maxerr:.10}, independent fit={fit}, held={held}, complete={full}");
+        assert_eq!((positive,negative),(4,4));assert!(maxerr<1e-6&&held>0&&fit>0&&full>0);
+        let mut target=rotated(mix(remeshed(&a,&[1.,1.,1.],[-2.,3.,1.])),0.39,0.63,0.51);target.default=vec![0.05,-0.02,0.04];let world=[target.parts[0].world];
+        let receiver=Catalog{shapes:vec![target]};let donor=Catalog{shapes:vec![a]};let mut b=Numeric::new(1<<29,1<<35);
+        let source_final=[0.2f32,0.15,0.3];let motion=Motion::new(&donor,&receiver,0,vec![0.,1.],vec![0.,0.,0.,source_final[0],source_final[1],source_final[2]],"LINEAR",&world,&mut b,&c)?.ok_or("E_TEST: actual independently authored mixed Motion consumer")?;
+        let values=motion.values(1.)?;for t in 0..3{let wanted=f64::from(receiver.shapes[0].default[t])+(0..3).map(|s|f64::from(source_final[s])*expected[s][t]).sum::<f64>();assert!((f64::from(values[t])-wanted).abs()<2e-6);}
+        assert_eq!(motion.evidence("LINEAR",true)["actualMorphBasisSubspaceFit"]["qualifiedTargetRank"],3);Ok(())
     }
     #[test]fn coincident_surfaces_require_every_displacement_witness()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<24);
