@@ -26,7 +26,7 @@ class NexusCreatorMethodologyIntelligenceTest {
     private val assets=listOf(File("src/main/assets"),File("app/src/main/assets")).first{it.isDirectory}
     private val graph=NexusCreatorIntake.Graph.DETAIL
     private fun sha(bytes:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-    private fun source(reserved:Boolean):JSONObject {
+    private fun source(reserved:Boolean,sectionRole:String?=null):JSONObject {
         val root=File(assets,"nexus-owner-methodologies")
         val roster=JSONObject(File(root,"manifest.json").readText()).getJSONArray("packages")
         val row=(0 until roster.length()).map(roster::getJSONObject).sortedBy{it.getString("namespace")}
@@ -42,10 +42,12 @@ class NexusCreatorMethodologyIntelligenceTest {
         val source=compiled.getJSONObject("records").getJSONObject("objects").getJSONObject(id)
             .getJSONObject("payload").getJSONObject("data").getJSONObject("methodology")
         val observed=JSONObject().apply{for(section in listOf("controls","selectionPolicy","integration"))put(section,source.getJSONObject(section))}
-        val projection=NexusCreatorMethodologyLessons.sourceProjection(namespace,observed)
+        val projection=NexusCreatorMethodologyLessons.sourceProjection(namespace,observed,sectionRole)
         val receipt=JSONObject().put("schema","nexus.test-owner-compiled-methodology-source/1")
             .put("namespace",namespace).put("compiledSha256",digest).put("sourceSemanticSha256",projection.source)
             .put("ownerSignedCarrierClaim",false).put("ownerWrite",false).put("operationalQualityAccepted",false)
+        if(sectionRole!=null)receipt.put("sectionRole",sectionRole).put("originalSourceSemanticSha256",projection.originalSource)
+            .put("independentOriginal",false)
         return NexusCreatorFullPair.wrap(projection.raw,projection.source,projection.work,p.digest(receipt)).put("hostSourceReceipt",receipt)
     }
     private fun slides(held:Boolean)=List(4){i->IntArray(graph.side*graph.side){j->
@@ -82,13 +84,21 @@ class NexusCreatorMethodologyIntelligenceTest {
         return request
     }
     @Test fun realOwnerMethodologySourceAndDisjointHoldoutReachActualCreatorAcquisition() {
-        val train=source(false);val held=source(true)
+        // Explicit test-only source subset selection. The default complete
+        // methodology course and its original consent remain unchanged.
+        val sectionRole=System.getenv("NEXUS_CREATOR_SECTION_ROLE")?.also{require(it in listOf("controls","selectionPolicy","integration"))}
+        val train=source(false,sectionRole);val held=source(true,sectionRole)
         assertNotEquals(train.getString("workSha256"),held.getString("workSha256"))
         assertNotEquals(train.getString("sourceSha256"),held.getString("sourceSha256"))
         val construction=request(train,false);val independent=request(held,true)
         fun roots(q:JSONObject)=q.getJSONObject("authority").getJSONArray("originals").let{a->(0 until a.length()).map(a::getString).toSet()}
         assertTrue(roots(construction).intersect(roots(independent)).isEmpty())
         assertFalse(construction.toString().contains(held.getString("sourceSha256")))
+        if(sectionRole!=null){
+            val trainOriginal=train.getJSONObject("hostSourceReceipt").getString("originalSourceSemanticSha256")
+            val heldOriginal=held.getJSONObject("hostSourceReceipt").getString("originalSourceSemanticSha256")
+            assertNotEquals(trainOriginal,heldOriginal);assertFalse(construction.toString().contains(heldOriginal))
+        }
         assertEquals(8,construction.getJSONArray("samples").length())
         assertEquals(16,construction.getJSONObject("proposal").getJSONObject("acquisition").getInt("steps"))
         val samples=independent.getJSONArray("samples");independent.remove("samples")

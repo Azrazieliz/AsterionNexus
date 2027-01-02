@@ -21,6 +21,10 @@ def run(export,library):
     need(set(request["authority"]["originals"]).isdisjoint(hold["authority"]["originals"]),"Original overlap")
     base=ROOT/"app/src/main/assets/nexus-owner-methodologies"
     roster={r["namespace"]:r for r in load(base/"manifest.json")["packages"]}
+    section_role=identities["construction"].get("sectionRole")
+    need(section_role==identities["held"].get("sectionRole") and (section_role is None or section_role in ("controls","selectionPolicy","integration")),
+         "Independent study and evaluation scope must match")
+    original_roots=[]
     for key in ("construction","held"):
         receipt=identities[key];namespace=receipt["namespace"]
         need(receipt["schema"]=="nexus.test-owner-compiled-methodology-source/1" and not receipt["ownerSignedCarrierClaim"] and not receipt["ownerWrite"],"Test source must not manufacture owner authority")
@@ -28,19 +32,37 @@ def run(export,library):
         row=roster[namespace];raw=gzip.decompress(b"".join((base/c["asset"]).read_bytes() for c in row["chunks"]))
         need(sha(raw)==receipt["compiledSha256"]==row["sha256"],"Exact original source changed")
         compiled=json.loads(raw);root=compiled["records"]["objects"][compiled["exports"]["asterion.profile"]["object"]]["payload"]["data"]["methodology"]
-        fields={s:root[s] for s in ("controls","selectionPolicy","integration")}
+        fields={s:root[s] for s in ((section_role,) if section_role is not None else ("controls","selectionPolicy","integration"))}
         pair=json.loads(identities[key+"Pair"]);tree=pair["tree"]
         def decode(i):
             n=tree["nodes"][i];need(n["id"]==i,"Invalid typed source tree")
             if n["kind"]=="object":return {r["key"]:decode(r["value"]) for r in n["entries"]}
             if n["kind"]=="array":return [decode(j) for j in n["items"]]
             return None if n["kind"]=="null" else n["value"]
-        need(decode(tree["root"])["data"]["methodology"]==fields,"Projection modified authored data")
-        need({r["observedRole"]:r["value"] for r in pair["context"]["task"]["evidence"][0]["observations"]}==fields,"Actual source context changed")
+        need(canonical(decode(tree["root"])["data"]["methodology"])==canonical(fields),"Projection modified authored data or numeric types")
+        task=pair["context"]["task"];evidence=task["evidence"][0]
+        need(canonical({r["observedRole"]:r["value"] for r in evidence["observations"]})==canonical(fields),"Actual source context changed")
         source=receipt["sourceSemanticSha256"]
-        need(pair["context"]["task"]["evidence"][0]["sourceRoot"]==source,"Source pin changed")
-        if key=="held":need(source.encode() not in request_raw,"Held source leaked into acquisition")
-        else:need(source.encode() in request_raw,"Actual source absent from acquired request")
+        original=receipt.get("originalSourceSemanticSha256",source)
+        need(evidence["sourceRoot"]==evidence["root"]==evidence["sha256"]==original,"Original source pin changed")
+        original_roots.append(original)
+        if section_role is not None:
+            scope=task["structuredConstructionScope"]
+            need(receipt["independentOriginal"] is False and source==sha(("creator-methodology-section-pair/1:"+original+":"+section_role).encode()),"Invalid original-family section pin")
+            need(scope=={"observedRole":section_role,"originalObservationIndex":("controls","selectionPolicy","integration").index(section_role),
+              "originalObservationCount":3,"completeOriginalRetainedForGrounding":True,"mode":"exact-read-only-section-projection","canonicalWrite":False},"Invalid original observation address")
+        # The single-pair signed native lesson contains the complete exact
+        # captured context and answer, not the outer logical course key. Bind
+        # both to the source export rather than requiring a fabricated duplicate
+        # section hash inside the learned context. Its original root and exact
+        # section address deterministically establish that key.
+        actual_request=request if key=="construction" else hold["sourceRequest"]
+        actual_lesson=json.loads(actual_request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"]["native-construction"])
+        need(canonical(json.loads(actual_lesson["brief"]))==canonical(pair["context"]) and
+             canonical(json.loads(actual_lesson["answer"]))==canonical(tree),"Signed native construction lesson changed exact source or target")
+        if key=="held":need(source.encode() not in request_raw and original.encode() not in request_raw,"Held original family leaked into acquisition")
+        else:need(original.encode() in request_raw,"Exact original source absent from acquired request")
+    need(len(set(original_roots))==2,"Original methodology source overlap")
     plan=request["proposal"]["acquisition"];maximum=request["authority"]["maximumStorageBytes"]
     steps,stride=plan["steps"],plan["checkpoint_every"]
     need(steps>0 and stride>0 and steps%stride==0 and len(request["samples"])==len(hold["samples"])==8,"Incomplete eight-role acquisition")
@@ -101,7 +123,7 @@ def run(export,library):
         before,after=comparison["before"],comparison["after"]
         need(len(before)==len(after)==len(hold["samples"]) and all(math.isfinite(x) for x in before+after),"Incomplete actual heldout loss roster")
         roles=[r["stage"] for r in hold["samples"]]
-        print(json.dumps({"scope":"actual owner-compiled K02 control/selection source plus seven analytic roles","androidJNIQualified":False,
+        print(json.dumps({"scope":"actual owner-compiled K02 "+(section_role+" source section" if section_role else "control/selection source")+" plus seven analytic roles","androidJNIQualified":False,
             "generalCompetenceQualified":False,"modelRevision":registry["modelRevision"],"constructionSource":identities["construction"],"heldSource":identities["held"],
             "acquiredValues":parameters,"rawFloat32Bytes":parameters*4,"tensorCount":registry["parameterCount"],"numericalSteps":steps,"totalObservedWork":total_work,
             "hostProcessAdmissionBytes":memory,"hostAcquisitionAndComparisonSeconds":sum(elapsed),"sourceWorkspaceBytes":sum(p.stat().st_size for p in (work/"spans").iterdir() if p.is_file()),
