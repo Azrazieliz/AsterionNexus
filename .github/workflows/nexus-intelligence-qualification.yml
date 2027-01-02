@@ -247,6 +247,7 @@ jobs:
           python3 scripts/test_nexus_offline_archive_dynamic_alias.py
           python3 scripts/test_nexus_neutral_source_inventory.py
           python3 scripts/test_nexus_raw_video_checkpoint.py
+          python3 scripts/test_nexus_video_junk_family_recovery.py
           python3 scripts/test_nexus_download_review_rows.py
           PYTHONPATH=vendor/asterion-format python3 -m unittest discover -s vendor/asterion-format/tests -p test_vocal_acoustic_admission.py
           python3 scripts/test_nexus_release_inventory.py
@@ -385,6 +386,7 @@ jobs:
               connected_hidden_patch_uses_original_boundary_not_recursive_predictions
               known_publication_aliases_never_split_study_and_held_or_leak_target_family
               aggregate_gain_cannot_hide_held_family_regression
+              known_repeat_junk_families_remove_all_label_votes_and_block_serving_alias
               cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
               fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
               nonconsecutive_actual_pulse_survives_offbeats_missing_attack_and_exact_recovery

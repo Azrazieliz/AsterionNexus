@@ -38,7 +38,7 @@ internal object NexusVideoFrameAutomation {
     private const val CHANGE_DISTANCE=0.15
     private const val SLICE_MS=90_000L
     private val JUNK_PROFILES=listOf("silent","audio-visual")
-    private const val JUNK_FEATURE_POLICY="observed-motion-ablation/1"
+    private const val JUNK_FEATURE_POLICY="observed-motion-ablation/2-known-source-family"
     private fun junkPolicy(roots:String)=JUNK_FEATURE_POLICY+"|"+roots
     data class Slice(val more:Boolean,val retryAt:Long=0)
     private data class Observer(val pin:NexusPrivateReviewSource.Binding,val operation:String,val manifest:String){
@@ -280,7 +280,7 @@ internal object NexusVideoFrameAutomation {
         fun dirtyCandidates(account:String,profile:String,producer:String):List<Pair<Member,JSONObject>> = readableDatabase.rawQuery(
             "SELECT w.member,w.evidence FROM video_junk_profile_dirty d JOIN work w ON w.account=d.account AND w.fs_id=d.fs_id AND w.producer=d.producer WHERE d.account=? AND d.profile=? AND d.producer=? AND w.state='observed' ORDER BY w.fs_id LIMIT 32",
             arrayOf(account,profile,producer)).use{r->buildList{while(r.moveToNext())add(Member.from(JSONObject(r.getString(0))) to JSONObject(r.getString(1)))}}
-        fun storeSuggestion(account:String,producer:String,model:JunkModel,member:Member,key:String,sha:String,study:String,result:JSONObject?,advance:Boolean){
+        fun storeSuggestion(account:String,producer:String,model:JunkModel,member:Member,key:String,sha:String,study:String,result:JSONObject?,advance:Boolean,deferred:Boolean=false){
             val db=writableDatabase;db.beginTransaction()
             try{
                 if(result!=null&&result.getBoolean("suggestedJunk")&&junkCurrent(account,key)==null){
@@ -295,13 +295,26 @@ internal object NexusVideoFrameAutomation {
                     db.delete("video_junk_suggestion","account=? AND producer=? AND fs_id=? AND basis=?",
                         arrayOf(account,producer,member.id.toString(),model.basis))
                 }
-                db.delete("video_junk_profile_dirty","account=? AND profile=? AND producer=? AND fs_id=?",arrayOf(account,model.profile,producer,member.id.toString()))
+                if(deferred)db.execSQL("INSERT OR IGNORE INTO video_junk_profile_dirty(account,profile,producer,fs_id) VALUES(?,?,?,?)",
+                    arrayOf(account,model.profile,producer,member.id))
+                else db.delete("video_junk_profile_dirty","account=? AND profile=? AND producer=? AND fs_id=?",arrayOf(account,model.profile,producer,member.id.toString()))
                 if(advance){
                     val cursor=ContentValues().apply{put("account",account);put("profile",model.profile);put("producer",producer);put("basis",model.basis);put("after_id",member.id)}
                     db.insertWithOnConflict("video_junk_profile_cursor",null,cursor,SQLiteDatabase.CONFLICT_REPLACE)
                 }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
+        }
+        fun invalidateJunkFamily(account:String,profile:String,basis:String){
+            // Preserve the prior evaluation as historical until replacement;
+            // it is immediately no longer current and the existing epoch
+            // worker must fit the changed exact source-family roster.
+            writableDatabase.execSQL("UPDATE video_junk_profile_state SET epoch=epoch+1 WHERE account=? AND profile=? AND basis=? AND completed_epoch=epoch",
+                arrayOf(account,profile,basis))
+        }
+        fun refreshJunkFamilyCandidate(account:String,profile:String,producer:String,fsId:Long){
+            writableDatabase.execSQL("INSERT OR IGNORE INTO video_junk_profile_dirty(account,profile,producer,fs_id) VALUES(?,?,?,?)",
+                arrayOf(account,profile,producer,fsId))
         }
         fun dismissSuggestion(account:String,sourceKey:String){
             writableDatabase.execSQL("INSERT OR IGNORE INTO video_junk_suggestion_dismissal(account,source_key) VALUES(?,?)",arrayOf(account,sourceKey))
@@ -1008,6 +1021,21 @@ internal object NexusVideoFrameAutomation {
         }
     }
 
+    /** Publication and verified reviewed source custody for training/held
+     * independence only. No subject labels, search terms or source
+     * preference scores enter either temporal or Junk feature models. */
+    private fun knownVideoSourceFamilyPins(c:Context,source:String,bytes:Long,signal:CancellationSignal):JSONArray? = try{
+        signal.throwIfCanceled()
+        require(p.sha.matches(source)&&bytes>0)
+        val linked=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(source)
+        val publications=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(source,bytes)}
+        val values=(listOf(source,linked)+publications.map{it.publication}).distinct().sorted()
+        require(values.all(p.sha::matches));signal.throwIfCanceled()
+        JSONArray(values)
+    }catch(cancel:OperationCanceledException){throw cancel}
+    catch(_:Exception){signal.throwIfCanceled();null}
+    private fun familyPinDigest(pins:JSONArray)=p.digest(pins.toString())
+
     private fun seconds(position:JSONObject):Double{
         val denominator=position.getLong("denominator");require(denominator>0)
         return (position.getLong("numerator").toDouble()/denominator).also{require(it.isFinite())}
@@ -1214,20 +1242,7 @@ internal object NexusVideoFrameAutomation {
                         val familyCache=HashMap<String,JSONArray?>()
                         fun pins(source:String,bytes:Long):JSONArray?{
                             if(familyCache.containsKey(source))return familyCache[source]
-                            val result=try{
-                                signal.throwIfCanceled()
-                                val linked=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(source)
-                                val publications=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(source,bytes)}
-                                val values=(listOf(source,linked)+publications.map{it.publication}).distinct().sorted()
-                                require(values.all(p.sha::matches))
-                                JSONArray(values)
-                            }catch(cancel:OperationCanceledException){throw cancel}
-                            catch(failure:Exception){
-                                signal.throwIfCanceled();if(!active())throw failure
-                                // Unreadable provenance cannot establish an
-                                // independent known family in this candidate.
-                                null
-                            }
+                            val result=knownVideoSourceFamilyPins(c,source,bytes,signal)
                             familyCache[source]=result;return result
                         }
                         val targetPins=pins(sha,member.bytes)?:return null to emptyList<Member>()
@@ -1564,16 +1579,21 @@ internal object NexusVideoFrameAutomation {
                 val remote=NexusCloudOperations.Remote(account,row.member.id,row.member.path,row.member.bytes,row.member.md5)
                 if(junkSourceKey(remote,row.sha)!=row.sourceKey)continue
                 val sample=store.junkCohortSample(row,profile,signal)?:continue
+                val pins=knownVideoSourceFamilyPins(c,row.sha,row.member.bytes,signal)?:return false
+                sample.put("sourceFamilyPins",pins)
                 val size=p.utf8(sample.toString()).size.toLong()
                 if(size>allowance-bytes)return false // current memory grant, not a population ceiling
                 bytes+=size;population.put(sample);cohort.add(row)
                 basis.put(JSONObject().put("event",row.event).put("source",row.sourceKey).put("study",row.study).put("evidence",p.digest(sample))
-                    .put("judgement",row.judgement).put("member",row.member.json()))
+                    .put("judgement",row.judgement).put("member",row.member.json())
+                    .put("sourceSha256",row.sha).put("knownSourceFamilyPinDigest",familyPinDigest(pins)))
             }
         }
         if(!active())return false
-        fun valid():Boolean=active()&&cohort.all{allowed(it.member)&&store.junkCurrent(account,it.sourceKey)==(it.event to it.judgement)}&&
-            index.exactVideoStudyCohortCurrent(generation,cohort.map{row->val m=row.member;arrayOf(m.path,m.id.toString(),m.bytes.toString(),m.modified.toString(),m.md5)})
+        fun valid():Boolean=active()&&cohort.withIndex().all{(i,row)->
+            allowed(row.member)&&store.junkCurrent(account,row.sourceKey)==(row.event to row.judgement)&&
+                knownVideoSourceFamilyPins(c,row.sha,row.member.bytes,signal)?.let(::familyPinDigest)==basis.getJSONObject(i).getString("knownSourceFamilyPinDigest")
+        }&&index.exactVideoStudyCohortCurrent(generation,cohort.map{row->val m=row.member;arrayOf(m.path,m.id.toString(),m.bytes.toString(),m.modified.toString(),m.md5)})
         if(!valid())return false
         val evaluation=if(population.length()==0)JSONObject().put("schema","asterion.e08-video-junk-visual-study/1")
             .put("edition",observer.key).put("state","no-compatible-labelled-studies").put("wholeVideoCalibration",false)
@@ -1587,7 +1607,8 @@ internal object NexusVideoFrameAutomation {
             }
         }
         require(evaluation.getString("schema")=="asterion.e08-video-junk-visual-study/1"&&evaluation.getString("edition")==observer.key&&
-            !evaluation.getBoolean("wholeVideoCalibration")&&!evaluation.getBoolean("suggestedJunk")&&!evaluation.getBoolean("deletionAuthority")&&!evaluation.getBoolean("canonicalWrite"))
+            !evaluation.getBoolean("wholeVideoCalibration")&&!evaluation.getBoolean("suggestedJunk")&&!evaluation.getBoolean("deletionAuthority")&&!evaluation.getBoolean("canonicalWrite")&&
+            (!evaluation.optBoolean("qualifiedScopedSampleSuggestion")||evaluation.opt("knownPublicationFamilySeparate")==true))
         current(c,observer,signal)
         if(!valid())return false
         evaluation.put("currentSourceBasis",basis)
@@ -1597,22 +1618,26 @@ internal object NexusVideoFrameAutomation {
     private fun allowedJunk(member:Member,roots:List<String>)=roots.none{root->
         root=="/"||member.path==root||member.path.startsWith(root.trimEnd('/')+"/")
     }&&!member.path.startsWith("/Asterion Learning/")&&member.path.split('/').none{it=="Nexus publishing"}
-    private fun currentJunkModel(store:Store,account:String,profile:String,observer:Observer,index:FgTeraboxSearchIndex,generation:Int,
-                                 roots:List<String>):Store.JunkModel?{
+    private fun currentJunkModel(c:Context,store:Store,account:String,profile:String,observer:Observer,index:FgTeraboxSearchIndex,generation:Int,
+                                 roots:List<String>,signal:CancellationSignal):Store.JunkModel?{
         val model=store.junkModel(account,profile,observer.key,generation,junkPolicy(JSONArray(roots).toString()))?:return null
         val basis=model.evaluation.getJSONArray("currentSourceBasis")
-        if(p.digest(profile+"\u0000"+basis.toString())!=model.basis)return null
+        if(p.digest(profile+"\u0000"+basis.toString())!=model.basis||model.evaluation.opt("knownPublicationFamilySeparate")!=true)return null
         val members=mutableListOf<Array<String>>()
         for(i in 0 until basis.length()){
             val row=basis.getJSONObject(i);val member=Member.from(row.getJSONObject("member"))
             if(!allowedJunk(member,roots)||store.junkCurrent(account,row.getString("source"))!=(row.getString("event") to row.getString("judgement")))return null
+            val pins=knownVideoSourceFamilyPins(c,row.getString("sourceSha256"),member.bytes,signal)?:return null
+            if(familyPinDigest(pins)!=row.getString("knownSourceFamilyPinDigest")){
+                store.invalidateJunkFamily(account,profile,model.basis);return null
+            }
             members.add(arrayOf(member.path,member.id.toString(),member.bytes.toString(),member.modified.toString(),member.md5))
         }
         return model.takeIf{index.exactVideoStudyCohortCurrent(generation,members)}
     }
     private fun suggestJunkSlice(c:Context,account:String,profile:String,observer:Observer,store:Store,index:FgTeraboxSearchIndex,generation:Int,
                                  roots:()->List<String>,signal:CancellationSignal,active:()->Boolean):Boolean{
-        val model=currentJunkModel(store,account,profile,observer,index,generation,roots())?:return false
+        val model=currentJunkModel(c,store,account,profile,observer,index,generation,roots(),signal)?:return false
         val next=store.candidatePage(account,observer.key,store.candidateCursor(account,profile,observer.key,model.basis))
         val dirty=store.dirtyCandidates(account,profile,observer.key).filter{d->next.none{it.first.id==d.first.id}}
         if(next.isEmpty()&&dirty.isEmpty())return false
@@ -1626,16 +1651,22 @@ internal object NexusVideoFrameAutomation {
                         if(!active()||processed>0&&android.os.SystemClock.elapsedRealtime()-start>=2_000L)return@read
                         val allowed=allowedJunk(member,roots())&&index.duplicateMemberCurrent(generation,member.path,member.id,member.bytes,member.modified,member.md5)
                         val candidate=if(allowed)store.candidateSample(account,profile,observer.key,member,summary,signal)else null
-                        val result=if(candidate==null)null else JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts")
+                        val pins=candidate?.let{knownVideoSourceFamilyPins(c,it.first.sha,member.bytes,signal)}
+                        val deferred=candidate!=null&&pins==null
+                        val result=if(candidate==null||pins==null)null else JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts")
                             .put("mode","videoJunkVisualSuggest").put("profile",profile).put("expected",observer.pin.revision).put("edition",observer.key)
-                            .put("model",model.evaluation).put("source",candidate.second).toString())).also{
+                            .put("model",model.evaluation).put("source",p.copy(candidate.second).put("sourceFamilyPins",pins)).toString())).also{
                                 require(it.getString("schema")=="asterion.e08-silent-video-junk-suggestion/1"&&it.getString("edition")==observer.key&&
                                     !it.getBoolean("deletionAuthority")&&!it.getBoolean("semanticAcceptance")&&!it.getBoolean("wholeVideoClassification"))
-                                if(it.getBoolean("suggestedJunk"))require(it.getString("originalSha256")==candidate.first.sha&&it.getString("study")==candidate.first.study)
+                                if(it.getBoolean("suggestedJunk")){
+                                    require(it.getString("originalSha256")==candidate.first.sha&&it.getString("study")==candidate.first.study&&
+                                        it.opt("knownPublicationFamilySeparate")==true)
+                                    it.put("knownSourceFamilyPinDigest",familyPinDigest(pins))
+                                }
                             }
                         if(!active()||!store.isJunkBasisCurrent(account,profile,observer.key,model.basis))return@read
                         store.storeSuggestion(account,observer.key,model,member,candidate?.first?.sourceKey.orEmpty(),candidate?.first?.sha.orEmpty(),
-                            candidate?.first?.study.orEmpty(),result,advance)
+                            candidate?.first?.study.orEmpty(),result,advance,deferred)
                         processed++
                     }
                 }
@@ -1643,7 +1674,7 @@ internal object NexusVideoFrameAutomation {
         }
         // Whole cohort was authenticated once before this batch; serving
         // checks it again, including rights changes during the batch.
-        if(currentJunkModel(store,account,profile,observer,index,generation,roots())?.basis!=model.basis)return false
+        if(currentJunkModel(c,store,account,profile,observer,index,generation,roots(),signal)?.basis!=model.basis)return false
         return processed>0&&(processed<next.size+dirty.size||next.size==32||dirty.size==32)
     }
 
@@ -1677,7 +1708,7 @@ internal object NexusVideoFrameAutomation {
                     val provider=FgTeraboxClient.forScope(c,account)
                     FgTeraboxSearchIndex(c,provider,account,null).use{index->
                         val generation=index.artworkIntakeFrontier().generation
-                        val model=currentJunkModel(store,account,profile,observer,index,generation,roots)?:return@use
+                        val model=currentJunkModel(c,store,account,profile,observer,index,generation,roots,signal)?:return@use
                         var after=0L
                         while(!full()){
                             signal.throwIfCanceled()
@@ -1688,6 +1719,11 @@ internal object NexusVideoFrameAutomation {
                                 if(!allowedJunk(m,roots)||!index.duplicateMemberCurrent(generation,m.path,m.id,m.bytes,m.modified,m.md5))continue
                                 val value=row.evidence
                                 if(!value.optBoolean("suggestedJunk")||value.optString("originalSha256")!=row.sha||value.optString("study")!=row.study)continue
+                                val pins=knownVideoSourceFamilyPins(c,row.sha,m.bytes,signal)
+                                if(pins==null||value.opt("knownPublicationFamilySeparate")!=true||
+                                    familyPinDigest(pins)!=value.optString("knownSourceFamilyPinDigest")){
+                                    store.refreshJunkFamilyCandidate(account,profile,observer.key,m.id);continue
+                                }
                                 val source=account+":"+m.id+":"+row.sha
                                 if(!seen.add(source))continue
                                 admitted.add(source)
@@ -1701,8 +1737,8 @@ internal object NexusVideoFrameAutomation {
                             }
                         }
                         current(c,observer,signal)
-                        if(currentJunkModel(store,account,profile,observer,index,generation,
-                                com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account))?.basis!=model.basis)
+                        if(currentJunkModel(c,store,account,profile,observer,index,generation,
+                                com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account),signal)?.basis!=model.basis)
                             error("Junk study revision changed during review")
                     }
                 }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){

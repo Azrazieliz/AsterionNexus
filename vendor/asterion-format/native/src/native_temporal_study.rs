@@ -367,11 +367,52 @@ pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }else{baseline["observedMotionAblation"]=comparison;Ok(baseline)}
 }
 fn has_motion(row:&Value)->bool{row["summary"]["observedMotion"]["schema"]=="nexus.e08-observed-temporal-change/1"}
+/// A known same-publication family can contain different owner judgments
+/// or repeated encodings; neither may act as independent label evidence.
+/// Exclude the *entire* connected family instead of choosing its label.
+fn junk_family_custody(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(BTreeSet<String>,BTreeSet<String>,bool)>{
+    let mut parent=(0..rows.len()).collect::<Vec<_>>();
+    b.reserve((rows.len()as u64).saturating_mul(96))?;
+    let(mut incidence,mut all_pins)=(BTreeMap::<String,usize>::new(),BTreeSet::<String>::new());
+    let provided=rows.iter().all(|row|row["sourceFamilyPins"].is_array());
+    for (i,row) in rows.iter().enumerate(){
+        let sha=digest(&row["originalSha256"])?;
+        for pin in family_pins(&row["sourceFamilyPins"],sha,b,c)?{
+            b.charge(8,c)?;
+            if let Some(old)=incidence.get(&pin){connect(&mut parent,i,*old);}
+            else{b.reserve(128)?;incidence.insert(pin.clone(),i);}
+            if all_pins.insert(pin){b.reserve(128)?;}
+        }
+    }
+    let mut counts=BTreeMap::<usize,usize>::new();
+    for i in 0..rows.len(){*counts.entry(root(&mut parent,i)).or_default()+=1;}
+    let mut excluded=BTreeSet::new();
+    for (i,row) in rows.iter().enumerate(){
+        b.charge(4,c)?;
+        if counts[&root(&mut parent,i)]>1{excluded.insert(digest(&row["originalSha256"])?.to_owned());b.reserve(128)?;}
+    }
+    Ok((excluded,all_pins,provided))
+}
+fn junk_family_excluded(model:&Value,row:&Value,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if model["knownPublicationFamilySeparate"]!=true{return Ok(false);}
+    // Current family provenance is required for a held-family-qualified
+    // suggestion. Missing custody isn't independent evidence.
+    if !row["sourceFamilyPins"].is_array(){return Ok(true);}
+    let candidate=family_pins(&row["sourceFamilyPins"],sha,b,c)?;
+    let fitted=model["excludedKnownSourceFamilyPins"].as_array().ok_or("E_EVIDENCE: fitted known source family lineage")?;
+    for pin in fitted{
+        b.charge(1,c)?;if candidate.contains(digest(pin)?){return Ok(true);}
+    }
+    Ok(false)
+}
 fn junk_fit_profile<const N:usize>(q:&Value,motion_cohort_only:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use std::collections::{BTreeMap,BTreeSet};
     let profile=if junk_audio::<N>(){"audio-visual"}else{"silent"};
     let edition=digest(&q["edition"])?;
     let rows=q["sources"].as_array().ok_or("E_EVIDENCE: video Junk source studies")?;
+    // Include all actual labelled sources before motion-profile filtering;
+    // a source lacking motion still cannot lend an alias to another cohort.
+    let(known_aliases,known_pins,known_custody)=junk_family_custody(rows,b,c)?;
     let mut sha_counts=BTreeMap::new();let mut rasters:BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
     let mut data=Vec::new();
     for row in rows{
@@ -391,7 +432,7 @@ fn junk_fit_profile<const N:usize>(q:&Value,motion_cohort_only:bool,b:&mut Budge
     let overlap:BTreeSet<_>=rasters.values().filter(|g|g.len()>1).flat_map(|g|g.iter().cloned()).collect();
     let mut fit=Vec::new();let mut held=Vec::new();
     for (sha,event,x,y) in data{
-        if sha_counts[&sha]!=1||overlap.contains(&sha){continue;}
+        if sha_counts[&sha]!=1||overlap.contains(&sha)||known_aliases.contains(&sha){continue;}
         // Fixed exact-source partition, independent of the label. Never tune
         // thresholds or partition on held outcomes.
         if u8::from_str_radix(&sha[..2],16).map_err(|_|"E_BINDING: source partition")?%4==0{held.push((sha,event,x,y));}
@@ -403,6 +444,7 @@ fn junk_fit_profile<const N:usize>(q:&Value,motion_cohort_only:bool,b:&mut Budge
         "profile":profile,"featureProfile":if junk_motion::<N>(){"observed-temporal-change/1"}else{"endpoint-study/1"},
         "state":"insufficient-independent-label-cohorts","fitClassCounts":fc,"heldClassCounts":hc,
         "exactAliasExcludedSources":sha_counts.values().filter(|n|**n>1).count()+overlap.len(),
+        "knownPublicationFamilySeparate":known_custody,"knownAliasExcludedSources":known_aliases.len(),
         "audioObserved":junk_audio::<N>(),"nearAliasIndependenceEstablished":false,"wholeVideoCalibration":false,
         "suggestedJunk":false,"deletionAuthority":false,"canonicalWrite":false});
     if fc.iter().chain(hc.iter()).any(|n|*n<2){return Ok(result);}
@@ -445,6 +487,7 @@ fn junk_fit_profile<const N:usize>(q:&Value,motion_cohort_only:bool,b:&mut Budge
     result["fitLower"]=json!(lower.to_vec());result["fitUpper"]=json!(upper.to_vec());
     result["excludedSourceDigests"]=json!(sha_counts.keys().collect::<Vec<_>>());
     result["excludedVisibleEndpointDigests"]=json!(rasters.keys().collect::<Vec<_>>());
+    result["excludedKnownSourceFamilyPins"]=json!(known_pins);
     result["fitCoefficients"]=json!(beta.to_vec());
     result["fitSourceEvents"]=json!(fit.iter().map(|(sha,event,_,_)|json!({"source":sha,"event":event})).collect::<Vec<_>>());
     result["heldSourceEvents"]=json!(held.iter().map(|(sha,event,_,_)|json!({"source":sha,"event":event})).collect::<Vec<_>>());
@@ -481,6 +524,7 @@ fn junk_suggest_profile<const N:usize>(q:&Value,model:&Value,b:&mut Budget,c:&At
     if model["schema"]!="asterion.e08-video-junk-visual-study/1"||model["edition"]!=edition||
         model["profile"]!=profile||model["qualifiedScopedSampleSuggestion"]!=true||number(&model["heldSuggestionPrecisionLower95"])?<0.70{return Ok(result);}
     let sha=digest(&row["originalSha256"])?;
+    if junk_family_excluded(model,row,sha,b,c)?{return Ok(result);}
     if junk_motion::<N>()&&row["summary"]["observedMotion"]["schema"]!="nexus.e08-observed-temporal-change/1"{return Ok(result);}
     let (x,anchors)=junk_features::<N>(row,edition,b,c)?;
     let excluded=model["excludedSourceDigests"].as_array().ok_or("E_EVIDENCE: fitted source lineage")?;
@@ -498,6 +542,7 @@ fn junk_suggest_profile<const N:usize>(q:&Value,model:&Value,b:&mut Budget,c:&At
         result["observedFraction"]=row["summary"]["observedFraction"].clone();
         result["silentSingleTrackScope"]=json!(!junk_audio::<N>());result["audioVisualScope"]=json!(junk_audio::<N>());
         result["observedTemporalChangeUsed"]=json!(junk_motion::<N>());result["nearAliasIndependenceEstablished"]=json!(false);
+        result["knownPublicationFamilySeparate"]=model["knownPublicationFamilySeparate"].clone();
     }
     Ok(result)
 }
@@ -537,4 +582,22 @@ mod temporal_family_tests {
         assert_eq!(result["heldImprovedSources"],1);assert_eq!(result["heldRegressedSources"],1);
         assert_eq!(result["acceptedForSampling"],false);assert!(result["coefficients"].is_null());
     }
+    #[test]fn known_repeat_junk_families_remove_all_label_votes_and_block_serving_alias(){
+        let rows=vec![row(0x01,&[0xe1],0.8,0.1),row(0x04,&[0xe1,0xe2],0.8,0.1),
+            row(0x05,&[0xe2],0.8,0.1),row(0x08,&[],0.8,0.1)];
+        let mut b=Budget::new(1<<20,100_000);let c=AtomicBool::new(false);
+        let(excluded,pins,provided)=junk_family_custody(&rows,&mut b,&c).unwrap();
+        assert!(provided);assert_eq!(excluded.len(),3);assert!(!excluded.contains(&sha(0x08)));
+        let model=json!({"schema":"asterion.e08-video-junk-visual-study/1","edition":sha(0xaa),"profile":"silent",
+            "qualifiedScopedSampleSuggestion":true,"heldSuggestionPrecisionLower95":0.9,
+            "knownPublicationFamilySeparate":true,"excludedKnownSourceFamilyPins":pins});
+        let alias=json!({"originalSha256":sha(0x09),"sourceFamilyPins":[sha(0xe2)]});
+        let result=junk_suggest(&json!({"edition":sha(0xaa),"profile":"silent","model":model,"source":alias}),&mut b,&c).unwrap();
+        assert_eq!(result["suggestedJunk"],false);assert_eq!(result["deletionAuthority"],false);
+        let missing=json!({"originalSha256":sha(0x0a)});
+        assert!(junk_family_excluded(&model,&missing,&sha(0x0a),&mut b,&c).unwrap());
+        let distinct=json!({"originalSha256":sha(0x0a),"sourceFamilyPins":[sha(0xf1)]});
+        assert!(!junk_family_excluded(&model,&distinct,&sha(0x0a),&mut b,&c).unwrap());
+    }
+
 }
