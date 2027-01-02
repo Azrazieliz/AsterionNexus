@@ -240,7 +240,8 @@ internal object NexusArtworkTrainingSetup {
             (includeCurrent||it.optJSONObject("preparedLibrary")?.optString("capturePin")!=capturePin||!sameSelection(c,it,profile,account))&&it.optString("state")=="boundary"&&
             it.optJSONObject("receipt")?.optString("phase")=="complete"
         }?:return if(profile=="E04")NexusSelfTraining.animationIncumbent(c)?.optString("nativeJob")?.takeIf{it.isNotBlank()}?.let{animationPriorForJob(c,it,signal)}
-            else if(profile in setOf("E01","E02"))NexusInitialVisualCourse.numericalPrior(c,profile,signal)else null
+            else if(profile in setOf("E01","E02"))NexusInitialVisualCourse.numericalPrior(c,profile,signal)
+            else if(profile=="E05")NexusInitialSoundCourse.numericalPrior(c,signal)else null
         signal.throwIfCanceled()
         val row=if(profile=="E04")NexusAnimationReplayFocus.retainedParent(c,latest,signal)else latest
         val candidate=row.getJSONObject("receipt").optJSONObject("privateCandidate")?:error("The earlier Artwork learning is retained; finish its candidate recovery before adding more originals")

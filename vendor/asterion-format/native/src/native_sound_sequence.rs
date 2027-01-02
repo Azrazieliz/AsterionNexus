@@ -19,6 +19,7 @@ use super::*;
 #[path="sound_harmonic_continuity.rs"]mod harmonic_continuity;
 #[path="sound_headroom_bridge.rs"]mod headroom_bridge;
 #[path="sound_timbre_retake.rs"]mod timbre_retake;
+#[path="sound_codec_metrics.rs"]mod codec_metrics;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -399,19 +400,11 @@ impl NativeSession{
             let decoded=call("decode",json!({"latent":encoded["outputs"]["latent"]}),b)?;
             let reconstructed=crate::native_kernels::tensor_for(&decoded["outputs"]["media"],&Value::Null)?;
             if reconstructed.shape!=source.shape{return Err("E_SHAPE: heldout Sound reconstruction".into());}
-            let(mut count,mut square,mut energy,mut absolute,mut zero_absolute,mut dot,mut output_energy)=(0u64,0f64,0f64,0f64,0f64,0f64,0f64);
-            for ((&expected,&actual),&v) in source.values.iter().zip(&reconstructed.values).zip(&valid.values){
-                b.check()?;b.charge(16,0)?;if v!=1.{continue;}
-                if !actual.is_finite(){return Err("E_RANGE: nonfinite Sound reconstruction".into());}
-                let a=expected as f64;let z=actual as f64;let d=a-z;
-                count+=1;square+=d*d;energy+=a*a;absolute+=d.abs();zero_absolute+=a.abs();dot+=a*z;output_energy+=z*z;
-            }
-            if count==0||energy<=1e-12{return Err("E_EVIDENCE: heldout Sound window has no observed signal energy".into());}
-            let correlation=if output_energy>1e-12{dot/(energy*output_energy).sqrt()}else{0.};
-            let result=json!({"schema":"asterion.heldout-sound-codec-observation/1","revision":self.source.revision(),"originalSha256":q["originalSha256"],
-                "sampleRate":rate,"validSamples":count,"projection":projection,"meanSquareError":square/count as f64,"zeroMeanSquareError":energy/count as f64,
-                "meanAbsoluteError":absolute/count as f64,"zeroMeanAbsoluteError":zero_absolute/count as f64,"normalizedDot":correlation,
-                "beatsSilence":square<energy&&absolute<zero_absolute&&correlation>0.,"generalMusicalQualityEstablished":false});
+            let mut result=codec_metrics::measure(&source.values,&reconstructed.values,&valid.values,channels,frames,latent,
+                &mut |work|{b.check()?;b.charge(work,0)})?;
+            result["schema"]=json!("asterion.heldout-sound-codec-observation/2");result["revision"]=json!(self.source.revision());
+            result["originalSha256"]=q["originalSha256"].clone();result["sampleRate"]=json!(rate);result["projection"]=projection;
+            result["generalMusicalQualityEstablished"]=json!(false);
             b.output(&result)?;return Ok(result);
         }
         let prompt=operative::field(q,"instruction")?;

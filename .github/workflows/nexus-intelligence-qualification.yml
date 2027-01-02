@@ -356,6 +356,7 @@ jobs:
               nonconsecutive_actual_pulse_survives_offbeats_missing_attack_and_exact_recovery
               separate_unseen_rhythmic_and_irregular_recorded_patterns
               heldout_codec_projection_rejects_relabelled_source_and_observations
+              equal_resource_baseline_and_masks_are_independent_of_candidate
               shared_covariance_axis_preserves_identity_direction
               spectral_respects_actual_resource_grant
               challenger_replays_identical_held_roster_and_preserves_incumbent_without_grant

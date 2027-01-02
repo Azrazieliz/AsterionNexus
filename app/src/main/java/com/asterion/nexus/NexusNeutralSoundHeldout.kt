@@ -16,8 +16,8 @@ internal object NexusNeutralSoundHeldout {
         current();val id=job.getString("id");val opener=NexusArtworkPrivateReview.open(c,id,signal)
         val grant=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,job,signal)
         require(grant.sourceProfile=="E05"&&opener.pin.profile=="E05"&&job.getString("localLab")==row.getString("id"))
-        val state=row.optJSONObject("neutralSoundEvaluation")?:JSONObject().put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
-            .put("grant",NexusNativeAcquisitionJobs.grantPin(grant)).put("partition",0).put("ordinal",0L).put("results",JSONArray()).also{row.put("neutralSoundEvaluation",it)}
+        val state=row.optJSONObject("neutralSoundEvaluationV2")?:JSONObject().put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
+            .put("grant",NexusNativeAcquisitionJobs.grantPin(grant)).put("partition",0).put("ordinal",0L).put("results",JSONArray()).also{row.put("neutralSoundEvaluationV2",it)}
         require(state.getString("candidate")==opener.pin.sha&&state.getString("revision")==opener.pin.revision&&state.getString("grant")==NexusNativeAcquisitionJobs.grantPin(grant))
         val parts=listOf("development","sealed");val results=state.getJSONArray("results")
         while(state.getInt("partition")<parts.size){
@@ -48,7 +48,7 @@ internal object NexusNeutralSoundHeldout {
                     val request=JSONObject().put("method","nativeSoundSequence").put("mode","evaluate-heldout-codec").put("expected",opener.pin.revision)
                         .put("sourceObservation",observation).put("originalSha256",sha)
                     JSONObject(candidate.request(request.toString())).also{result->
-                        require(result.getString("schema")=="asterion.heldout-sound-codec-observation/1"&&result.getString("revision")==opener.pin.revision&&
+                        require(result.getString("schema")=="asterion.heldout-sound-codec-observation/2"&&result.getString("revision")==opener.pin.revision&&
                             result.getString("originalSha256")==sha&&result.getLong("validSamples")>0&&!result.getBoolean("generalMusicalQualityEstablished"))
                         result.put("partition",part).put("snapshot",snapshot).put("sourceVisit",0)
                     }
@@ -57,8 +57,9 @@ internal object NexusNeutralSoundHeldout {
             current();results.put(actual);state.put("ordinal",ordinal+1);return null
         }
         require(results.length()>=2&&(0 until results.length()).map{results.getJSONObject(it).getString("partition")}.toSet()==parts.toSet())
-        return JSONObject().put("schema","nexus.initial-public-sound-observation/1").put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
+        return JSONObject().put("schema","nexus.initial-public-sound-observation/2").put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
             .put("corpusSha256",NexusNeutralSoundDataset.SHA).put("observations",results.length()).put("results",results)
-            .put("allBeatSilence",(0 until results.length()).all{results.getJSONObject(it).getBoolean("beatsSilence")}).put("generalMusicalQualityEstablished",false)
+            .put("allBeatSilence",(0 until results.length()).all{results.getJSONObject(it).getBoolean("beatsSilence")})
+            .put("allBeatEqualScalarBaseline",(0 until results.length()).all{results.getJSONObject(it).getBoolean("numericalContinuationEligible")}).put("generalMusicalQualityEstablished",false)
     }
 }

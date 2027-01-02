@@ -61,9 +61,36 @@ internal object NexusInitialSoundCourse {
         row.put("neutralSoundCandidate",p.copy(candidate)).put("candidateRetainedAsNumericalParent",false)
         val measurement=NexusNeutralSoundHeldout.step(c,existing,row,signal,current)
         if(measurement==null){record("testing","Measuring a decoded independent public recording through the actual signed codec.");return true}
-        row.put("neutralSoundObservation",measurement)
+        row.put("neutralSoundObservation",measurement).put("candidateRetainedAsNumericalParent",measurement.getBoolean("allBeatEqualScalarBaseline"))
         record("complete","Public Sound acquisition produced a reopened signed private candidate. Actual independent codec observations: "+measurement.getInt("observations")+
-            "; beats silence on every evaluated window: "+measurement.getBoolean("allBeatSilence")+". Professional musical competence and active producer replacement are not established.")
+            "; beats equal-resource simple codec on every evaluated window: "+measurement.getBoolean("allBeatEqualScalarBaseline")+". Professional musical competence and active producer replacement are not established.")
         return false
     }
+    /** A numerical parent only, independently tested against a simple codec
+     * with the same scalar capacity. The signed private candidate remains
+     * inactive; standard source approvals and acceptance still govern. */
+    fun numericalPrior(c:Context,signal:CancellationSignal):NexusArtworkTrainingSetup.Prior?{
+        val retained=NexusSelfTraining.status(c,"E05")?:return null
+        if(!retained.optBoolean("candidateRetainedAsNumericalParent"))return null
+        val proof=retained.optJSONObject("neutralSoundObservation")?:return null
+        require(proof.getString("schema")=="nexus.initial-public-sound-observation/2"&&proof.getString("corpusSha256")==NexusNeutralSoundDataset.SHA&&
+            proof.getBoolean("allBeatEqualScalarBaseline")&&!proof.getBoolean("generalMusicalQualityEstablished"))
+        val results=proof.getJSONArray("results");require(results.length()>=2&&(0 until results.length()).all{results.getJSONObject(it).getBoolean("numericalContinuationEligible")}&&
+            (0 until results.length()).map{results.getJSONObject(it).getString("partition")}.toSet()==setOf("development","sealed"))
+        val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,retained.getString("nativeJob")))
+        require(row.optString("localLab")==retained.getString("id")&&row.optString("targetDerivative")=="E05"&&row.optString("state")=="boundary")
+        val candidate=row.getJSONObject("receipt").getJSONObject("privateCandidate")
+        require(candidate.getBoolean("signedCandidateReopened")&&candidate.getString("sha256")==proof.getString("candidate")&&candidate.getString("revision")==proof.getString("revision"))
+        val b=candidate.getJSONObject("binding");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+        require(b.getString("sourceNamespace")==g.namespace&&b.getString("sourceRevision")==g.revision&&b.getString("job")==g.job&&b.getString("targetNamespace")==g.request.getString("namespace"))
+        for(i in 0 until results.length()){val r=results.getJSONObject(i);val partition=r.getString("partition")
+            require(r.getString("snapshot")==g.evaluationBindings.getJSONObject(partition).getJSONObject("sound").getString("snapshotId"))}
+        val setup=NexusArtworkTrainingSetup.stored(c,android.net.Uri.parse(row.getString("grantUri")).pathSegments.first()).getJSONObject("identity")
+        require(setup.getString("neutralSoundCorpus")==NexusNeutralSoundDataset.SHA&&setup.getString("trainingSource")=="local-self-laboratory")
+        return NexusArtworkTrainingSetup.Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",setup.getString("creator"))
+            .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
+            .put("construction",p.copy(g.bindings.getJSONObject("sound"))),candidate.getString("sha256"),targetedCourse=false,
+            soundCurriculum=row.getJSONObject("receipt").optString("soundCurriculum").takeIf{it.isNotBlank()})
+    }
+
 }

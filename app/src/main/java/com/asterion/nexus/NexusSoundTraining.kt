@@ -97,7 +97,9 @@ internal object NexusSoundTraining {
         val review=NexusNativePreparation.review(c,actual)
         val capture=review.observation?.let{NexusLibraryPreparedTraining.capture(actual,it).capturePin}
         val parent=if(capture==null)null else NexusArtworkTrainingSetup.prior(c,account,capture,signal,"E05",includeCurrent=true)
-        if(background&&parent!=null&&!NexusArtworkTrainingSetup.automaticCorpusParent(c,"E05",parent))
+        if(background&&parent!=null&&!NexusArtworkTrainingSetup.automaticCorpusParent(c,"E05",parent)&&
+            !(parent.capturePin==null&&NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,"E05")&&
+                NexusInitialSoundCourse.numericalPrior(c,signal)?.let{it.candidateSha==parent.candidateSha&&NexusCorpusProtocol.same(it.proof,parent.proof)}==true))
             return Status("Review the latest Sound candidate before further automatic learning",choice=true)
         val canTarget=parent?.let{if(background)it.capturePin==capture&&
             NexusArtworkTrainingSetup.soundAutomaticReplayCount(c,it,it.count)!=null
