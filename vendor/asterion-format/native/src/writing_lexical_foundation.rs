@@ -7,7 +7,7 @@ use crate::{Result,operative::Budget};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
-use std::collections::{BTreeMap,BTreeSet,VecDeque};
+use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,VecDeque}};
 
 const SCHEMA:&str="asterion.writing-lexical-context/1";
 const APERTURE:usize=2;
@@ -117,7 +117,8 @@ impl Learner{
 /// The signed record retains exact counts and construction roots, not
 /// manufactured vectors. Positive pointwise mutual information is derived
 /// from actual learned directional context frequency at read time.
-pub(crate) struct Foundation{record:Record,index:BTreeMap<String,u32>,totals:BTreeMap<Feature,u64>,row_totals:Vec<u64>}
+struct ContextCache{rows:BTreeMap<u32,Vec<(Feature,f64)>>,bytes:u64,limit:u64,hits:u64}
+pub(crate) struct Foundation{record:Record,index:BTreeMap<String,u32>,totals:BTreeMap<Feature,u64>,row_totals:Vec<u64>,cache:RefCell<ContextCache>}
 impl Foundation{
     fn verified(record:Record,b:&mut Budget<'_>)->Result<Self>{
         if record.schema!=SCHEMA||record.sources.is_empty()||record.rows.is_empty(){return Err("E_EVIDENCE: lexical foundation source".into())}
@@ -144,7 +145,12 @@ impl Foundation{
             if inverse[at].2!=n{return Err("E_INTEGRITY: reciprocal lexical count changed".into())}
         }}
         if tokens!=record.observed_tokens||observed!=tokens||edges!=record.observed_edges{return Err("E_INTEGRITY: lexical observed count closure".into())}
-        Ok(Self{record,index,totals,row_totals})
+        // This is a transient exact arithmetic cache, independent of the
+        // retained model and its evidence. Lend only actual remaining
+        // verified working memory; if none fits, the original streaming
+        // computation remains the authoritative equivalent path.
+        let cache_limit=b.limits.memory_bytes.saturating_sub(held.saturating_mul(2))/4;
+        Ok(Self{record,index,totals,row_totals,cache:RefCell::new(ContextCache{rows:BTreeMap::new(),bytes:0,limit:cache_limit,hits:0})})
     }
     pub(crate) fn from_value(value:&Value,b:&mut Budget<'_>)->Result<Self>{
         let record=value.get("record").ok_or("E_EVIDENCE: lexical representation record")?;
@@ -177,14 +183,41 @@ impl Foundation{
     }
     /// A sparse real learned distribution, not a byte hash or fixed topic
     /// vocabulary. Unknown words remain explicitly uncovered.
+    fn add_feature(out:&mut BTreeMap<Feature,f64>,feature:Feature,value:f64,b:&mut Budget<'_>)->Result<()>{
+        if !out.contains_key(&feature)&&(out.len()as u64).checked_mul(96).is_none_or(|x|x>=b.limits.memory_bytes/4){return Err("E_RESOURCE_EXHAUSTED: lexical representation workspace".into())}
+        *out.entry(feature).or_insert(0.)+=value;Ok(())
+    }
     fn accumulate(&self,word:&str,out:&mut BTreeMap<Feature,f64>,b:&mut Budget<'_>)->Result<bool>{
         b.check()?;let Some(&id)=self.index.get(word)else{return Ok(false)};let row=&self.record.rows[id as usize];
+        {
+            let mut cache=self.cache.borrow_mut();
+            if cache.rows.contains_key(&id){
+                cache.hits=cache.hits.saturating_add(1);
+                let values=cache.rows.get(&id).ok_or("E_INVARIANT: derived lexical cache row")?;
+                b.charge(values.len()as u64+1,0)?;
+                for &(feature,value)in values{Self::add_feature(out,feature,value,b)?;}return Ok(true)
+            }
+        }
         b.charge(row.contexts.len()as u64+1,0)?;let mut norm=0.;for &(d,w,n)in &row.contexts{let x=self.weight(id,(d,w),n);norm+=x*x;}
         if norm==0.{return Ok(false)}let scale=(1.+self.record.observed_tokens as f64/(1.+row.count as f64)).ln()/norm.sqrt();
+        // Pre-admit only the actual maximum possible row allocation. On
+        // allocation pressure or insufficient residual grant, stream values
+        // without changing their order, arithmetic or returned identity.
+        let maximum=(row.contexts.len()as u64).checked_mul(std::mem::size_of::<(Feature,f64)>()as u64).and_then(|n|n.checked_add(128));
+        let mut candidate=if maximum.is_some_and(|n|{let cache=self.cache.borrow();n<=cache.limit.saturating_sub(cache.bytes)}){
+            let mut values=Vec::new();if values.try_reserve_exact(row.contexts.len()).is_ok(){Some(values)}else{None}
+        }else{None};
         for &(d,w,n)in &row.contexts{let value=self.weight(id,(d,w),n)*scale;if value>0.{
-            if !out.contains_key(&(d,w))&&(out.len()as u64).checked_mul(96).is_none_or(|x|x>=b.limits.memory_bytes/4){return Err("E_RESOURCE_EXHAUSTED: lexical representation workspace".into())}
-            *out.entry((d,w)).or_insert(0.)+=value;
-        }}Ok(true)
+            let feature=(d,w);Self::add_feature(out,feature,value,b)?;
+            if let Some(values)=candidate.as_mut(){values.push((feature,value));}
+        }}
+        if let Some(values)=candidate{
+            let actual=(values.capacity()as u64).checked_mul(std::mem::size_of::<(Feature,f64)>()as u64).and_then(|n|n.checked_add(128));
+            let mut cache=self.cache.borrow_mut();if let Some(bytes)=actual.filter(|n|*n<=cache.limit.saturating_sub(cache.bytes)){
+                cache.bytes+=bytes;cache.rows.insert(id,values);
+            }
+        }
+        Ok(true)
     }
     pub(crate) fn representation(&self,words:&[String],b:&mut Budget<'_>)->Result<(BTreeMap<Feature,f64>,usize)>{
         let mut out=BTreeMap::new();let mut covered=0;
@@ -294,6 +327,23 @@ mod tests{
         assert_eq!(resumed.source_count(),2);let report=resumed.observation("A ship reached a harbor.",&mut b)?;assert_eq!(report["canonicalWrite"],false);assert!(report["features"].as_array().is_some_and(|x|!x.is_empty()));
         let mut changed=resumed.value()?;changed["record"]["rows"][0]["contexts"][0][2]=json!(1000);let digest=value_sha(&changed["record"])?;changed["sha256"]=json!(digest);assert!(Foundation::from_value(&changed,&mut b).is_err());
         Ok(())
+    }
+    #[test]
+    fn resource_admitted_exact_row_cache_and_real_low_grant_streaming_are_bit_identical()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=budget(&stop);let mut learner=Learner::new(1<<20)?;
+        learner.observe("A vessel crossed a river. A vessel reached a harbor. A ship crossed a river.",&mut b)?;
+        let model=learner.finish(&mut b)?;
+        let held=model.record.rows.iter().map(|row|160+2*row.word.len()as u64+80*row.contexts.len()as u64).sum::<u64>();
+        let mut low=Budget::new(crate::operative::Limits{work:10_000_000,read_bytes:10_000_000,output_bytes:10_000_000,memory_bytes:held,branches:100000,depth:64},&stop);
+        let streaming=Foundation::verified(model.record.clone(),&mut low)?;
+        assert_eq!(streaming.cache.borrow().limit,0);assert!(model.cache.borrow().limit>0);
+        let words=vec!["vessel".to_owned(),"river".to_owned(),"vessel".to_owned()];
+        let (first,coverage)=model.representation(&words,&mut b)?;let (second,again)=model.representation(&words,&mut b)?;
+        let (fallback,other)=streaming.representation(&words,&mut b)?;
+        let bits=|rows:&BTreeMap<Feature,f64>|rows.iter().map(|(key,value)|(*key,value.to_bits())).collect::<Vec<_>>();
+        assert_eq!(coverage,again);assert_eq!(coverage,other);assert_eq!(bits(&first),bits(&second));assert_eq!(bits(&first),bits(&fallback));
+        assert!(model.cache.borrow().hits>0&&model.cache.borrow().bytes<=model.cache.borrow().limit);assert!(streaming.cache.borrow().rows.is_empty());
+        assert_eq!(model.value()?,streaming.value()?);Ok(())
     }
     #[test]
     fn verified_source_study_stays_candidate_only_and_unknown_uncovered()->Result<()>{
