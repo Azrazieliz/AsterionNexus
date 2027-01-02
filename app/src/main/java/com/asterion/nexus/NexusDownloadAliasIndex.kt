@@ -30,8 +30,11 @@ internal object NexusDownloadAliasIndex {
         SELECT docid,descriptors FROM (SELECT w.rowid AS docid,${descriptors("w")} AS descriptors
             FROM works w WHERE w.rowid>? AND w.rowid<=?) WHERE trim(descriptors)<>''"""
     const val ADVANCE="UPDATE works_media_alias_frontier SET after_row=?,complete=? WHERE singleton=1"
-    fun install(db:SQLiteDatabase){
+    fun install(db:SQLiteDatabase,fresh:Boolean=false){
         db.execSQL(CREATE_FTS);db.execSQL(CREATE_STATE);db.execSQL(INITIAL_STATE)
+        // No historical catalogue exists on a fresh install; all future
+        // rows are maintained by triggers. Avoid redundantly sweeping them.
+        if(fresh)db.execSQL("UPDATE works_media_alias_frontier SET complete=1 WHERE singleton=1")
         db.execSQL("""CREATE TRIGGER IF NOT EXISTS works_media_alias_insert AFTER INSERT ON works BEGIN
             INSERT INTO works_media_alias_search(docid,descriptors)
             SELECT docid,descriptors FROM (SELECT new.rowid AS docid,${descriptors("new")} AS descriptors)

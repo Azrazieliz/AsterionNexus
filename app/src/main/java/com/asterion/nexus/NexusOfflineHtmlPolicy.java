@@ -234,7 +234,7 @@ final class NexusOfflineHtmlPolicy {
             "const originalFetch=globalThis.fetch;if(typeof originalFetch==='function'){Object.defineProperty(globalThis,'fetch',{value:function(input,options){"+
             "const request=typeof Request!=='undefined'&&input instanceof Request;const raw=request?input.url:typeof URL!=='undefined'&&input instanceof URL?String(input):input;"+
             "const target=translate(raw);if(target===null)return Promise.reject(new TypeError('Saved resource unavailable'));"+
-            "return Reflect.apply(originalFetch,this,[target===raw?input:request?new Request(target,input):target,options]);},writable:false,configurable:false});}"+
+            "return Reflect.apply(originalFetch,globalThis,[target===raw?input:request?new Request(target,input):target,options]);},writable:false,configurable:false});}"+
             "if(typeof XMLHttpRequest!=='undefined'){const originalOpen=XMLHttpRequest.prototype.open;Object.defineProperty(XMLHttpRequest.prototype,'open',{value:function(method,address,...rest){"+
             "const target=translate(String(address));if(target===null)throw new TypeError('Saved resource unavailable');return Reflect.apply(originalOpen,this,[method,target,...rest]);},writable:false,configurable:false});}"+
             "})();");

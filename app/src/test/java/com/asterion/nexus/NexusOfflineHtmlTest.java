@@ -233,6 +233,10 @@ public class NexusOfflineHtmlTest {
             assertTrue(a.owns(restored,"another.invalid"));assertFalse(a.owns(restored,HOST));
             assertNotNull(a.resolve(restored,"another.invalid"));
             assertNotNull(a.resolve(URI.create(a.rewriteReference(a.entry(),"cid:anonymous@report",HOST,false)),HOST));
+            var aliases=a.dynamicAliases(HOST);
+            assertEquals("https://project.invalid/C:/saved/media/diagram.svg?rev=1",aliases.get("file:///C:/saved/media/diagram.svg?rev=1"));
+            assertNotNull(aliases.get("cid:anonymous@report"));assertFalse(aliases.containsKey("file:///private/missing.png"));
+            for(String destination:aliases.values()){URI exact=URI.create(destination);assertTrue(a.owns(exact,HOST));assertNotNull(a.resolve(exact,HOST));}
             assertFalse(a.renderingOrigins(HOST).stream().anyMatch(x->x.startsWith("file:")));
         }
     }

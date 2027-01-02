@@ -172,6 +172,18 @@ final class NexusOfflineHtmlMimeArchive {
             return null;
         }catch(IOException|IllegalArgumentException invalid){return null;}
     }
+    /** Only archived file/cid addresses with already admitted exact bytes.
+     * Dynamic fetch/XHR may translate these strings into synthetic HTTPS;
+     * the unchanged native resolver still independently checks the part. */
+    Map<String,String> dynamicAliases(String host){
+        Map<String,String> result=new TreeMap<>();
+        for(var item:locations.entrySet())if(item.getKey().startsWith("file://"))try{
+            result.put(item.getKey(),virtualUrl(item.getValue(),host,null));
+        }catch(IOException unavailable){/* exact part unavailable */}
+        for(var item:ids.entrySet())try{result.put("cid:"+item.getKey(),virtualUrl(item.getValue(),host,null));}
+        catch(IOException unavailable){/* exact part unavailable */}
+        return result;
+    }
     static NexusOfflineHtmlMimeArchive parse(InputStream source,Sink sink)throws IOException{
         PushbackInputStream input=new PushbackInputStream(new BufferedInputStream(source,64*1024),512);
         Map<String,String> outer=headers(input);

@@ -132,7 +132,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         reopenUnqualifiedSearches(db)
         upgradeGalleryGamePathIndex(db)
         upgradeTorrentChoices(db)
-        NexusDownloadAliasIndex.install(db)
+        NexusDownloadAliasIndex.install(db,fresh=true)
     }
     /** A local contextual override is not a removal tombstone. Retain the
      * exact immutable descriptor witness independently of its receiving

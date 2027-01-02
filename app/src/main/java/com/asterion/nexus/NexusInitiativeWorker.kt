@@ -94,7 +94,14 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 if(stop()||!AppPower.current(c,powerTicket))return Result.success()
                 if(heavy)NexusPhoneBudget.ready(c,signal)
                 val changed=journal.run(lane,::stop){when(lane){
-                    "evidence"->NexusPreferenceEvidence.runSlice(c,::stop)
+                    "evidence"->{
+                        // Recover the local semantic search accelerator even
+                        // when Control or the external Internet is unavailable.
+                        // A bounded SQLite page is independent of every
+                        // Download network claim and the owner's ratings.
+                        val indexed=independent(signal){NexusDownloadV11Store(c).use{it.repairMediaAliasIndex()}}
+                        NexusPreferenceEvidence.runSlice(c,::stop)||indexed
+                    }
                     "gallery-assessment"->NexusUniversalGalleryAssessment.advance(c,signal,::stop)
                     "rating-removal"->NexusAutomaticRatingDeletion.advance(c,signal,::stop)
                     "knowledge"->{val intent=independent(signal){NexusPersistentIntent.advanceKnowledge(c,signal)}

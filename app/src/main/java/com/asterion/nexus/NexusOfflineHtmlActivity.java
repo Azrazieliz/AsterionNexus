@@ -169,6 +169,14 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
                 WebViewCompat.addDocumentStartJavaScript(web,NexusOfflineHtmlPolicy.DOCUMENT_START_LOCKDOWN,Set.of("*"));
             }catch(RuntimeException unavailable){scripts=false;}
         }
+        if(scripts){
+            // Optional compatibility for dynamic references to exactly
+            // saved file/cid parts. A failed batched setup is removed before
+            // any author page loads; static rebasing and lockdown remain.
+            ArrayList<androidx.webkit.ScriptHandler> aliasHandlers=new ArrayList<>();
+            try{for(String script:opened.dynamicAliasScripts())aliasHandlers.add(WebViewCompat.addDocumentStartJavaScript(web,script,Set.of("*")));}
+            catch(RuntimeException unavailable){for(var handler:aliasHandlers)try{handler.remove();}catch(RuntimeException ignored){}}
+        }
         settings.setJavaScriptEnabled(scripts);
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onCreateWindow(WebView view,boolean dialog,boolean gesture,android.os.Message message){return false;}
