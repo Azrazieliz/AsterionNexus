@@ -53,7 +53,7 @@ const COMPOSITION:&str="observed-grapheme-composition";
 // A source fragment is the union of overlapping, positively observed
 // grapheme-phone spans. Splitting at a grapheme or inventing a phone ID is
 // prohibited. Ambiguous correspondences are removed, not silently averaged.
-fn fragments(text:&str,units:&[Value])->Vec<(String,Vec<Value>)>{
+fn fragments(text:&str,units:&[Value])->Vec<(String,Vec<Value>,usize,usize)>{
     let chars=text.chars().collect::<Vec<_>>();
     let mut result=Vec::new();let mut at=0;
     while at<units.len(){
@@ -73,7 +73,7 @@ fn fragments(text:&str,units:&[Value])->Vec<(String,Vec<Value>)>{
                 let mut row=u.clone(); row["start"]=json!(u["start"].as_u64().unwrap()-start as u64);
                 row["end"]=json!(u["end"].as_u64().unwrap()-start as u64);row
             }).collect();
-            result.push((chars[start..end].iter().collect(),group));
+            result.push((chars[start..end].iter().collect(),group,start,end));
         }
         at=next;
     }
@@ -100,15 +100,53 @@ pub(crate) fn observed_memory(observations:&Value,inventory_rows:&Value,capacity
         let value=&doc["value"];
         if validate(value,text,"",&phones,capacity,charge)?.is_none(){continue}
         let language=value["language"].as_str().unwrap();
-        for (text,units) in fragments(text,value["units"].as_array().unwrap()){
+        for (text,units,_,_) in fragments(text,value["units"].as_array().unwrap()){
             charge(text.len()as u64+units.len()as u64*32)?;
             let entry=groups.entry((language.to_owned(),text)).or_insert_with(||(units.clone(),BTreeSet::new(),false));
             if signature(&entry.0)!=signature(&units){entry.2=true;}
             entry.1.insert(digest.to_owned());
         }
     }
-    let rows=groups.into_iter().filter_map(|((language,text),(units,evidence,ambiguous))|
+    // Globally ambiguous graphemes can still have an observed unambiguous
+    // pronunciation in an exact local lexical context. Learn the adjoining
+    // literal span only from the same verified alignment, using independent
+    // left/right witnesses. Contradictions in a context are excluded, and
+    // equally supported contradictory contexts are left to the existing
+    // ambiguity-preserving lattice. No inferred phone can teach this memory.
+    let mut contexts=BTreeMap::<(String,String,&str,String),(Vec<Value>,BTreeSet<String>,bool)>::new();
+    if groups.values().any(|entry|entry.2){
+        for (digest,raw) in observations.as_object().into_iter().flatten(){
+            let Some(raw)=raw.as_str()else{continue};
+            if !raw.contains("\"phonology\""){continue}
+            charge(raw.len()as u64*4+64)?;
+            let doc:Value=serde_json::from_str(raw)?;
+            if doc["component"]!="phonology"{continue}
+            // The identical immutable observation object was hash-checked
+            // above, but its literal coverage remains mandatory here.
+            let text=doc["captured_context"]["transcript"].as_str().ok_or("E_EVIDENCE: observed phonology transcript")?;
+            let value=&doc["value"];
+            if validate(value,text,"",&phones,capacity,charge)?.is_none(){continue}
+            let language=value["language"].as_str().unwrap();
+            let spans=fragments(text,value["units"].as_array().unwrap());
+            for (i,(literal,units,start,end)) in spans.iter().enumerate(){
+                charge(literal.len()as u64+units.len()as u64*32)?;
+                if !groups.get(&(language.to_owned(),literal.clone())).is_some_and(|entry|entry.2){continue}
+                let left=i.checked_sub(1).and_then(|j|spans.get(j)).filter(|n|n.3==*start);
+                let right=spans.get(i+1).filter(|n|n.2==*end);
+                for (side,witness) in [("left",left),("right",right)]{
+                    let Some((neighbor,_,_,_))=witness else{continue};
+                    charge(neighbor.len()as u64+32)?;
+                    let entry=contexts.entry((language.to_owned(),literal.clone(),side,neighbor.clone())).or_insert_with(||(units.clone(),BTreeSet::new(),false));
+                    if signature(&entry.0)!=signature(units){entry.2=true;}
+                    entry.1.insert(digest.to_owned());
+                }
+            }
+        }
+    }
+    let mut rows=groups.into_iter().filter_map(|((language,text),(units,evidence,ambiguous))|
         (!ambiguous).then(||json!({"language":language,"text":text,"units":units,"evidence":evidence}))).collect::<Vec<_>>();
+    rows.extend(contexts.into_iter().filter_map(|((language,text,side,neighbor),(units,evidence,ambiguous))|
+        (!ambiguous).then(||json!({"language":language,"text":text,"units":units,"evidence":evidence,"conditions":{(side):neighbor}}))));
     if rows.is_empty(){Ok(Value::Null)}else{Ok(json!({"schema":MEMORY,"fragments":rows}))}
 }
 
@@ -143,7 +181,12 @@ fn compose(memory:&Value,text:&str,language:&str,phones:&BTreeMap<u64,&str>,capa
             // Lexical ranking does not claim transferred prosody. Restore
             // exact observed relative stress after the path is selected.
             "stressMilli":(u["stress"].as_f64().unwrap()*1000.).round()as u64,"boundary":"none"})).collect::<Vec<_>>();
-        let edge=json!({"id":operative::digest("voice-observed-phonology-fragment",row)?,"surface":literal,"scope":"grapheme","cost":1,"units":units,"evidence":evidence});
+        let mut edge=json!({"id":operative::digest("voice-observed-phonology-fragment",row)?,"surface":literal,"scope":"grapheme","cost":1,"units":units,"evidence":evidence});
+        if let Some(conditions)=row.get("conditions"){
+            let map=conditions.as_object().filter(|v|v.len()==1&&v.iter().all(|(side,witness)|matches!(side.as_str(),"left"|"right")&&witness.as_str().is_some_and(|w|!w.is_empty()))).ok_or("E_INTEGRITY: exact observed local pronunciation conditions")?;
+            charge(map.values().filter_map(Value::as_str).map(str::len).sum::<usize>() as u64)?;
+            edge["conditions"]=conditions.clone();
+        }
         groups.entry(locale).or_default().push((row,edge));
     }
     let mut completed=None;let mut remaining_work=resources.work;
@@ -351,6 +394,28 @@ pub(crate) fn bind_with_memory(program:&mut Value,inventory:&Value,capacity:u64,
     assert!(observed_memory(&Value::Object(observed.clone()),&inventory,4,&|_|Ok(()))?.is_null());
     let forged=Value::Object(serde_json::Map::from_iter([("0".repeat(64),observed.into_iter().next().unwrap().1)]));
     assert!(observed_memory(&forged,&inventory,4,&|_|Ok(())).is_err());Ok(())
+ }
+ #[test]fn witnessed_local_context_disambiguates_unseen_japanese_composition_but_conflict_abstains()->Result<()>{
+    // Phone IDs are deliberately synthetic alignment fixtures, not a
+    // claimed native Japanese voice corpus or acoustic qualification.
+    let inventory=json!((1..=5).map(|id|json!({"id":id,"language":"ja"})).collect::<Vec<_>>());
+    let mut observations=serde_json::Map::new();
+    let mut record=|literal:&str,ids:&[u64]|->Result<()>{
+        let raw=serde_json::to_string(&json!({"component":"phonology","captured_context":{"transcript":literal},"value":{"language":"ja","units":ids.iter().enumerate().map(|(i,id)|unit(*id,i,i+1)).collect::<Vec<_>>()}}))?;
+        observations.insert(format!("{:x}",Sha256::digest(raw.as_bytes())),json!(raw));Ok(())
+    };
+    record("学生",&[1,2])?;record("生花",&[3,4])?;record("新",&[5])?;
+    let memory=observed_memory(&json!(observations),&inventory,8,&|_|Ok(()))?;
+    let cancel=std::sync::atomic::AtomicBool::new(false);let resources=CompositionResources{memory:16<<20,work:1_000_000,cancel:&cancel,peak:std::cell::Cell::new(0)};
+    let request=|literal:&str|json!({"policy":POLICY,"decoded":{"complete":true,"values":[]},"transcript":literal,"language":"ja","capacity":8,"inventory":inventory,"observedMemory":memory});
+    for (literal,expected) in [("新学生",vec![5,1,2]),("新生花",vec![5,3,4])]{
+        let result=choose_with_resources(&request(literal),Some(&resources),&|_|Ok(()))?;
+        let timeline=expected.iter().map(|id|json!({"phone":id})).collect::<Vec<_>>();
+        verify_with_memory(&result["proof"],&result["pronunciation"],literal,"ja",&inventory,8,&timeline,&memory,Some(&resources),&|_|Ok(()))?;
+    }
+    assert!(choose_with_resources(&request("新生"),Some(&resources),&|_|Ok(())).is_err());
+    assert!(choose_with_resources(&request("学生花"),Some(&resources),&|_|Ok(())).is_err());
+    Ok(())
  }
  #[test]fn ordinary_signed_controller_retains_single_actual_decoder_and_legacy_choice()->Result<()>{
     let source:Value=serde_json::from_str(include_str!("bootstrap_voice.json"))?;

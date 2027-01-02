@@ -65,17 +65,37 @@ pub(super) fn planning(row:&Value,text:&str,capacity:usize)->Result<(String,Valu
 }
 fn bytes(text:&str,prior:&str,score:&Value)->Result<String>{Ok(serde_json::to_string(&json!({"instruction":prior,"sourceScore":score,"transcript":text}))?)}
 pub(crate) fn instruction(previous:&str,text:&str,score:&Value,capacity:usize)->Result<String>{
-    // Keep an exact suffix of prior text, never add a future word or
-    // manufacture a summary. Prefer whole preceding words; no truncation
-    // inside UTF-8. A single oversized unbroken word can remain unresolved.
-    let mut at=0;
-    while at<previous.len(){
-        let rest=&previous[at..];
-        if bytes(text,rest,score)?.len()+2<=capacity{return Ok(rest.to_owned())}
-        let Some(next)=rest.char_indices().find(|(_,c)|c.is_whitespace()).map(|(i,c)|i+c.len_utf8())else{break};
-        at+=next;
+    // Keep literal prior context, with Unicode line-break opportunities as
+    // well as whitespace. Japanese and other scripts without spaces must
+    // not lose an entire preceding turn just because its whole UTF-8 form
+    // no longer fits. Do not split an unbreakable grapheme or invent words.
+    // Account for JSON escaping in one pass instead of serializing every
+    // progressively shorter suffix (quadratic on long histories).
+    let overhead=bytes(text,"",score)?.len().saturating_add(2);
+    let Some(available)=capacity.checked_sub(overhead)else{return Ok(String::new())};
+    let escaped=|c:char|match c{'"'|'\\'|'\u{0008}'|'\u{000c}'|'\n'|'\r'|'\t'=>2, c if c<'\u{0020}'=>6, c=>c.len_utf8()};
+    let mut remaining=previous.chars().try_fold(0usize,|sum,c|sum.checked_add(escaped(c)).ok_or("E_LIMIT: encoded Voice lexical prior"))?;
+    if remaining<=available{return Ok(previous.to_owned())}
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut breaks=unicode_linebreak::linebreaks(previous).peekable();
+    let mut prior_end=0;
+    for (offset,grapheme) in previous.grapheme_indices(true){
+        let end=offset+grapheme.len();
+        remaining-=grapheme.chars().map(escaped).sum::<usize>();
+        let mut allowed=false;
+        while breaks.peek().is_some_and(|(at,_)|*at<=end){
+            allowed|=breaks.next().unwrap().0==end;
+        }
+        // Preserve the established whitespace opportunities too, including
+        // whitespace that Unicode may treat as a nonbreaking separator.
+        if (allowed||grapheme.chars().all(char::is_whitespace))&&remaining<=available {
+            prior_end=end;break;
+        }
     }
-    Ok(String::new())
+    if prior_end==0{return Ok(String::new())}
+    let rest=&previous[prior_end..];
+    if bytes(text,rest,score)?.len().saturating_add(2)>capacity{return Err("E_INVARIANT: encoded Voice prior fit".into())}
+    Ok(rest.to_owned())
 }
 /// Retain only a complete suffix that can fit the actual acquired byte
 /// tokenizer. A newline preserves each delivered phrase boundary without
@@ -225,6 +245,26 @@ pub(crate) fn project(source:&Value,fields:&mut Value,role:&str,visit:u64)->Resu
         assert_eq!(z["nextHistory"],retain_history("First original words.",text,99)?);
         assert!(!z["claimsDeliveredAudio"].as_bool().unwrap());
         let mut changed=first;changed["previousText"]=json!("No prior");assert!(planning(&changed,text,99).is_err());Ok(())
+    }
+    #[test]fn unspaced_context_is_retained_on_real_byte_token_boundary()->Result<()>{
+        let text="新しい質問ですか。";
+        let previous="昨日は雨でした。今日は晴れました。";
+        let suffix="今日は晴れました。";
+        let capacity=bytes(text,suffix,&Value::Null)?.len()+2;
+        let selected=instruction(previous,text,&Value::Null,capacity)?;
+        assert_eq!(selected,suffix);
+        assert_eq!(brief(text,previous,&Value::Null,capacity)?.unwrap()["shape"],json!([1,capacity]));
+        let joined=retain_history(previous,text,capacity)?;
+        assert!(format!("{previous}\n{text}").ends_with(&joined));
+        let escaped="先の話。\"題\\材\u{0001}。";
+        let tail="\"題\\材\u{0001}。";
+        let cap=bytes(text,tail,&Value::Null)?.len()+2;
+        let result=instruction(escaped,text,&Value::Null,cap)?;
+        assert!(escaped.ends_with(&result));
+        assert!(!result.is_empty());
+        assert!(bytes(text,&result,&Value::Null)?.len()+2<=cap);
+        assert_eq!(instruction("unbreakableword",text,&Value::Null,bytes(text,"ord",&Value::Null)?.len()+2)?,"");
+        Ok(())
     }
     #[test]fn observed_suffix_teaches_exact_prior_only_support_and_measured_performance()->Result<()>{
         let text="ab cd";

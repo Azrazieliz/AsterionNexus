@@ -605,23 +605,29 @@ final class NexusDocumentComprehensionCore {
             emitted+=size;seen.add(claim);
         }
         if(r.question.isBlank())return;
-        Map<String,List<NativeClaim>> joined=new HashMap<>();long retained=0L;
+        // The literal identity candidate may be the target of one relation
+        // and the actor of another. Role equality isn't an identity test:
+        // retain each role explicitly, while restricting the join to the
+        // same acquired parser and scope and a literal witness in both texts.
+        record Operand(NativeClaim claim,NativeArgument argument){}
+        Map<String,List<Operand>> joined=new LinkedHashMap<>();long retained=0L;
         for(NativeClaim claim:claims){
             if(claim.negative()||!claim.commitment().equals("asserted")||claim.crossWindowUnknown()||!Set.of("native_text","certified_rendered_text").contains(claim.anchor().coverage()))continue;
             for(NativeArgument arg:claim.arguments())if(witnessedEntity(claim,arg)){
-                String key=claim.parser()+"\u0000"+claim.scope()+"\u0000"+arg.role()+"\u0000"+folded(arg.value());
-                long n=256L+key.length()*2L;if(n>grant-retained)continue;retained+=n;joined.computeIfAbsent(key,ignored->new ArrayList<>()).add(claim);
+                String key=claim.parser()+"\u0000"+claim.scope()+"\u0000"+folded(arg.value());
+                long n=256L+key.length()*2L+arg.role().length()*2L;if(n>grant-retained)continue;retained+=n;joined.computeIfAbsent(key,ignored->new ArrayList<>()).add(new Operand(claim,arg));
             }
         }
         boolean heading=false;Set<NativeClaim> linked=new HashSet<>();long compared=0;
-        links: for(List<NativeClaim> peers:joined.values())for(int i=0;i<peers.size();i++)for(int j=i+1;j<peers.size();j++){
+        links: for(List<Operand> peers:joined.values())for(int i=0;i<peers.size();i++)for(int j=i+1;j<peers.size();j++){
             if(++compared>grant/64){out.append("\nAcquired relationship expansion reduced to the response work grant.");break links;}
-            NativeClaim a=peers.get(i),z=peers.get(j);if(a.anchor().equals(z.anchor())||linked.contains(a)&&linked.contains(z))continue;
+            Operand left=peers.get(i),right=peers.get(j);NativeClaim a=left.claim(),z=right.claim();if(a.anchor().equals(z.anchor())||linked.contains(a)&&linked.contains(z))continue;
             Set<String> words=a.terms();words.addAll(z.terms());double joint=relevance(r.wanted,words);
             if(joint<0.6||joint<=Math.max(relevance(r.wanted,a.terms()),relevance(r.wanted,z.terms())))continue;
             String first=claimText(a),next=claimText(z);long size=1024L+4L*(first.length()+next.length()+a.anchor().source().length()+z.anchor().source().length());if(size>grant-emitted)continue;
             if(!heading){out.append("\nConditional E07 relationship evidence (shared literal-backed typed operand; identity not independently established):\n");heading=true;}
-            out.append("• ").append(first);anchor(out,refs,a.anchor());out.append(" ↔ ").append(next);anchor(out,refs,z.anchor());out.append('\n');
+            out.append("• ").append(first);anchor(out,refs,a.anchor());out.append(" ↔ ").append(next);anchor(out,refs,z.anchor());
+            out.append(" (shared ").append(left.argument().value()).append("; ").append(left.argument().role()).append(" ↔ ").append(right.argument().role()).append(")\n");
             emitted+=size;linked.add(a);linked.add(z);
         }
     }

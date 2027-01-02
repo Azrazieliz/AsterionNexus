@@ -34,6 +34,23 @@ internal object NexusSourceTrainingRecovery{
         }
         return changed
     }
+    internal fun sourceScheduled(c:Context,profile:String):Boolean{
+        if(profile !in setOf("E03","E04","E06","E07"))return false
+        val exact=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return false
+        val account=exact.account
+        // A stale preference without retained scoped authority cannot block
+        // the independent neutral baseline forever. Never grant that access.
+        if(!NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,profile))return false
+        return when(profile){
+            "E03"->NexusScheduledSourceTraining.enabled(c,profile,account)||
+                NexusGeometryTrainingContinuation.status(c,account)?.let{it.pending&&!it.local}==true
+            "E04"->NexusAnimationTraining.automatic(c,account)||
+                NexusAnimationTraining.status(c,account)?.let{it.pending&&!it.local}==true
+            "E06"->NexusScheduledSourceTraining.enabled(c,profile,account)||NexusVoiceTraining.status(c,account)?.pending==true
+            "E07"->NexusWritingTraining.automatic(c,account)||NexusWritingTraining.status(c,account)?.pending==true
+            else->false
+        }
+    }
     @Synchronized fun refresh(c:Context){
         val exact=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return
         val account=exact.account

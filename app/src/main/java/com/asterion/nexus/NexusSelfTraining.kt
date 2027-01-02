@@ -167,7 +167,10 @@ internal object NexusSelfTraining {
         if(!NexusLocalLearningPolicy.initialEligible(status(c,profile)!=null,prefs.contains(profile)))return false
         val before=NexusIntegratedExecutables.firstUse(c,profile)
         if(before.edition||before.trial||before.checkpoint||before.learning!=null)return false
-        if(profile=="E07"&&NexusInitialWritingCourse.sourceScheduled(c))return false
+        // An already authorized actual owner Library course must own first
+        // enrollment before its delayed WorkManager job starts. Otherwise
+        // a competing neutral job can acquire the same profile first.
+        if(NexusSourceTrainingRecovery.sourceScheduled(c,profile))return false
         begin(c,profile,future=NexusLocalLearningPolicy.initialContinuation,scheduled=true,initialPreparation=true)
         return true
     }
@@ -791,7 +794,7 @@ internal object NexusSelfTraining {
                         return false
                     }
                 }
-                val graph=NexusCreatorTraining.localCreatorGraph(c,s)
+                val graph=NexusCreatorTraining.localCreatorGraph(c,s,row.optBoolean("initialPreparation"))
                 // The old 128 MiB structure lesson envelope is not a full
                 // Creator storage limit. Retain the actual available training
                 // grant after the phone's recovery reserve; never preallocate

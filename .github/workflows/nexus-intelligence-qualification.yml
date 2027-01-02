@@ -98,6 +98,7 @@ jobs:
                                   includeTestsMatching '*NexusOfflineHtmlTest'
                                   includeTestsMatching '*NexusStructuredProjectionTest'
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
+                                  includeTestsMatching '*NexusCreatorLargeProfileTest'
                                   includeTestsMatching '*NexusNeutralWritingSourceTest'
                                   includeTestsMatching '*NexusAstraTrainingStateTest'
                                   includeTestsMatching '*NexusLocalLearningPolicyTest'
@@ -134,7 +135,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
           ran = set()
           executed = 0
           skipped = 0
@@ -249,6 +250,8 @@ jobs:
               novel_japanese_fragment_composition_uses_only_exact_observed_phones
               conflicting_observed_fragment_never_manufactures_pronunciation
               phone_capacity_keeps_viable_longer_path_without_truncating_literal
+              witnessed_local_context_disambiguates_unseen_japanese_composition_but_conflict_abstains
+              unspaced_context_is_retained_on_real_byte_token_boundary
               regional_contrast_removes_shared_nuisance_without_amplifying_repeat_noise
               learned_relative_bank_retains_distinctions_when_isolated_feature_marginals_match
               disputed_artist_partition_reserves_every_possible_artist_and_retains_custody

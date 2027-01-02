@@ -97,7 +97,7 @@ internal object NexusCreatorTraining {
         val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         return NexusCreatorIntake.Graph.profile(source.getJSONObject("creatorProfile").getString("id"))
     }
-    internal fun localCreatorGraph(c:Context,signal:CancellationSignal):NexusCreatorIntake.Graph{
+    internal fun localCreatorGraph(c:Context,signal:CancellationSignal,initialPreparation:Boolean=false):NexusCreatorIntake.Graph{
         signal.throwIfCanceled()
         val parent=NexusIntegratedExecutables.acquisition(c,"E09")
         if(parent==null){
@@ -106,7 +106,10 @@ internal object NexusCreatorTraining {
             // model merely because its journal is temporarily unavailable.
             return if(NexusIntegratedExecutables.hasRetainedState(c,"E09"))NexusCreatorIntake.Graph.LEGACY
                 else{val maximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
-                    NexusTextFoundationEnrollment.creator(c,maximum)?:NexusCreatorIntake.Graph.fresh(maximum,NexusResidentBudget.capacity(c))}
+                    val working=NexusResidentBudget.capacity(c)
+                    NexusTextFoundationEnrollment.creator(c,maximum)?:if(initialPreparation)
+                        NexusCreatorIntake.Graph.initial(maximum,working)?:throw NexusResidentBudget.MemoryPressure()
+                    else NexusCreatorIntake.Graph.fresh(maximum,working)}
         }
         val route=checkNotNull(NexusFullAcquisition.route("E09"))
         require(parent.getBoolean("complete")&&parent.getString("profile")=="E09")

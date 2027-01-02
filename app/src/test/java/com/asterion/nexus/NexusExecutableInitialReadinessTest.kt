@@ -44,6 +44,16 @@ class NexusExecutableInitialReadinessTest {
         assertTrue(prepare(revised));assertEquals(revised,retained)
         assertFalse(prepare(revised));assertEquals(4,attempts)
     }
+    @Test fun firstCreatorCourseUsesCompleteDetailBeforeCapacityGrowthWithoutCappingExplicitTraining() {
+        val detail=NexusCreatorIntake.Graph.DETAIL
+        val large=NexusCreatorIntake.Graph.LARGE_CONSTRUCTION
+        assertEquals(detail,NexusCreatorIntake.Graph.initial(large.storageEstimate,large.activeWorkingFloor))
+        assertEquals(large,NexusCreatorIntake.Graph.fresh(large.storageEstimate,large.activeWorkingFloor))
+        assertNull(NexusCreatorIntake.Graph.initial(detail.storageEstimate-1,large.activeWorkingFloor))
+        assertNull(NexusCreatorIntake.Graph.initial(large.storageEstimate,detail.minimumWorkingEstimate-1))
+        assertEquals(1346415L,detail.bankParameters)
+        assertEquals(64,detail.side);assertEquals(2048,detail.audioSamples)
+    }
     @Test fun contradictoryAndIncompleteAcquisitionDescriptorsNeverCount() {
         val inventory=NexusExecutableParameterInventory()
         val model="a".repeat(64);val sha="b".repeat(64)

@@ -129,6 +129,24 @@ public class NexusDocumentComprehensionCoreTest {
         assertTrue(answer.text(),answer.text().contains("Conditional E07 relationship evidence"));assertTrue(answer.text(),answer.text().contains("machine interpretations, not confirmed source facts"));
         assertTrue(answer.method().contains("source-bound claims"));
     }
+    @Test public void differentRoleLinksRemainExplicitAndCrossScopeHomonymsDoNotJoin()throws Exception{
+        for(boolean sameScope:new boolean[]{true,false}){
+        var answer=NexusDocumentComprehensionCore.analyze(target->{
+            for(var a:List.of(new NexusDocumentComprehensionCore.Anchor(0,"A","The manager approved the courier.",0,33,"native_text"),
+                new NexusDocumentComprehensionCore.Anchor(1,"B","The courier delivered the certificate.",0,38,"native_text"),
+                new NexusDocumentComprehensionCore.Anchor(2,"C","The courier carried specimens.",0,30,"native_text")))target.accept(new NexusDocumentComprehensionCore.Evidence(a,null));
+        },"Manager certificate courier relationship",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,(question,candidates)->{
+            var a=candidates.stream().filter(c->c.section()==0).findFirst().orElseThrow();var b=candidates.stream().filter(c->c.section()==1).findFirst().orElseThrow();String parser="b".repeat(64);
+            var first=new NexusDocumentComprehensionCore.NativeClaim(a,parser,"approved","one",false,"asserted",null,List.of(
+                new NexusDocumentComprehensionCore.NativeArgument("actor","entity","manager"),new NexusDocumentComprehensionCore.NativeArgument("target","entity","courier")),false);
+            var second=new NexusDocumentComprehensionCore.NativeClaim(b,parser,"delivered",sameScope?"one":"two",false,"asserted",null,List.of(
+                new NexusDocumentComprehensionCore.NativeArgument("actor","entity","courier"),new NexusDocumentComprehensionCore.NativeArgument("target","entity","certificate")),false);
+            return new NexusDocumentComprehensionCore.ContextEvidence(Map.of(),List.of(first,second));
+        },()->{});
+        assertEquals(answer.text(),sameScope,answer.text().contains("shared courier; target ↔ actor"));
+        if(sameScope)assertTrue(answer.text().contains("identity not independently established"));
+        }
+    }
     @Test public void actualProgressiveWindowAssemblerCrossesFormerCandidateCeilingsExactly(){
         var emitted=new ArrayList<NexusDocumentComprehensionCore.SourceWindow>();var sizes=new ArrayList<Integer>();
         var windows=new NexusDocumentComprehensionCore.ProgressiveWindows(17,2048,batch->{sizes.add(batch.size());emitted.addAll(batch);});

@@ -54,6 +54,12 @@ internal object NexusCreatorIntake {
                 ?:error("Unknown acquired Creator graph profile: $id")
             fun frozen(value:JSONObject)=value.optString("graphProfile").takeIf{it.isNotBlank()}?.let(::profile)?:LEGACY
             fun fresh(storage:Long,working:Long)=entries.lastOrNull{it.detailObservation&&it.storageEstimate<=storage&&it.minimumWorkingEstimate<=working}?:DETAIL
+            /** The first automatic course learns a complete existing detail
+             * topology before attempting much larger capacity. Resource
+             * admission still applies; no later graph or growth is prohibited. */
+            fun initial(storage:Long,working:Long):Graph?=entries.firstOrNull{
+                it.detailObservation&&it.storageEstimate<=storage&&it.minimumWorkingEstimate<=working
+            }
         }
     }
     private const val CONTEXT = 96

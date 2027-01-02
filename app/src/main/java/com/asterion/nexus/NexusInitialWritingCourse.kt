@@ -11,11 +11,7 @@ internal object NexusInitialWritingCourse {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
 
-    fun sourceScheduled(c:Context):Boolean{
-        val exact=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return false
-        return NexusWritingTraining.automatic(c,exact.account)||
-            NexusWritingTraining.status(c,exact.account)?.pending==true
-    }
+    fun sourceScheduled(c:Context)=NexusSourceTrainingRecovery.sourceScheduled(c,"E07")
     private fun source(c:Context)=c.assets.open(NexusNeutralWritingSource.ASSET).use{NexusNeutralWritingSource.read(it.readBytes())}
 
     fun freeze(c:Context,signal:CancellationSignal):JSONObject{
