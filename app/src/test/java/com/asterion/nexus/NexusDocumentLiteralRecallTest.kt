@@ -53,6 +53,20 @@ class NexusDocumentLiteralRecallTest {
         val previous=NexusWritingContextualRecall.evidence("warden",all.asSequence().mapIndexed{i,a->NexusWritingContextualRecall.Source(i,a.source())},2_000_000L)
         assertTrue(previous.getValue(all.lastIndex).getValue("warden")>0)
     }
+    @Test fun ubiquitousQuestionTermDoesNotOverrideDistinctSourceQueryEvidence(){
+        val texts=listOf("The warden signed the register at dawn. The warden inspected the harbor near midnight.",
+            "The steward signed the register at sunrise. The steward inspected the harbor before noon.",
+            "Steward promised to return before winter.")+
+            List(70){"Every keeper sorted apples. Every keeper picked fruit. The keeper stored the basket."}
+        val source=texts.mapIndexed{i,text->anchor(i,"Every $text")}
+        val plain=NexusDocumentLiteralRecall("warden",2_000_000L)
+        val withCommon=NexusDocumentLiteralRecall("Every warden",2_000_000L)
+        source.forEach{val row=NexusDocumentComprehensionCore.Evidence(it,null);plain.accept(row);withCommon.accept(row)}
+        // Every occurs in every source unit. It contains no discriminatory
+        // evidence in this document, regardless of its language or spelling.
+        assertEquals(plain.finish().ranks,withCommon.finish().ranks)
+        assertTrue(withCommon.finish().ranks.getValue(source[2])>0.0)
+    }
     @Test fun sourceBeyondGrantIsScannedButNotMisrepresentedAsCompleteLocalLearning(){
         val recall=NexusDocumentLiteralRecall("warden",4096L)
         val originals=(1..128).map{anchor(it,"The warden signed the register at dawn.")}

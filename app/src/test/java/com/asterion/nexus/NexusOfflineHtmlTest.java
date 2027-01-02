@@ -133,6 +133,40 @@ public class NexusOfflineHtmlTest {
             catch(IOException expected){}
         }
     }
+    @Test public void nestedRelativeResourcesUseTheirOwnExactRootWithoutDuplicatePrefixes()throws Exception{
+        String m="MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=outer\r\n"
+            +"Content-Location: https://reports.example/saved/report.html\r\n\r\n"
+            +"--outer\r\nContent-Type: text/html\r\nContent-Location: report.html\r\n\r\n<a href='details/charts/index.html'>Table</a>\r\n"
+            +"--outer\r\nContent-Type: multipart/related; boundary=child\r\nContent-Location: details/\r\nContent-ID: <child@report>\r\n\r\n"
+            +"--child\r\nContent-Type: text/html\r\nContent-Location: charts/index.html\r\n\r\n<link rel=stylesheet href=style.css><p>Table</p>\r\n"
+            +"--child\r\nContent-Type: text/css\r\nContent-Location: style.css\r\n\r\np{color:navy}\r\n--child--\r\n"
+            +"--outer\r\nContent-Type: text/css\r\nContent-Location: style.css\r\n\r\np{color:green}\r\n--outer--\r\n";
+        try(Scratch s=new Scratch()){
+            var a=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(m.getBytes(StandardCharsets.UTF_8)),s::store);
+            URI primary=URI.create(a.entryUrl(HOST)),child=primary.resolve("details/charts/index.html");
+            assertEquals("https://project.invalid/saved/report.html",primary.toString());
+            assertEquals(a.resolve(child,HOST).file(),a.resolve(URI.create("cid:child@report"),HOST).file());
+            assertEquals("p{color:navy}",Files.readString(a.resolve(child.resolve("style.css"),HOST).file().toPath()));
+            assertEquals("p{color:green}",Files.readString(a.resolve(primary.resolve("style.css"),HOST).file().toPath()));
+            assertNull(a.resolve(primary.resolve("details/style.css"),HOST));
+            assertNull(a.resolve(primary.resolve("details/charts/charts/style.css"),HOST));
+        }
+        // If the nested group is itself the selected outer root, retain its
+        // directory once, including resources belonging to its parent group.
+        String selected=m.replace("boundary=outer\r\n","boundary=outer; start=\"<child@report>\"\r\n");
+        try(Scratch s=new Scratch()){
+            // Parent resource must not collide with the selected nested
+            // resource: use an explicit independent parent address.
+            selected=selected.replace("Content-Location: report.html","Content-Location: https://reports.example/saved/report.html")
+                .replace("Content-Location: style.css\r\n\r\np{color:green}","Content-Location: https://reports.example/saved/style.css\r\n\r\np{color:green}");
+            var a=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(selected.getBytes(StandardCharsets.UTF_8)),s::store);
+            URI primary=URI.create(a.entryUrl(HOST));
+            assertEquals("https://project.invalid/saved/details/charts/index.html",primary.toString());
+            assertEquals("p{color:navy}",Files.readString(a.resolve(primary.resolve("style.css"),HOST).file().toPath()));
+            assertNull(a.resolve(primary.resolve("charts/style.css"),HOST));
+        }
+    }
+
     @Test public void refusesIncompleteAndDuplicateMhtmlMembersRatherThanInventingBytes()throws Exception{
         for(byte[] input:new byte[][]{savedReport(true,false),savedReport(false,true)}){
             try(Scratch scratch=new Scratch()){

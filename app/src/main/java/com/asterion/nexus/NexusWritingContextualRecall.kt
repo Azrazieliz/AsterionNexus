@@ -132,7 +132,13 @@ internal object NexusWritingContextualRecall {
                 // contextual retrieval numerically unchanged.
                 val score=if(documentSpecificity){
                     val population=observedSections.size.toDouble()+1.0
-                    resemblance*ln(population/(other.sections.size.toDouble()+1.0))/ln(population)
+                    val normal=ln(population)
+                    val alternateInformation=ln(population/(other.sections.size.toDouble()+1.0))/normal
+                    val queryInformation=ln(population/(original.sections.size.toDouble()+1.0))/normal
+                    // Question terms themselves vary in informativeness in
+                    // this source. Learn that distinction from occurrence,
+                    // without an English stoplist or a semantic assertion.
+                    resemblance*alternateInformation*queryInformation
                 }else resemblance
                 if(score<=0.0)continue
                 for (section in other.sections) if (section !in original.sections) {

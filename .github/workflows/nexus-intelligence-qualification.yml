@@ -112,6 +112,7 @@ jobs:
                                   includeTestsMatching '*NexusArtworkMatchedCompositionTest'
                                   includeTestsMatching '*NexusVoiceWindowCoverageTest'
                                   includeTestsMatching '*NexusOwnerMethodologyRecoveryTest'
+                                  includeTestsMatching '*NexusNeutralVisualAdmissionTest'
                                   includeTestsMatching '*NexusCreatorHoldoutPolicyTest'
                                   includeTestsMatching '*NexusSelfTrainingRetryTest'
                                   includeTestsMatching '*NexusDocumentLiteralRecallTest'

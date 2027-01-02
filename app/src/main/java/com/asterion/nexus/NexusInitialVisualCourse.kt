@@ -101,21 +101,41 @@ internal object NexusInitialVisualCourse {
      * Neither a signed container nor an unqualified private result can be
      * substituted for the accepted current producer. */
     fun numericalPrior(c:Context,profile:String,signal:CancellationSignal):NexusArtworkTrainingSetup.Prior?{
-        val retained=NexusSelfTraining.status(c,profile)?:return null
-        if(!retained.optBoolean("candidateRetainedAsNumericalParent"))return null
-        val proof=retained.optJSONObject("neutralVisualObservation")?:return null
-        if(!proof.optBoolean("localReconstructionNonRegression"))return null
-        val id=retained.getString("nativeJob");val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,id));val observed=NexusArtworkPackedHeldoutTrial.status(c,id)?.optJSONObject("observation")
-        require(row.optString("localLab")==retained.getString("id")&&row.optString("targetDerivative")==profile&&row.optString("state")=="boundary"&&observed!=null&&p.same(observed,proof))
-        val candidate=row.getJSONObject("receipt").getJSONObject("privateCandidate")
-        require(candidate.getBoolean("signedCandidateReopened")&&candidate.getString("sha256")==proof.getString("candidate"))
-        val b=candidate.getJSONObject("binding");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
-        require(b.getString("sourceNamespace")==g.namespace&&b.getString("sourceRevision")==g.revision&&b.getString("job")==g.job&&b.getString("targetNamespace")==g.request.getString("namespace"))
-        val setup=NexusArtworkTrainingSetup.stored(c,android.net.Uri.parse(row.getString("grantUri")).pathSegments.first()).getJSONObject("identity")
-        require(setup.getString("neutralVisualCorpus")==NexusNeutralVisualDataset.SHA)
-        return NexusArtworkTrainingSetup.Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",setup.getString("creator"))
-            .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
-            .put("construction",p.copy(g.bindings.getJSONObject("artwork"))),candidate.getString("sha256"),targetedCourse=false,
-            visualCurriculum=row.getJSONObject("receipt").optJSONObject("visualCurriculum"))
+        require(profile in setOf("E01","E02"))
+        val retained=NexusSelfTraining.status(c,profile)
+        val preferred=retained?.takeIf{it.optBoolean("candidateRetainedAsNumericalParent")}?.optString("nativeJob")?.takeIf(p.sha::matches)
+        // The child's independently signed result is committed before the
+        // parent row observes completion. A crash or a later explicitly
+        // requested local course can replace that UI row without destroying
+        // the previously qualified numerical predecessor.
+        val rows=NexusNativeAcquisitionJobs.records(c).filter{NexusNeutralVisualAdmission.candidate(it,profile)!=null}
+            .sortedWith(compareBy<JSONObject>{it.getString("id")!=preferred}.thenBy{it.optLong("updated")}.thenBy{it.getString("id")})
+        for(row in rows){
+            signal.throwIfCanceled()
+            val id=row.getString("id");val candidate=checkNotNull(NexusNeutralVisualAdmission.candidate(row,profile))
+            val status=NexusArtworkPackedHeldoutTrial.status(c,id)?:continue
+            if(status.optString("state")!="complete"||status.optString("job")!=id)continue
+            val proof=status.optJSONObject("observation")?:continue
+            if(!proof.optBoolean("localReconstructionNonRegression"))continue
+            if(id==preferred&&retained?.optJSONObject("neutralVisualObservation")?.let{!p.same(it,proof)}==true)
+                error("The retained public numerical observation changed")
+            val uri=android.net.Uri.parse(row.getString("grantUri"))
+            if(uri.authority!=c.packageName+".artwork-training"||uri.pathSegments.size!=2)continue
+            val setup=NexusArtworkTrainingSetup.stored(c,uri.pathSegments.first()).getJSONObject("identity")
+            if(setup.optString("lab")!=row.getString("localLab")||setup.optString("sourceProfile")!=profile||
+                !NexusNeutralVisualAdmission.qualifies(candidate,proof,setup,NexusNeutralVisualDataset.SHA))continue
+            val b=candidate.getJSONObject("binding");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+            require(g.sourceProfile==profile&&g.request.getString("derivative")==profile&&
+                b.getString("sourceNamespace")==g.namespace&&b.getString("sourceRevision")==g.revision&&b.getString("job")==g.job&&
+                b.getString("targetNamespace")==g.request.getString("namespace")&&p.sha.matches(b.getString("requestDigest"))&&
+                p.same(setup.getJSONObject("construction"),g.bindings.getJSONObject("artwork"))&&
+                listOf("development","sealed").all{p.same(setup.getJSONObject(it),g.evaluationBindings.getJSONObject(it).getJSONObject("artwork"))})
+            NexusArtworkPrivateReview.open(c,id,signal)
+            return NexusArtworkTrainingSetup.Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",setup.getString("creator"))
+                .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
+                .put("construction",p.copy(g.bindings.getJSONObject("artwork"))),candidate.getString("sha256"),targetedCourse=false,
+                visualCurriculum=row.getJSONObject("receipt").optJSONObject("visualCurriculum"))
+        }
+        return null
     }
 }

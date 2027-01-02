@@ -191,23 +191,25 @@ final class NexusOfflineHtmlMimeArchive {
         if(contentType==null||!"multipart/related".equals(NexusOfflineHtmlPolicy.type(contentType)))
             throw new IOException("Saved webpage is not a multipart/related MHTML document");
         NexusOfflineHtmlMimeArchive result=new NexusOfflineHtmlMimeArchive();
-        URI preliminary=location(outer.get("content-location"),null);
-        if(preliminary==null)preliminary=NexusOfflineHtmlPolicy.uri("https://saved.invalid/index.html");
+        URI fallback=NexusOfflineHtmlPolicy.uri("https://saved.invalid/index.html");
+        URI preliminary=location(outer.get("content-location"),fallback);
+        if(preliminary==null)preliminary=fallback;
         Group group=group(input,outer,sink,0);
-        List<Part> parts=group.parts();
-        result.entry=group.root();
-        if(result.entry==null||!NexusOfflineHtmlPolicy.html(result.entry.mime()))throw new IOException("Saved webpage has no HTML root");
-        result.base=location(result.entry.location()==null?null:result.entry.location().toString(),preliminary);
+        result.base=group.rootAddress(preliminary);
         if(result.base==null)result.base=preliminary;
-        // A missing/relative envelope is interpreted only as a saved
-        // address context, never as a provider or a device path.
-        if(!result.base.isAbsolute())result.base=NexusOfflineHtmlPolicy.uri("https://saved.invalid/index.html").resolve(result.base);
+        // Bind the hierarchy after all roots are known. Relative resources
+        // inside a nested related representation are relative to its own
+        // root, not to the enclosing page's URL.
+        BoundGroup bound=group.bind(result.base,preliminary);
+        List<Part> parts=bound.parts();
+        result.entry=bound.root();
+        if(result.entry==null||!NexusOfflineHtmlPolicy.html(result.entry.mime()))throw new IOException("Saved webpage has no HTML root");
         Address root=address(result.base);result.rootGroup=root.origin();
         result.entryPath=root.path();
         ArrayList<Part> admitted=new ArrayList<>();
         TreeSet<String> groups=new TreeSet<>();groups.add(result.rootGroup);
         for(Part raw:parts){
-            URI addr=raw==result.entry?result.base:raw.location()==null?null:location(raw.location().toString(),result.base);
+            URI addr=raw.location();
             Part part=new Part(raw.file(),raw.mime(),raw.charset(),addr,raw.contentId());
             if(raw==result.entry)result.entry=part;
             if(!NexusOfflineHtmlPolicy.safeMime(part.mime()))continue; // staged bytes are not a web resource grant.
@@ -246,8 +248,45 @@ final class NexusOfflineHtmlMimeArchive {
      * exclusive representations of the same content, not conflicting resource
      * addresses. Retain the last usable HTML alternative without admitting
      * resources belonging only to an unselected representation. */
-    private record Entity(String id,Part root,List<Part> parts){}
-    private record Group(Part root,List<Part> parts){}
+    private record Entity(String id,Part leaf,Group nested,URI container){
+        Part root(){return nested==null?leaf:nested.chosen().root();}
+        URI rootAddress(URI context){
+            if(nested==null)return leaf.location()==null?null:context.resolve(leaf.location());
+            URI base=container==null?context:context.resolve(container);
+            URI address=nested.rootAddress(base);
+            return address==null&&container!=null?base:address;
+        }
+        BoundGroup bind(URI location,URI context){
+            if(nested==null){
+                Part p=new Part(leaf.file(),leaf.mime(),leaf.charset(),location,leaf.contentId());
+                return new BoundGroup(p,List.of(p));
+            }
+            BoundGroup group=nested.bind(location,context);
+            Part selected=group.root();
+            if(id==null||id.equals(selected.contentId()))return group;
+            ArrayList<Part> all=new ArrayList<>(group.parts());
+            // A container's CID denotes the selected representation's exact
+            // bytes; it does not grant another address or a filesystem path.
+            all.add(new Part(selected.file(),selected.mime(),selected.charset(),null,id));
+            return new BoundGroup(selected,all);
+        }
+    }
+    private record BoundGroup(Part root,List<Part> parts){}
+    private record Group(Entity chosen,List<Entity> children){
+        URI rootAddress(URI context){return chosen.rootAddress(context);}
+        BoundGroup bind(URI rootAddress,URI enclosingContext){
+            URI context=rootAddress==null?enclosingContext:rootAddress;
+            ArrayList<Part> parts=new ArrayList<>();
+            Part root=null;
+            for(Entity entity:children){
+                URI location=entity==chosen?rootAddress:entity.rootAddress(context);
+                BoundGroup bound=entity.bind(location,context);
+                if(entity==chosen)root=bound.root();
+                parts.addAll(bound.parts());
+            }
+            return new BoundGroup(root,parts);
+        }
+    }
     private static Group group(PushbackInputStream input,Map<String,String> envelope,Sink sink,int depth)throws IOException{
         // Bound stack use for adversarial MIME nesting, not the number or size of resources.
         if(depth>128)throw new IOException("Saved webpage nesting exceeds parser stack budget");
@@ -275,18 +314,11 @@ final class NexusOfflineHtmlMimeArchive {
                     Group nestedGroup=group(nested,fields,sink,depth+1);
                     // Consume the nested epilogue and any remaining transfer bytes.
                     byte[] discard=new byte[8192];while(nested.read(discard)!=-1)check();
-                    Part nestedRoot=nestedGroup.root();
-                    ArrayList<Part> nestedParts=new ArrayList<>(nestedGroup.parts());
-                    if(nestedRoot!=null&&id!=null&&!id.equals(nestedRoot.contentId())){
-                        // The container's CID denotes its selected representation,
-                        // not an independently executable or filesystem resource.
-                        nestedParts.add(new Part(nestedRoot.file(),nestedRoot.mime(),nestedRoot.charset(),null,id));
-                    }
-                    entity=new Entity(id,nestedRoot,nestedParts);
+                    entity=new Entity(id,null,nestedGroup,address);
                 }else{
                     File staged=sink.store(decoded);
                     Part part=new Part(staged,mime,parameter(content,"charset"),address,id);
-                    entity=new Entity(id,part,List.of(part));
+                    entity=new Entity(id,part,null,null);
                 }
                 // Base64 decoders may stop immediately after padded data. Finish
                 // the underlying boundary stream before reading another header.
@@ -313,25 +345,9 @@ final class NexusOfflineHtmlMimeArchive {
             if(chosen==null&&!children.isEmpty())chosen=children.get(0);
         }
         if(chosen==null||chosen.root()==null)throw new IOException("Saved webpage MIME group has no root representation");
-        Part root=chosen.root();ArrayList<Part> flattened=new ArrayList<>();
-        for(Entity child:children)if(!"multipart/alternative".equals(kind)||child==chosen)flattened.addAll(child.parts());
-        if(depth>0){
-            URI container=location(envelope.get("content-location"),null);
-            URI rootAddress=root.location()==null?container:container==null?root.location():container.resolve(root.location());
-            // Resolve relative child addresses within an absolute nested root. A
-            // relative top-level envelope must remain relative until its actual
-            // containing root is established by the enclosing archive.
-            if(rootAddress!=null&&(rootAddress.isAbsolute()||root.location()==null)){
-                ArrayList<Part> resolved=new ArrayList<>(flattened.size());
-                for(Part raw:flattened){
-                    URI addr=raw==root?rootAddress:raw.location()==null?null:rootAddress.isAbsolute()?rootAddress.resolve(raw.location()):raw.location();
-                    Part bound=new Part(raw.file(),raw.mime(),raw.charset(),addr,raw.contentId());
-                    if(raw==root)root=bound;resolved.add(bound);
-                }
-                flattened=resolved;
-            }
-        }
-        return new Group(root,flattened);
+        ArrayList<Entity> retained=new ArrayList<>();
+        for(Entity child:children)if(!"multipart/alternative".equals(kind)||child==chosen)retained.add(child);
+        return new Group(chosen,List.copyOf(retained));
     }
     private static URI location(String value,URI base)throws IOException{
         if(value==null||value.isBlank())return null;
