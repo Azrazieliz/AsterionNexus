@@ -70,6 +70,9 @@ def probe_output(provider,work,identities,registry,maximum,memory,section_role,p
     need(receipt["nativeProfileValid"] and receipt["closureVerified"] and not receipt["published"],"Private signed E09 edition invalid")
     need(receipt["candidateSha256"]==sha(package.read_bytes()),"Private candidate changed")
     revision=receipt["revision"]
+    # Retain exact private staging receipt even if the later production
+    # invocation fails. The writer receipt is not acceptance authority.
+    (work/"probe-staging-receipt.json").write_text(json.dumps(receipt,sort_keys=True))
     held=json.loads(identities["heldPair"]);context=held["context"]
     expected=typed_proposal(held["tree"])["data"]["methodology"]
     need(section_role is None or section_role==probe_role,"Requested held role differs from acquired section scope")
@@ -94,7 +97,7 @@ def probe_output(provider,work,identities,registry,maximum,memory,section_role,p
         "candidateSha256":receipt["candidateSha256"],"source":identities["held"],"role":role,"inputSha256":sha(canonical(context).encode()),
         "independentHeldSource":True,"generalCompetenceQualified":False,"published":False,"complete":False,
         "exactTypedSourceFidelity":False,"seed":[0]*32,"resourceGrant":budget}
-    with provider.open(package,trustedKeys=trust,compute=True,preservedBaselineSha256=receipt["candidateSha256"],budget=budget) as reopened:
+    with provider.open(package,trustedKeys=trust,compute=True,edit=False,revision=revision,preservedBaselineSha256=receipt["candidateSha256"],budget=budget) as reopened:
         need(reopened.request({"method":"derivativeValidate"})["state"]=="structurally-admissible","Private E09 did not reopen")
         started=time.monotonic()
         try:out=reopened.request(request)
@@ -115,7 +118,7 @@ def probe_output(provider,work,identities,registry,maximum,memory,section_role,p
         report["seconds"]=time.monotonic()-started
     # Closure and exact identity independently reopen in a second session;
     # do not execute another expensive decode merely to repeat the receipt.
-    with provider.open(package,trustedKeys=trust,compute=False,preservedBaselineSha256=receipt["candidateSha256"],budget=budget) as reopened:
+    with provider.open(package,trustedKeys=trust,compute=False,edit=False,revision=revision,preservedBaselineSha256=receipt["candidateSha256"],budget=budget) as reopened:
         caps=reopened.request({"method":"capabilities"});need(caps["revision"]==revision and caps["authority"]=="Authorized","Private signed edition reopening changed")
         need(reopened.request({"method":"derivativeValidate"})["state"]=="structurally-admissible","Private E09 second reopening failed")
     report["secondExactClosureReopened"]=True

@@ -1,0 +1,213 @@
+{
+  "acquisition": {
+    "accepted": false,
+    "acquiredValues": 1346415,
+    "actualModelRevision": "c1097904cd34ba07bd1e7f48b789af2e1eacfc073bd4fcf83b710be62e4c8318",
+    "freshProcessCheckpointReverified": 1,
+    "grantedMemoryBytes": 2612850688,
+    "hostAcquisitionAndHeldComparisonSeconds": 1881.6586100170002,
+    "logicalReadBytes": 3997790885,
+    "logicalWriteBytes": 1785872540,
+    "nativeSourcePackBytes": 5763248,
+    "nativeSourcePackSha256": "264ce9c771c1c722575d7dc1a930192429075001ed04ffd10156a33542cb3520",
+    "numericalSteps": 16,
+    "peakObservedBytes": 313595310,
+    "planDependencyCount": 0,
+    "planSha256": "3ec6d0f6d9938af8d049947cb333fb11a20e1543847572104d3883db455c1083",
+    "productionSourceBound": true,
+    "qualityVerified": false,
+    "rawFloat32Bytes": 5385660,
+    "signedCheckpoints": 16,
+    "tensorCount": 282,
+    "terminalFreshProcessReverified": true,
+    "terminalSha256": "12fb7b17630c49ed0606e971f916fe557b3d4ecbd93c2d1180ec634d4846c8e7",
+    "workUnits": 198207233858
+  },
+  "asOfUtc": "2027-01-02T11:00:27Z",
+  "conclusion": "Actual source-bound numerical learning and independent sealed loss reduction demonstrated. Actual native typed production is reproducible and structurally progresses, but no independently faithful source result: wrong value type (integer/string/string instead of six-field object), ambiguous alternatives remain, not accepted. No claim of autonomous invention or phone readiness.",
+  "heldProduction": {
+    "accepted": false,
+    "actualFuel": 19,
+    "actualHostWork": 1876196142,
+    "actualOutputSha256": "100c6a5439332e7967748db279428bfc5eb2c9b18bd3be9057f971b44be918da",
+    "actualReadBytes": 5177674,
+    "boundedSearch": {
+      "beam": 4,
+      "capacityExhausted": false,
+      "capacityPruned": 0,
+      "distinctCompletedValues": 3,
+      "graphTokenCapacity": 2881,
+      "invalidTreePrefixesPruned": 2370,
+      "minimumContentBytes": 106,
+      "nearestRemainingBytes": 0,
+      "reason": "alternatives-remain-unevaluated",
+      "sourceGrounding": {
+        "ambiguous": true,
+        "claims": [],
+        "conflicting": 0,
+        "contradicted": 0,
+        "recoverableContradicted": 0,
+        "supported": 0,
+        "unresolved": 0
+      },
+      "structuralProgress": true,
+      "tokens": 2881,
+      "truncated": true,
+      "workAttribution": {
+        "capacity": 2881,
+        "causal": 440951223,
+        "emittedBytes": 128,
+        "grammar": 532115,
+        "minimumContentBytes": 106,
+        "nearestRemainingBytes": 0,
+        "ranking": 60883,
+        "round": 128,
+        "setup": 452769,
+        "tokenDepth": 129,
+        "validation": 6188
+      }
+    },
+    "complete": false,
+    "completedStructuralAlternatives": 3,
+    "decodePolicySha256": "f8b4ee8b785ee3850f1c5cc43cb8d2a66bcfd6c662e3e6d6055e412e87da2f71",
+    "exactTypedSourceAlternatives": 0,
+    "exactTypedSourceFidelity": false,
+    "expectedObservedFieldCount": 6,
+    "expectedObservedType": "object",
+    "firstElapsedSeconds": 31.70451374699951,
+    "generalCompetenceQualified": false,
+    "heldRole": "selectionPolicy",
+    "inputSha256": "39f529741956f959eb4cb1a88bf24d1786e94d40d557da1737b5a5e7269ddaea",
+    "operation": "creator/decode-full/K02",
+    "published": false,
+    "returnedTopLevelFieldTypes": [
+      "int",
+      "str",
+      "str"
+    ],
+    "sameActualOutput": true,
+    "secondElapsedSeconds": 30.651343877999352,
+    "secondSameSeedActualOutputSha256": "100c6a5439332e7967748db279428bfc5eb2c9b18bd3be9057f971b44be918da"
+  },
+  "independentHeldLosses": {
+    "aggregateAfter": 43.41253593729848,
+    "aggregateBefore": 54.43128970872233,
+    "aggregateRelativeLossReduction": 0.20243418501359067,
+    "canonicalWrite": false,
+    "constructorRelativeLossReduction": 0.2900574185097833,
+    "constructorScope": "Exact independently authored K02 source projection; other seven roles explicitly analytic exercises. Not professional output or independent invention.",
+    "optimizerConsumedHoldout": false,
+    "receiptSha256": "584473f23502d7651b91076a26f82dc780ffa042232899af65dc2f7dcd806849",
+    "roles": [
+      {
+        "after": 4.1349757282886515,
+        "before": 5.824380500756924,
+        "improved": true,
+        "stage": "stage-0"
+      },
+      {
+        "after": 10.09989062105636,
+        "before": 12.181962228799115,
+        "improved": true,
+        "stage": "stage-1"
+      },
+      {
+        "after": 4.752770223508534,
+        "before": 5.875536414434039,
+        "improved": true,
+        "stage": "stage-2"
+      },
+      {
+        "after": 4.771874568167871,
+        "before": 6.350372142343787,
+        "improved": true,
+        "stage": "stage-3"
+      },
+      {
+        "after": 4.5884263013378535,
+        "before": 5.650188418985941,
+        "improved": true,
+        "stage": "stage-4"
+      },
+      {
+        "after": 5.780178055003493,
+        "before": 6.135810151760455,
+        "improved": true,
+        "stage": "stage-5"
+      },
+      {
+        "after": 4.791334685448024,
+        "before": 6.835061484527325,
+        "improved": true,
+        "stage": "stage-6"
+      },
+      {
+        "after": 4.493085754487694,
+        "before": 5.5779783671147465,
+        "improved": true,
+        "stage": "stage-7"
+      }
+    ],
+    "sourceRootOverlapCount": 0
+  },
+  "privateCandidate": {
+    "candidateBytes": 9776899,
+    "candidateRevision": "8eedb73866a89b0f3dd63d0b839a8a572990bbb2467ae7e39b0377fcd2999eb6",
+    "candidateSha256": "b2215dd742fbf678492b087e82c1b2359949366358124cfb87bbe6851c3657b1",
+    "closureVerified": true,
+    "nativeProfileValid": true,
+    "privateTestSignerOnly": true,
+    "published": false,
+    "secondIndependentExactClosureReopened": true,
+    "signedModelRevision": "c1097904cd34ba07bd1e7f48b789af2e1eacfc073bd4fcf83b710be62e4c8318"
+  },
+  "qualificationHistory": {
+    "initialPrivateCandidateOpenAttempt": "Stopped at exact preserved-revision authorization because the test helper omitted revision. Actual signed terminal preserved; independently verified and private candidate restaged from exact same plan/span bytes; no optimizer replay.",
+    "initialShellLoaderAttempt": "Stopped before any key or optimization: system shell processed test native preload before isolated compatible loader. Repaired direct loader argv; no bypass.",
+    "previousHistoricalExperiment": "An earlier different acquired study produced zero complete candidates at token exhaustion; this study returned three structurally complete but semantically wrong alternatives. Different trained model and exact source scope preclude controlled numerical comparison between studies."
+  },
+  "runtime": {
+    "androidJNIQualified": false,
+    "distribution": "Debian sid amd64",
+    "libcPackageSha256": "cc840db481ca03b3f9f124e099248c39ffc77355b81fffc194f9a8333badc0a0",
+    "libcVersion": "2.44-7",
+    "nativeAbiVersion": 1,
+    "nativeProcessMemoryGrantBytes": 2612850688,
+    "officialArchiveSignatureVerified": true,
+    "requiredCompatibleAbi": "GLIBC_2.43",
+    "signedRepositoryIndexSha256": "13069615bc89b9318e8a5d342079af0b63b8acf05d4dac76f536de4734e4cb0d"
+  },
+  "schema": "nexus.e09-source-host-qualification/1",
+  "scope": "Historical exact cf71 host-only learned source study and independently held typed source projection; neither phone nor present-head qualification, no source changes or production authority.",
+  "source": {
+    "construction": {
+      "compiledSha256": "1155f5cf3af98f89bd5d2228b53e749552e269f02123e32645c6285244846b5f",
+      "namespace": "526907ae-5640-49d5-94c1-10ae1cf28836",
+      "operationalQualityAccepted": false,
+      "ownerSignedCarrierClaim": false,
+      "ownerWrite": false,
+      "schema": "nexus.test-owner-compiled-methodology-source/1",
+      "sourceSemanticSha256": "313711339447320ca944fa9e036175fe7b03d3d2aa1ff4939e2a64064f081d62"
+    },
+    "developmentCommit": "cf71d432a4dd4cbcf06dcb3f6352af7d0e331813",
+    "graphAssetSha256": "b9666fad68a34d793017d934b3810b4a8a019bf01dddd03abfb8644d40258624",
+    "held": {
+      "compiledSha256": "38609064a8101d065288e5602cdfecb7ff4e5cc6484a3072a1da6ed9f2e70a9a",
+      "namespace": "64c58f23-65e0-4370-80a7-9842ba960e6c",
+      "operationalQualityAccepted": false,
+      "ownerSignedCarrierClaim": false,
+      "ownerWrite": false,
+      "schema": "nexus.test-owner-compiled-methodology-source/1",
+      "sourceSemanticSha256": "a33251c07986a2ed4022ac7c6e5a34fdd5b17c919d58ee96a3b83e6882435e6f"
+    },
+    "holdoutSha256": "1ece0fa5506e1dc46d53c8a2ab5ce3164e7ada811dd188a0f81c5282a1465f60",
+    "hostElfBytes": 439240136,
+    "hostElfSha256": "eed2f38b370921ee69c4d92180e2c7571f012f6896e9255bb99355fe8fe85327",
+    "hostFfiExportRun": 53283643238,
+    "nativeTree": "ba085f149acf398ab7ef6ceb9d89672384399d16",
+    "requestSha256": "c90f5a0c784f9445b9ee25527ba01a1356391c67b69fb9a40c2d1dcb7441c855",
+    "sourceArchiveSha256": "e82210132bf4762ffc1c13237f0fee506cc6a0cb020be3ba144e4f02a7dcfb82",
+    "sourceArtifact": 18458247251,
+    "sourceWorkflowRun": 53278561164
+  }
+}
