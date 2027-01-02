@@ -148,6 +148,16 @@ public class NexusOfflineHtmlTest {
         assertFalse(text.toString().contains("color:red"));assertTrue(text.toString().contains("Diagram internals"));
     }
 
+    @Test public void authorizedProjectBinaryDataIsOpaqueNotNavigableOrScriptMime()throws Exception{
+        for(String path:List.of("kinetic/Aperture.asterion","kinetic/Mechanism.astk","kinetic/Palette.asta","geometry/model.glb","data/payload.bin")){
+            assertNull(NexusOfflineHtmlPolicy.projectMime(path,false));
+            String mime=NexusOfflineHtmlPolicy.projectMime(path,true);
+            assertEquals("application/octet-stream",mime);assertTrue(NexusOfflineHtmlPolicy.safeMime(mime));assertFalse(NexusOfflineHtmlPolicy.html(mime));
+            assertEquals(path,NexusOfflineHtmlPolicy.relative(java.net.URI.create(NexusOfflineHtmlPolicy.localUrl(HOST,path)),HOST));
+        }
+        assertNull(NexusOfflineHtmlPolicy.projectMime("private/signing.pem",true));assertNull(NexusOfflineHtmlPolicy.projectMime("config/session.cookies",true));
+    }
+
     @Test public void passiveAnalysisUsesAuthoredAlternativesButNotUrlsOrScripts()throws Exception{
         String source="<p>Measured river flow</p><figure><img src='private/report.png' ALT='Section A &amp; B: 14.2 m³/s' alt='false duplicate' /><figcaption>Observed after rain.</figcaption></figure>"
             +"<template><img alt='inactive hidden'></template><script>window.fake='<img alt=notEvidence>';</script><img alt=diagram><img src='secret.png'>";

@@ -14,7 +14,7 @@ import com.asterion.nexus.NexusPersonalUnderstanding as Understanding
  * Catalogue facts are query descriptors, not ratings. No external likes,
  * ownership, automatic acquisition or model predictions train this layer. */
 internal object NexusDownloadV11Preference {
-    const val SCHEMA="asterion.nexus.acquisition-preference/signed-rating-1"
+    const val SCHEMA="asterion.nexus.acquisition-preference/signed-rating-2"
     data class Topics(val prefer:List<String>,val avoid:List<String>,val established:List<String> = emptyList(),
                       val strength:Map<String,Double> = emptyMap())
     private fun json(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
@@ -50,8 +50,11 @@ internal object NexusDownloadV11Preference {
         val module=m?.destinationModule?:w.module
         val raw=json(m?.metadata?:w.metadata)
         if(m==null&&!raw.has("title"))raw.put("title",w.title)
-        val members=if(m!=null)listOf(m)else w.members
-        val digest=(verifiedSha?:members.singleOrNull()?.sha256)?.lowercase(Locale.ROOT)?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+        // A provider-declared expected checksum helps verify retrieval, not
+        // prove the owner has rated these bytes. Only the exact publication
+        // binding supplied by the owning Store may select a Library identity.
+        // Before verification, retain the stable source-scoped observation.
+        val digest=verifiedSha?.lowercase(Locale.ROOT)?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
         return Understanding.Work(module,digest?.let{"sha:"+it}
             ?:"download:"+hash(w.sourceId+"\u0000"+w.identity+"\u0000"+w.edition+"\u0000"+m?.id.orEmpty()),
             cohort(module,w.identity,m?.id),facets(raw.toString()))
@@ -104,7 +107,7 @@ internal object NexusDownloadV11Preference {
         val exploration=m==null&&metadata.optBoolean("preferenceExploration")
         val revision=Understanding.dependencyRevision(c,d,exploration||explorationSelected)
         val authority=Understanding.authorityState(c).getString("knowledgeAuthority")
-        val fingerprint=hash("projection-policy-4\u0000"+Understanding.PREDICTION_GENERATION+"\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
+        val fingerprint=hash("projection-policy-5\u0000"+Understanding.PREDICTION_GENERATION+"\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
             "\u0000"+follow+"\u0000"+w.completeInventory+"\u0000"+exploration+"\u0000"+explorationSelected)
         val sameInput=metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
             metadata.optJSONArray("preferenceDependencies")!=null

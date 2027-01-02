@@ -1469,7 +1469,8 @@ internal object NexusProgressiveCanvas {
                                     proof.getBoolean("sourceConditionedFlowExecuted")&&proof.getBoolean("nativeDecoderExecuted")&&!proof.getBoolean("rawSourcePixelsPasted")&&
                                     !proof.getBoolean("canonicalIdentityEstablished"))
                                 val regions=proof.getJSONObject("featureRegions")
-                                require(regions.getString("schema")=="asterion.artwork-owner-feature-regions/1"&&regions.getBoolean("observedLocalFeatureCorrespondence")&&
+                                require(regions.getString("schema")==expected.getJSONObject("featureRegions").getString("schema")&&
+                                    regions.getString("schema") in setOf(NexusArtworkOwnerReferences.REGION_LEGACY,NexusArtworkOwnerReferences.REGION_SUPPORTED)&&regions.getBoolean("observedLocalFeatureCorrespondence")&&
                                     !regions.getBoolean("semanticIdentityEstablished")&&!regions.getBoolean("rawPixelsCopied")&&regions.getLong("changedTargetCells")>=0&&regions.getLong("protectedIdentityCells")>=0)
                             }
                         }

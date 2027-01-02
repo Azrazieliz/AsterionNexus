@@ -117,6 +117,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
                 if(choice!=null)try{
                     if(choice.startsWith("cloud:"))mounted.selectCloudRoot(choice.substring(6));
                     else if(choice.startsWith("file:"))mounted.selectFileRoot(choice.substring(5));
+                    else if(choice.startsWith("tree:"))mounted.selectTree(Uri.parse(choice.substring(5)));
                 }catch(IOException unavailable){/* Reopen the already-admitted original without widening. */}
                 final NexusOfflineHtmlSession ready=mounted;mounted=null;
                 runOnUiThread(()->{
@@ -325,8 +326,11 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
     private final Runnable saveLater=this::savePosition;
     private void savePosition(){
         String path=location();NexusOfflineHtmlSession opened=session;
-        if(path==null||opened==null||web==null||NexusFileOpen.reviewInspection(this))return;
+        if(path==null||opened==null||web==null)return;
         restoreIdentity=opened.key();restoreLocation=path;restoreX=web.getScrollX();restoreY=web.getScrollY();
+        // Review inspection may retain its own in-memory viewport across a
+        // resource retry, but it never writes ordinary reading progress.
+        if(NexusFileOpen.reviewInspection(this))return;
         getPreferences(MODE_PRIVATE).edit().putString(opened.key()+":location",path)
             .putInt(opened.key()+":x",restoreX).putInt(opened.key()+":y",restoreY).apply();
         // Preserve the old passive-reader position until the owner actually
@@ -393,16 +397,16 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
         if(!roots.isEmpty()){
             List<String> choices=List.copyOf(roots);
             String[] labels=choices.toArray(new String[0]);int[] current={0};
-            new AlertDialog.Builder(this).setTitle("Allow scripts to read web assets in this project folder?")
+            new AlertDialog.Builder(this).setTitle("Allow scripts to read assets and binary data in this project folder?")
                 .setSingleChoiceItems(labels,0,(dialog,index)->current[0]=index)
                 .setNegativeButton("Cancel",null).setPositiveButton("Allow web resources",(dialog,which)->selectScope(opened,()->{
                     if(cloud)opened.selectCloudRoot(choices.get(current[0]));else opened.selectFileRoot(choices.get(current[0]));
                 })).show();
         }else if(opened.treePossible()){
             new AlertDialog.Builder(this).setTitle("Choose web project folder")
-                .setMessage("Choose the authorized local directory containing this saved webpage and its associated resources.")
+                .setMessage("Choose only the directory containing this saved webpage and its associated resources. Local scripts may read its admitted web assets and binary project data.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Choose",(dialog,which)->{
-                    Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                     startActivityForResult(picker,CHOOSE_TREE);
                 }).show();
         }else label("This selected original has no authorized associated project directory.");
@@ -410,19 +414,31 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
     interface MountChoice{void run()throws IOException;}
     private void selectScope(NexusOfflineHtmlSession opened,MountChoice choice){
         if(closed||session!=opened)return;
-        savePosition();if(web!=null)web.stopLoading();
+        savePosition();boolean onOriginalEntry=false;
+        try{if(web!=null){URI shown=NexusOfflineHtmlPolicy.uri(web.getUrl()),entry=NexusOfflineHtmlPolicy.uri(opened.entryUrl());
+            onOriginalEntry=opened.owns(shown)&&Objects.equals(shown.getHost(),entry.getHost())&&Objects.equals(shown.getRawPath(),entry.getRawPath());}}
+        catch(Exception unavailable){/* never restore an unverified location */}
+        final boolean keepEntryScroll=onOriginalEntry;
+        if(web!=null)web.stopLoading();
         displayed=false;opening.setVisibility(View.VISIBLE);label("Mounting selected project folder…");
         worker.submit(()->{
             try{choice.run();String selection=opened.projectChoice();
                 if(selection!=null&&!NexusFileOpen.reviewInspection(this))getPreferences(MODE_PRIVATE).edit().putString(opened.key()+":project",selection).apply();
-                runOnUiThread(()->{if(!closed&&session==opened){restoreLocation=null;restoreIdentity=opened.key();show(opened,true);}});
+                runOnUiThread(()->{if(!closed&&session==opened){restoreLocation=null;restoreIdentity=opened.key();
+                    if(!keepEntryScroll){restoreX=0;restoreY=0;}show(opened,true);}});
             }catch(IOException unavailable){runOnUiThread(()->{if(!closed&&session==opened){opening.setVisibility(View.GONE);displayed=true;label("The selected directory could not be verified. No access was granted.");}});}
         });
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
         if(requestCode==CHOOSE_TREE&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&session!=null){
-            final NexusOfflineHtmlSession opened=session;Uri root=data.getData();selectScope(opened,()->opened.selectTree(root));
+            final NexusOfflineHtmlSession opened=session;Uri root=data.getData();int grants=data.getFlags();
+            selectScope(opened,()->{
+                opened.selectTree(root); // exact descendant and live grant checked before retention
+                if(!NexusFileOpen.reviewInspection(this)&&(grants&Intent.FLAG_GRANT_READ_URI_PERMISSION)!=0&&(grants&Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0)
+                    try{getContentResolver().takePersistableUriPermission(root,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+                    catch(SecurityException unavailable){/* a transient choice remains usable until session closes */}
+            });
         }
     }
     private void analysis(boolean ask){

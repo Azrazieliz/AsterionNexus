@@ -41,15 +41,26 @@ final class NexusOfflineHtmlPolicy {
             case "mp4","m4v"->"video/mp4";case "webm"->"video/webm";case "ogv"->"video/ogg";
             case "vtt"->"text/vtt";case "xml"->"application/xml";case "csv"->"text/csv";
             case "tsv"->"text/tab-separated-values";case "txt"->"text/plain";case "wasm"->"application/wasm";
+            // Authored local applications commonly load data and models as
+            // bytes with fetch(). A scope-authorized Asterion package remains
+            // an opaque payload, never an executable WebView document.
+            case "map","gltf"->"application/json";
             default->null;
         };
+    }
+    /** Opaque project data are never admitted by extension in the ordinary
+     * unscoped viewer. The exact selected project archive or an explicit
+     * directory grant can provide them as nonnavigable bytes only. */
+    static String projectMime(String path,boolean projectGranted){
+        String known=mime(path);if(known!=null||!projectGranted)return known;
+        return Set.of("bin","dat","asterion","astk","asta","glb").contains(extension(path))?"application/octet-stream":null;
     }
     static boolean safeMime(String type){
         if(type==null)return false;
         return type.startsWith("image/")||type.startsWith("font/")||type.startsWith("audio/")||type.startsWith("video/")
             || Set.of("text/html","application/xhtml+xml","text/css","text/javascript","application/javascript",
                 "application/x-javascript","application/json","application/xml","text/xml","text/plain","text/csv",
-                "text/tab-separated-values","text/vtt","application/wasm","application/font-woff",
+                "text/tab-separated-values","text/vtt","application/wasm","application/octet-stream","application/font-woff",
                 "application/vnd.ms-fontobject","application/x-font-ttf","application/x-font-opentype").contains(type);
     }
     static String type(String value){

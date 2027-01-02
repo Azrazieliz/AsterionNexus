@@ -18,6 +18,8 @@ internal object NexusArtworkOwnerReferences {
     const val ENCODE="asterion.artwork-owner-reference-encoder/2"
     const val BANK="asterion.artwork-owner-reference-bank/2"
     const val LAYOUT="asterion.artwork-owner-layout/1"
+    const val REGION_LEGACY="asterion.artwork-owner-feature-regions/1"
+    const val REGION_SUPPORTED="asterion.artwork-owner-feature-regions/2"
     data class Prepared(val bank:JSONObject,val layout:JSONObject?,val sourceRoster:String,val receiptRoster:String)
     internal class Moments(channels:Int){
         init{require(channels>0)}
@@ -42,9 +44,12 @@ internal object NexusArtworkOwnerReferences {
         private data class Region(val moments:Moments,val minimum:DoubleArray,val maximum:DoubleArray)
         private val rows=sortedMapOf<Int,Region>()
         private var bits:Int?=null
+        private var schema:String?=null
         private var sources=0L
         fun add(region:JSONObject) {
-            require(region.getString("schema")=="asterion.artwork-owner-feature-regions/1")
+            val observedSchema=region.getString("schema")
+            require(observedSchema in setOf(REGION_LEGACY,REGION_SUPPORTED)&&(schema==null||schema==observedSchema))
+            schema=observedSchema
             val width=region.getInt("bits")
             require(width in 0..30&&(bits==null||bits==width))
             bits=width
@@ -64,7 +69,7 @@ internal object NexusArtworkOwnerReferences {
             rows.forEach{(key,r)->entries.put(JSONObject().put("key",key).put("sources",r.moments.count)
                 .put("mean",r.moments.mean()).put("squareMean",r.moments.squareMean())
                 .put("minimumMean",JSONArray(r.minimum.toList())).put("maximumMean",JSONArray(r.maximum.toList())))}
-            return JSONObject().put("schema","asterion.artwork-owner-feature-regions/1").put("bits",checkNotNull(bits))
+            return JSONObject().put("schema",checkNotNull(schema)).put("bits",checkNotNull(bits))
                 .put("sourceCount",sources).put("rows",entries)
         }
     }
@@ -80,11 +85,22 @@ internal object NexusArtworkOwnerReferences {
         var moments:Moments?=null
         var local:RegionMoments?=null
         var layout:JSONObject?=null
+        fun key(item:E04Original)=p.digest(JSONObject().put("schema",ENCODE).put("revision",revision).put("head",head)
+            .put("grid",JSONArray(listOf(w,h))).put("original",item.json()))
+        fun state(key:String)=AtomicFile(File(dir,"owner-reference-$key.signed"))
+        // A course already observed under the earlier feature convention
+        // must continue with exactly those signed observations. Never blend
+        // incompatible local keys or invalidate a running creation.
+        val retainedSchema=originals.mapNotNull{item->
+            signal.throwIfCanceled();NexusPhoneReview.load(state(key(item)))?.getJSONObject("observation")
+                ?.getJSONObject("featureRegions")?.getString("schema")
+        }.distinct()
+        require(retainedSchema.size<=1&&retainedSchema.all{it in setOf(REGION_LEGACY,REGION_SUPPORTED)})
+        val featureSchema=retainedSchema.singleOrNull()?:REGION_SUPPORTED
         for((index,item) in originals.withIndex()){
             signal.throwIfCanceled()
-            val key=p.digest(JSONObject().put("schema",ENCODE).put("revision",revision).put("head",head)
-                .put("grid",JSONArray(listOf(w,h))).put("original",item.json()))
-            val state=AtomicFile(File(dir,"owner-reference-$key.signed"))
+            val key=key(item)
+            val state=state(key)
             val retained=NexusPhoneReview.load(state)
             var raster:ByteArray?=null
             val observed=if(retained!=null){
@@ -97,6 +113,7 @@ internal object NexusArtworkOwnerReferences {
                 val projection=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
                 val q=JSONObject().put("mode","artworkOwnerReferenceEncode").put("width",w).put("height",h)
                     .put("originalSha256",item.sha).put("projectionSha256",projection).put("rgba",p.hex(raw))
+                if(featureSchema==REGION_SUPPORTED)q.put("featureRegionsSchema",featureSchema)
                 request(q).also{
                     require(it.getString("projectionSha256")==projection)
                     require(it.getString("schema")==ENCODE&&it.getString("originalSha256")==item.sha&&
@@ -116,6 +133,7 @@ internal object NexusArtworkOwnerReferences {
             // Online equal-source means, bounded independently of the
             // number of selected originals and without retaining rasters.
             checkNotNull(moments).add(observed.getJSONArray("channelMean"),observed.getJSONArray("channelSquareMean"))
+            require(observed.getJSONObject("featureRegions").getString("schema")==featureSchema)
             checkNotNull(local).add(observed.getJSONObject("featureRegions"))
             if(retained==null)NexusPhoneReview.save(state,JSONObject().put("key",key).put("observation",observed))
             if(index==0&&useLayout){

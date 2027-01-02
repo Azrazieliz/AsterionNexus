@@ -25,4 +25,13 @@ class NexusOwnerFeatureRegionsTest {
         assertEquals(1L,other.getLong("sources"))
         assertEquals(-2.0,other.getJSONArray("mean").getDouble(0),0.0)
     }
+    @Test fun supportedAndHistoricalObservationsCannotBeMixed(){
+        val bank=NexusArtworkOwnerReferences.RegionMoments(1)
+        val supported=observation(0,1.0).put("schema",NexusArtworkOwnerReferences.REGION_SUPPORTED)
+        bank.add(supported)
+        assertEquals(NexusArtworkOwnerReferences.REGION_SUPPORTED,bank.bank().getString("schema"))
+        try{bank.add(observation(0,3.0));fail("Incompatible region support accepted")}
+        catch(_:IllegalArgumentException){}
+    }
+
 }

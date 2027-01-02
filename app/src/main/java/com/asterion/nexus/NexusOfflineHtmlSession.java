@@ -421,20 +421,19 @@ final class NexusOfflineHtmlSession implements Closeable {
         String path=NexusOfflineHtmlPolicy.relative(requested,host);
         Asset ready=cached.get(path);
         if(ready!=null)return ready;
-        String type=NexusOfflineHtmlPolicy.mime(path);
-        if(type==null||"image/svg+xml".equals(type)&&"svgz".equals(NexusOfflineHtmlPolicy.extension(path)))
-            throw new FileNotFoundException("Unsupported local web resource");
         // A short mount lock snapshots authority only. Distinct resource
         // downloads may overlap; repeated requests for one exact resource
         // share the same verification and temporary copy.
         final Mount mount;
-        final String key;
+        final String key,type;
         final java.util.concurrent.CompletableFuture<Asset> future=new java.util.concurrent.CompletableFuture<>();
         java.util.concurrent.CompletableFuture<Asset> existing;
         synchronized(mountLock){
             active();if(!NexusOfflineHtmlPolicy.own(requested,host))throw new IOException("Project scope changed");
             ready=cached.get(path);if(ready!=null)return ready;
             mount=new Mount(host,cloudRoot,tree,fileRoot,zip);key=mount.origin+"\n"+path;
+            type=NexusOfflineHtmlPolicy.projectMime(path,mount.cloudRoot!=null||mount.tree!=null||mount.fileRoot!=null||mount.zip!=null);
+            if(type==null||"image/svg+xml".equals(type)&&"svgz".equals(NexusOfflineHtmlPolicy.extension(path)))throw new FileNotFoundException("Unsupported local web resource");
             existing=loading.putIfAbsent(key,future);
         }
         if(existing!=null){
@@ -700,7 +699,19 @@ final class NexusOfflineHtmlSession implements Closeable {
     void retryMissing(){
         missing.clear();for(var part:projectionFailed)projectedParts.remove(part);projectionFailed.clear();
     }
-    String projectChoice(){return cloudRoot!=null?"cloud:"+cloudRoot:fileRoot!=null?"file:"+fileRoot.getPath():null;}
+    String projectChoice(){
+        if(cloudRoot!=null)return "cloud:"+cloudRoot;
+        if(fileRoot!=null)return "file:"+fileRoot.getPath();
+        LocalTree selected=tree;
+        if(selected!=null){
+            // A transient tree grant is useful for this open session only.
+            // Reopening never silently grants or broadens its authority.
+            try{for(var grant:app.getContentResolver().getPersistedUriPermissions())
+                if(grant.isReadPermission()&&grant.getUri().equals(selected.tree))return "tree:"+selected.tree;
+            }catch(RuntimeException unavailable){/* keep transient session only */}
+        }
+        return null;
+    }
     private File store(InputStream in,long expected,String sha,String md5)throws IOException{
         active();NexusSpreadsheetStream.available(scratch.directory);
         long free=scratch.directory.getUsableSpace();

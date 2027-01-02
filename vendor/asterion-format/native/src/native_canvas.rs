@@ -1106,15 +1106,17 @@ impl NativeSession{
             if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: owner reference latent".into());}
             let cells=lh.checked_mul(lw).ok_or("E_LIMIT: reference latent cells")?;
             let values=latent["values"].as_array().filter(|v|v.len()==lc*cells).ok_or("E_SHAPE: owner reference latent values")?;
-            let mut means=Vec::with_capacity(lc);let mut squares=Vec::with_capacity(lc);
-            for k in 0..lc{b.check()?;let mut sum=0.;let mut sq=0.;
-                for value in &values[k*cells..(k+1)*cells]{let v=sample(value)?;sum+=v;sq+=v*v;}
-                means.push(sum/cells as f64);squares.push(sq/cells as f64);
-            }
+            // The retained v1 regional observation remains reopenable by
+            // its exact revision. New sources exclude invisible apertures
+            // from both the channel statistics and local feature keys.
+            let legacy=match q.get("featureRegionsSchema").map(Value::as_str){
+                None|Some(Some(owner_regions::LEGACY))=>true,
+                Some(Some(owner_regions::SCHEMA))=>false,
+                _=>return Err("E_SCOPE: exact owner reference feature support revision".into())};
             b.charge((values.len()as u64).checked_mul(24).ok_or("E_LIMIT: acquired owner reference moments")?,0)?;
             let wire=lattice_wire(&latent,lc,lh,lw,b)?;
             let _region_hold=self.reserve_external(owner_regions::workspace(lc,lh,lw)?)?;
-            let regions=owner_regions::observe(values,lc,lh,lw,&raw,w,h,b)?;
+            let (regions,means,squares)=owner_regions::observe(values,lc,lh,lw,&raw,w,h,legacy,b)?;
             let result=json!({"schema":"asterion.artwork-owner-reference-encoder/2","revision":self.source.revision(),"artworkHead":label,
                 "originalSha256":original,"projectionSha256":projection,"nativeShape":[1,lc,lh,lw],
                 "latentSha256":global_reference::sha(wire.as_bytes()),"channelMean":means,"channelSquareMean":squares,
@@ -1971,7 +1973,11 @@ impl NativeSession{
                 else{physical_reference::subject_partition(&args["source"]["shape"],[x,y,w,h],[cw,ch],&boxes,b)?.0};
             let parent=args["source"]["values"].as_array_mut().filter(|v|v.len()==lc*cells).ok_or("E_SHAPE: actual parent source latent")?;
             let _region_hold=self.reserve_external(owner_regions::workspace(lc,lh,lw)?)?;
-            let (changed,amount,region_receipt)=owner_regions::apply(parent,&bank["featureRegions"],lc,lh,lw,&protected,b)?;
+            let visible=if bank["featureRegions"]["schema"]==owner_regions::SCHEMA{
+                let pixels=source.as_deref().ok_or("E_EVIDENCE: current visible parent for supported owner reference regions")?;
+                Some(owner_regions::coverage(pixels,w,h,lw,lh,b)?)
+            }else{None};
+            let (changed,amount,region_receipt)=owner_regions::apply(parent,&bank["featureRegions"],lc,lh,lw,&protected,visible.as_deref(),b)?;
             owner_bank_receipt=Some(json!({"schema":"asterion.artwork-owner-reference-bank/2","bankId":identity,
                 "sourceCount":bank["sourceCount"],"momentInputDigest":moment_digest,"changedLatentCodes":changed,"absoluteLatentDelta":amount,
                 "spatialCodeOrderRetained":true,"canonicalIdentityEstablished":false,"rawSourcePixelsPasted":false,"featureRegions":region_receipt}));
