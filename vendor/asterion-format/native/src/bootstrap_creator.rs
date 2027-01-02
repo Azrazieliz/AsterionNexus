@@ -216,12 +216,58 @@ fn heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) ->
     Ok(ids)
 }
 
+// The ordinary read-only proposal must use the same complete structured
+// context and typed construction head actually trained by Blueprint lessons.
+// A brief is an objective, not observed evidence or publication authority.
+fn direct_proposal_controller(controller:&mut Value,owner:&str,decoders:&BTreeMap<String,String>)->Result<()> {
+    let constant=|v:Value|json!({"op":"const","value":v});
+    let record=|fields:Value|json!({"op":"record","fields":fields});
+    let derivative=json!({"op":"input","path":"/derivative"});
+    let instruction=json!({"op":"input","path":"/instruction"});
+    let mut fields=serde_json::Map::new();
+    for key in ["availableAssets","availableResources","fittedKnowledge","fittedResources","retainedVocalKnowledge","semanticReferences"]{
+        fields.insert(key.into(),constant(json!({})));
+    }
+    for key in ["nativeKernels","observedMechanisms"]{fields.insert(key.into(),constant(json!([])));}
+    fields.insert("task".into(),record(json!({"objective":record(json!({"identity":constant(json!("Unaccepted Knowledge proposal")),
+        "goals":record(json!({"profile":derivative.clone(),"purpose":instruction})),
+        "constraints":constant(json!({"scope":"read-only proposal without supplied original evidence","ownerWrite":false,"canonicalWrite":false}))})),
+        "evidence":constant(json!([]))})));
+    let invocation=|kind:&str|->Result<Value>{
+        let id=decoders.get(kind).ok_or("E_MODEL: direct Creator decoder missing")?;
+        Ok(json!({"op":"get","path":"/result","value":{"op":"native.invoke","request":record(json!({
+            "namespace":constant(json!(owner)),"revision":constant(json!("self")),"operation":constant(json!(id)),
+            "inputs":record(json!({"captured_context":{"op":"var","name":"context"}}))}))}}))
+    };
+    // The existing controller already asserts the seven allowed derivatives.
+    let mut decoded=invocation("K07")?;
+    for kind in ["K06","K05","K04","K03","K02","K01"]{
+        decoded=json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[derivative.clone(),constant(json!(kind))]},
+            "then":invocation(kind)?,"else":decoded});
+    }
+    let bindings=controller.pointer_mut("/body/value/bindings").and_then(Value::as_array_mut).ok_or("E_MODEL: direct Creator proposal binding")?;
+    for (name,value) in [("context",record(Value::Object(fields))),("decoded",decoded)]{
+        let binding=bindings.iter_mut().find(|row|row["name"]==name).ok_or("E_MODEL: direct Creator proposal binding missing")?;
+        binding["value"]=value;
+    }
+    // A genuinely composed typed tree need not carry one continuous token
+    // sequence. Preserve its actual composition receipt; never invent tokens.
+    let receipt=controller.pointer_mut("/body/value/body/value/body/fields/objects/items/1/fields/payload/fields")
+        .and_then(Value::as_object_mut).ok_or("E_MODEL: direct Creator proposal receipt")?;
+    receipt.get_mut("tokens").ok_or("E_MODEL: direct Creator proposal token receipt")?["default"]=constant(Value::Null);
+    receipt.insert("composition".into(),json!({"op":"get","value":{"op":"var","name":"selected"},"path":"/composition","default":constant(Value::Null)}));
+    // Keep the existing complete, non-ambiguous typed proposal validation,
+    // seed-bound identity, result objects and pending independent review.
+    Ok(())
+}
+
 fn production(
     em: &mut Emitter<'_>,
     arch: &Value,
     namespace: &str,
     ids: &Value,
     templates: &mut Value,
+    direct_blueprint:bool,
     b: &mut Budget<'_>,
 ) -> Result<String> {
     let profile = &arch["source"]["creatorProfile"];
@@ -271,8 +317,18 @@ fn production(
     }
     let types = &templates["knowledge"];
     let mut controller = templates["construction"].clone();
+    let mut decoder_roots=BTreeMap::new();
+    if direct_blueprint {
+        for kind in ["K01","K02","K03","K04","K05","K06","K07"]{
+            let op=if kind=="K07"{"creator/propose-taxonomy".to_owned()}else{format!("creator/decode-full/{kind}")};
+            decoder_roots.insert(kind.to_owned(),nonempty(&em.exports[&op],"object")?.to_owned());
+        }
+        direct_proposal_controller(&mut controller,namespace,&decoder_roots)?;
+    }
     symbolically_bind(&mut controller, ids)?;
-    routing::bind(&mut controller,&routed_heads,None,b)?;
+    if direct_blueprint{
+        routing::bind_proposal(&mut controller,&routed_heads,&decoder_roots.values().map(String::as_str).collect(),b)?;
+    }else{routing::bind(&mut controller,&routed_heads,None,b)?;}
     let name = "produce/knowledge-proposal";
     let mid = em.mechanism(
         name,
@@ -286,8 +342,11 @@ fn production(
     let closure = em.exports[name]["closureRoots"]
         .as_array_mut()
         .ok_or("E_MODEL: Creator production roots")?;
-    for k in ["context", "native-construction"] {
-        closure.push(json!({"table":"mechanisms","id":nonempty(ids,k)?}));
+    if direct_blueprint{
+        for id in decoder_roots.values(){closure.push(json!({"table":"mechanisms","id":id}));}
+        for k in ["context-record","construction-window"]{closure.push(json!({"table":"mechanisms","id":nonempty(ids,k)?}));}
+    }else{
+        for k in ["context", "native-construction"] {closure.push(json!({"table":"mechanisms","id":nonempty(ids,k)?}));}
     }
     let mut production_card=json!({
         "title":"File Creator","actions":{"produce":{"operation":name,"mode":"creative"}},
@@ -301,6 +360,7 @@ fn production(
         production_card["textSpecialistPolicy"]=json!(crate::native_session::text_specialists::POLICY);
     }
     let production=em.object("production","owned:production-interface",production_card,b)?;
+    let instruction_schema=if direct_blueprint{json!({"type":"string","minLength":1})}else{json!({"type":"string","minLength":1,"maxLength":n-6})};
     em.object("catalog","owned:request-catalog",json!({
         "namespace":namespace,"records":{"objects":[{"id":production,"label":"File Creator"}],
             "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
@@ -308,7 +368,7 @@ fn production(
         "traversal_roles":[],"editable_fields":{},"protected":{},"permitted_effects":[],
         "retention":"preserve","canonical_maintenance":false,"creative_operations":{
             (name):{"input_schema":{"type":"object","properties":{
-                "instruction":{"type":"string","minLength":1,"maxLength":n-6},"derivative":{"enum":types}},
+                "instruction":instruction_schema,"derivative":{"enum":types}},
                 "required":["instruction","derivative"],"additionalProperties":false},"referents":[production]}}}),b)
 }
 
@@ -722,7 +782,7 @@ pub(super) fn compile(
     em.acquired(target.request, target.proof, target.work, None, b)?;
     let mut ids = heads(&mut em, arch, &lex, b)?;
     ids["owner"] = json!(namespace);
-    let catalog = production(&mut em, arch, namespace, &ids, &mut templates, b)?;
+    let catalog = production(&mut em, arch, namespace, &ids, &mut templates, false,b)?;
     knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,&lex,usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?,b)?;
     let (studies, roots) = retain(&mut em, observed, &ids, b)?;
     finish::paired(
@@ -761,11 +821,59 @@ pub(super) fn compile_direct(
     em.acquired(target.request,target.proof,target.work,None,b)?;
     let mut ids=heads(&mut em,arch,&lex,b)?;
     ids["owner"]=json!(namespace);
-    let catalog=production(&mut em,arch,namespace,&ids,&mut templates,b)?;
-    knowledge_compilers(&mut em,&ids,semantic_blueprint_training(target.request,b)?,&lex,usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?,b)?;
+    let blueprint=semantic_blueprint_training(target.request,b)?;
+    let trained=usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?;
+    if blueprint {knowledge_compilers(&mut em,&ids,true,&lex,trained,b)?;}
+    let catalog=production(&mut em,arch,namespace,&ids,&mut templates,blueprint,b)?;
+    if !blueprint {knowledge_compilers(&mut em,&ids,false,&lex,trained,b)?;}
     let (studies,roots)=retain(&mut em,observed,&ids,b)?;
     finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
 }
 
 /// Reuse the production head recovery before a proposed spatial growth.
 pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs::recover(arch,b).map(|_|())}
+
+#[cfg(test)]
+mod direct_proposal_tests {
+    use super::*;
+    #[test]
+    fn direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review()->Result<()> {
+        let templates:Value=serde_json::from_slice(include_bytes!("bootstrap_creator.json"))?;
+        let prior=&templates["construction"];
+        let mut controller=prior.clone();
+        let decoders:BTreeMap<String,String>=["K01","K02","K03","K04","K05","K06","K07"].into_iter()
+            .map(|kind|(kind.to_owned(),format!("fixture:actual/{kind}"))).collect();
+        direct_proposal_controller(&mut controller,"fixture:read-only",&decoders)?;
+        let bindings=controller.pointer("/body/value/bindings").and_then(Value::as_array).unwrap();
+        let context=&bindings[0]["value"]["fields"];
+        for key in ["availableAssets","availableResources","fittedKnowledge","fittedResources","retainedVocalKnowledge","semanticReferences"]{
+            assert_eq!(context[key]["value"],json!({}));
+        }
+        assert_eq!(context["task"]["fields"]["evidence"]["value"],json!([]));
+        let objective=&context["task"]["fields"]["objective"]["fields"];
+        assert_eq!(objective["goals"]["fields"]["purpose"]["path"],"/instruction");
+        assert_eq!(objective["constraints"]["value"]["canonicalWrite"],false);
+        assert_eq!(objective["constraints"]["value"]["ownerWrite"],false);
+        let mut branch=&bindings[1]["value"];
+        for kind in ["K01","K02","K03","K04","K05","K06","K07"]{
+            let call=if kind=="K07"{branch}else{assert_eq!(branch["condition"]["args"][1]["value"],kind);&branch["then"]};
+            let fields=&call["value"]["request"]["fields"];
+            assert_eq!(fields["operation"]["value"],decoders[kind]);
+            assert_eq!(fields["inputs"]["fields"]["captured_context"]["name"],"context");
+            assert_eq!(fields["revision"]["value"],"self");
+            if kind!="K07"{branch=&branch["else"];}
+        }
+        assert_eq!(&controller["body"]["condition"],&prior["body"]["condition"]);
+        assert_eq!(&bindings[2..],&prior.pointer("/body/value/bindings").unwrap().as_array().unwrap()[2..]);
+        let receipt=controller.pointer("/body/value/body/value/body/fields/objects/items/1/fields/payload/fields").unwrap();
+        assert_eq!(receipt["independentVerification"]["value"],"pending");
+        assert_eq!(receipt["admittedAsKnowledge"]["value"],false);
+        assert_eq!(receipt["canonicalWrite"]["value"],false);
+        assert_eq!(receipt["tokens"]["default"]["value"],Value::Null);
+        assert_eq!(receipt["composition"]["path"],"/composition");
+        assert!(prior.to_string().contains("@context")&&prior.to_string().contains("@native-construction"));
+        assert!(!controller.to_string().contains("@context")&&!controller.to_string().contains("@native-construction"));
+        assert!(direct_proposal_controller(&mut prior.clone(),"fixture:read-only",&BTreeMap::new()).is_err());
+        Ok(())
+    }
+}

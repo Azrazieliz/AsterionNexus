@@ -103,6 +103,7 @@ jobs:
                                   includeTestsMatching '*NexusStructuredFieldEvidenceTest'
                                   includeTestsMatching '*NexusControlRoutePolicyTest'
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
+                                  includeTestsMatching '*NexusPreferenceTierScoreTest'
                                   includeTestsMatching '*NexusEpubReadingScriptsTest'
                                   includeTestsMatching '*NexusWritingAssertionLessonTest'
                                   includeTestsMatching '*NexusLearnedVisualPriorTest'
@@ -344,6 +345,11 @@ jobs:
             extra_native=(
               document_literal_readback_is_opt_in_and_bound_to_exact_acquired_observation
               balanced_source_pair_reconstructs_all_claims_without_plan_leakage
+              independently_sourced_assertion_polarity_reconstructs_and_rejects_forged_truth
+              direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review
+              arbitrary_scene_cubic_retime_preserves_original_subframe_law
+              semantic_page_exposure_marker_is_exact_paged_custody
+              calibration_requires_agreement_and_rejects_bad_cohort_without_losing_old_acceptances
               native_dispatch_composes_signed_observed_japanese_fragments_without_numerical_score
               novel_japanese_fragment_composition_uses_only_exact_observed_phones
               conflicting_observed_fragment_never_manufactures_pronunciation

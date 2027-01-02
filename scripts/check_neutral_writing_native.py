@@ -23,7 +23,7 @@ def contrast_cases(source):
     return [{"family":r["family"]+"/"+c["label"],"input":{"brief":r["literal"],"argument":r["argument"],"statement":c["statement"]},"expected":c["label"]}
             for r in source["heldOut"] for c in r["contrasts"]]
 
-def run(export, library, contrast=False, compare_contrast_holdout=False):
+def run(export, library, contrast=False, compare_contrast_holdout=False, retain_research=None):
     assets = ROOT / "app/src/main/assets/asterion"
     source_bytes = (assets / ("writing-neutral-contrast-v2.json" if contrast else "writing-neutral-originals-v1.json")).read_bytes()
     source = json.loads(source_bytes)
@@ -103,13 +103,19 @@ def run(export, library, contrast=False, compare_contrast_holdout=False):
         for phase in ("first","resume"):
             subprocess.run([java,"-Xmx2g",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(slices),str(maximum)],check=True)
             print("Actual host JNI",phase,"complete",flush=True)
-        previous=None
+        previous=None;progress_observations=[]
         for index in range(1,slices+1):
             raw=(work/f"progress-{index}.json").read_bytes();row=json.loads(raw)
             need(row["profile"]=="E07" and row["requestSha256"]==sha(exported_request) and row["checkpoint"]["step"]==index*stride, "Native progress identity changed")
             need(row["complete"]==(index==slices) and row["previousSha256"]==previous,"Retained native cursor discontinuity")
             need(row["acquisitionPerformed"] and not row["qualityVerified"] and not row["accepted"],"Unexpected learning authority")
             previous=sha(raw)
+            observed={"step":row["checkpoint"]["step"],"progressSha256":previous,"lastStage":row["last"]["stage"],
+                "lastLoss":row["last"]["loss"],"lastGradientNorm":row["last"]["gradientNorm"],
+                "work":row["work"],"bytesRead":row["bytesRead"],"bytesWritten":row["bytesWritten"],"peakBytes":row["peakBytes"]}
+            need(all(isinstance(observed[k],int) and observed[k]>=0 for k in ("work","bytesRead","bytesWritten","peakBytes")) and
+                all(math.isfinite(observed[k]) for k in ("lastLoss","lastGradientNorm")),"Incomplete numerical progress accounting")
+            progress_observations.append(observed)
         registry=load(work/"registry.json")
         need(registry["productionSourceBound"] and registry["step"]==steps and registry["checkpointSha256"]==previous and row["gradientMovement"] and row["movedParameters"],"No complete acquired registry")
         catalog=registry["manifest"]["parameters"]
@@ -180,10 +186,35 @@ def run(export, library, contrast=False, compare_contrast_holdout=False):
                     [a["outputDigest"]==z["outputDigest"] for a,z in zip(outcomes,rows)]}),flush=True)
         correctness=sum(row["expected"]==row["actual"] for row in outcomes)
         ambiguous=sum(row["actual"]=="ambiguous" for row in outcomes)
-        print(json.dumps({"scope":"public-domain literal entailment", "actualNative":True,"androidJNIQualified":False,
+        class_order=("entailed","contradicted","unknown")
+        confusion={label:{actual:sum(row["expected"]==label and row["actual"]==actual for row in outcomes)
+            for actual in (*class_order,"ambiguous")}for label in class_order}
+        progress_summary={"actualOptimizerSteps":steps,"verifiedSlices":slices,
+            "sumPerSliceWork":sum(x["work"] for x in progress_observations),"sumPerSliceReadBytes":sum(x["bytesRead"] for x in progress_observations),
+            "sumPerSliceWriteBytes":sum(x["bytesWritten"] for x in progress_observations),"maxNativePeakBytes":max(x["peakBytes"] for x in progress_observations),
+            "sliceEndpointObservations":progress_observations}
+        summary={"scope":"public-domain literal entailment", "actualNative":True,"androidJNIQualified":False,
             "modelRevision":registry["modelRevision"],"signedRevision":revision,"candidateSha256":receipt["candidateSha256"],
             "sourceCourse":held["sourceCourse"],"evaluationSource":evaluation_source,"learnedValues":parameters,"correct":correctness,"ambiguous":ambiguous,"total":len(outcomes),"observations":outcomes,
-            "generalCompetenceQualified":False},sort_keys=True),flush=True)
+            "confusion":confusion,"numericalAcquisition":progress_summary,"generalCompetenceQualified":False}
+        if retain_research is not None:
+            # Explicit, local research continuation only. Keep the signed
+            # public-domain file and public trust root outside the checkout;
+            # the disposable test-private seed remains in the temporary tree
+            # and is never copied, committed, published or used for activation.
+            destination=Path(retain_research).resolve()
+            need(destination!=ROOT and ROOT not in destination.parents and not destination.exists(),"Use a new private research directory outside the source checkout")
+            destination.mkdir(mode=0o700,parents=True)
+            target=destination/"neutral-public-domain-research.asterion";shutil.copyfile(package,target)
+            need(sha(target.read_bytes())==receipt["candidateSha256"],"Research copy differs from exact signed candidate")
+            h=hashlib.sha256()
+            with provider.path.open("rb") as binary:
+                for block in iter(lambda:binary.read(1<<20),b""):h.update(block)
+            (destination/"public-root.json").write_text(json.dumps({"trustedKeys":trust,"packageSha256":receipt["candidateSha256"],
+                "signedRevision":revision,"modelRevision":registry["modelRevision"],"sourceCourse":held["sourceCourse"],
+                "nativeLibrarySha256":h.hexdigest(),"researchOnly":True,"ownerAccepted":False,"published":False},sort_keys=True))
+            (destination/"assessment.json").write_text(json.dumps(summary,sort_keys=True))
+        print(json.dumps(summary,sort_keys=True),flush=True)
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
@@ -191,6 +222,7 @@ if __name__=="__main__":
     parser.add_argument("--native-library",default=os.environ.get("ASTERION_NATIVE_LIBRARY"))
     parser.add_argument("--contrast",action="store_true",help="Evaluate the exact source-balanced contrast candidate export")
     parser.add_argument("--compare-contrast-holdout",action="store_true",help="Evaluate preserved v1 training on the separately pinned fresh contrast held cohort without tuning")
+    parser.add_argument("--retain-research",type=Path,help="Explicit local unpublished public-domain research candidate and public trust root only, outside checkout; never retains test seed")
     args=parser.parse_args()
     need(args.native_library,"Exact native FFI library required")
-    run(args.export.resolve(strict=True),args.native_library,args.contrast,args.compare_contrast_holdout)
+    run(args.export.resolve(strict=True),args.native_library,args.contrast,args.compare_contrast_holdout,args.retain_research)

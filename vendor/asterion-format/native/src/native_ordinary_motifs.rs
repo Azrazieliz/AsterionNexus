@@ -1290,6 +1290,17 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
             if overlaps{break;}}
         if !overlaps{held.push(bag);}
     }
+    // Exposure-only cohorts can still reveal a newly contaminated prior
+    // above. Once custody is reconciled, do not spend costly optimization
+    // on a hypothesis that lacks even the necessary untouched positive
+    // and unlabeled holdout sides. No study direction is discarded from
+    // an admitted bank; new independent arrivals can start the next fit.
+    if prior_exposure>0&&(!held.iter().any(|v|v.positive(concept))||!held.iter().any(|v|!v.positive(concept))){
+        return Ok(json!({"schema":"asterion.e08-weak-semantic-fit/1","models":[],"status":"waiting-fresh-independent-held-positive-unlabeled",
+            "canonicalWrite":false,"semanticLabelEstablished":false,"heldUsedByFit":false,
+            "quarantinedCrossPartitionSources":excluded,"previouslyConsultedQualificationFamiliesExcluded":prior_exposure,
+            "quarantinedFamilies":quarantined_families,"contaminatedPriorIds":contaminated}));
+    }
     let study_pins=study.iter().flat_map(|r|r.custody().cloned()).collect::<Vec<_>>();
     let held_pins=held.iter().flat_map(|r|r.custody().cloned()).collect::<Vec<_>>();
     struct Candidate{direction:String,center:Vec<f64>,cutoff:f64,lift:f64,conservative:f64,confounders:usize,coverage:Vec<String>,contrast_refined:bool,discriminative_refined:bool,scope:AssociationScope}
@@ -2654,12 +2665,17 @@ mod tests{
     #[test]fn spent_held_families_remain_custody_only_for_later_candidate_fit()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(192_000_000,300_000_000);
         let mut sources=semantic_fixture(false,&mut b,&c)?;
+        let initial_work=b.work;
         let baseline=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        let ordinary_work=b.work-initial_work;
         assert!(baseline["models"].as_array().unwrap().iter().any(|m|m["qualification"]["admitted"]==true));
         let exposed=sources.iter_mut().filter(|v|v["partition"]=="held").map(|v|{
             v["qualificationHeldExposed"]=json!(true);1usize
         }).sum::<usize>();
+        let before=b.work;
         let repeated=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        assert_eq!(repeated["status"],"waiting-fresh-independent-held-positive-unlabeled");
+        assert!(b.work-before<ordinary_work,"custody-only repeated evaluation should not spend a study fit");
         assert_eq!(repeated["previouslyConsultedQualificationFamiliesExcluded"],exposed);
         assert!(repeated["models"].as_array().unwrap().iter().all(|m|m["qualification"]["admitted"]!=true));
         // Even a newly registered related crop cannot recycle that held

@@ -23,13 +23,13 @@ pub(super) fn declarations(em:&Emitter<'_>,ids:&Value,b:&mut Budget<'_>)->Result
         result.insert(id.to_owned(),json!({"declared":declared,"sequence":program["encoder"].is_object()||program["forward"].is_object()}));
     }Ok(Value::Object(result))
 }
-fn rewrite(v:&mut Value,heads:&Value,forward:Option<&str>,visited:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<()>{
+fn rewrite(v:&mut Value,heads:&Value,forward:&BTreeSet<&str>,visited:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<()>{
     b.charge(1,0)?;
     if v["op"]=="native.invoke"{
         let operation=v.pointer("/request/fields/operation/value").and_then(Value::as_str).map(str::to_owned);
         if let Some(id)=operation{
             let descriptor=heads.get(&id);
-            let forwards=forward==Some(id.as_str());
+            let forwards=forward.contains(id.as_str());
             if descriptor.is_some()||forwards{
                 let mut original=v.clone();
                 // Any nested expression in the original branch still needs
@@ -75,6 +75,9 @@ fn rewrite(v:&mut Value,heads:&Value,forward:Option<&str>,visited:&mut BTreeSet<
     match v{Value::Array(a)=>for item in a{rewrite(item,heads,forward,visited,b)?;},Value::Object(m)=>for value in m.values_mut(){rewrite(value,heads,forward,visited,b)?;},_=>{}}Ok(())
 }
 pub(super) fn bind(program:&mut Value,heads:&Value,forward:Option<&str>,b:&mut Budget<'_>)->Result<()>{
+    bind_proposal(program,heads,&forward.into_iter().collect(),b)
+}
+pub(super) fn bind_proposal(program:&mut Value,heads:&Value,forward:&BTreeSet<&str>,b:&mut Budget<'_>)->Result<()>{
     if heads.as_object().is_some_and(|m|!m.is_empty()){
         let mut visited=BTreeSet::new();rewrite(program,heads,forward,&mut visited,b)?;
         // A wrapper may execute only a subset of its possible calls. Report
