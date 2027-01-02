@@ -20,6 +20,11 @@ internal object NexusEpubReadableAttributes {
             name=="value"&&local=="input"&&type.lowercase(Locale.ROOT) in setOf("button","submit","reset")||
             name=="content"&&local=="meta"&&metaName.lowercase(Locale.ROOT) in setOf("description","keywords","title")
     }
+    /** Reading projection and translation share the same literal exclusion
+     * boundary, so code, ruby pronunciation and scripts cannot become
+     * independent evidence of a foreign reading edition. */
+    fun excludedElement(name:String)=name.substringAfter(':').lowercase(Locale.ROOT) in
+        setOf("script","style","code","pre","rt","rp")
     fun readable(owner:Element,key:String)=readable(owner.tagName(),"",key,owner.attr("type"),owner.attr("name"))
     /** Exact value digest is separate from structural identity. Only the
      * approved literal slots can vary; every source and planned target

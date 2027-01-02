@@ -103,6 +103,9 @@ jobs:
                                   includeTestsMatching '*NexusStructuredFieldEvidenceTest'
                                   includeTestsMatching '*NexusControlRoutePolicyTest'
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
+                                  includeTestsMatching '*NexusEpubReadingScriptsTest'
+                                  includeTestsMatching '*NexusWritingAssertionLessonTest'
+                                  includeTestsMatching '*NexusLearnedVisualPriorTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusArtworkVisitCoverageTest'
                                   includeTestsMatching '*NexusArtworkPackedHeldoutMetricsTest'
@@ -240,6 +243,7 @@ jobs:
           python3 scripts/test_nexus_download_cost_evidence.py
           python3 scripts/test_nexus_banner_adoption_integrity.py
           python3 scripts/test_nexus_prose_independent_evidence.py
+          python3 scripts/test_nexus_epub_reading_evidence.py
           python3 scripts/test_nexus_offline_html_kinetic.py
           python3 scripts/test_nexus_document_report_context.py
           python3 scripts/test_nexus_document_numeric_transitions.py

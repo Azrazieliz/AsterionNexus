@@ -34,10 +34,7 @@ internal object NexusEpubReadback {
     }
 
     fun local(node:Node)=node.nodeName().substringAfter(':').lowercase(Locale.ROOT)
-    fun excluded(node:Node)=when(local(node)){
-        "script","style","code","pre","rt","rp"->true
-        else->false
-    }
+    fun excluded(node:Node)=NexusEpubReadableAttributes.excludedElement(node.nodeName())
     data class Evidence(val shape:String,val matchedInBody:Int,val attributeDigest:String?=null)
 
     /** Bind the ordered element tree, local anchors, asset references, link
