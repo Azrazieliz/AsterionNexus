@@ -156,6 +156,11 @@ internal object NexusCorpusInventory{
     private fun entry(row:Cursor)=Entry(row.getLong(0),row.getString(1),row.getLong(2),row.getString(3),
         row.getLong(4),row.getString(5),row.getString(6),row.getString(7),row.getString(8),row.getLong(9),row.getString(10))
     private const val COLUMNS="id,pkg,signer,collection_id,purpose,operation_key,secret,expires,state,error,next_ordinal,connection_epoch"
+    // Exact local public courses use the same authenticated transport, not
+    // the same broad registry population. Never select one as a Library
+    // capture simply because it completed more recently.
+    private const val ORDINARY_INVENTORY="operation_key NOT LIKE 'neutral-visual:%' AND operation_key NOT LIKE 'neutral-sound:%'"
+    private fun ordinaryInventory(key:String)=!key.startsWith("neutral-visual:",ignoreCase=true)&&!key.startsWith("neutral-sound:",ignoreCase=true)
     private const val ENTRY_COLUMNS="ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified,registered_donor"
     private const val INSERT_ENTRY="INSERT INTO inventory_entries(inventory_id,ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
     private fun get(db:SQLiteDatabase,id:String):Inventory{
@@ -204,7 +209,7 @@ internal object NexusCorpusInventory{
             val db=h.writableDatabase;db.beginTransactionNonExclusive()
             try{
                 for(source in matching){
-                    db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state='READY' ORDER BY created DESC,id DESC LIMIT 1",
+                    db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND $ORDINARY_INVENTORY AND state='READY' ORDER BY created DESC,id DESC LIMIT 1",
                         arrayOf(p.pkg,p.signer,source.id,source.connectionEpoch)).use{rows->
                         if(rows.moveToFirst()){
                             val i=inventory(rows);scope(c,p,i);markAssessmentDemand(db,i.id);demanded=true
@@ -388,7 +393,7 @@ internal object NexusCorpusInventory{
         Journal(c).use{h->
             val s=NexusCorpusConsent.requireScope(c,p,collection)
             P.require(s.inherited&&s.kind in setOf("registry-all","terabox","device-tree"),"PERMISSION","Connected Library source required")
-            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection,s.connectionEpoch)).use{
+            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND $ORDINARY_INVENTORY AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection,s.connectionEpoch)).use{
                 if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}else null
             }
         }
@@ -428,7 +433,7 @@ internal object NexusCorpusInventory{
                     if(source.inventory.isEmpty())continue
                     val i=get(db,source.inventory);val s=scope(c,p,i)
                     P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.inherited&&
-                        i.purpose=="library_read"&&i.count>=source.count&&
+                        i.purpose=="library_read"&&ordinaryInventory(i.operationKey)&&i.count>=source.count&&
                         (source.state!="READY"||i.state=="READY"&&i.count==source.count),
                         "STALE","Pinned Library observation changed; reopen the query")
                 }
@@ -473,7 +478,7 @@ internal object NexusCorpusInventory{
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
         try{
             scopes.map{s->
-                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id,s.connectionEpoch)).use{
+                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND $ORDINARY_INVENTORY AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id,s.connectionEpoch)).use{
                     if(it.moveToFirst())inventory(it)else null
                 }
                 if(latest==null)NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,"",0L,"NOT_CAPTURED","",s.connectionEpoch)
@@ -528,7 +533,7 @@ internal object NexusCorpusInventory{
             for((_,source) in sources){
                 val i=get(db,source.inventory);val s=scope(c,p,i)
                 P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.connectionEpoch==source.connectionEpoch&&
-                    s.inherited&&i.purpose=="library_read"&&i.count>=source.count&&
+                    s.inherited&&i.purpose=="library_read"&&ordinaryInventory(i.operationKey)&&i.count>=source.count&&
                     (source.state!="READY"||i.state=="READY"&&i.count==source.count),"STALE","Pinned ordered source changed")
             }
             val f=pin.filter

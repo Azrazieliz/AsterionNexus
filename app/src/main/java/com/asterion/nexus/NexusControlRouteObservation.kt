@@ -101,7 +101,9 @@ object NexusControlRouteObservation {
             // the first receipt would create an admission deadlock.
             val network=FgDownloadNetwork.observedFullTunnel(c)
             require(network.networkHandle==handle){"Control route does not match the actual full-tunnel network visible to Nexus"}
-            if(dnsMode=="tor_mapdns_v1")require(mapDnsEndpoint(c,network)){"Control map-DNS does not match the current Android route"}
+            require(NexusControlRoutePolicy.dnsWitnessCurrent(kind,transport,dnsMode){mapDnsEndpoint(c,network)}){
+                "Control DNS does not match the current Android route"
+            }
         }
         // Keep a loss tombstone through the receipt validity period, rather than
         // deleting the row and permitting a delayed active replay.
@@ -137,7 +139,8 @@ object NexusControlRouteObservation {
             NexusControlRoutePolicy.validActivation(it.optString("activation_id"))&&
             NexusControlRoutePolicy.validTransport(it.optString("kind"),it.optString("transport"))&&
             it.opt("system_lockdown") is Boolean&&
-            NexusControlRoutePolicy.validDnsMode(it.optString("kind"),it.optString("transport"),it.optString("dns_mode","ordinary_ip"))&&
+            NexusControlRoutePolicy.dnsWitnessCurrent(it.optString("kind"),it.optString("transport"),
+                it.optString("dns_mode","ordinary_ip")){mapDnsEndpoint(c,network)}&&
             peerCurrent(c,it.optInt("owner_uid",-1),it.optString("signer"))}
     }
     // Historical active records had no epoch. Derive a stable read-only

@@ -116,8 +116,8 @@ internal object NexusCreatorFullPair {
     }
     fun selectSingleHeldout(c:Context,id:String,training:JSONObject,s:CancellationSignal):JSONObject{
         s.throwIfCanceled()
-        if(training.has("methodologyStudyReceipt"))return NexusCreatorMethodologyLessons.heldout(c,s,training)?:throw IndependentExerciseUnavailable()
-        if(profile(training)=="K07")return NexusCreatorTaxonomyLessons.heldout(c,s,training)?:throw IndependentExerciseUnavailable()
+        if(training.has("methodologyStudyReceipt"))return NexusCreatorMethodologyLessons.heldout(c,s,training,selectionKey=id)?:throw IndependentExerciseUnavailable()
+        if(profile(training)=="K07")return NexusCreatorTaxonomyLessons.heldout(c,s,training,selectionKey=id)?:throw IndependentExerciseUnavailable()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         return exercise(bank,id,true,profile=profile(training),
             excludedSealedSources=setOf(training.getString("sourceSha256")),
@@ -132,9 +132,9 @@ internal object NexusCreatorFullPair {
         fun keys(key:String)=diagnostic.getJSONArray(key).let{a->(0 until a.length()).map(a::getString).toSet()}
         val source=keys("sealedSources");val work=keys("sealedWorks")
         if(training.has("methodologyStudyReceipt"))
-            return NexusCreatorMethodologyLessons.heldout(c,s,training,source,work)?:throw IndependentExerciseUnavailable()
+            return NexusCreatorMethodologyLessons.heldout(c,s,training,source,work,id)?:throw IndependentExerciseUnavailable()
         if(!training.has("pairs")&&profile(training)=="K07")
-            return NexusCreatorTaxonomyLessons.heldout(c,s,training,source,work)?:throw IndependentExerciseUnavailable()
+            return NexusCreatorTaxonomyLessons.heldout(c,s,training,source,work,id)?:throw IndependentExerciseUnavailable()
         val next=rows(training).map{row->exercise(bank,id,true,profile=profile(row),
             excludedSealedSources=source,excludedSealedWorks=work)}
         return if(training.has("pairs"))bundle(next) else next.single()

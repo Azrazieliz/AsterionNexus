@@ -621,6 +621,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                             "sourceRate":original_rate,"observedPulseOrigin":pulse.origin,"observedPulseSpan":pulse.span,"intervals":pulse.intervals,
                             "targetOrigin":position,"tempoBin":pulse.clock.tempo,"phaseBin":pulse.clock.phase,"explicitSupervisedControl":true,
                             "claimsMusicalMeter":false,"ordinaryCausalHistoryUsesFuture":false});
+                        if pulse.inferred_cycles!=pulse.intervals{observation["explicitRhythmicClock"]["inferredGridCycles"]=json!(pulse.inferred_cycles);}
                     }
                 }
             }

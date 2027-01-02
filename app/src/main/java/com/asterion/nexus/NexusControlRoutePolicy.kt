@@ -24,6 +24,10 @@ internal object NexusControlRoutePolicy {
     }
     fun validDnsMode(kind:String,transport:String,mode:String)=mode=="ordinary_ip"||
         kind=="tor"&&transport=="tcp_only"&&mode=="tor_mapdns_v1"
+    /** A live map-DNS observation is a property of the current Android
+     * route, not a thirty-second promise from an earlier receipt. */
+    fun dnsWitnessCurrent(kind:String,transport:String,mode:String,mapDnsPresent:()->Boolean)=
+        validTransport(kind,transport)&&validDnsMode(kind,transport,mode)&&(mode!="tor_mapdns_v1"||mapDnsPresent())
     fun mappedDnsAddress(address:ByteArray,verifiedMode:Boolean):Boolean{
         if(!verifiedMode||address.size!=4)return false
         val parts=address.map{it.toInt() and 255}

@@ -158,12 +158,17 @@ public final class NexusStructuredFileActivity extends Activity {
                 }
             }
             public String text(int section)throws Exception{StringBuilder b=new StringBuilder();read(section,b::append);return b.toString();}
-            public boolean passageAddresses(){return (format!=Format.CSV&&format!=Format.TSV)||!coverage.equals("source_structure");}
+            public boolean passageAddresses(){return !coverage.equals("source_structure")||!(format==Format.CSV||format==Format.TSV||format==Format.JSON||format==Format.JSONL||format==Format.XML);}
             public boolean structuredEvidence(int first,int last,java.util.function.Consumer<NexusDocumentComprehensionCore.Evidence> target,android.os.CancellationSignal stop)throws Exception{
-                if((format!=Format.CSV&&format!=Format.TSV)||!coverage.equals("source_structure"))return false;
-                NexusStructuredTableEvidence.scan(s::page,first,last,target,stop::throwIfCanceled,
-                    Math.max(8192L,Runtime.getRuntime().freeMemory()/32));
-                return true;
+                if(!coverage.equals("source_structure"))return false;
+                if(format==Format.CSV||format==Format.TSV){
+                    NexusStructuredTableEvidence.scan(s::page,first,last,target,stop::throwIfCanceled,Math.max(8192L,Runtime.getRuntime().freeMemory()/32));
+                    return true;
+                }
+                if(format==Format.JSON||format==Format.JSONL||format==Format.XML){
+                    NexusStructuredFieldEvidence.scan(s::page,first,last,target,stop::throwIfCanceled);return true;
+                }
+                return false;
             }
         },section->{original=false;currentPage=section;scroll.scrollTo(0,0);render();});
     }

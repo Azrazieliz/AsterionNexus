@@ -144,7 +144,10 @@ final class NexusDocumentComprehensionCore {
         Anchor a=item.anchor();String literal=a.source().strip().replaceAll("\\s+"," ");Set<String> words=terms(literal);
         if(item.cell()!=null){Cell c=item.cell();String label=(c.rowLabel().isBlank()?"Row "+c.row():c.rowLabel())+" · "+(c.header().isBlank()?"column "+c.column():c.header());
             words.addAll(terms(label));words.addAll(terms(c.table()));
-            return new Fact(a,label,c.field().equals("formula")?"contains stored formula":"is recorded as",literal,"",Kind.DIRECT,words);}
+            String displayed=literal;
+            if(c.field().equals("structured_empty")||c.field().equals("empty_value"))displayed="an explicitly empty value";
+            else if(c.field().equals("structured_whitespace"))displayed="a retained whitespace-only value ("+a.source().codePointCount(0,a.source().length())+" characters)";
+            return new Fact(a,label,c.field().equals("formula")?"contains stored formula":"is recorded as",displayed,"",Kind.DIRECT,words);}
         String q=qualification(literal);Matcher lead=LEADING_IF.matcher(literal);if(lead.matches())return new Fact(a,lead.group(3),lead.group(1),lead.group(2),lead.group(1),Kind.CONDITION,words);
         Matcher cause=CAUSE.matcher(literal);if(cause.matches())return new Fact(a,cause.group(1),cause.group(2),cause.group(3),q,Kind.CAUSE,words);
         Matcher relation=COPULA.matcher(literal);if(!relation.matches()){relation=DECLARATIVE.matcher(literal);}
@@ -395,7 +398,8 @@ final class NexusDocumentComprehensionCore {
         void consume(Evidence row){Anchor a=row.anchor();if(a.section()!=previousSection){closeSection();previousSection=a.section();}
             points=Math.addExact(points,a.endCodePoint()-a.startCodePoint());
             if(!Set.of("native_text","certified_rendered_text","empty").contains(a.coverage()))sectionUncertain=true;
-            if(a.source().isBlank())return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
+            boolean explicitBlank=row.cell()!=null&&Set.of("structured_empty","structured_whitespace","empty_value").contains(row.cell().field());
+            if(a.source().isBlank()&&!explicitBlank)return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
             context(fact,row.cell()!=null);
             if(champion==null||w>importance(champion))champion=fact;
             if(fact.kind()!=Kind.TEXT&&!fact.subject().isBlank())relations.add(fact,w+evidence);
@@ -416,6 +420,11 @@ final class NexusDocumentComprehensionCore {
         if(reading.mode.equals("why"))return fact.kind()==Kind.CAUSE;
         if(reading.mode.equals("when"))return fact.kind()==Kind.CHRONOLOGY||TIME.matcher(fact.anchor().source()).find();
         return fact.kind()!=Kind.TEXT;
+    }
+    private static String fingerprint(Fact fact){
+        if(fact.predicate().equals("is recorded as")||fact.predicate().equals("contains stored formula"))
+            return fact.anchor().section()+"\u0000"+fact.anchor().title()+"\u0000"+fact.subject()+"\u0000"+fact.anchor().source();
+        return folded(fact.anchor().source().strip());
     }
     private static void anchor(StringBuilder out,LinkedHashMap<Anchor,Integer> citations,Anchor value){
         int number=citations.computeIfAbsent(value,ignored->citations.size()+1);out.append(" [").append(number).append(']');
@@ -758,10 +767,10 @@ final class NexusDocumentComprehensionCore {
             else if(r.mode.equals("why"))out.append("The source explicitly connects the following statements; this is its explanation, not independently established causation.\n");
             else if(!connected)out.append("Relevant stated information:\n");
             HashSet<String> fingerprints=new HashSet<>();int n=0;
-            for(Fact f:supported){String key=folded(f.anchor().source().strip());if(!fingerprints.add(key))continue;
+            for(Fact f:supported){String key=fingerprint(f);if(!fingerprints.add(key))continue;
                 long cost=512L+4L*f.anchor().source().length();if(cost>responseGrant-responseBytes)continue;responseBytes+=cost;
                 out.append("• ");statement(out,citations,f);out.append('\n');if(++n>=responseLimit)break;}
-            if(n==0&&!connected){int k=0;out.append("Related source passages (not an inferred answer):\n");for(Candidate row:ordered){Fact f=row.fact();if(!fingerprints.add(folded(f.anchor().source().strip())))continue;
+            if(n==0&&!connected){int k=0;out.append("Related source passages (not an inferred answer):\n");for(Candidate row:ordered){Fact f=row.fact();if(!fingerprints.add(fingerprint(f)))continue;
                 long cost=512L+4L*f.anchor().source().length();if(cost>responseGrant-responseBytes)continue;responseBytes+=cost;
                 out.append("• ").append(phrase(f.anchor().source()));anchor(out,citations,f.anchor());out.append('\n');if(++k>=responseLimit)break;}}
             if(r.mode.equals("why")&&n>0)causalSynthesis(supported,r,out,citations);

@@ -35,6 +35,15 @@ class NexusControlRoutePolicyTest {
         assertFalse(p.mappedDnsAddress(byteArrayOf(-1,-1,-1,-1),true))
         assertFalse(p.mappedDnsAddress(ByteArray(16),true))
     }
+    @Test fun liveMapDnsLossInvalidatesTheSameReceiptWithoutNeedingANewHandle(){
+        var observed=true
+        assertTrue(p.dnsWitnessCurrent("tor","tcp_only","tor_mapdns_v1"){observed})
+        observed=false
+        assertFalse(p.dnsWitnessCurrent("tor","tcp_only","tor_mapdns_v1"){observed})
+        assertFalse(p.dnsWitnessCurrent("wireguard","ip","tor_mapdns_v1"){true})
+        // Ordinary IP mode does not require the special Tor token endpoint.
+        assertTrue(p.dnsWitnessCurrent("wireguard","ip","ordinary_ip"){error("not applicable")})
+    }
     @Test fun torCannotClaimUdpAndUnlockedChromiumCannotOpen(){
         assertTrue(p.validActivation(a))
         assertFalse(p.validActivation("old-network"))

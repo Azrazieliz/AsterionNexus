@@ -49,7 +49,7 @@ final class NexusStructuredTableEvidence {
                 String rowLabel=rowWitness==null?"":rowWitness.source();
                 if(rowLabel.toLowerCase(Locale.ROOT).matches(".*\\b(total|subtotal|grand total|sum)\\b.*"))header=null;
                 String name=header==null?"":header.source();String symbol=name.matches("(?i).*\\(USD\\).*")?"USD":name.matches("(?i).*\\(EUR\\).*")?"EUR":name.matches("(?i).*\\(GBP\\).*")?"GBP":name.contains("%")?"%":"";
-                target.accept(new NexusDocumentComprehensionCore.Evidence(literal,new NexusDocumentComprehensionCore.Cell("Delimited table",row+1,col+1,"value",name,rowLabel,symbol,header,rowWitness)));
+                target.accept(new NexusDocumentComprehensionCore.Evidence(literal,new NexusDocumentComprehensionCore.Cell("Delimited table",row+1,col+1,literal.source().isEmpty()?"empty_value":literal.source().isBlank()?"structured_whitespace":"value",name,rowLabel,symbol,header,rowWitness)));
             }
         }
     }

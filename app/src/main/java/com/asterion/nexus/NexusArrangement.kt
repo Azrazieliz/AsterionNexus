@@ -999,6 +999,7 @@ internal object NexusArrangement {
                                         clock.getLong("span")>0&&Math.addExact(clock.getLong("observedOrigin"),clock.getLong("span"))<=position.toLong()&&clock.getLong("intervals")>=2&&
                                         clock.getLong("tempoBin") in 30L..300L&&clock.getLong("phaseBin") in 0L..63L&&
                                         !clock.getBoolean("usesFutureTarget")&&!clock.getBoolean("claimsDeliveredBeatAccuracy"))
+                                    if(clock.has("inferredGridCycles"))require(clock.getLong("inferredGridCycles")>clock.getLong("intervals"))
                                 }
                                 r.optJSONObject("acousticMacroPlan")?.let{plan->plan.optJSONObject("acousticPrior")?.let{prior->
                                     require(macroLanguageAvailable&&prior.getString("policy")=="asterion.sound-acoustic-macro-language/1"&&prior.getLong("observedThrough")==plan.getLong("plannedAt")&&

@@ -126,7 +126,7 @@ public final class NexusDocumentReaderActions {
                         if(ask){previous[0]=prompt;question.setText("");question.setHint("Ask a follow-up question");}
                         for(var ref:result.citations()){
                             int location=excerpt==null?ref.section():current;
-                            TextView line=new TextView(host);line.setTextColor(NexusViewRoles.ACCENT);line.setText("\n"+ref.title()+" · characters "+(ref.startCodePoint()+1)+"–"+ref.endCodePoint()+"\n"+ref.source()+"\n");line.setTextIsSelectable(true);references.addView(line);
+                            TextView line=new TextView(host);line.setTextColor(NexusViewRoles.ACCENT);line.setText("\n"+ref.title()+(ref.endCodePoint()>ref.startCodePoint()?" · characters "+(ref.startCodePoint()+1)+"–"+ref.endCodePoint():" · empty source value")+"\n"+ref.source()+"\n");line.setTextIsSelectable(true);references.addView(line);
                             boolean cell=from==-1&&fullGridCitation!=null;
                             IntConsumer destination=cell?fullGridCitation:citation;
                             if(!cell&&direct!=null&&(excerpt!=null||direct.passageAddresses())&&location>=0&&location<count&&!ref.source().isBlank()){
