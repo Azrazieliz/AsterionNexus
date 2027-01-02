@@ -1828,7 +1828,8 @@ internal object NexusDownloadV11Web : Adapter {
         val matchingKey=exact.filter{key!=null&&it.key==key}
         return matchingKey.singleOrNull()?:exact.singleOrNull()
     }
-    private fun refreshedLocator(context:Context,source:Source,member:Member,stop:()->Boolean,sameContent:Boolean):String{
+    private data class SelectedLocator(val address:String,val exactBytes:Boolean=false)
+    private fun refreshedLocator(context:Context,source:Source,member:Member,stop:()->Boolean,sameContent:Boolean):SelectedLocator{
         val data=JSONObject(member.metadata)
         val selected=opt(data,"sourcePage")?:error("Deferred original has no publisher page")
         require(safe(selected)&&samePublisher(source.url,selected)){"Deferred original lost its exact publisher source"}
@@ -1843,10 +1844,12 @@ internal object NexusDownloadV11Web : Adapter {
         val match=refreshedCandidate(member,selectedMembers(doc,source,r),sameContent)
             ?:throw IOException("Selected original has changed or its exact member is unavailable")
         require(AdaptiveProviderUrl.sameSelection(selected,match.sourcePage)){"Refreshed media came from another publisher selection"}
-        return match.locator
+        val sha=GalleryV11RangePolicy.digest(member.sha256)
+        val exact=sha!=null&&member.bytes?.let{it>0&&it==match.bytes}==true&&GalleryV11RangePolicy.digest(match.sha)==sha
+        return SelectedLocator(match.locator,exact)
     }
-    private fun currentLocator(context:Context,source:Source,member:Member,stop:()->Boolean):String=
-        if(JSONObject(member.metadata).optBoolean("refreshLocator"))refreshedLocator(context,source,member,stop,false)else member.url
+    private fun currentLocator(context:Context,source:Source,member:Member,stop:()->Boolean):SelectedLocator=
+        if(JSONObject(member.metadata).optBoolean("refreshLocator"))refreshedLocator(context,source,member,stop,false)else SelectedLocator(member.url)
     private fun hashPrefix(file:File,length:Long,stop:()->Boolean):MessageDigest{
         require(length>=0&&file.length()>=length)
         val sha=MessageDigest.getInstance("SHA-256")
@@ -1956,14 +1959,16 @@ internal object NexusDownloadV11Web : Adapter {
         val receivedJournal=File(destination.parentFile,destination.name+".received")
         val verified=File(destination.parentFile,destination.name+".verified")
         require(listOf(part,journal,receivedJournal,verified).all{it.canonicalFile==it.absoluteFile})
-        // If an already selected direct member has an independent exact
-        // publisher SHA AND extent, a complete private file proves the same
-        // selected bytes without re-resolving a URL or re-probing a provider.
-        // This is deliberately separate from weak local-only sidecars and
-        // manifest/share/dependency/refresh paths with additional authority.
+        // A selected original with exact publisher SHA and extent can
+        // recover a complete already received private file without a
+        // renewed remote token. A transient member is eligible only when
+        // its retained URL is the exact current publisher selection page;
+        // manifest/share/dependency/browser paths retain their own authority.
         val declaredSha=GalleryV11RangePolicy.digest(member.sha256)
         val declaredBytes=member.bytes?.takeIf{it>0}
-        if(member.method=="direct"&&declaredSha!=null&&declaredBytes!=null&&safe(member.url)&&
+        val retainedTransient=member.method=="web-refresh"&&details.optBoolean("refreshLocator")&&
+            opt(details,"sourcePage")==member.url&&AdaptiveProviderUrl.samePublisher(source.url,member.url)
+        if((member.method=="direct"||retainedTransient)&&declaredSha!=null&&declaredBytes!=null&&safe(member.url)&&
             (!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(member.url)||allowRetiredOriginal(member.url))){
             val complete=if(destination.isFile)destination else part.takeIf{it.isFile}
             if(complete!=null&&complete.length()==declaredBytes&&hash(complete,stop)==declaredSha){
@@ -2018,7 +2023,9 @@ internal object NexusDownloadV11Web : Adapter {
                 return destination
             }
         }
-        val landing=currentLocator(context,source,member,stop)
+        val selectedLocator=currentLocator(context,source,member,stop)
+        val landing=selectedLocator.address
+        var locatorExact=selectedLocator.exactBytes
         val dependency=member.method=="exact-package-dependency"
         if(dependency)require(NexusDownloadV11Specialist.exactDependency(source,work,member)){"Unbound package dependency declaration"}
         val mediaType=member.mime
@@ -2055,19 +2062,19 @@ internal object NexusDownloadV11Web : Adapter {
         // typed member, actual response type/extent and strict streaming
         // Unicode verification below are its transport authority. No
         // duplicate prefix-only network request is necessary.
-        val refreshableDirect=member.method=="direct"&&resolution==null&&opt(details,"sourcePage")!=null&&
+        val refreshableDirect=member.method in setOf("direct","web-refresh")&&resolution==null&&opt(details,"sourcePage")!=null&&
             (declaredSha!=null&&declaredBytes!=null||opt(details,"resourceIdentity")!=null&&opt(details,"version")!=null)
         var locatorRefreshed=false
         fun renewLocator():Boolean{
             if(!refreshableDirect||locatorRefreshed)return false
             locatorRefreshed=true;active(stop)
             val fresh=refreshedLocator(context,source,member,stop,true)
-            if(fresh==locator)return false
-            locator=fresh
+            if(fresh.address==locator)return false
+            locator=fresh.address;locatorExact=fresh.exactBytes
             return true
         }
         fun inspectOriginal()=worker.verifyV11(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
-        val probed=if(subtitle||dependency||textPayload||standalonePayload)null else{
+        var probed=if(subtitle||dependency||textPayload||standalonePayload)null else{
             val firstProbe=try{inspectOriginal()}catch(e:HttpStatusException){
                 // Do not convert account denial, challenge or rate limit into
                 // a different retrieval path. A positively disappeared file
@@ -2079,26 +2086,27 @@ internal object NexusDownloadV11Web : Adapter {
                 ?:throw IOException("Publisher does not expose a verified original of the selected type")
             else throw IOException("Publisher does not expose a verified original of the selected type")
         }
-        if(probed!=null){
-            require(probed.mime==mediaType||(resolution!=null||mediaType=="application/x-archive")&&mediaKind==MediaKind.ARCHIVE&&kind(probed.mime)==MediaKind.ARCHIVE){
+        fun validateProbe(observed:AdaptiveOriginal){
+            require(observed.mime==mediaType||(resolution!=null||mediaType=="application/x-archive")&&mediaKind==MediaKind.ARCHIVE&&kind(observed.mime)==MediaKind.ARCHIVE){
                 "Publisher original format differs from the selected member"
             }
-            if(member.bytes!=null&&probed.expectedBytes!=null)require(member.bytes==probed.expectedBytes){"Original extent differs from recorded membership"}
-            details.optInt("width",0).takeIf{it>0}?.let{require(probed.width==it){"Original width differs from recorded publisher evidence"}}
-            details.optInt("height",0).takeIf{it>0}?.let{require(probed.height==it){"Original height differs from recorded publisher evidence"}}
+            if(member.bytes!=null&&observed.expectedBytes!=null)require(member.bytes==observed.expectedBytes){"Original extent differs from recorded membership"}
+            details.optInt("width",0).takeIf{it>0}?.let{require(observed.width==it){"Original width differs from recorded publisher evidence"}}
+            details.optInt("height",0).takeIf{it>0}?.let{require(observed.height==it){"Original height differs from recorded publisher evidence"}}
             opt(details,"observedTag")?.takeIf{GalleryRangePolicy.strong(it)&&
-                !(locatorRefreshed&&declaredSha!=null&&declaredBytes!=null)}?.let{
-                require(probed.observedTag==it){"Selected original revision differs from recorded publisher evidence"}
+                !((locatorRefreshed||locatorExact)&&declaredSha!=null&&declaredBytes!=null)}?.let{
+                require(observed.observedTag==it){"Selected original revision differs from recorded publisher evidence"}
             }
         }
+        probed?.let(::validateProbe)
         resolution?.expectedBytes?.let{size->
-            require((member.bytes==null||member.bytes==size)&&(probed?.expectedBytes==null||probed.expectedBytes==size)){"Archive share extent changed after selection"}
+            require((member.bytes==null||member.bytes==size)&&(probed?.expectedBytes==null||probed?.expectedBytes==size)){"Archive share extent changed after selection"}
         }
         val expected=resolution?.expectedBytes?:member.bytes?:probed?.expectedBytes
         fun selectedMedia()=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),locator,locator,referer,
             probed?.mime?:mediaType,mediaKind,expectedOriginalWidth=probed?.width,expectedOriginalHeight=probed?.height,
             expectedOriginalBytes=expected,observedTag=probed?.observedTag?:if(textPayload||standalonePayload)
-                opt(details,"observedTag")?.takeIf{GalleryRangePolicy.strong(it)&&!(locatorRefreshed&&declaredSha!=null&&declaredBytes!=null)}else null)
+                opt(details,"observedTag")?.takeIf{GalleryRangePolicy.strong(it)&&!((locatorRefreshed||locatorExact)&&declaredSha!=null&&declaredBytes!=null)}else null)
         var media=selectedMedia()
         fun verifySelected(file:File){
             if(textPayload)NexusDownloadV11WrittenText.verify(file,stop)
@@ -2188,6 +2196,16 @@ internal object NexusDownloadV11Web : Adapter {
         // A digest-only resume may use only the independently declared
         // complete member extent, never the size inferred by a probe.
         val exactWholeSha=declaredSha?.takeIf{declaredBytes!=null&&declaredBytes==expected}
+        // A protected, positively verified probe binds the actual effective
+        // response address. A selected refresh may also carry the complete
+        // publisher digest and extent, even for text without a prefix probe.
+        // Do not infer identity merely from a fresh URL or matching ETag.
+        fun rebindExact(p:GalleryV11RangePin):GalleryV11RangePin?{
+            val observed=probed
+            if(!locatorExact&&(observed==null||observed.expectedBytes!=expected))return null
+            val address=observed?.effectiveAddress?:locator.takeIf{locatorExact}?:return null
+            return GalleryV11RangePolicy.rebindVerifiedExact(p,address,exactWholeSha,expected,media.observedTag)
+        }
         var prefixDigest:MessageDigest?=null
         var prefixSeal:String?=null
         fun writePin(pin:GalleryV11RangePin,sha:String){
@@ -2206,11 +2224,13 @@ internal object NexusDownloadV11Web : Adapter {
                 val tag=opt(row,"etag")?.takeIf(GalleryRangePolicy::strong)
                 val oldIdentity=legacy&&((exactWholeSha!=null&&declaredBytes==row.optLong("total"))||
                     (tag!=null&&tag==media.observedTag&&expected==row.optLong("total")))
-                if(!bound&&!oldIdentity)return@let null
                 val recordedDigest=GalleryV11RangePolicy.digest(opt(row,"wholeSha256"))
+                val sameWhole=row.optString("schema")=="nexus-v11-range/2"&&exactWholeSha!=null&&recordedDigest==exactWholeSha&&row.optLong("total")==expected
+                if(!bound&&!oldIdentity&&!sameWhole)return@let null
                 if(!legacy&&recordedDigest!=null&&recordedDigest!=exactWholeSha)return@let null
-                val pinned=GalleryV11RangePin(row.optLong("offset"),row.optLong("total"),tag,row.optString("urlHash"),
+                val originalPin=GalleryV11RangePin(row.optLong("offset"),row.optLong("total"),tag,row.optString("urlHash"),
                     if(legacy)exactWholeSha else recordedDigest)
+                val pinned=rebindExact(originalPin)?:originalPin
                 if(!GalleryV11RangePolicy.valid(pinned)||pinned.offset !in 1L until pinned.total||
                     (expected!=null&&pinned.total!=expected)||(media.observedTag!=null&&media.observedTag!=pinned.etag))null
                 else{
@@ -2222,6 +2242,7 @@ internal object NexusDownloadV11Web : Adapter {
                         prefixSeal=row.getString("sha256")
                         // Crash recovery discards only the unsealed suffix.
                         RandomAccessFile(part,"rw").use{it.setLength(pinned.offset);it.fd.sync()}
+                        if(pinned!=originalPin||!bound)writePin(pinned,row.getString("sha256"))
                         pinned
                     }
                 }
@@ -2237,13 +2258,26 @@ internal object NexusDownloadV11Web : Adapter {
             active(stop)
             val requestedPin=pin
             val response=try{worker.openV11(media,requestedPin)}catch(e:HttpStatusException){
-                // Text and standalone originals have no prefix probe. A
-                // disappeared exact direct resource can refresh here too.
-                // No partial bytes from another effective URL are appended.
-                if((textPayload||subtitle||standalonePayload)&&e.code in setOf(404,410)&&renewLocator()){
+                // A selected original can disappear after several valid
+                // bounded responses, not just during its first probe. Renew
+                // only the same publisher selection. If and only if complete
+                // digest/extent authority survives, keep the already rehashed
+                // private prefix and bind the actual new effective address.
+                if(e.code in setOf(404,410)&&renewLocator()){
+                    if(probed!=null){
+                        val next=inspectOriginal()?:throw IOException("Refreshed original format unavailable")
+                        validateProbe(next)
+                        require(expected==null||next.expectedBytes==null||next.expectedBytes==expected){"Refreshed original extent changed"}
+                        probed=next
+                    }
                     media=selectedMedia()
-                    pin=null;prefixDigest=null;prefixSeal=null
-                    android.util.AtomicFile(journal).delete()
+                    val renewed=requestedPin?.let(::rebindExact)
+                    if(renewed!=null){
+                        pin=renewed;writePin(renewed,checkNotNull(prefixSeal))
+                    }else{
+                        pin=null;prefixDigest=null;prefixSeal=null
+                        android.util.AtomicFile(journal).delete()
+                    }
                     continue
                 }
                 if(requestedPin!=null&&!restarted&&e.code==416){

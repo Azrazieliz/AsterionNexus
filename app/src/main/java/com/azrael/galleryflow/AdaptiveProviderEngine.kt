@@ -19,7 +19,10 @@ internal data class AdaptiveOriginal(
     val width: Int? = null,
     val height: Int? = null,
     val expectedBytes: Long? = null,
-    val observedTag:String? = null
+    val observedTag:String? = null,
+    /** Effective URL positively observed by the protected V11 format probe,
+     * not a new selected source or a claim of whole-file digest. */
+    val effectiveAddress:String? = null
 )
 internal data class AdaptiveRecipe(
     val listingSelector: String?,

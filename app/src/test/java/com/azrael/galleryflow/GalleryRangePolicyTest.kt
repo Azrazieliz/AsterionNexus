@@ -146,4 +146,29 @@ class GalleryRangePolicyTest{
         assertEquals(pinned.copy(offset=0),initial("W/\"weak\"",20L,sha))
         assertEquals(pinned.copy(offset=0,etag="\"revision-a\"",wholeSha256=null),initial("\"revision-a\"",20L,null))
     }
+    @Test fun expiredSourceCanRebindOnlyAnExactWholeDigestAndExtent(){
+        val old="https://publisher.example/edition.bin?token=a"
+        val next="https://publisher.example/edition.bin?token=b"
+        val bytes=ByteArray(20){it.toByte()}
+        val hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
+        val prefix=bytes.copyOfRange(0,8)
+        val pin=GalleryV11RangePin(8L,20L,"\"old\"",GalleryRangePolicy.hash(old),hash)
+        val rebound=checkNotNull(GalleryV11RangePolicy.rebindVerifiedExact(pin,next,hash,20L,"\"new\""))
+        assertEquals(8L,rebound.offset);assertEquals("\"new\"",rebound.etag)
+        assertNull(GalleryV11RangePolicy.atTarget(rebound,old))
+        assertEquals(GalleryV11RangeWindow(8L,20L,20L),GalleryV11RangePolicy.window(rebound,206,rebound.etag,next,"bytes 8-19/20",12L,null))
+        assertNull(GalleryV11RangePolicy.window(rebound,206,"\"old\"",next,"bytes 8-19/20",12L,null))
+        assertNull(GalleryV11RangePolicy.window(rebound,206,rebound.etag,next,"bytes 7-19/20",13L,null))
+        assertNull(GalleryV11RangePolicy.rebindVerifiedExact(pin.copy(wholeSha256=null),next,hash,20L,null))
+        assertNull(GalleryV11RangePolicy.rebindVerifiedExact(pin,next,"b".repeat(64),20L,null))
+        assertNull(GalleryV11RangePolicy.rebindVerifiedExact(pin,next,hash,21L,null))
+        assertNull(GalleryV11RangePolicy.rebindVerifiedExact(pin,"http://publisher.example/file",hash,20L,null))
+        assertNull(GalleryV11RangePolicy.rebindVerifiedExact(pin,next+"#other",hash,20L,null))
+        val digestOnly=checkNotNull(GalleryV11RangePolicy.rebindVerifiedExact(pin,next,hash,20L,null))
+        assertNull(digestOnly.etag);assertNotNull(GalleryV11RangePolicy.window(digestOnly,206,null,next,"bytes 8-19/20",12L,null))
+        fun sha(b:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString(""){"%02x".format(it)}
+        assertEquals(hash,sha(prefix+bytes.copyOfRange(8,20)))
+        assertNotEquals(hash,sha(prefix+bytes.copyOfRange(8,20).apply{this[0]=0}))
+    }
+
 }

@@ -288,7 +288,7 @@ internal class AdaptiveProviderTransport(
         }
         val initial=request(candidate.url,candidate.page,range=true).read{readPrefix(it,null)}?:return null
         if(initial.bytes.isEmpty())return null
-        verifyPrefix(candidate,initial.type,initial.name,initial.bytes,initial.total,initial.tag)?.let{return it}
+        verifyPrefix(candidate,initial.type,initial.name,initial.bytes,initial.total,initial.tag)?.let{return it.copy(effectiveAddress=initial.address)}
         val total=initial.total?:return null
         val tag=initial.tag?:return null
         val target=minOf(PROBE_BYTES.toLong(),total).toInt()
@@ -306,7 +306,7 @@ internal class AdaptiveProviderTransport(
             if(following.type!=initial.type||following.bytes.isEmpty()||following.bytes.size>target-received)return null
             following.bytes.copyInto(prefix,destinationOffset=received);received+=following.bytes.size
             if(received>=inspectAt||received==target){
-                verifyPrefix(candidate,initial.type,initial.name,prefix.copyOf(received),total,tag)?.let{return it}
+                verifyPrefix(candidate,initial.type,initial.name,prefix.copyOf(received),total,tag)?.let{return it.copy(effectiveAddress=initial.address)}
                 inspectAt=minOf(target,maxOf(received*2,received+256))
             }
         }

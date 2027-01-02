@@ -130,6 +130,8 @@ jobs:
                                   includeTestsMatching '*NexusNeutralAnimationDatasetTest'
                                   includeTestsMatching '*NexusNeutralVoiceDatasetTest'
                                   includeTestsMatching '*NexusDownloadV11AgentHttpTest'
+                                  includeTestsMatching '*GalleryRangePolicyTest'
+                                  includeTestsMatching '*NexusDownloadV11ExactRefreshTest'
                                   includeTestsMatching '*NexusDownloadV11AdaptiveBookTest'
                                   includeTestsMatching '*NexusDownloadSharedResourceTest'
                                   includeTestsMatching '*NexusDownloadV11SpecialistTest'
@@ -245,6 +247,7 @@ jobs:
         if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
         run: |
           python3 scripts/test_nexus_v11_recovery_security.py
+          python3 scripts/test_nexus_exact_locator_recovery.py
           python3 scripts/test_creator_teaching_intake.py
           python3 scripts/test_nexus_semantic_inference_recovery.py
           python3 scripts/test_nexus_download_cost_evidence.py

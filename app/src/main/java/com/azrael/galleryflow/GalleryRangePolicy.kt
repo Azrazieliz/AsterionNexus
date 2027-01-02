@@ -105,6 +105,17 @@ internal object GalleryV11RangePolicy{
         valid(it)&&it.offset>0L&&it.urlHash==GalleryRangePolicy.hash(address)&&
             '#' !in address&&AdaptiveProviderUrl.parse(address)!=null
     }
+    /** Rebind only an already sealed prefix with the same independently
+     * declared whole SHA and extent after the selected source has positively
+     * resolved the new effective resource. An old entity tag alone is never
+     * transferable to another URL; complete digest verification still gates
+     * admission. Callers must verify the private prefix before using this. */
+    fun rebindVerifiedExact(pin:GalleryV11RangePin,address:String,exactSha:String?,exactBytes:Long?,observedTag:String?):GalleryV11RangePin?{
+        if(!valid(pin)||pin.offset<=0||digest(exactSha)!=pin.wholeSha256||pin.wholeSha256==null||exactBytes!=pin.total||
+            '#' in address)return null
+        val exact=AdaptiveProviderUrl.parse(address)?:return null
+        return pin.copy(urlHash=GalleryRangePolicy.hash(exact.toString()),etag=observedTag?.takeIf(GalleryRangePolicy::strong))
+    }
     fun newPin(response:GalleryMediaResponse,total:Long,exactSha:String?):GalleryV11RangePin?{
         val sha=digest(exactSha)
         val tag=response.entityTag?.takeIf(GalleryRangePolicy::strong)
