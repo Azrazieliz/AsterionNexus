@@ -30,9 +30,114 @@ jobs:
           test -s libasterion_store.so
           file libasterion_store.so
           printf 'Exact 62f0ff4 host diagnostic library only. No Android execution, installation, or APK.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Materialize independently verified bounded transport shards
+        id: split
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/nexus-native-ffi"
+          out="$RUNNER_TEMP/nexus-host-transport"
+          mkdir -p "$out"
+          cp "$src/native-tree.txt" "$src/library.sha256" "$out/"
+          gzip -1 -c "$src/libasterion_store.so" | split -b 24000000 -d -a 2 - "$out/part-"
+          cd "$out"
+          sha256sum part-* > parts.sha256
+          cat part-* | gzip -dc | sha256sum > reconstructed.sha256
+          expected=$(cut -d' ' -f1 library.sha256)
+          actual=$(cut -d' ' -f1 reconstructed.sha256)
+          test "$actual" = "$expected"
+          count=$(find . -maxdepth 1 -name 'part-*' | wc -l)
+          test "$count" -gt 0 && test "$count" -le 12
+          echo "count=$count" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: nexus-host-ffi-62f0ff4-exact
-          path: ${{ runner.temp }}/nexus-native-ffi/
+          name: nexus-host-ffi-62f0ff4-manifest
+          path: |
+            ${{ runner.temp }}/nexus-host-transport/*.sha256
+            ${{ runner.temp }}/nexus-host-transport/native-tree.txt
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 0 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-00
+          path: ${{ runner.temp }}/nexus-host-transport/part-00
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 1 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-01
+          path: ${{ runner.temp }}/nexus-host-transport/part-01
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 2 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-02
+          path: ${{ runner.temp }}/nexus-host-transport/part-02
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 3 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-03
+          path: ${{ runner.temp }}/nexus-host-transport/part-03
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 4 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-04
+          path: ${{ runner.temp }}/nexus-host-transport/part-04
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 5 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-05
+          path: ${{ runner.temp }}/nexus-host-transport/part-05
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 6 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-06
+          path: ${{ runner.temp }}/nexus-host-transport/part-06
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 7 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-07
+          path: ${{ runner.temp }}/nexus-host-transport/part-07
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 8 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-08
+          path: ${{ runner.temp }}/nexus-host-transport/part-08
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 9 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-09
+          path: ${{ runner.temp }}/nexus-host-transport/part-09
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 10 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-10
+          path: ${{ runner.temp }}/nexus-host-transport/part-10
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ fromJSON(steps.split.outputs.count) > 11 }}
+        with:
+          name: nexus-host-ffi-62f0ff4-part-11
+          path: ${{ runner.temp }}/nexus-host-transport/part-11
           if-no-files-found: error
           retention-days: 7

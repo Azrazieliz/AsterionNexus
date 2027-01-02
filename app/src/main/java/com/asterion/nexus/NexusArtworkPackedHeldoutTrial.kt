@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
@@ -92,70 +93,110 @@ internal object NexusArtworkPackedHeldoutTrial {
             return JSONObject().put("originalWidth",w).put("originalHeight",h).put("x",x).put("y",y).put("validWidth",actualW).put("validHeight",actualH) to data
         }finally{decoder.recycle()}
     }
-    private fun sources(c:Context,g:NexusNativeAcquisition.Grant,grid:Grid,signal:CancellationSignal,partition:String="sealed",limit:Int?=2):List<Source>{
+    private fun overview(original:File,grid:Grid,signal:CancellationSignal):Pair<JSONObject,ByteArray>{
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true;inScaled=false}
+        BitmapFactory.decodeFile(original.path,bounds);val w=bounds.outWidth;val h=bounds.outHeight;require(w>0&&h>0)
+        val (validW,validH)=NexusArtworkPackedHeldoutMetrics.fitOverview(w,h,grid.w,grid.h)
+        val sample=Integer.highestOneBit(maxOf(1,w/validW,h/validH))
+        val bitmap=checkNotNull(BitmapFactory.decodeFile(original.path,BitmapFactory.Options().apply{inScaled=false;inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888}))
+        var projection:Bitmap?=null
+        try{
+            signal.throwIfCanceled()
+            val observed=if(bitmap.width==validW&&bitmap.height==validH)bitmap else Bitmap.createScaledBitmap(bitmap,validW,validH,true).also{projection=it}
+            val data=ByteArray(Math.multiplyExact(Math.multiplyExact(grid.w,grid.h),4));val row=IntArray(validW)
+            for(y in 0 until validH){signal.throwIfCanceled();observed.getPixels(row,0,validW,0,y,validW,1)
+                for(x in 0 until validW){val argb=row[x];val i=(y*grid.w+x)*4
+                    data[i]=(argb shr 16).toByte();data[i+1]=(argb shr 8).toByte();data[i+2]=argb.toByte();data[i+3]=(argb ushr 24).toByte()}}
+            return JSONObject().put("originalWidth",w).put("originalHeight",h).put("x",0).put("y",0)
+                .put("validWidth",validW).put("validHeight",validH).put("wholeOriginalAspectPreserved",true)
+                .put("nativeDecoderSample",sample) to data
+        }finally{projection?.takeIf{it!==bitmap}?.recycle();bitmap.recycle()}
+    }
+    private fun streamSources(c:Context,g:NexusNativeAcquisition.Grant,grid:Grid,signal:CancellationSignal,partition:String,limit:Int?,neutral:Boolean,consume:(Source)->Unit){
         require(partition in setOf("sealed","development"))
         val binding=g.evaluationBindings.getJSONObject(partition).getJSONObject("artwork")
         val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
         val selection=binding.getString("selectionDigest")
         val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")));NexusNativePreparation.requireLiveConnection(c,record,true)
-        return NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val observed=store.requireObservedAdmission(client,inventory,snapshot)
             require(observed.getString("digest")==selection&&observed.getString("revision")==binding.getString("snapshotRevision")&&
                 observed.getLong("count")==binding.getLong("selectionCount")&&observed.getJSONObject("artworkPartition").getString("role")==partition)
             val count=binding.getLong("selectionCount");require(count>0)
             val start=p.digest("$selection/native-packed-heldout").take(15).toLong(16)%count
-            val used=mutableSetOf<String>();val out=mutableListOf<Source>()
-            var searched=0L
-            while(searched<count&&(limit==null||out.size<limit)){
+            val used=mutableSetOf<String>();var searched=0L
+            while(searched<count&&(limit==null||used.size<limit)){
                 signal.throwIfCanceled();val ordinal=if(searched<count-start)start+searched else searched-(count-start);searched++
                 val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
                 val originalSha=asset.getString("originalSha256");val size=asset.getLong("originalBytes")
                 require(p.sha.matches(originalSha)&&size>0)
                 if(!used.add(originalSha))continue
-                val key=p.digest("$SCHEMA/$originalSha/$size/${grid.w}/${grid.h}/${grid.scale}"+(if(partition=="sealed")"" else "/$partition"))
-                val dir=directory(c,key);val sourceFile=File(dir,"reference.rgba");val proofFile=AtomicFile(File(dir,"source.signed"))
-                val bytes=Math.multiplyExact(Math.multiplyExact(grid.w,grid.h),4)
-                val old=NexusPhoneReview.load(proofFile)
-                val (proof,ref)=if(old!=null){
-                    require(old.getString("key")==key&&old.getString("originalSha256")==originalSha&&old.getLong("originalBytes")==size&&
-                        old.getInt("gridWidth")==grid.w&&old.getInt("gridHeight")==grid.h&&old.getString("partition")==partition)
-                    old to checkedBytes(sourceFile,bytes,old.getString("referenceSha256"),signal)
-                }else{
+                // Both independent observation scales derive from the same
+                // verified original, staged at most once in this iteration.
+                // No file is staged when every exact derivative is retained.
+                var temporary:File?=null
+                fun staged():File{
+                    temporary?.let{return it}
                     require(size<=NexusPhoneBudget.spendable(c.cacheDir))
                     var lease=store.snapshot(snapshot);if(lease.getLong("expiresAtEpochMs")<=System.currentTimeMillis()+30_000){lease=client.renew(lease);store.retain(lease)}
-                    val tmp=File.createTempFile("packed-heldout-",".original",c.cacheDir).canonicalFile
-                    try{
-                        client.original(lease,asset,"library_read",signal).use{original->
-                            val digest=MessageDigest.getInstance("SHA-256");var received=0L
-                            FileInputStream("/proc/self/fd/"+original.descriptor()).use{input->tmp.outputStream().use{output->
-                                val block=ByteArray(128*1024)
-                                while(true){signal.throwIfCanceled();val n=input.read(block);if(n<0)break;require(n>0&&n<=size-received);digest.update(block,0,n);output.write(block,0,n);received+=n}
-                                output.fd.sync()
-                            }}
-                            require(received==size&&p.hex(digest.digest())==originalSha);original.checkLive()
+                    val tmp=File.createTempFile("packed-heldout-",".original",c.cacheDir).canonicalFile;temporary=tmp
+                    client.original(lease,asset,"library_read",signal).use{original->
+                        val digest=MessageDigest.getInstance("SHA-256");var received=0L
+                        FileInputStream("/proc/self/fd/"+original.descriptor()).use{input->tmp.outputStream().use{output->
+                            val block=ByteArray(128*1024)
+                            while(true){signal.throwIfCanceled();val n=input.read(block);if(n<0)break;require(n>0&&n<=size-received);digest.update(block,0,n);output.write(block,0,n);received+=n}
+                            output.fd.sync()
+                        }}
+                        require(received==size&&p.hex(digest.digest())==originalSha);original.checkLive()
+                    }
+                    return tmp
+                }
+                try{
+                    var wholeFits=false
+                    for(kind in if(neutral)listOf("detail","overview") else listOf("detail")){
+                        if(kind=="overview"&&wholeFits)continue
+                        val key=p.digest("$SCHEMA/$originalSha/$size/${grid.w}/${grid.h}/${grid.scale}"+(if(partition=="sealed")"" else "/$partition")+(if(neutral)"/public-valid-scale/2/$kind" else ""))
+                        val dir=directory(c,key);val sourceFile=File(dir,"reference.rgba");val proofFile=AtomicFile(File(dir,"source.signed"))
+                        val bytes=Math.multiplyExact(Math.multiplyExact(grid.w,grid.h),4)
+                        val old=NexusPhoneReview.load(proofFile)
+                        val (proof,ref)=if(old!=null){
+                            require(old.getString("key")==key&&old.getString("originalSha256")==originalSha&&old.getLong("originalBytes")==size&&
+                                old.getInt("gridWidth")==grid.w&&old.getInt("gridHeight")==grid.h&&old.getString("partition")==partition&&(!neutral||old.getString("sourceScale")==kind))
+                            old to checkedBytes(sourceFile,bytes,old.getString("referenceSha256"),signal)
+                        }else{
+                            val (extent,data)=if(kind=="overview")overview(staged(),grid,signal)else sample(c,staged(),grid,originalSha,signal)
+                            val proof=extent.put("schema",SCHEMA).put("key",key).put("partition",partition).put("selectionDigest",selection).put("ordinal",ordinal)
+                                .put("originalSha256",originalSha).put("originalBytes",size).put("referenceSha256",sha(data)).put("gridWidth",grid.w).put("gridHeight",grid.h)
+                            if(neutral)proof.put("sourceScale",kind)
+                            atomic(sourceFile,data);NexusPhoneReview.save(proofFile,proof);proof to data
                         }
-                        val (extent,data)=sample(c,tmp,grid,originalSha,signal)
-                        val proof=extent.put("schema",SCHEMA).put("key",key).put("partition",partition).put("selectionDigest",selection).put("ordinal",ordinal)
-                            .put("originalSha256",originalSha).put("originalBytes",size).put("referenceSha256",sha(data)).put("gridWidth",grid.w).put("gridHeight",grid.h)
-                        atomic(sourceFile,data);NexusPhoneReview.save(proofFile,proof);proof to data
-                    }finally{tmp.delete()}
-                }
-                val conditionFile=File(dir,"condition.rgba");val conditionProof=AtomicFile(File(dir,"condition.signed"))
-                val cp=NexusPhoneReview.load(conditionProof)
-                val condition=if(cp!=null){
-                    require(cp.getString("source")==proof.getString("referenceSha256")&&cp.getInt("scale")==grid.scale)
-                    checkedBytes(conditionFile,bytes,cp.getString("sha256"),signal)
-                }else NexusArtworkPackedHeldoutMetrics.condition(ref,grid.w,grid.h,grid.scale).also{data->
-                    atomic(conditionFile,data);NexusPhoneReview.save(conditionProof,JSONObject().put("source",proof.getString("referenceSha256")).put("scale",grid.scale).put("sha256",sha(data)))
-                }
-                out.add(Source(key,p.copy(proof).put("retainedReferenceFromSelection",proof.getString("selectionDigest"))
-                    .put("selectionDigest",selection).put("ordinal",ordinal).put("originalTransferRepeated",false).put("referenceCacheReused",old!=null)
-                    .put("conditionSha256",sha(condition)).put("referenceFinePixelsSupplied",false),ref,condition))
+                        wholeFits=kind=="detail"&&proof.getInt("originalWidth")<=grid.w&&proof.getInt("originalHeight")<=grid.h
+                        val conditionFile=File(dir,"condition.rgba");val conditionProof=AtomicFile(File(dir,"condition.signed"))
+                        val validW=if(neutral)proof.getInt("validWidth")else grid.w;val validH=if(neutral)proof.getInt("validHeight")else grid.h
+                        val cp=NexusPhoneReview.load(conditionProof)
+                        val condition=if(cp!=null){
+                            require(cp.getString("source")==proof.getString("referenceSha256")&&cp.getInt("scale")==grid.scale&&
+                                (!neutral||cp.getInt("validWidth")==validW&&cp.getInt("validHeight")==validH))
+                            checkedBytes(conditionFile,bytes,cp.getString("sha256"),signal)
+                        }else NexusArtworkPackedHeldoutMetrics.condition(ref,grid.w,grid.h,grid.scale,validW,validH).also{data->
+                            atomic(conditionFile,data);NexusPhoneReview.save(conditionProof,JSONObject().put("source",proof.getString("referenceSha256")).put("scale",grid.scale)
+                                .put("sha256",sha(data)).also{if(neutral)it.put("validWidth",validW).put("validHeight",validH)})
+                        }
+                        val observedProof=p.copy(proof).put("retainedReferenceFromSelection",proof.getString("selectionDigest"))
+                            .put("selectionDigest",selection).put("ordinal",ordinal).put("originalTransferRepeated",false).put("referenceCacheReused",old!=null)
+                            .put("conditionSha256",sha(condition)).put("referenceFinePixelsSupplied",false)
+                        if(neutral)observedProof.put("observedScales",JSONArray(if(wholeFits)listOf("detail","overview")else listOf(kind)))
+                        consume(Source(key,observedProof,ref,condition))
+                    }
+                }finally{temporary?.delete()}
             }
-            // The currently retained independent original census is checked
-            // again on every run even when all cropped bytes are cached.
-            NexusNativePreparation.requireLiveConnection(c,record,true);out
+            // Every retained selection remains live even when derivatives
+            // are read directly from the independent local cache.
+            NexusNativePreparation.requireLiveConnection(c,record,true)
         }}
+    }
+    private fun sources(c:Context,g:NexusNativeAcquisition.Grant,grid:Grid,signal:CancellationSignal,partition:String="sealed",limit:Int?=2):List<Source>{
+        val out=mutableListOf<Source>();streamSources(c,g,grid,signal,partition,limit,false){out.add(it)};return out
     }
     private fun arm(c:Context,pin:NexusPrivateReviewSource.Binding,grid:Grid,source:Source,native:NativePackage,signal:CancellationSignal):JSONObject{
         val seed=p.digest("${source.key}/same-packed-enhancement")
@@ -197,25 +238,30 @@ internal object NexusArtworkPackedHeldoutTrial {
         save(c,id,"running","Testing the acquired native visual reconstruction on independent public originals")
         val observed=NexusArtworkPrivateReview.read(c,opener,signal){native->
             val grid=inspect(native,opener.pin,emptySet(),allowBase=true)
-            val all=listOf("development","sealed").flatMap{partition->sources(c,g,grid,signal,partition,limit=null)}
-            require(all.map{it.proof.getString("partition")}.toSet()==setOf("development","sealed")&&all.distinctBy{it.proof.getString("originalSha256")}.size==all.size)
-            val rows=JSONArray();var improved=true
-            for(source in all){signal.throwIfCanceled()
+            val rows=JSONArray();val admission=NexusArtworkPackedHeldoutMetrics.IndependentAdmission()
+            val populations=linkedMapOf<String,String>();val scales=linkedMapOf<String,MutableSet<String>>()
+            for(partition in listOf("development","sealed"))streamSources(c,g,grid,signal,partition,limit=null,neutral=true){source->
+                signal.throwIfCanceled();val original=source.proof.getString("originalSha256")
+                require(populations.putIfAbsent(original,partition).let{it==null||it==partition})
+                val covered=scales.getOrPut(original){mutableSetOf()};val observedScales=source.proof.getJSONArray("observedScales")
+                for(i in 0 until observedScales.length())require(covered.add(observedScales.getString(i)))
                 val baseline=NexusArtworkPackedHeldoutMetrics.measure(source.reference,source.condition,grid.w,grid.h,
                     source.proof.getInt("validWidth"),source.proof.getInt("validHeight"),signal::throwIfCanceled)
                 val after=arm(c,opener.pin,grid,source,native,signal)
                 val comparison=NexusArtworkPackedHeldoutMetrics.compare(baseline,after.getJSONObject("metrics"))
                 rows.put(JSONObject().put("source",source.proof).put("before",baseline).put("after",after).put("change",comparison))
-                improved=improved&&comparison.getBoolean("clearlyBetter")
+                admission.include(comparison)
             }
+            require(populations.values.toSet()==setOf("development","sealed")&&scales.values.all{it==setOf("overview","detail")})
             JSONObject().put("schema","nexus.initial-public-visual-observation/1").put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
                 .put("corpusSha256",NexusNeutralVisualDataset.SHA).put("observations",rows).put("nativePackedTexture",grid.packed)
-                .put("localReconstructionNonRegression",improved).put("baseline","area-reduced-bilinear-original")
+                .put("wholeCompositionAndNativeDetail",true).put("distinctHeldOriginals",populations.size)
+                .put("localReconstructionNonRegression",admission.qualified()).put("baseline","area-reduced-bilinear-valid-original/2")
                 .put("generalArtisticQualityEstablished",false).put("semanticIdentityEstablished",false).put("activationAuthorized",false)
         }
         NexusArtworkPrivateReview.requireSame(c,opener,signal)
         save(c,id,"complete",if(observed.getBoolean("localReconstructionNonRegression"))"Independent public-image reconstruction improved; general artistic quality remains unqualified."
-            else "Independent public-image reconstruction did not surpass the simple baseline on every held work. Candidate retained privately.",observed)
+            else "Independent public-image reconstruction did not establish a clear gain without regression across both observation scales and all held works. Candidate retained privately.",observed)
     }
 
     fun run(c:Context,id:String,signal:CancellationSignal){

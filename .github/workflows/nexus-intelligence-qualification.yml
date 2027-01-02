@@ -105,6 +105,7 @@ jobs:
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusArtworkVisitCoverageTest'
+                                  includeTestsMatching '*NexusArtworkPackedHeldoutMetricsTest'
                                   includeTestsMatching '*NexusArtworkTrainingSetupTest'
                                   includeTestsMatching '*NexusDownloadPreferenceIdentityTest'
                                   includeTestsMatching '*NexusDownloadSourceReviewIdentityTest'
@@ -167,7 +168,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkPackedHeldoutMetricsTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
               names.add('CoreE08InferredImageObservationsTest')
           ran = set()
           executed = 0
@@ -348,6 +349,8 @@ jobs:
               composed_dynamic_morph_validates_actual_skinned_faces_and_rejects_new_collapse
               covariance_tied_surfaces_use_geometric_facet_frames_without_weakening_field_evidence
               mixed_positional_basis_qualifies_independent_regions_and_full_rank_only
+              cubic_original_morph_retargets_and_composes_with_exact_portable_readback
+              overlapping_cubic_positional_weights_retain_authored_tangents_and_step_events
               cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
               fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
               nonconsecutive_actual_pulse_survives_offbeats_missing_attack_and_exact_recovery
