@@ -32,6 +32,16 @@ public final class NexusDocumentComprehension {
         default void verify()throws Exception{}
     }
     private static long grant(){Runtime rt=Runtime.getRuntime();long free=rt.maxMemory()-(rt.totalMemory()-rt.freeMemory());return Math.max(16384L,Math.min(free/12,rt.maxMemory()/24));}
+    private static NexusDocumentMeasureLedger.Factory measureLedger(Context context){
+        if(context==null)return null;Context app=context.getApplicationContext();
+        return (memory,cancellation)->{
+            // Borrow the existing private scratch lease. The ledger unlinks
+            // its files before writing any exact identity or decimal value;
+            // no document-derived row survives an interrupted process.
+            NexusSpreadsheetStream.Scratch lease=new NexusSpreadsheetStream.Scratch(app,"document-measure-sessions");
+            return NexusDocumentMeasureLedger.open(lease.directory,()->NexusPhoneBudget.INSTANCE.spendable(lease.directory),memory,cancellation,lease);
+        };
+    }
     private static int[] range(int count,int first,int last)throws IOException{
         if(count<1)throw new IOException("No readable sections are available in this original.");
         if(first==-1&&last==-1)return new int[]{0,count-1};
@@ -62,7 +72,7 @@ public final class NexusDocumentComprehension {
         Objects.requireNonNull(source);Objects.requireNonNull(cancellation);cancellation.throwIfCanceled();source.verify();int count=source.count();int[] bounds=range(count,firstSection,lastSection);
         long analysisGrant=grant();NexusDocumentComprehensionCore.ProgressiveContext ranking=app==null?null:(q,selected,projection)->NexusDocumentComprehensionNative.progressive(app.getApplicationContext(),q,selected,projection,cancellation,Math.max(8192L,analysisGrant/3));
         return result(NexusDocumentComprehensionCore.analyzeProgressively(receive->scan(source,bounds[0],bounds[1],receive,cancellation),question,priorQuestion,
-            NexusDocumentComprehensionCore.Detail.parse(detail),analysisGrant,ranking,cancellation::throwIfCanceled),count,bounds[0],bounds[1]);
+            NexusDocumentComprehensionCore.Detail.parse(detail),analysisGrant,ranking,cancellation::throwIfCanceled,measureLedger(app)),count,bounds[0],bounds[1]);
     }
     private record BookStamp(long stamp,int total,String state,String profile){}
     private record Section(String title,String coverage,long codePoints,long utf16){}
@@ -184,7 +194,7 @@ public final class NexusDocumentComprehension {
             if(!source.grid())return analyze(context,source,firstSection,lastSection,question,priorQuestion,detail,cancellation);
             int[] range=range(source.count(),firstSection,lastSection);long analysisGrant=grant();NexusDocumentComprehensionCore.ProgressiveContext ranking=(q,selected,projection)->NexusDocumentComprehensionNative.progressive(context.getApplicationContext(),q,selected,projection,cancellation,Math.max(8192L,analysisGrant/3));
             return result(NexusDocumentComprehensionCore.analyzeProgressively(receiver->source.scanGrid(range[0],range[1],receiver),question,priorQuestion,
-                NexusDocumentComprehensionCore.Detail.parse(detail),analysisGrant,ranking,cancellation::throwIfCanceled),source.count(),range[0],range[1]);
+                NexusDocumentComprehensionCore.Detail.parse(detail),analysisGrant,ranking,cancellation::throwIfCanceled,measureLedger(context)),source.count(),range[0],range[1]);
         }
     }
 }

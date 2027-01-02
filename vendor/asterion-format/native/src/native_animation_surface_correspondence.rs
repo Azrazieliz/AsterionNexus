@@ -39,7 +39,7 @@ pub(super) fn measured_principal_frame(triangles:impl IntoIterator<Item=[Vec3;3]
             // Exact surface-integral law for a uniformly sampled triangle:
             // E[p_i p_j]=(sum(p_i)*sum(p_j)+sum(p_i*p_j))/12.
             second[i][j]+=area*(sum[i]*sum[j]+p.iter().map(|p|p[i]*p[j]).sum::<f64>())/12.;
-        }
+        }}
     }
     if mass<=0.||!mass.is_finite(){return Ok(None)}
     let center=scale(first,1./mass);

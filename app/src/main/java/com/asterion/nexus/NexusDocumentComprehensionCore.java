@@ -385,15 +385,17 @@ final class NexusDocumentComprehensionCore {
             return List.of(new Quantity(measured,unit,item.anchor(),fact.subject(),"",!fact.qualification().isEmpty(),List.of()));}
         return List.of();
     }
-    private static final class Amounts {
+    private static final class Amounts implements AutoCloseable {
         long count;BigDecimal sum=BigDecimal.ZERO;String unit,tableMetric,firstUnit;boolean conflict,qualified,duplicates,converted,resourceLimited,incompleteGrid;
         private record Key(CellIdentity cell,String statement){}
         private record Seen(BigDecimal base,String dimension){}
         Quantity first,last,min,max;
         final LinkedHashMap<Key,Quantity> proofs=new LinkedHashMap<>();
         final Map<Key,Seen> seen=new HashMap<>();
-        final long limit;long retained;
-        Amounts(long grant){limit=Math.max(4096,grant);}
+        final long limit;final NexusDocumentMeasureLedger.Factory ledgerFactory;final Runnable cancellation;long retained,identityRetained;
+        NexusDocumentMeasureLedger ledger;
+        Amounts(long grant,NexusDocumentMeasureLedger.Factory ledgerFactory,Runnable cancellation){limit=Math.max(4096,grant);this.ledgerFactory=ledgerFactory;this.cancellation=cancellation;}
+        public void close()throws java.io.IOException{if(ledger!=null)ledger.close();}
         private static long proofCost(Key key,Quantity value){
             return 512L+2L*(value.label().length()+value.anchor().source().length()+value.anchor().title().length())+
                 value.context().stream().mapToLong(a->256L+2L*(a.source().length()+a.title().length())).sum();
@@ -406,8 +408,27 @@ final class NexusDocumentComprehensionCore {
                 var it=proofs.entrySet().iterator();var entry=it.next();
                 retained-=proofCost(entry.getKey(),entry.getValue());it.remove();
             }
-            if(required>limit-retained){resourceLimited=true;return false;}
+            if(required>limit-retained)return false;
             retained+=required;return true;
+        }
+        private NexusDocumentMeasureLedger.Entry disk(Key key,Seen value)throws java.io.IOException{
+            CellIdentity cell=key.cell();return ledger.observe(cell==null?null:cell.table(),cell==null?0:cell.row(),cell==null?0:cell.column(),key.statement(),value.base(),value.dimension());
+        }
+        private boolean spill(){
+            if(ledgerFactory==null)return false;
+            try{
+                ledger=ledgerFactory.open(limit/2,cancellation);
+                for(var entry:seen.entrySet())if(disk(entry.getKey(),entry.getValue())!=NexusDocumentMeasureLedger.Entry.NEW)throw new java.io.IOException("Duplicate exact measure during spill");
+                if(ledger.count()!=seen.size())throw new java.io.IOException("Incomplete exact measure spill");
+                seen.clear();retained-=identityRetained;identityRetained=0;
+                // The remainder stays available for exact decimal arithmetic
+                // and condensed citations; disk does not excuse a large
+                // in-memory key or decimal operation.
+                return reserve(limit/2);
+            }catch(java.io.InterruptedIOException cancelled){throw new java.io.UncheckedIOException(cancelled);}
+            catch(java.io.IOException unavailable){
+                if(ledger!=null)try{ledger.close();}catch(java.io.IOException cleanup){unavailable.addSuppressed(cleanup);}ledger=null;return false;
+            }
         }
         private static long alignedDigits(BigDecimal a,BigDecimal b){
             long scale=Math.max(a.scale(),b.scale());
@@ -424,14 +445,24 @@ final class NexusDocumentComprehensionCore {
             BigDecimal base;
             try{base=baseValue(value);}catch(ArithmeticException unsupported){resourceLimited=true;return;}
             String dimension=scale(value.unit()).dimension();
-            Seen prior=seen.get(key);
-            if(prior!=null){duplicates=true;if(!prior.dimension().equals(dimension)||prior.base().compareTo(base)!=0)conflict=true;return;}
-            // One exact coordinate is one cell, even when two distinct rows
-            // have the same visible label; repeated prose uses its subject.
-            long identityCost=224L+2L*(key.statement().length()+dimension.length()+
-                (key.cell()==null?0:key.cell().table().length()))+(long)base.precision();
-            if(!reserve(identityCost))return;
-            seen.put(key,new Seen(base,dimension));
+            Seen current=new Seen(base,dimension);
+            if(ledger==null){
+                Seen prior=seen.get(key);
+                if(prior!=null){duplicates=true;if(!prior.dimension().equals(dimension)||prior.base().compareTo(base)!=0)conflict=true;return;}
+                // One exact coordinate is one cell, even when two distinct rows
+                // have the same visible label; repeated prose uses its subject.
+                long identityCost=224L+2L*(key.statement().length()+dimension.length()+
+                    (key.cell()==null?0:key.cell().table().length()))+(long)base.precision();
+                if(reserve(identityCost)){seen.put(key,current);identityRetained+=identityCost;}
+                else if(!spill()){resourceLimited=true;return;}
+            }
+            if(ledger!=null){
+                try{
+                    var existing=disk(key,current);
+                    if(existing!=NexusDocumentMeasureLedger.Entry.NEW){duplicates=true;if(existing==NexusDocumentMeasureLedger.Entry.CONFLICT)conflict=true;return;}
+                }catch(java.io.InterruptedIOException cancelled){throw new java.io.UncheckedIOException(cancelled);}
+                catch(java.io.IOException unavailable){resourceLimited=true;return;}
+            }
             long cost=proofCost(key,value);
             if(cost<=limit-retained){proofs.put(key,value);retained+=cost;}
             if(firstUnit==null){firstUnit=value.unit();unit=firstUnit;}
@@ -459,14 +490,14 @@ final class NexusDocumentComprehensionCore {
         List<Anchor> cite(){LinkedHashSet<Anchor> out=new LinkedHashSet<>();if(first!=null){out.addAll(first.context());out.add(first.anchor());}
             for(Quantity row:proofs.values()){out.addAll(row.context());out.add(row.anchor());}if(last!=null){out.addAll(last.context());out.add(last.anchor());}return List.copyOf(out);}
     }
-    private static final class Reading {
+    private static final class Reading implements AutoCloseable {
         final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;
         long points,units,uncertain;int sections,previousSection=-1;Fact champion;boolean sectionUncertain;
         final long contextGrant,reportGrant;final PositionEvidence positions;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
         final Set<String> requiredChoice,observedChoice=new HashSet<>();final NexusDocumentDialogue dialogue;
         final PriorityQueue<Reported> reports=new PriorityQueue<>(Comparator.comparingDouble(Reported::score).thenComparing((Reported r)->r.report().witness().section(),Comparator.reverseOrder()).thenComparing((Reported r)->r.report().witness().startCodePoint(),Comparator.reverseOrder()));long reportBytes;
         boolean missingChoice(){return !observedChoice.containsAll(requiredChoice);}
-        Reading(String query,String prior,long grant){question=query==null?"":query.strip();mode=qmode(question);
+        Reading(String query,String prior,long grant,NexusDocumentMeasureLedger.Factory ledgerFactory,Runnable cancellation){question=query==null?"":query.strip();mode=qmode(question);
             currentWanted=terms(question);String lowered=folded(question);
             contextGrant=Math.max(1024L,grant/24);positions=new PositionEvidence(Math.max(1024L,grant/24));reportGrant=Math.max(1024L,grant/48);dialogue=new NexusDocumentDialogue(Math.max(1024L,grant/48),this::report);
             Matcher explicitChoice=EXPLICIT_CHOICE.matcher(question);requiredChoice=explicitChoice.find()?terms(explicitChoice.group(1)):Set.of();uncertaintyQuestion=lowered.matches("(?s).*\\b(unqualified|unverified|untested|uncertain|unknown|limitations?|missing|unavailable|not established|not proven|not tested|not verified)\\b.*");
@@ -475,7 +506,8 @@ final class NexusDocumentComprehensionCore {
             // Native encoding may use the previous *question* as explicitly
             // scoped retrieval context, never as an answer or source fact.
             nativeQuery=followup?"Current question: "+question+"\nPrevious question (context only): "+prior:question;
-            relevant=new Retained(grant/2);bestBySection=new Retained(grant/8);relations=new Retained(grant/8);amounts=new Amounts(grant/8);}
+            relevant=new Retained(grant/2);bestBySection=new Retained(grant/8);relations=new Retained(grant/8);amounts=new Amounts(grant/8,ledgerFactory,cancellation);}
+        public void close()throws java.io.IOException{amounts.close();}
         void report(NexusDocumentDialogue.Report report){
             if(question.isBlank())return;
             Set<String> speaker=terms(report.speaker()),utterance=terms(report.utterance()),joint=new HashSet<>(speaker);joint.addAll(utterance);
@@ -856,11 +888,20 @@ final class NexusDocumentComprehensionCore {
         out.append("\nSource sections represented in this overview: ").append(mentioned).append(" of ").append(r.sections).append("; ").append(selected.size()).append(" selected source units of ").append(r.units).append(" scanned.");
     }
     static Output analyze(Scan scan,String question,String prior,Detail detail,long memory,ContextRanking context,Runnable cancellation)throws Exception{
-        Reading r=new Reading(question,prior,Math.max(16384L,memory));scan.scan(row->{cancellation.run();r.consume(row);});r.closeSection();r.dialogue.finish();cancellation.run();
-        return finish(r,detail,memory,context,ContextEvidence.empty(),cancellation);
+        return analyze(scan,question,prior,detail,memory,context,cancellation,null);
+    }
+    static Output analyze(Scan scan,String question,String prior,Detail detail,long memory,ContextRanking context,Runnable cancellation,NexusDocumentMeasureLedger.Factory ledger)throws Exception{
+        try(Reading r=new Reading(question,prior,Math.max(16384L,memory),ledger,cancellation)){
+            scan.scan(row->{cancellation.run();r.consume(row);});r.closeSection();r.dialogue.finish();cancellation.run();
+            return finish(r,detail,memory,context,ContextEvidence.empty(),cancellation);
+        }
     }
     static Output analyzeProgressively(Scan scan,String question,String prior,Detail detail,long memory,ProgressiveContext context,Runnable cancellation)throws Exception{
-        Reading r=new Reading(question,prior,Math.max(16384L,memory/2));Consumer<Evidence> projection=row->{cancellation.run();r.consume(row);};
+        return analyzeProgressively(scan,question,prior,detail,memory,context,cancellation,null);
+    }
+    static Output analyzeProgressively(Scan scan,String question,String prior,Detail detail,long memory,ProgressiveContext context,Runnable cancellation,NexusDocumentMeasureLedger.Factory ledger)throws Exception{
+        try(Reading r=new Reading(question,prior,Math.max(16384L,memory/2),ledger,cancellation)){
+        Consumer<Evidence> projection=row->{cancellation.run();r.consume(row);};
         // Exact arithmetic requires only source math; a native pass would
         // neither verify a number nor improve unit conversion. For natural
         // language questions/summary the observer wraps this same single scan.
@@ -868,9 +909,11 @@ final class NexusDocumentComprehensionCore {
         if(context==null||Set.of("sum","average","min","max","percent").contains(r.mode)){scan.scan(projection);acquisition=ContextEvidence.empty();}
         else acquisition=context.evidence(r.nativeQuery,scan,projection);
         r.closeSection();r.dialogue.finish();cancellation.run();return finish(r,detail,memory,null,acquisition==null?ContextEvidence.empty():acquisition,cancellation);
+        }
     }
     private static Output finish(Reading r,Detail detail,long memory,ContextRanking context,ContextEvidence acquisition,Runnable cancellation)throws Exception{
         LinkedHashMap<Anchor,Integer> citations=new LinkedHashMap<>();StringBuilder out=new StringBuilder();String method="source-bound discourse and quantity analysis";
+        if(r.amounts.ledger!=null)method+="; private exact distinct-measure ledger";
         if(acquisition.coverage()!=null){method+="; progressive native evidence";if(!acquisition.claims().isEmpty())method+="; acquired E07 source-bound claims";if(!acquisition.ranks().isEmpty())method+="; acquired E07 contextual ranking";}
         if(r.question.isBlank()){
             synthesizeSummary(r,detail,memory,out,citations);

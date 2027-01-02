@@ -94,6 +94,8 @@ jobs:
                               if (System.getenv('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101') {
                                   includeTestsMatching '*NexusDocumentComprehensionCoreTest'
                                   includeTestsMatching '*NexusDocumentDialogueTest'
+                                  includeTestsMatching '*NexusDocumentMeasureLedgerTest'
+                                  includeTestsMatching '*NexusDocumentMeasureCsvScaleTest'
                                   includeTestsMatching '*NexusDocumentComprehensionNativeTest'
                                   includeTestsMatching '*NexusDocumentPassageSelectorTest'
                                   includeTestsMatching '*NexusDocumentPassageLocationTest'
@@ -106,6 +108,7 @@ jobs:
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
                                   includeTestsMatching '*NexusPreferenceTierScoreTest'
                                   includeTestsMatching '*NexusObservedPreferenceIdentityTest'
+                                  includeTestsMatching '*NexusObservedPreferenceRegressorTest'
                                   includeTestsMatching '*NexusEpubReadingScriptsTest'
                                   includeTestsMatching '*NexusWritingAssertionLessonTest'
                                   includeTestsMatching '*NexusLearnedVisualPriorTest'

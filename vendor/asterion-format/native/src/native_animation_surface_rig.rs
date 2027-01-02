@@ -357,7 +357,7 @@ fn build_fields(source:&Surface,target:&Surface,alignment:Alignment,projected:bo
         // donor vertices, edges and interiors; a target subset or mirror
         // cannot establish a full source-supported rig by moment agreement.
         let back=target_tree.as_ref().ok_or("E_BINDING: actual reciprocal target tree")?;
-        for face in &donor{let normal=face.normal();for coefficient in [[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.],[1./3.;3]]{
+        for face in &donor{let normal=face.normal();for coefficient in [[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.5],[1./3.;3]]{
             b.charge(96,c)?;let p=(0..3).fold(ZERO,|sum,k|add(sum,scale(face.points[k],coefficient[k])));let mut nearest=Nearest::default();back.nearest(p,normal,&target_triangles,false,&mut nearest,b,c)?;
             let Some(hit)=nearest.hit else{return Ok(None)};if hit.distance>EPS||dot(target_triangles[hit.face].normal(),normal)<=0.{return Ok(None);}
             witness.max_reciprocal=witness.max_reciprocal.max(hit.distance);witness.reverse+=1;
