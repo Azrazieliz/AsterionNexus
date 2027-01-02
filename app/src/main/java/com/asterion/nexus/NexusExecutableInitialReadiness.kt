@@ -10,7 +10,10 @@ internal object NexusExecutableInitialReadiness {
         "E05" to "sound","E06" to "voice","E07" to "writing","E08" to "recognition","E09" to "creator")
     data class Ready(val revision:NexusIntegratedExecutables.Revision?,val template:NexusExecutableArchitecture.Template,
                      val acquiredValues:Long?,val acquiredLogicalBytes:Long?,val retainedQualificationReceipt:Boolean,
-                     val phase:String,val detail:String)
+                     val phase:String,val detail:String,val inspectedOperations:List<String>?=null){
+        val signedFileBytes:Long? get()=revision?.binding?.bytes
+    }
+    private data class Inventory(val parameters:NexusExecutableParameterInventory,val operations:List<String>)
     /** A placement in the index or a signed shell is never enough. Verify
      * the admitted native operations and all actual learned descriptors.
      * Legacy editions with no compatible inventory remain usable only
@@ -35,25 +38,31 @@ internal object NexusExecutableInitialReadiness {
         val pin=revision.binding
         val inventory=runCatching {
             val actual=NexusExecutableParameterInventory()
+            val operations=linkedSetOf<String>()
             NexusVisualKnowledge.read(c,pin,signal){native->
                 if(revision.creatorArtworkAdmission!=null)
-                    NexusE09ArtworkAdmission.inspect(native,pin,revision.manifest,actual)
+                    NexusE09ArtworkAdmission.inspect(native,pin,revision.manifest,actual,operations)
                 else {
                     val metadata=JSONObject().put("profile",pin.profile).put("namespace",pin.namespace)
                         .put("revision",pin.revision).put("manifestChunk",revision.manifest)
-                    require(NexusInitialRoutes.observe(metadata,actual,native::request).executable!=null)
+                    val observed=NexusInitialRoutes.observe(metadata,actual,native::request)
+                    require(observed.executable!=null)
+                    operations.addAll(observed.operations.keys)
                 }
             }
-            require(actual.values>0L)
-            actual
+            require(actual.values>0L&&operations.isNotEmpty())
+            Inventory(actual,operations.sorted())
         }.onFailure { signal.throwIfCanceled() }.getOrNull()
         val proof=store.qualification(c,pin)
         // The proof is tied to this exact edition; structural closure alone
         // does not establish independent outcome qualification.
         val qualified=proof!=null
-        return Ready(revision,template,inventory?.values,inventory?.logicalBytes,qualified,
-            "verified learned edition",if(qualified)"A retained qualification receipt exists for its measured scope; general output quality is not inferred."
-            else "Production quality remains independently unqualified.")
+        val phase=if(inventory!=null)"verified learned edition" else "Signed edition retained; current learned inventory unavailable"
+        val detail=if(inventory==null)"Current parameter and operation inventory could not reopen completely. Retained qualification is not a new inference result."
+            else if(qualified)"A retained qualification receipt exists for its measured scope; general output quality is not inferred."
+            else "Production quality remains independently unqualified."
+        return Ready(revision,template,inventory?.parameters?.values,inventory?.parameters?.logicalBytes,qualified,
+            phase,detail,inventory?.operations)
     }
 
     /** Owner explicitly chose Create. Work from approved retained bytes, not

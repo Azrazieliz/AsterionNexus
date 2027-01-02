@@ -489,8 +489,54 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
             if(row.moveToFirst()&&!row.isNull(0))firstStoredRow=row.getLong(0);
         }
         stop.throwIfCanceled();List<NexusSpreadsheetGrid.Cell> fields=window(selected);
-        NexusSpreadsheetDocumentProjection.scan(index,selected,fields,firstStoredRow,evidence->{stop.throwIfCanceled();consume.accept(evidence);});
+        NexusSpreadsheetDocumentProjection.Context metadata=documentContext(selected,firstStoredRow,stop);
+        NexusSpreadsheetDocumentProjection.scan(index,selected,fields,firstStoredRow,metadata,evidence->{stop.throwIfCanceled();consume.accept(evidence);});
         stop.throwIfCanceled();active();
+    }
+    /** Read only column headers / row labels absent from the currently
+     * admitted viewport. Every auxiliary source cell uses its real sheet,
+     * coordinate and normal source page lookup, so citations remain valid
+     * when current view pagination differs from the original index. */
+    private NexusSpreadsheetDocumentProjection.Context documentContext(NexusSpreadsheetGrid.Page selected,long headerRow,
+                                                                 android.os.CancellationSignal stop)throws IOException{
+        Map<Long,NexusDocumentComprehensionCore.Anchor> headers=new HashMap<>(),labels=new HashMap<>();
+        Runtime vm=Runtime.getRuntime();long free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory());
+        long[] remaining={Math.max(0L,free/16)};boolean[] complete={true};
+        if(headerRow!=Long.MAX_VALUE&&(headerRow<selected.firstRow()||headerRow>selected.lastRow()))
+            contextualCells(selected,headerRow,true,headers,remaining,complete,stop);
+        if(selected.firstCol()>1)contextualCells(selected,headerRow,false,labels,remaining,complete,stop);
+        return new NexusSpreadsheetDocumentProjection.Context(headers,labels,complete[0]);
+    }
+    private void contextualCells(NexusSpreadsheetGrid.Page selected,long headerRow,boolean headers,
+                                 Map<Long,NexusDocumentComprehensionCore.Anchor> target,long[] remaining,boolean[] complete,
+                                 android.os.CancellationSignal stop)throws IOException{
+        // Read extent metadata first, then the whole admitted cell in bounded
+        // native SQL windows. A long header never has to fit a CursorWindow,
+        // and a partial prefix is not an authoritative metric witness.
+        String sql="SELECT r,c,length(txt) FROM cell WHERE s=? AND txt<>'' AND "+
+            (headers?"r=? AND c BETWEEN ? AND ? ORDER BY c":"c=1 AND r BETWEEN ? AND ? ORDER BY r");
+        String sheet=Integer.toString(selected.sheet());
+        String[] args=headers?new String[]{sheet,Long.toString(headerRow),Long.toString(selected.firstCol()),Long.toString(selected.lastCol())}:
+            new String[]{sheet,Long.toString(selected.firstRow()),Long.toString(selected.lastRow())};
+        try(Cursor row=db.rawQuery(sql,args,stop)){
+            while(row.moveToNext()){
+                stop.throwIfCanceled();active();long r=row.getLong(0),c=row.getLong(1),points=row.getLong(2);
+                if(!headers&&r==headerRow)continue;
+                if(points<1||points>Integer.MAX_VALUE||points>Math.max(0L,(remaining[0]-768)/4)){complete[0]=false;continue;}
+                StringBuilder literal=new StringBuilder();
+                for(long from=1;from<=points;){stop.throwIfCanceled();int length=(int)Math.min(INDEX_POINTS,points-from+1);
+                    literal.append(indexedField(selected.sheet(),r,c,"value",from,length));from=Math.addExact(from,length);}
+                String value=literal.toString();long cost=768L+2L*value.length();
+                if(value.codePointCount(0,value.length())!=points)throw new IOException("Worksheet context extent changed");
+                if(value.isBlank()||headers&&!value.codePoints().anyMatch(Character::isLetter))continue;
+                if(cost>remaining[0]){complete[0]=false;continue;}
+                NexusSpreadsheetTextIndex.Cell cell=new NexusSpreadsheetTextIndex.Cell(selected.sheet(),selected.name(),r,c,"value",0,1,
+                    Math.toIntExact(points),NexusOriginalStore.sourceKey(value));
+                int page=pageForLocation(cell);
+                target.put(headers?c:r,new NexusDocumentComprehensionCore.Anchor(page,cell.label(),value,0,points,"native_text"));
+                remaining[0]-=cost;
+            }
+        }
     }
     /** Each stored cell field contributes exact Unicode chunks. A short
      * cell is read once, unusually long cells use bounded SQL substrings;
@@ -569,6 +615,9 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
         NexusSpreadsheetTextIndex.Cell cell=match.first();
         verifyCell(cell);
         if(match.continuation()!=null)verifyCell(match.continuation());
+        return pageForLocation(cell);
+    }
+    private int pageForLocation(NexusSpreadsheetTextIndex.Cell cell)throws IOException{
         long rowBase=(cell.row()-1)/ROW_BLOCK*ROW_BLOCK+1L,colBase=(cell.column()-1)/COL_BLOCK*COL_BLOCK+1L;
         // Pages split according to the current available working memory.
         // Locate the verified cell inside today's actual occupied block,

@@ -1,0 +1,112 @@
+{
+  "archiveSHA256": "8ebea626349354c5328b142b96d0430e647051f26efc2dc974c843f25ecf70bd",
+  "splitSHA256": {
+    "train": "2db7d455afb8dcbca898ea19a00f1f90c091734efdbba89e22aaf24056da243f",
+    "val": "6c758477604b7057a0fd990d7f6327b63b99a6725aac11a6a9d0174a7fdd8f0b",
+    "test": "de22dec83d350cac3b3e4ca8e285cb6733c81ab94bf5bcf9213a567993402452"
+  },
+  "partitionDigest": "78480b7ef0ccb24abff07666101bf295bd88d830b5d4264a41527a734cd41b30",
+  "images": 6997,
+  "crossRoleAliasesQuarantined": 136,
+  "withinRoleAliasesCollapsed": 0,
+  "nearComparisons": 1327,
+  "studyPatches": 22216,
+  "dictionaryComponents": 64,
+  "pcaDimensions": 24,
+  "metadataInModel": false,
+  "geographicSplitPinned": "1c11c73a87b40b0485d103231a97829991b8e22f",
+  "actualAcquiredE08Encoder": false,
+  "known": [
+    "AnnualCrop",
+    "Forest",
+    "HerbaceousVegetation",
+    "Pasture",
+    "PermanentCrop",
+    "Residential",
+    "River",
+    "SeaLake"
+  ],
+  "externalUnknownNeverFitOrQualified": [
+    "Highway",
+    "Industrial"
+  ],
+  "strictResearchAdmitted": false,
+  "dataset": "EuroSAT RGB, Patrick Helber et al.; MIT dataset license + Copernicus Sentinel data terms; source TorchGeo pinned distribution (no originals shipped)",
+  "datasetURL": "https://huggingface.co/datasets/torchgeo/eurosat/tree/1c11c73a87b40b0485d103231a97829991b8e22f",
+  "splitRule": "Official TorchGeo longitude-disjoint train/val/test; deterministic per-class sample by SHA, exact/near-raster cross-role family quarantine. Unknown Highway/Industrial exist only in external test.",
+  "methodBoundary": "Extracted angular quantization, study-only prototype and cutoff, held conservative lift; coarse RGB proxy, not acquired E08; research-only learned dictionary; no production promotion.",
+  "geographicQualification": {
+    "known": 1472,
+    "unknown": 0,
+    "newTP": 185,
+    "newFP": 1200,
+    "incumbentCorrectLost": 0,
+    "conceptPrecisionLosses": 7,
+    "pixel": {
+      "TP": 1177,
+      "FP": 4578,
+      "FN": 295,
+      "precision": 0.2045178105994787,
+      "recall": 0.7995923913043478,
+      "unknownFalseAcceptance": 0
+    },
+    "learned": {
+      "TP": 1173,
+      "FP": 2828,
+      "FN": 299,
+      "precision": 0.2931767058235441,
+      "recall": 0.796875,
+      "unknownFalseAcceptance": 0
+    },
+    "extension": {
+      "TP": 1362,
+      "FP": 5778,
+      "FN": 110,
+      "precision": 0.1907563025210084,
+      "recall": 0.9252717391304348,
+      "unknownFalseAcceptance": 0
+    }
+  },
+  "independentGeographicTest": {
+    "known": 2148,
+    "unknown": 600,
+    "newTP": 325,
+    "newFP": 2179,
+    "incumbentCorrectLost": 0,
+    "conceptPrecisionLosses": 6,
+    "pixel": {
+      "TP": 1631,
+      "FP": 8969,
+      "FN": 517,
+      "precision": 0.1538679245283019,
+      "recall": 0.7593109869646183,
+      "unknownFalseAcceptance": 600
+    },
+    "learned": {
+      "TP": 1768,
+      "FP": 5647,
+      "FN": 380,
+      "precision": 0.23843560350640594,
+      "recall": 0.8230912476722533,
+      "unknownFalseAcceptance": 600
+    },
+    "extension": {
+      "TP": 1956,
+      "FP": 11148,
+      "FN": 192,
+      "precision": 0.14926739926739926,
+      "recall": 0.9106145251396648,
+      "unknownFalseAcceptance": 600
+    }
+  },
+  "decision": "REJECTED: added false matches and per-concept precision regression; every external unknown accepted. No learned candidate or source originals committed.",
+  "mathSourceCommit": "43f1d89388d9886862d2376acabd2cd8079f1285",
+  "reproducedFullReceiptSHA256": "89f58eeca68b2bf6c5899f4daa3a374479c112a8738694cacda0dcfdfbf3d9f6",
+  "reproduction": "Repository CLI rerun on exact input hashes produced byte-identical complete results",
+  "hostVersions": {
+    "numpy": "2.3.5",
+    "scipy": "1.17.0",
+    "scikit-learn": "1.8.0",
+    "Pillow": "13.0.0"
+  }
+}

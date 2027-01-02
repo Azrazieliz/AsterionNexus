@@ -418,9 +418,16 @@ internal object NexusAstraTrainingState {
                         Text(ready.detail,color=NexusVisual.muted)
                         val acquired=ready.acquiredValues
                         Text(if(acquired==null)"Actual acquired value inventory is unavailable."
+                            else if(ready.revision==null)"No active learned edition; $acquired acquired values"
                             else "$acquired acquired values in the active verified edition",color=NexusVisual.text)
                         ready.acquiredLogicalBytes?.let{bytes->Text(
                             android.text.format.Formatter.formatFileSize(host,bytes)+" logical learned data",
+                            color=NexusVisual.muted)}
+                        ready.signedFileBytes?.let{bytes->Text(
+                            android.text.format.Formatter.formatFileSize(host,bytes)+" retained signed executable file",
+                            color=NexusVisual.muted)}
+                        ready.inspectedOperations?.let{operations->Text(
+                            operations.size.toString()+" verified signed operation records; output competence is evaluated separately.",
                             color=NexusVisual.muted)}
                         Text("Packaged base architecture: "+ready.template.valueSlots+" parameter positions; architecture is not learned evidence.",
                             color=NexusVisual.muted)

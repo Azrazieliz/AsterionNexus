@@ -18,6 +18,22 @@ public class NexusSpreadsheetDocumentProjectionTest {
         assertTrue(out.citations().stream().anyMatch(a->a.title().equals("Accounts · B6")&&a.source().equals("12.25")));
         assertTrue(out.citations().stream().allMatch(a->a.section()==17));
     }
+    @Test public void laterViewportUsesExactSameSheetContextWithoutAddingUnselectedHeaderOrTotal()throws Exception{
+        var page=new NexusSpreadsheetGrid.Page(2,"Accounts",50,3,52,3);
+        var header=new NexusDocumentComprehensionCore.Anchor(2,"Accounts · C5","Revenue (USD)",0,13,"native_text");
+        var north=new NexusDocumentComprehensionCore.Anchor(11,"Accounts · A50","North",0,5,"native_text");
+        var south=new NexusDocumentComprehensionCore.Anchor(11,"Accounts · A51","South",0,5,"native_text");
+        var total=new NexusDocumentComprehensionCore.Anchor(11,"Accounts · A52","Total",0,5,"native_text");
+        var metadata=new NexusSpreadsheetDocumentProjection.Context(Map.of(3L,header),Map.of(50L,north,51L,south,52L,total),true);
+        var cells=List.of(new NexusSpreadsheetGrid.Cell(50,3,"25",""),new NexusSpreadsheetGrid.Cell(51,3,"75",""),new NexusSpreadsheetGrid.Cell(52,3,"100","=SUM(C50:C51)"));
+        var out=NexusDocumentComprehensionCore.analyze(target->NexusSpreadsheetDocumentProjection.scan(17,page,cells,5,metadata,target),
+            "Sum revenue",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,null,()->{});
+        assertTrue(out.text(),out.text().contains("Sum: 100 USD"));assertFalse(out.text(),out.text().contains("Sum: 200 USD"));
+        assertEquals(1,out.sections());assertTrue(out.citations().contains(header));assertTrue(out.citations().contains(north));assertTrue(out.citations().contains(south));
+        assertTrue(out.citations().stream().anyMatch(a->a.section()==17&&a.title().equals("Accounts · C50")));
+        var wrong=new NexusSpreadsheetDocumentProjection.Context(Map.of(3L,new NexusDocumentComprehensionCore.Anchor(2,"Other · C5","Revenue (USD)",0,13,"native_text")),Map.of(),true);
+        assertThrows(IllegalArgumentException.class,()->NexusSpreadsheetDocumentProjection.scan(17,page,cells,5,wrong,ignored->{}));
+    }
     @Test public void aViewportBelowTheActualFirstStoredRowDoesNotInventHeaders(){
         var page=new NexusSpreadsheetGrid.Page(2,"Accounts",50,3,51,3);
         var actual=List.of(new NexusSpreadsheetGrid.Cell(50,3,"Revenue (USD)",""),new NexusSpreadsheetGrid.Cell(51,3,"42",""));

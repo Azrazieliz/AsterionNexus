@@ -82,7 +82,7 @@ internal object NexusE09ArtworkAdmission {
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String,
-                inventory:NexusExecutableParameterInventory?=null):String{
+                inventory:NexusExecutableParameterInventory?=null,inspectedOperations:MutableSet<String>?=null):String{
         require(pin.profile in publishedProfiles&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
@@ -104,7 +104,7 @@ internal object NexusE09ArtworkAdmission {
         fun mechanism(name:String,type:String):JSONObject{
             val exported=exports.getJSONObject(name).getString("object")
             require(operations.getString(name)==exported)
-            return record("mechanisms",exported,type)
+            return record("mechanisms",exported,type).also{inspectedOperations?.add(name)}
         }
         if(pin.profile in setOf("E06","E07","E08","E09")){
             // The independently acquired corpus format is not automatically
@@ -113,7 +113,9 @@ internal object NexusE09ArtworkAdmission {
             // implicit E07 dependency. Other published packages remain intact.
             val metadata=JSONObject().put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("manifestChunk",manifest)
-            val actual=checkNotNull(NexusInitialRoutes.observe(metadata,inventory,native::request).executable)
+            val observation=NexusInitialRoutes.observe(metadata,inventory,native::request)
+            val actual=checkNotNull(observation.executable)
+            inspectedOperations?.addAll(observation.operations.keys)
             val acquisition=root.getJSONObject("data").getJSONObject("initialOwnedAcquisition")
             val role=NexusJointActivation.operation(pin.profile)
             require(exports.keys().asSequence().filter{it.startsWith("produce/")}.toList()==listOf(role))
