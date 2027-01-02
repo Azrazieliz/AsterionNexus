@@ -248,6 +248,14 @@ internal object NexusCorpusEvidence {
         require(origin in setOf("authored-independent-exercise","verified-own-output"))
         retainLaboratoryOriginal(c,item,work,test,approval,origin,signal)
     }
+    @Synchronized internal fun retainLaboratoryPublicGeometry(c:Context,item:NexusRegistry.Item,work:String,family:String,descriptor:JSONObject,test:String,
+        approval:String,signal:android.os.CancellationSignal){
+        require(item.sourceKind==NexusNeutralGeometryDataset.KIND&&P.sha.matches(test)&&P.sha.matches(approval))
+        val expected=NexusNeutralGeometryDataset.sources(c).single{it.sha==item.sha256}
+        require(P.same(expected.wire(),descriptor)&&work==expected.workGroup()&&family==expected.familyGroup()&&item.length==expected.bytes)
+        retainLaboratoryOriginal(c,item,work,test,approval,"independent-public-geometry-original",signal,
+            listOf(family),JSONObject().put("publicOriginal",descriptor).put("personalPreferenceObserved",false).put("independentDecodeExtent",test))
+    }
     @Synchronized internal fun retainLaboratoryAnimation(c:Context,item:NexusRegistry.Item,work:String,test:String,
         approval:String,origin:String,signal:android.os.CancellationSignal){
         require(item.sourceKind==NexusAnimationLabDataset.KIND&&origin in setOf("authored-independent-exercise","verified-own-output")&&
@@ -260,6 +268,14 @@ internal object NexusCorpusEvidence {
         val expected=NexusNeutralVisualDataset.sources(c,descriptor.getString("profile")).single{it.sha==item.sha256}
         require(P.same(expected.wire(),descriptor)&&work==expected.workGroup()&&family==expected.familyGroup()&&item.length==expected.bytes)
         retainLaboratoryOriginal(c,item,work,test,approval,"independent-public-visual-original",signal,
+            listOf(family),JSONObject().put("publicOriginal",descriptor).put("independentDecodeExtent",test))
+    }
+    @Synchronized internal fun retainLaboratorySound(c:Context,item:NexusRegistry.Item,work:String,family:String,descriptor:JSONObject,test:String,
+        approval:String,signal:android.os.CancellationSignal){
+        require(item.sourceKind==NexusNeutralSoundDataset.KIND&&P.sha.matches(test)&&P.sha.matches(approval))
+        val expected=NexusNeutralSoundDataset.sources(c).single{it.sha==item.sha256}
+        require(P.same(expected.wire(),descriptor)&&work==expected.workGroup()&&family==expected.familyGroup()&&item.length==expected.bytes)
+        retainLaboratoryOriginal(c,item,work,test,approval,"independent-public-sound-original",signal,
             listOf(family),JSONObject().put("publicOriginal",descriptor).put("independentDecodeExtent",test))
     }
     private fun retainLaboratoryOriginal(c:Context,item:NexusRegistry.Item,work:String,test:String,

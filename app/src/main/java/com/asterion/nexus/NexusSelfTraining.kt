@@ -20,10 +20,10 @@ import java.util.concurrent.TimeUnit
  * never become an optimizer's teaching bank. No network requirement. */
 internal object NexusSelfTraining {
     private val p=NexusCorpusProtocol
-    private val profiles=setOf("E01","E02","E03","E04","E06","E07","E09")
+    private val profiles=setOf("E01","E02","E03","E04","E05","E06","E07","E09")
     private val active=setOf("queued","preparing","learning","testing")
     private val deficitProfiles=setOf("E03","E04","E06")
-    private val futureProfiles=deficitProfiles+setOf("E01","E02","E07")
+    private val futureProfiles=deficitProfiles+setOf("E01","E02","E05","E07")
     private fun automatic(row:JSONObject)=!row.optBoolean("ownerForegroundResume")&&(row.has("creatorAutoEvidenceSha")||row.has("failureStudy")||row.optBoolean("scheduledByOwner")||row.optBoolean("initialPreparation"))
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
@@ -112,7 +112,8 @@ internal object NexusSelfTraining {
             if(profile in futureProfiles)prior.put("localFutureEnabled",future)
             save(c,profile,prior);schedule(c,prior,replace=true);return prior.getString("id")
         }
-        if(profile in setOf("E01","E02")&&prior?.optString("phase")=="complete"&&prior.has("neutralVisualObservation")){
+        if(prior?.optString("phase")=="complete"&&(profile in setOf("E01","E02")&&prior.has("neutralVisualObservation")||
+            profile=="E05"&&prior.has("neutralSoundCandidate"))){
             // This finite public source course cannot become a perpetual
             // replay merely because local Train was pressed again. Preserve
             // the measured observation and its exact acquired candidate.
@@ -180,6 +181,17 @@ internal object NexusSelfTraining {
         // a competing neutral job can acquire the same profile first.
         if(NexusSourceTrainingRecovery.sourceScheduled(c,profile))return false
         begin(c,profile,future=NexusLocalLearningPolicy.initialContinuation,scheduled=true,initialPreparation=true)
+        return true
+    }
+    /** A genuinely expanded exact public corpus may continue a previously
+     * enabled completed local course once. Its new signed approval owns the
+     * new source scope; an old failed candidate is not a serving parent. */
+    @Synchronized fun prepareExpandedGeometry(c:Context):Boolean{
+        val row=status(c,"E03")?:return false
+        if(row.optString("phase")!="complete"||!future(c,"E03")||row.has("ownedObjective")||
+            row.optJSONObject("approval")?.optJSONObject("body")?.optString(NexusNeutralGeometryDataset.APPROVAL)==NexusNeutralGeometryDataset.SHA||
+            NexusSourceTrainingRecovery.sourceScheduled(c,"E03"))return false
+        begin(c,"E03",future=true,scheduled=true,initialPreparation=row.optBoolean("initialPreparation"))
         return true
     }
     @Synchronized fun startScheduled(c:Context,profile:String){
@@ -478,6 +490,7 @@ internal object NexusSelfTraining {
             "E01","E02"->NexusInitialVisualCourse.step(c,row,s,{current(c,row,s)},{phase,message->record(c,row,phase,message,s)})
             "E03"->geometry(c,row,s)
             "E04"->animation(c,row,s)
+            "E05"->NexusInitialSoundCourse.step(c,row,s,{current(c,row,s)},{phase,message->record(c,row,phase,message,s)})
             "E06"->voice(c,row,s)
             "E07"->writer(c,row,s)
             "E09"->creator(c,row,s)
@@ -664,7 +677,7 @@ internal object NexusSelfTraining {
             return true
         }
         val previousPopulation=row.optJSONObject("population")
-        if(previousPopulation!=null&&previousPopulation.optInt("curriculumVersion")<NexusGeometryLabDataset.POPULATION_VERSION&&
+        if(previousPopulation!=null&&previousPopulation.optInt("curriculumVersion")<NexusGeometryLabDataset.populationVersion(row.getJSONObject("approval").getJSONObject("body"))&&
             row.optString("nativeJob").isBlank()&&NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
             // Earlier populations lacked complete multi-part shared-bind
             // articulated examples. The old preparation remains
@@ -1496,8 +1509,9 @@ class NexusLocalScheduledTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p
     }
     if(library){when(profile){"E03"->NexusGeometryTrainAction(host,account,onClose);"E04"->NexusAnimationTrainAction(host,account,onClose)
         "E07"->NexusWritingTrainAction(host,account,onClose)
+        "E05"->NexusSoundTrainAction(host,account,onClose)
         else->NexusVoiceTrainAction(host,account,onClose)}
-    }else AlertDialog(onDismissRequest=onClose,title={Text(when(profile){"E03"->"Train Geometry";"E04"->"Train Animation locally";"E09"->"Train File Creator";"E07"->"Train Writing locally";else->"Train Voice"})},
+    }else AlertDialog(onDismissRequest=onClose,title={Text(when(profile){"E03"->"Train Geometry";"E04"->"Train Animation locally";"E09"->"Train File Creator";"E07"->"Train Writing locally";"E05"->"Train Music locally";else->"Train Voice"})},
         text={Text(error.ifBlank{status?.optString("message")?:"Starting local independent laboratory…"})},
         confirmButton={TextButton(onClick=onClose){Text(if(status?.optString("phase") in setOf("complete","blocked","paused"))"Close" else "Continue in background")}},
         dismissButton={

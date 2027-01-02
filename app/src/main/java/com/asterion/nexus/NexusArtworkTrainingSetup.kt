@@ -84,6 +84,7 @@ internal object NexusArtworkTrainingSetup {
         return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile",profile)
             .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
             .put("source","local-self-laboratory").put("lab",lab).apply{
+                if(profile=="E03")put(NexusNeutralGeometryDataset.APPROVAL,NexusNeutralGeometryDataset.SHA)
                 // Same previously authorized local exercise scope, not a
                 // newly manufactured owner approval or external corpus grant.
                 autonomousBasis?.let{require(p.sha.matches(it));put("continuation","autonomous-observed-deficit").put("deficitBasis",it)}
@@ -97,6 +98,13 @@ internal object NexusArtworkTrainingSetup {
         return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile",profile)
             .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
             .put("source","local-self-laboratory").put("lab",lab).put("neutralVisualCorpus",NexusNeutralVisualDataset.SHA))
+    }
+
+    internal fun neutralSoundApproval(requestedAt:Long,lab:String):JSONObject{
+        require(requestedAt>0&&p.uuid.matches(lab))
+        return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile","E05")
+            .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
+            .put("source","local-self-laboratory").put("lab",lab).put("neutralSoundCorpus",NexusNeutralSoundDataset.SHA))
     }
 
     /** Same explicit owner Train consent as the other independently
@@ -762,9 +770,14 @@ internal object NexusArtworkTrainingSetup {
         return State.PREPARED
     }
 
-    @Synchronized fun prepareSound(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,
-        seed:NexusIndependentSoundSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null,automatic:Boolean=false):State{
-        val approved=consent(c,scope.account,"E05")?:return State.NO_CONSENT
+    @Synchronized fun prepareSound(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation?,
+        seed:NexusIndependentSoundSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null,automatic:Boolean=false,lab:JSONObject?=null,labApproval:JSONObject?=null):State{
+        require((lab==null)==(labApproval==null))
+        val approved=if(lab==null)consent(c,scope.account,"E05")?:return State.NO_CONSENT else checkNotNull(labApproval).also{
+            val body=verified(it);require(prior==null&&scope.kind=="registry-all"&&body.getString("source")=="local-self-laboratory"&&
+                body.getString("profile")=="E05"&&body.getString("neutralSoundCorpus")==NexusNeutralSoundDataset.SHA&&
+                lab.getString("approval")==p.digest(body)&&NexusNeutralSoundDataset.matches(c,lab))
+        }
         val requestedAt=verified(approved).getLong("requestedAt")
         val stages=listOf("sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning")
         require(bound.keys==roles.toSet())
@@ -779,6 +792,15 @@ internal object NexusArtworkTrainingSetup {
         val count=bound.getValue("construction").getLong("selectionCount");require(count>0)
         val partition=checkNotNull(NexusNativePreparation.read(c,bound.getValue("construction").getString("jobId")))
             .getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
+        if(lab!=null){
+            val expected=NexusNeutralSoundDataset.selection(lab)
+            for(role in roles){
+                val job=checkNotNull(NexusNativePreparation.read(c,bound.getValue(role).getString("jobId")))
+                require(job.optString("artworkPartitionRole")==role&&p.same(job.getJSONObject("neutralSoundPopulation"),lab))
+                val selection=job.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getJSONObject("sourceSelection")
+                require(p.same(p.copy(selection).apply{remove("census")},expected)&&p.sha.matches(selection.getString("census")))
+            }
+        }
         val fresh=if(prior==null)count else partition.getLong("freshConstructionCount")
         // The exact partition pin preserves the selected replay ordering; no
         // focused optimizer course when new recordings still need all roles.
@@ -797,8 +819,9 @@ internal object NexusArtworkTrainingSetup {
             .put("purposes",JSONArray().put("train_owned_candidate")).put("notBefore",requestedAt/1000).put("expires",Long.MAX_VALUE)
             .put("preparations",JSONArray().put(original).put(metadata)))
         val identity=JSONObject().put("schema",RECORD).put("sourceProfile","E05").put("approval",p.digest(approved)).put("account",scope.account)
-            .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
-            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",soundSelection()).put("soundCurriculumRevision",2)
+            .put("capture",if(lab==null)NexusLibraryPreparedTraining.capture(scope,checkNotNull(catalogue)).capturePin else p.digest(lab)).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
+            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",if(lab==null)soundSelection() else "local-self-laboratory").put("soundCurriculumRevision",2)
+        if(lab!=null)identity.put("lab",verified(approved).getString("lab")).put("neutralSoundCorpus",NexusNeutralSoundDataset.SHA)
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         if(targeted!=null)identity.put("targetedReplayCount",targeted)
         if(focus!=null)identity.put(NexusSoundReplayFocus.FIELD,focus)
@@ -843,7 +866,9 @@ internal object NexusArtworkTrainingSetup {
         val previous=read(record(c,id));if(previous!=null)require(p.same(previous,row))else{write(AtomicFile(partFile(c,id,"grant")),grant);write(AtomicFile(partFile(c,id,"target")),material);write(record(c,id),row)}
         val parsed=NexusNativeAcquisition.parse(grant.toString());val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal);val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
         val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
-        NexusLibraryPreparedTraining.save(c,seed.file,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        if(lab==null)NexusLibraryPreparedTraining.save(c,seed.file,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        else NexusNativeAcquisitionJobs.enqueue(c,seed.file,parsed,grantUri,key,emptyList(),startInBackground=true,
+            reviewed=roster,signal=signal,localMaterialization=candidate,localLab=verified(approved).getString("lab"))
         return State.PREPARED
     }
 

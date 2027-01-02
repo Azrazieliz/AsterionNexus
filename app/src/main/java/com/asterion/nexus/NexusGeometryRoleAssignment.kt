@@ -10,6 +10,13 @@ internal object NexusGeometryRoleAssignment {
     const val ALL=255
     data class Group(val id:String,val mask:Int,val retained:String?)
     data class Shortfall(val role:Int,val independentGroups:Int,val missingPartitions:List<String>,val unassignedGroups:Int)
+    /** Existing exact learned/evaluation history wins. If two previously
+     * separate public authors turn out to belong to one connected source
+     * family, keep that family whole and do not claim either reservation. */
+    internal fun withReservations(groups:List<Group>,requested:Map<String,Set<String>>):List<Group>{
+        require(requested.keys.all{key->groups.any{it.id==key}}&&requested.values.all{it.isNotEmpty()&&partitions.containsAll(it)})
+        return groups.map{group->group.copy(retained=group.retained?:requested[group.id]?.singleOrNull())}
+    }
     /** Diagnose the already measured masks; no media is reopened. A role
      * with enough works can still be impossible when previous assignments
      * have reserved them all for the same independent partition. */

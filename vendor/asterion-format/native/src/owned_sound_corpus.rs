@@ -107,6 +107,19 @@ fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize
     if !mask.contains(&1.){return Err("E_EVIDENCE: no actual audio samples on target clock".into());}
     Ok((Tensor::new(vec![1,2,n],out)?,Tensor::new(vec![1,2,n],mask)?,json!({"schema":"asterion.observed-sound-rate-projection/1","sourcePacketClockDigest":source["nativeMetadata"]["packetClockDigest"],"sourceRate":rate,"targetRate":target_rate,"windowStart":source["window"]["start"],"sourceStart":start,"subwindowVisit":subvisit,"subwindowCount":subwindows,"sourceMonoMirrored":mono,"unknownSamplesMasked":true,"inventedAudio":false})))
 }
+/// The same rate/window projection as training, but on a separately sealed
+/// decoded source. No source waveform or reconstructible content is returned.
+pub(crate) fn heldout_codec_input(observation:&Value,rate:usize,n:usize,b:&mut Budget<'_>)->Result<(Tensor,Tensor,Value)>{
+    let source=&observation["source"];let sha=operative::field(source,"sha256")?;
+    if sha.len()!=64||source["decodedSourceSha256"]!=sha||source["modality"]!="audio"||
+        source["interpretation"]!="actual-decoded-source"||source["claimsCanonicalTruth"]!=false||
+        source["window"]["paddingIsObserved"]!=false||source["nativeMetadata"]["packetClockDigest"].as_str().is_none_or(|v|v.len()!=64){
+        return Err("E_EVIDENCE: exact heldout decoded audio source and packet clock".into());
+    }
+    let media=tensor_for(&observation["fields"]["media"],&Value::Null)?;
+    let valid=tensor_for(&observation["fields"]["valid"],&Value::Null)?;
+    normalize(&media,&valid,source,rate,n,b)
+}
 /// Coarse acoustic features from observed samples only. Aggregate broad
 /// bands rather than retaining a reconstructible score or wave representation.
 fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<Value>{
@@ -866,6 +879,19 @@ mod tests {
             assert_eq!(out.values[t],out.values[440+t]);
         }
         Ok(())
+    }
+    #[test]
+    fn heldout_codec_projection_rejects_relabelled_source_and_observations(){
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let sha="a".repeat(64);
+        let observation=json!({"source":{"sha256":sha,"decodedSourceSha256":"a".repeat(64),"modality":"audio","interpretation":"actual-decoded-source","claimsCanonicalTruth":false,
+            "clock":{"sampleRate":48000},"window":{"sourceShape":[1,2,4],"validExtent":[2,4],"paddingIsObserved":false},"nativeMetadata":{"packetClockDigest":"b".repeat(64)}},
+            "fields":{"media":{"shape":[1,2,4],"values":[0.1,0.2,0.3,0.4,-0.1,-0.2,-0.3,-0.4]},"valid":{"shape":[1,2,4],"values":[1,1,1,1,1,1,1,1]}}});
+        let (actual,mask,proof)=heldout_codec_input(&observation,48000,4,&mut b).unwrap();
+        assert_eq!(actual.values,vec![0.1,0.2,0.3,0.4,-0.1,-0.2,-0.3,-0.4]);assert_eq!(mask.values,vec![1.;8]);
+        assert_eq!(proof["inventedAudio"],false);assert_eq!(proof["sourcePacketClockDigest"],"b".repeat(64));
+        let mut bad=observation.clone();bad["source"]["decodedSourceSha256"]=json!("c".repeat(64));assert!(heldout_codec_input(&bad,48000,4,&mut b).is_err());
+        let mut bad=observation;bad["source"]["window"]["validExtent"]=json!([2,3]);assert!(heldout_codec_input(&bad,48000,4,&mut b).is_err());
     }
     #[test]
     fn acoustic_summary_is_measured_only_on_observed_source_samples()->Result<()>{

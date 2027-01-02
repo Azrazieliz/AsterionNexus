@@ -100,6 +100,11 @@ def main():
                        "LICENSE-OVEST-Whisper.txt")
         absent = [name for name in ovest_names if not file(ovest_root / name)]
         need(not absent, "Offline OVEST: " + ", ".join(absent) + ".")
+        try:
+            from verify_nexus_apk_models import public_course_assets
+            public_course_assets(root / "app/src/main/assets")
+        except (OSError, ValueError, KeyError) as e:
+            missing.append("Exact independently authored public training sources: " + str(e))
         print("A signed update still requires the retained Nexus signer. No signing material was opened.")
     if missing:
         print("Missing local inputs:")

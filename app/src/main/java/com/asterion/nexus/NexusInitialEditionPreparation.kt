@@ -10,7 +10,7 @@ import android.os.CancellationSignal
  * visit. Every profile may progress independently of the others. */
 internal object NexusInitialEditionPreparation {
     private val store=NexusIntegratedExecutables
-    private val neutralLocal=setOf("E01","E02","E03","E04","E06","E07","E09")
+    private val neutralLocal=setOf("E01","E02","E03","E04","E05","E06","E07","E09")
     fun advance(c:Context,signal:CancellationSignal):Boolean {
         if(!NexusInitiativePower.intensiveReady(c))return false
         // The authorized K02 source files are independent of every learned
@@ -26,10 +26,11 @@ internal object NexusInitialEditionPreparation {
         for(profile in NexusExecutableInitialReadiness.templates.keys){
             signal.throwIfCanceled()
             if(!NexusInitiativePower.intensiveReady(c))break
-            // Public visual corpus acquisition owns its independent native
+            // Public visual and Sound corpus acquisition owns its independent native
             // preparation/FFI path, not InitialAcquisition's JNI availability.
-            if(!genesis&&profile !in setOf("E01","E02"))continue
+            if(!genesis&&profile !in setOf("E01","E02","E05"))continue
             try {
+                if(profile=="E03"&&NexusSelfTraining.prepareExpandedGeometry(c)){progressed=true;continue}
                 val state=store.firstUse(c,profile)
                 val checkpoint=store.acquisition(c,profile)
                 if(state.pending&&!state.trial&&checkpoint?.optBoolean("complete")==true&&

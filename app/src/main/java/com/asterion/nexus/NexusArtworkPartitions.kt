@@ -399,9 +399,22 @@ internal object NexusArtworkPartitions {
                     db.rawQuery("SELECT DISTINCT a.root,g.role FROM assets a JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND g.eligible=1",arrayOf(plan.id)).use{r->while(r.moveToNext()){
                         signal.throwIfCanceled();val root=r.getString(0);val bit=geometryRoles.indexOf(r.getString(1));require(bit>=0);masks[root]=(masks[root]?:0) or (1 shl bit)
                     }}
-                    val groups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
+                    val observedGroups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
                         signal.throwIfCanceled();val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,masks[id]?:0,if(r.isNull(1))null else r.getString(1)))
                     }}}
+                    val requested=linkedMapOf<String,MutableSet<String>>()
+                    if(lab?.optInt("curriculumVersion",0)==NexusGeometryLabDataset.POPULATION_VERSION){
+                        val sources=NexusNeutralGeometryDataset.sources(c)
+                        val reservations=NexusNeutralGeometryDataset.reservations(sources)
+                        for(source in sources){
+                            signal.throwIfCanceled();val row=checkNotNull(permitted?.get(source.sha))
+                            require(p.same(row.getJSONObject("descriptor"),source.wire())&&row.getString("family")==source.familyGroup()&&row.getString("work")==source.workGroup())
+                            val root=db.rawQuery("SELECT a.root FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node WHERE a.plan=? AND a.grouped=1 AND n.kind='sha' AND n.value=? LIMIT 1",
+                                arrayOf(plan.id,source.sha)).use{r->if(r.moveToFirst())r.getString(0)else null}
+                            if(root!=null)requested.getOrPut(root){linkedSetOf()}.add(reservations.getValue(source.sha))
+                        }
+                    }
+                    val groups=NexusGeometryRoleAssignment.withReservations(observedGroups,requested)
                     val assignments=NexusGeometryRoleAssignment.solveSubset(groups,roleMask,signal::throwIfCanceled)?:run{
                         val missing=NexusGeometryRoleAssignment.shortfalls(groups).filter{roleMask and (1 shl it.role)!=0}
                         val detail=if(missing.isEmpty())"Every role has enough individual works, but their existing group assignments cannot jointly cover independent training and evaluation."
@@ -611,6 +624,7 @@ internal object NexusArtworkPartitions {
         require(!studio||!onlyStudioShort)
         require(!sealed||(studio&&!onlyStudioShort&&pinned==null))
         require(parentJob.optBoolean("soundOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
+        require(!parentJob.has("neutralSoundPopulation")){"The public instrumental course cannot authorize voice conditioning"}
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         NexusNativeHost.initialize(c)
@@ -804,7 +818,9 @@ internal object NexusArtworkPartitions {
         require(parentJob.optBoolean("soundOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.soundSelection(),prior)
+        val neutral=parentJob.optJSONObject("neutralSoundPopulation")
+        if(neutral!=null)require(prior==null&&NexusNeutralSoundDataset.matches(c,neutral))
+        val selection=if(neutral==null)NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.soundSelection(),prior)else NexusNeutralSoundDataset.selection(neutral)
         if(NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
             if(!NexusArtworkTrainingSetup.soundCurriculumNeedsUpgrade(c,it))
                 NexusTrainingEvidencePriority.soundFocus(c,it.job)?.let{focus->selection.put(NexusSoundReplayFocus.FIELD,focus)}

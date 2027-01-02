@@ -13,11 +13,9 @@ import java.nio.channels.FileChannel
 internal object NexusGeometryLabDataset {
     private val p=NexusCorpusProtocol
     const val KIND="nexus-geometry-laboratory"
-    const val POPULATION_VERSION=3
-    internal fun structurallySound(proof:JSONObject):Boolean=
-        proof.optBoolean("independentStructuralReadback")&&proof.optLong("vertices",0)>0&&proof.optLong("triangles",0)>0&&
-        proof.optLong("triangles")==proof.optLong("measuredTriangles",-1)&&proof.optLong("zeroAreaTriangles",-1)==0L&&
-        proof.optLong("unmeasuredPrimitives",-1)==0L&&proof.optDouble("localSurfaceArea",0.0)>0.0
+    const val POPULATION_VERSION=4
+    internal fun populationVersion(approval:JSONObject)=if(approval.optString(NexusNeutralGeometryDataset.APPROVAL)==NexusNeutralGeometryDataset.SHA)POPULATION_VERSION else 3
+    internal fun structurallySound(proof:JSONObject):Boolean=NexusNeutralGeometryDataset.structurallySound(proof)
     private fun observe(c:Context,item:NexusRegistry.Item,s:CancellationSignal):JSONObject{
         val registry=NexusRegistry(c);val file=registry.original(item)
         require(registry.verifyOriginal(item))
@@ -34,6 +32,32 @@ internal object NexusGeometryLabDataset {
         NexusPhoneReview.save(cache,JSONObject().put("sourceSha256",item.sha256).put("sourceBytes",item.length).put("observer","nexus.geometry-trial-observation/2").put("observation",observation))
         return observation
     }
+    /** New public-source lab populations can materialize only their exact
+     * selected locations, not the broad personal registry. Historical v3
+     * preparation remains bound to its retained old inventory key. */
+    internal fun matchesExact(c:Context,population:JSONObject):Boolean{
+        if(population.optString("schema")!="nexus.geometry-lab-population/1"||population.optInt("curriculumVersion")!=POPULATION_VERSION||
+            !p.sha.matches(population.optString("approval")))return false
+        val rows=population.getJSONArray("items");val sources=NexusNeutralGeometryDataset.sources(c).associateBy{it.sha}
+        val seen=hashSetOf<String>();val locations=hashSetOf<Long>();val public=hashSetOf<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i);val sha=row.getString("sha256");val location=row.getLong("location")
+            if(!p.sha.matches(sha)||!seen.add(sha)||location<=0||!locations.add(location)||row.getLong("bytes")<=0||
+                row.getString("mime")!=NexusGeometryRetained.MIME||!p.sha.matches(row.getString("test"))||row.getString("work").isBlank())return false
+            when(row.getString("source")){
+                "authored-independent-exercise"->if(row.getString("sourceKind")!=KIND)return false
+                "verified-own-output"->if(row.getString("sourceKind")!="nexus-geometry")return false
+                "independent-public-geometry-original"->{
+                    val source=sources[sha]?:return false
+                    if(row.getString("sourceKind")!=NexusNeutralGeometryDataset.KIND||row.getLong("bytes")!=source.bytes||
+                        row.getString("work")!=source.workGroup()||row.getString("family")!=source.familyGroup()||
+                        !p.same(row.getJSONObject("descriptor"),source.wire())||row.optBoolean("personalPreferenceObserved",true)||!public.add(sha))return false
+                }
+                else->return false
+            }
+        }
+        return public==sources.keys
+    }
     fun prepare(c:Context,approval:JSONObject,signal:CancellationSignal):JSONObject{
         require(approval.getString("profile")=="E03"&&approval.getString("source")=="local-self-laboratory")
         val rights=p.digest(approval);val registry=NexusRegistry(c);val items=linkedMapOf<String,JSONObject>()
@@ -43,6 +67,7 @@ internal object NexusGeometryLabDataset {
             NexusCorpusEvidence.retainLaboratoryGeometry(c,item,work,test,rights,origin,signal)
             items[item.sha256]=JSONObject().put("sha256",item.sha256).put("work",work).put("test",test)
                 .put("location",item.locationId).put("source",origin).put("preference",preference)
+                .put("bytes",item.length).put("mime",item.mime).put("sourceKind",item.sourceKind)
         }
         // Existing E03 outputs may be useful without treating their own
         // artistic or factual claims as labels. Only independently reopened
@@ -139,7 +164,15 @@ internal object NexusGeometryLabDataset {
                 proof.getInt("trianglePrimitives")==2&&proof.getInt("riggedPrimitives")==2&&proof.getInt("uvPrimitives")==2&&proof.getInt("materials")==2)
             remember(item,"analytic-geometry-family:"+family,proof,"authored-independent-exercise",50.0)
         }
-        return JSONObject().put("schema","nexus.geometry-lab-population/1").put("curriculumVersion",POPULATION_VERSION).put("approval",rights)
+        // Old signed local courses retain their previous source scope; only
+        // an explicitly corpus-bound current course admits public originals.
+        if(populationVersion(approval)==POPULATION_VERSION)for(row in NexusNeutralGeometryDataset.prepare(c,approval,signal){item->observe(c,item,signal)}){
+            // Exact bytes already retained as a generated result must not
+            // create a second teaching count. Keep the public source's
+            // independent authorship and leave the other registry intact.
+            items[row.getString("sha256")]=row
+        }
+        return JSONObject().put("schema","nexus.geometry-lab-population/1").put("curriculumVersion",populationVersion(approval)).put("approval",rights)
             .put("items",JSONArray(items.values.sortedWith(compareByDescending<JSONObject>{it.getDouble("preference")}.thenBy{it.getString("sha256")})))
     }
 }

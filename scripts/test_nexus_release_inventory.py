@@ -26,7 +26,9 @@ class ReleaseInventoryTest(unittest.TestCase):
     def test_graph_inventory_is_complete_and_preserves_consumer_digests(self):
         assets = {"assets/" + p.relative_to(release.APP).as_posix(): p
                   for p in (release.APP / "asterion").rglob("*") if p.is_file()}
-        self.assertEqual(set(assets), set(release.ALL_NEXUS_GRAPH_PINS))
+        public = release.public_course_assets()
+        self.assertEqual(set(assets), set(release.ALL_NEXUS_GRAPH_PINS) | set(public))
+        self.assertEqual({name: assets[name] for name in public}, public)
         kotlin = "\n".join(p.read_text(encoding="utf-8") for p in
                            (release.ROOT / "app/src/main/java/com/asterion/nexus").glob("*.kt"))
         for name, (packed, canonical) in release.NEXUS_CONTINUATION_GRAPHS.items():
@@ -58,6 +60,58 @@ class ReleaseInventoryTest(unittest.TestCase):
                         release.verify_asterion_assets(apk, assets, upstream)
         with self.package(package, extra="assets/asterion/unapproved.json") as apk, self.assertRaises(ValueError):
             release.verify_asterion_assets(apk, assets, upstream)
+
+    def test_public_original_transport_is_exact_and_incomplete_packages_fail(self):
+        public = release.public_course_assets()
+        self.assertTrue(public)
+        # Exercise the actual unified asset gate with a disposable ZIP, not
+        # an Android build. Missing, changed and extra independently authored
+        # public originals cannot pass even when all other source graphs exist.
+        from unittest import mock
+        upstream = {runtime.RECEIPT_ASSET: (1, "0" * 64)}
+        package = {**public, runtime.RECEIPT_ASSET: b"1"}
+        with mock.patch.object(release, "ALL_NEXUS_GRAPH_PINS", {}):
+            with self.package(package) as archive:
+                release.verify_asterion_assets(archive, public, upstream)
+            for directory in release.PUBLIC_COURSE_MANIFESTS:
+                prefix = "assets/asterion/" + directory + "/"
+                manifest = prefix + "manifest.json"
+                part = next(name for name in public if name.startswith(prefix) and name != manifest)
+                for mutation, name in (("omit", part), ("changed", part), ("changed", manifest), ("extra", prefix+"private.bin")):
+                    with self.subTest(directory=directory, mutation=mutation), self.package(package, **{mutation:name}) as archive:
+                        with self.assertRaises(ValueError):
+                            release.verify_asterion_assets(archive, public, upstream)
+            for name in release.PUBLIC_WRITING_COURSES:
+                member = "assets/asterion/" + name
+                with self.package(package, changed=member) as archive, self.assertRaises(ValueError):
+                    release.verify_asterion_assets(archive, public, upstream)
+
+    def test_neutral_public_source_checkout_detects_corruption_and_private_extras(self):
+        import shutil
+        import tempfile
+        public = release.public_course_assets()
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            for name, source in public.items():
+                destination = app / name.removeprefix("assets/")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            self.assertEqual(set(release.public_course_assets(app)), set(public))
+            target = app / next(name for name in public if name.startswith("assets/asterion/neutral-visual/") and not name.endswith("manifest.json")).removeprefix("assets/")
+            original = target.read_bytes()
+            target.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+            with self.assertRaises(ValueError):
+                release.public_course_assets(app)
+            target.unlink()
+            with self.assertRaises(ValueError):
+                release.public_course_assets(app)
+            target.write_bytes(original)
+            extra = target.parent / "private-original.png"
+            extra.write_bytes(b"not a pinned source")
+            with self.assertRaises(ValueError):
+                release.public_course_assets(app)
+            extra.unlink()
+            self.assertEqual(set(release.public_course_assets(app)), set(public))
 
     def test_all_nine_owner_packages_are_exact_and_missing_or_changed_apk_members_fail(self):
         assets = release.methodology_assets()

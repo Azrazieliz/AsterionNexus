@@ -175,14 +175,16 @@ public final class NexusCorpusStore implements Closeable {
             for(int i=0;i<originals.length();i++)if(sha.equals(originals.getString(i)))return true;
             return false;
         }
-        if("visual-local-laboratory".equals(kind)){
+        if("visual-local-laboratory".equals(kind)||"sound-local-laboratory".equals(kind)){
             JSONObject metadata=asset.optJSONObject("metadata");
-            if(metadata==null||!"nexus-neutral-visual-laboratory".equals(metadata.optString("sourceKind")))return false;
+            if(metadata==null||!("sound-local-laboratory".equals(kind)?"nexus-neutral-sound-laboratory":"nexus-neutral-visual-laboratory").equals(metadata.optString("sourceKind")))return false;
             JSONArray originals=selection.getJSONArray("labOriginals");String sha=asset.getString("originalSha256");
             for(int i=0;i<originals.length();i++)if(sha.equals(originals.getString(i)))return true;
             return false;
         }
-        if("sound-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
+        if("sound-curriculum".equals(kind)){JSONObject metadata=asset.optJSONObject("metadata");
+            if(metadata!=null&&"nexus-neutral-sound-laboratory".equals(metadata.optString("sourceKind")))return false;
+            String mime=asset.optString("mime",asset.optString("originalMime",""));
             return mime.startsWith("audio/")||mime.equals("application/ogg")||mime.equals("application/x-flac");}
         if("writing-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
             return mime.equals("text/plain")||mime.equals("text/markdown")||mime.equals("application/epub+zip");}
@@ -829,8 +831,8 @@ public final class NexusCorpusStore implements Closeable {
                         if(!artworkFolderMatches(asset,sourceSelection)){if(!replay)excludedInPage++;continue;}
                         String role=selector.role(asset);String id=asset.getString("assetId");
                         if("excluded-role".equals(role)){
-                            NexusCorpusClient.require(sourceSelection!=null&&(("geometry-role".equals(sourceSelection.optString("kind"))&&incremental==null)||"animation-curriculum".equals(sourceSelection.optString("kind"))||"sound-curriculum".equals(sourceSelection.optString("kind")))&&artworkGroupingComplete(asset),"E_EVIDENCE: technical role exclusion requires independently grouped original and frozen observed source eligibility");
-                            if("sound-curriculum".equals(sourceSelection.optString("kind")))NexusCorpusClient.require("actual-original-audio-packet-clock".equals(sourceSelection.optString("eligibilityPolicy")),"E_EVIDENCE: actual Sound eligibility receipt");
+                            NexusCorpusClient.require(sourceSelection!=null&&(("geometry-role".equals(sourceSelection.optString("kind"))&&incremental==null)||"animation-curriculum".equals(sourceSelection.optString("kind"))||"sound-curriculum".equals(sourceSelection.optString("kind"))||"sound-local-laboratory".equals(sourceSelection.optString("kind")))&&artworkGroupingComplete(asset),"E_EVIDENCE: technical role exclusion requires independently grouped original and frozen observed source eligibility");
+                            if("sound-curriculum".equals(sourceSelection.optString("kind"))||"sound-local-laboratory".equals(sourceSelection.optString("kind")))NexusCorpusClient.require("actual-original-audio-packet-clock".equals(sourceSelection.optString("eligibilityPolicy")),"E_EVIDENCE: actual Sound eligibility receipt");
                             if("animation-curriculum".equals(sourceSelection.optString("kind")))NexusCorpusClient.require("actual-original-presentation-clock".equals(sourceSelection.optString("eligibilityPolicy")),"E_EVIDENCE: actual animation eligibility receipt");
                             NexusCorpusClient.digest(sourceSelection.getString("census"));
                             if(!replay)excludedInPage++;continue;

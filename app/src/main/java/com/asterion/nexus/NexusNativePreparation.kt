@@ -87,7 +87,7 @@ internal object NexusNativePreparation {
         val job=read(c,id)
         if(job?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")||it.optBoolean("writingOriginalPreparation")}==true){
             conditions.setRequiresBatteryNotLow(true)
-            if(job?.has("animationLabPopulation")!=true&&job?.has("neutralVisualPopulation")!=true)conditions.setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+            if(job?.has("animationLabPopulation")!=true&&job?.has("neutralVisualPopulation")!=true&&job?.has("neutralSoundPopulation")!=true)conditions.setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
         }
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
@@ -214,11 +214,48 @@ internal object NexusNativePreparation {
         return population
     }
 
+    @Synchronized fun startNeutralSoundLab(c:Context,population:JSONObject):String{
+        require(NexusNeutralSoundDataset.matches(c,population)&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
+        val digest=NexusCorpusProtocol.digest(population)
+        records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("neutralSoundDigest")==digest&&
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
+        val id=UUID.randomUUID().toString()
+        val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray(soundMimes))
+            .put("inventoryKey","neutral-sound:$id").put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
+            .put("soundOriginalPreparation",true).put("neutralSoundDigest",digest).put("neutralSoundPopulation",population)
+        write(c,job);schedule(c,id,1);return id
+    }
+
+    /** The inventory provider must never enumerate or verify unrelated
+     * personal originals for a neutral public source. A missing retained
+     * exact job is a failure, never a fallback to broad registry scanning. */
+    internal fun neutralSoundInventory(c:Context,key:String,collection:String):JSONObject?{
+        if(!key.startsWith("neutral-sound:"))return null
+        val id=key.removePrefix("neutral-sound:");require(NexusCorpusProtocol.uuid.matches(id))
+        val job=checkNotNull(read(c,id));require(job.getString("inventoryKey")==key&&job.getString("collection")==collection)
+        val population=job.getJSONObject("neutralSoundPopulation")
+        require(job.getString("neutralSoundDigest")==NexusCorpusProtocol.digest(population)&&NexusNeutralSoundDataset.matches(c,population))
+        return population
+    }
+
     /** Local test population uses ordinary same-app read transport but
      * an independent immutable selection. Never substitute TeraBox or an
      * existing unrestricted Library training job. */
+    internal fun neutralGeometryInventory(c:Context,key:String,collection:String):JSONObject?{
+        if(!key.startsWith("neutral-geometry:"))return null
+        val id=key.removePrefix("neutral-geometry:");require(NexusCorpusProtocol.uuid.matches(id))
+        val job=checkNotNull(read(c,id));require(job.getString("inventoryKey")==key&&job.getString("collection")==collection)
+        val population=job.getJSONObject("geometryLabPopulation")
+        require(job.getString("geometryLabDigest")==NexusCorpusProtocol.digest(population)&&NexusGeometryLabDataset.matchesExact(c,population))
+        return population
+    }
     @Synchronized fun startGeometryLab(c:Context,population:JSONObject):String{
         require(population.getString("schema")=="nexus.geometry-lab-population/1"&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
+        val exact=population.optInt("curriculumVersion")==NexusGeometryLabDataset.POPULATION_VERSION
+        if(exact)require(NexusGeometryLabDataset.matchesExact(c,population))
         val items=population.getJSONArray("items");require(items.length()>=3)
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
@@ -227,7 +264,7 @@ internal object NexusNativePreparation {
             it.optString("state") in setOf("queued","running","prepared","paused","blocked") }?.let{return it.getString("id")}
         val id=UUID.randomUUID().toString()
         val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("model/gltf-binary"))
-            .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("inventoryKey",if(exact)"neutral-geometry:$id" else UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("geometryOriginalPreparation",true).put("geometryLabDigest",digest).put("geometryLabPopulation",population)
         write(c,job);schedule(c,id,1);return id

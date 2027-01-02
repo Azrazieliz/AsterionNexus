@@ -143,6 +143,20 @@ NEXUS_CONTINUATION_GRAPHS = {
 ALL_NEXUS_GRAPH_PINS = {name: pin for name, (_, pin) in NEXUS_GRAPHS.items()} | {
     name: pin for name, (pin, _) in NEXUS_CONTINUATION_GRAPHS.items()}
 
+# Finite independently authored public source curricula, not personal
+# training data, learned parameter packages or approved creative outputs.
+# Pin the exact manifests and every complete original/shard below. Runtime
+# remains the same authenticated private acquisition and qualification path.
+PUBLIC_COURSE_MANIFESTS = {
+    "neutral-visual": ("nexus.neutral-visual-public-corpus/1", "bdad7589312e29e52a9afae207051b3184e64fb86387071ec39056ba84326f23", "files"),
+    "neutral-sound": ("nexus.neutral-sound-public-corpus/1", "be46009b048bd94f2d08fc17839e950c57749d459d07497e72d88e51d692ca17", "files"),
+    "geometry-neutral-originals-v1": ("nexus.neutral-geometry-originals/1", "067e4666c35b074dd46c6e66f5aa48097ad6758d7f667e6b3ca09bca6b1a3922", "originals"),
+}
+PUBLIC_WRITING_COURSES = {
+    "writing-neutral-originals-v1.json": ("nexus.neutral-writing-original-course/1", "cc963bf6ee9749e1b3bb0590f3c90e67055ad2b17c2fb702d7d268eaa985a3a3"),
+    "writing-neutral-contrast-v2.json": ("nexus.neutral-writing-contrast-course/2", "911e76467815eb51e165f4fbc2515619078667946ddea85475d5e290e4f04e8c"),
+}
+
 METHODOLOGY_ROOT = "assets/nexus-owner-methodologies/"
 METHODOLOGY_MANIFEST_PIN = "cdc091173f6499e9c0e06b0c8c2d8319dafcd60d3329a9c4d57cc7d22392e324"
 METHODOLOGY_NAMESPACES = {
@@ -165,6 +179,89 @@ def file_hash(path):
 def entry_hash(apk, name):
     with apk.open(name) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def public_course_assets(app=APP):
+    """Admit only pinned public original byte rosters, including all shards.
+
+    Never trust a new local manifest, unverified media, a private learned
+    edition, or an unexpected file under the public course directory. The
+    exact original stream is reassembled in the hash state, not materialized.
+    """
+    root = app / "asterion"
+    entries = {}
+    def pinned_json(path, schema, pin):
+        runtime.require(path.is_file() and not path.is_symlink() and file_hash(path) == pin,
+                        "Missing or changed public course source: " + str(path))
+        value = runtime.read_meta(path)
+        runtime.require(value.get("schema") == schema, "Public course schema differs: " + str(path))
+        return value
+    for name, (schema, pin) in PUBLIC_WRITING_COURSES.items():
+        path = root / name
+        pinned_json(path, schema, pin)
+        entries["assets/asterion/" + name] = path
+    for directory, (schema, pin, roster_key) in PUBLIC_COURSE_MANIFESTS.items():
+        course = root / directory
+        runtime.require(course.is_dir() and not course.is_symlink(), "Missing actual public course directory: " + directory)
+        manifest = course / "manifest.json"
+        rows = pinned_json(manifest, schema, pin).get(roster_key, [])
+        runtime.require(isinstance(rows, list) and rows, "Missing independently sourced public original roster: " + directory)
+        prefix = "assets/asterion/" + directory + "/"
+        required = {prefix + "manifest.json": manifest}
+        families = set()
+        identities = set()
+        for row in rows:
+            name = row["file"]
+            runtime.require(name == pathlib.PurePosixPath(name).name and name == pathlib.PureWindowsPath(name).name
+                            and name not in identities, "Invalid or repeated public original name: " + name)
+            identities.add(name)
+            if directory == "neutral-visual":
+                runtime.require(row["profile"] in {"E01", "E02"} and row["license"] in {"PDM-1.0", "CC0-1.0"},
+                                "Public visual source authority differs: " + name)
+                family = (row["profile"], row["family"])
+            elif directory == "neutral-sound":
+                runtime.require(row["recordingLicense"] == "CC0-1.0" and row["scoreEditionYear"] <= 1931
+                                and row["scoreReferenceOnly"] is True and row["mime"] == "audio/ogg",
+                                "Exact independent public sound recording authority differs: " + name)
+                family = row["composer"]
+            else:
+                runtime.require(row["license"] == "CC0-1.0" and name.lower().endswith(".glb"),
+                                "Public geometry source authority differs: " + name)
+                family = row["family"]
+            runtime.require(family not in families, "Repeated independent public source family: " + name)
+            families.add(family)
+            split = row.get("parts")
+            parts = split if split is not None else [row]
+            runtime.require(isinstance(parts, list) and parts, "No original byte transport parts: " + name)
+            original = hashlib.sha256()
+            total = 0
+            for i, part in enumerate(parts):
+                member = part["file"]
+                expected = name if split is None or (directory == "neutral-visual" and len(parts) == 1) else f"{name}.part{i:03d}"
+                runtime.require(member == expected and prefix + member not in required,
+                                "Unexpected/repeated public original shard: " + member)
+                path = course / member
+                runtime.require(path.is_file() and not path.is_symlink() and 0 < part["bytes"] == path.stat().st_size
+                                and (split is None or part["bytes"] <= 512 << 10),
+                                "Missing or changed public original shard: " + member)
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    while block := stream.read(128 << 10):
+                        original.update(block)
+                        digest.update(block)
+                        total += len(block)
+                runtime.require(digest.hexdigest() == part["sha256"], "Public original shard pin differs: " + member)
+                required[prefix + member] = path
+            runtime.require(total == row["bytes"] and original.hexdigest() == row["sha256"],
+                            "Complete independent public original pin differs: " + name)
+        runtime.require(len(families) >= 3, "Independent public source population is absent: " + directory)
+        if directory == "neutral-visual":
+            runtime.require(all(sum(f[0] == profile for f in families) >= 3 for profile in ("E01", "E02")),
+                            "Independent public visual profile families are absent")
+        actual = {prefix + p.relative_to(course).as_posix() for p in course.rglob("*") if p.is_file() or p.is_symlink()}
+        runtime.require(actual == set(required), "Unexpected source files in pinned public course: " + directory)
+        entries.update(required)
+    return entries
+
 
 def source_assets(fusion=FUSION, app=APP):
     entries = {f"assets/{name}": fusion / name for name in (
@@ -213,6 +310,7 @@ def source_assets(fusion=FUSION, app=APP):
     entries[f"assets/{wheel}"] = app / wheel
     for name in ALL_NEXUS_GRAPH_PINS:
         entries[name] = app / name.removeprefix("assets/")
+    entries.update(public_course_assets(app))
     entries.update(methodology_assets(app))
     return entries
 
@@ -223,8 +321,15 @@ def verify_asterion_assets(apk, sources, expected_runtime):
     actual = {name for name in apk.namelist() if name.startswith(namespace) and not name.endswith("/")}
     upstream = {name for name in expected_runtime if name.startswith(namespace)}
     graphs = set(ALL_NEXUS_GRAPH_PINS)
-    runtime.require(graphs.isdisjoint(upstream) and actual == upstream | graphs,
+    public = public_course_assets()
+    runtime.require(graphs.isdisjoint(upstream) and graphs.isdisjoint(public) and upstream.isdisjoint(public)
+                    and actual == upstream | graphs | set(public),
                     "APK Asterion asset inventory differs from the admitted runtime and Nexus source")
+    for name, canonical in public.items():
+        source = sources.get(name)
+        runtime.require(source == canonical and source.stat().st_size == apk.getinfo(name).file_size
+                        and file_hash(source) == entry_hash(apk, name),
+                        "APK changed a pinned independent public course source: " + name)
     for name, pin in ALL_NEXUS_GRAPH_PINS.items():
         source = sources.get(name)
         runtime.require(source is not None and source.is_file() and not source.is_symlink()

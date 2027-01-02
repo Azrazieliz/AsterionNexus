@@ -371,7 +371,10 @@ class NativeHandoffTests(unittest.TestCase):
                 z.writestr("assets/unrelated-feature.txt", b"left to its own gate")
                 if extra:
                     z.writestr(extra, b"unbound")
-            with zipfile.ZipFile(raw) as z:
+            # This focused fixture is exactly the symbolic graphs + Files
+            # receipt. Actual public-course manifest/shard admission and the
+            # complete combined inventory have their own release tests.
+            with mock.patch.object(apk_guard, "public_course_assets", return_value={}), zipfile.ZipFile(raw) as z:
                 apk_guard.verify_asterion_assets(z, {k: v for k, v in sources.items() if k != unbound},
                                                 {**upstream, aar: (1, "0"*64)} if aar else upstream)
 

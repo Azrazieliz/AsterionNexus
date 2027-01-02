@@ -1,0 +1,41 @@
+{
+  "schema": "nexus.neutral-geometry-originals/1",
+  "originals": [
+    {
+      "file": "AnimatedMorphCube.glb",
+      "sha256": "214ee56160a50dbf22543a1d66dbf860986e87f0efac3d89feac1359d0e6aeab",
+      "bytes": 6752,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/AnimatedMorphCube/glTF-Binary/AnimatedMorphCube.glb",
+      "rightsSource": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/AnimatedMorphCube/README.md",
+      "credit": "Microsoft (2017)",
+      "family": "microsoft",
+      "work": "AnimatedMorphCube"
+    },
+    {
+      "file": "InterpolationTest.glb",
+      "sha256": "a86eb331b4a083715e75fe19a1f747eac5692d5b9ff120f1eaa457c23ba72bca",
+      "bytes": 7952,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/InterpolationTest/glTF-Binary/InterpolationTest.glb",
+      "rightsSource": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/InterpolationTest/README.md",
+      "credit": "Khronos (2017)",
+      "family": "khronos",
+      "work": "InterpolationTest"
+    },
+    {
+      "file": "IridescenceSuzanne.glb",
+      "sha256": "866762602d60a0942b7608bfabf4e8686a29033636224f4b55c5e56abe8abf8f",
+      "bytes": 507608,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/IridescenceSuzanne/glTF-Binary/IridescenceSuzanne.glb",
+      "rightsSource": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/IridescenceSuzanne/README.md",
+      "credit": "UX3D / Mathias Kanzler (2022), Pascal Schoen (2021)",
+      "family": "ux3d-schoen",
+      "work": "IridescenceSuzanne"
+    }
+  ]
+}

@@ -33,7 +33,7 @@ internal object NexusCorpusInventory{
     private const val MAX_ACTIVE_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,20){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,21){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,connection_epoch TEXT NOT NULL DEFAULT 'legacy',UNIQUE(pkg,signer,operation_key))")
@@ -58,6 +58,11 @@ internal object NexusCorpusInventory{
             createAssessmentDemand(db)
             createConnectionIndex(db)
             installDiscoveryRetry(db)
+            installLocalSourceIndex(db)
+        }
+        private fun installLocalSourceIndex(db:SQLiteDatabase){
+            // Sparse index, not another full index over a personal library.
+            db.execSQL("CREATE INDEX IF NOT EXISTS inventory_entries_local_only ON inventory_entries(inventory_id,registered_donor) WHERE registered_donor IN ('nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry')")
         }
         private fun installDiscoveryRetry(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_scan_retry(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,"+
@@ -105,7 +110,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..19&&newVersion==20)
+            check(oldVersion in 1..20&&newVersion==21)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -143,6 +148,7 @@ internal object NexusCorpusInventory{
             }
             if(oldVersion<19)installVerificationRetry(db)
             if(oldVersion<20)installDiscoveryRetry(db)
+            if(oldVersion<21)installLocalSourceIndex(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -159,8 +165,11 @@ internal object NexusCorpusInventory{
     // Exact local public courses use the same authenticated transport, not
     // the same broad registry population. Never select one as a Library
     // capture simply because it completed more recently.
-    private const val ORDINARY_INVENTORY="operation_key NOT LIKE 'neutral-visual:%' AND operation_key NOT LIKE 'neutral-sound:%'"
-    private fun ordinaryInventory(key:String)=!key.startsWith("neutral-visual:",ignoreCase=true)&&!key.startsWith("neutral-sound:",ignoreCase=true)
+    private const val ORDINARY_INVENTORY="operation_key NOT LIKE 'neutral-visual:%' AND operation_key NOT LIKE 'neutral-sound:%' AND operation_key NOT LIKE 'neutral-geometry:%' AND NOT EXISTS(SELECT 1 FROM inventory_entries local_source WHERE local_source.inventory_id=inventory.id AND local_source.registered_donor IN ('nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry'))"
+    private fun ordinaryInventory(db:SQLiteDatabase,i:Inventory)=!i.operationKey.startsWith("neutral-visual:",ignoreCase=true)&&
+        !i.operationKey.startsWith("neutral-sound:",ignoreCase=true)&&!i.operationKey.startsWith("neutral-geometry:",ignoreCase=true)&&
+        !db.rawQuery("SELECT 1 FROM inventory_entries WHERE inventory_id=? AND registered_donor IN ('nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry') LIMIT 1",
+            arrayOf(i.id)).use{it.moveToFirst()}
     private const val ENTRY_COLUMNS="ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified,registered_donor"
     private const val INSERT_ENTRY="INSERT INTO inventory_entries(inventory_id,ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
     private fun get(db:SQLiteDatabase,id:String):Inventory{
@@ -433,7 +442,7 @@ internal object NexusCorpusInventory{
                     if(source.inventory.isEmpty())continue
                     val i=get(db,source.inventory);val s=scope(c,p,i)
                     P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.inherited&&
-                        i.purpose=="library_read"&&ordinaryInventory(i.operationKey)&&i.count>=source.count&&
+                        i.purpose=="library_read"&&ordinaryInventory(db,i)&&i.count>=source.count&&
                         (source.state!="READY"||i.state=="READY"&&i.count==source.count),
                         "STALE","Pinned Library observation changed; reopen the query")
                 }
@@ -533,7 +542,7 @@ internal object NexusCorpusInventory{
             for((_,source) in sources){
                 val i=get(db,source.inventory);val s=scope(c,p,i)
                 P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.connectionEpoch==source.connectionEpoch&&
-                    s.inherited&&i.purpose=="library_read"&&ordinaryInventory(i.operationKey)&&i.count>=source.count&&
+                    s.inherited&&i.purpose=="library_read"&&ordinaryInventory(db,i)&&i.count>=source.count&&
                     (source.state!="READY"||i.state=="READY"&&i.count==source.count),"STALE","Pinned ordered source changed")
             }
             val f=pin.filter
@@ -817,7 +826,7 @@ internal object NexusCorpusInventory{
     }
     private fun registeredPage(reg:SQLiteDatabase,after:Long,ceiling:Long):List<Entry>{
         val rows=ArrayList<Entry>()
-        reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
+        reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind NOT IN ('cloud-verified','nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry') AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
             arrayOf(after.toString(),ceiling.toString(),PROVIDER_PAGE.toString())).use{r->while(r.moveToNext())rows.add(registeredEntry(r,0))}
         return rows
     }
@@ -849,6 +858,17 @@ internal object NexusCorpusInventory{
                     NexusRegistryInventoryDelta.touch(db,r.getLong(0),e)
                 }
             }
+            // Older ordinary snapshots might contain neutral laboratory
+            // originals from a legacy all-registry scan. Remove their
+            // membership in the new observation only, never historical
+            // rows or original bytes. The sparse index handles this even
+            // when no corresponding registry location changed.
+            db.rawQuery("SELECT fs_id FROM inventory_entries old WHERE inventory_id=? AND registered_donor IN ('nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry') AND NOT EXISTS(SELECT 1 FROM registry_delta_touched t WHERE t.fs_id=old.fs_id)",arrayOf(prior.first)).use{r->
+                while(r.moveToNext()){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Registry delta cancelled")
+                    NexusRegistryInventoryDelta.touch(db,r.getLong(0),null)
+                }
+            }
             P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
             val result=NexusRegistryInventoryDelta.materialize(db,i.id,prior.first,prior.third)
             if(stop())throw InterruptedIOException("Registry delta cancelled")
@@ -862,7 +882,7 @@ internal object NexusCorpusInventory{
         }finally{NexusRegistryInventoryDelta.drop(db)}
     }
     private fun scanNeutralVisualRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
-                                              folder:Folder,population:JSONObject,stop:()->Boolean):Boolean{
+                                              folder:Folder,population:JSONObject,stop:()->Boolean,kind:String?=NexusNeutralVisualDataset.KIND):Boolean{
         P.require(s.kind=="registry-all"&&i.pkg==c.packageName,"PERMISSION","Public neutral inventory belongs to the embedded local source only")
         val items=population.getJSONArray("items");val digest=P.digest(population)
         db.beginTransactionNonExclusive()
@@ -880,9 +900,9 @@ internal object NexusCorpusInventory{
                         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException()
                         val selected=items.getJSONObject(ordinal.toInt());val location=selected.getLong("location");val sha=selected.getString("sha256")
                         val e=reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=? AND l.source_kind=?",
-                            arrayOf(location.toString(),sha,NexusNeutralVisualDataset.KIND)).use{r->
+                            arrayOf(location.toString(),sha,kind?:selected.getString("sourceKind"))).use{r->
                             P.require(r.moveToFirst(),"STALE","The exact neutral public original is unavailable");registeredEntry(r,0)}
-                        val expected=selected.getJSONObject("descriptor")
+                        val expected=if(kind==null)selected else selected.getJSONObject("descriptor")
                         P.require(e.bytes==expected.getLong("bytes")&&e.mime==expected.getString("mime"),"STALE","Neutral public original extent changed")
                         db.execSQL("INSERT INTO inventory_entries(inventory_id,"+ENTRY_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                             arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor));ordinal++
@@ -903,6 +923,8 @@ internal object NexusCorpusInventory{
     private fun scanRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
                                  folder:Folder,stop:()->Boolean):Boolean{
         NexusNativePreparation.neutralVisualInventory(c,i.operationKey,i.collection)?.let{return scanNeutralVisualRegistryPage(c,db,i,s,folder,it,stop)}
+        NexusNativePreparation.neutralSoundInventory(c,i.operationKey,i.collection)?.let{return scanNeutralVisualRegistryPage(c,db,i,s,folder,it,stop,NexusNeutralSoundDataset.KIND)}
+        NexusNativePreparation.neutralGeometryInventory(c,i.operationKey,i.collection)?.let{return scanNeutralVisualRegistryPage(c,db,i,s,folder,it,stop,null)}
         val state=folder.boundary.takeIf{it.isNotBlank()}?.let{JSONObject(it)}
         val after=state?.getLong("after")?:0L
         db.beginTransactionNonExclusive()
