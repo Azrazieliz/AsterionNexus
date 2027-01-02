@@ -2313,7 +2313,7 @@ internal object NexusCreatorTraining {
                             // must agree on every source/provenance pin. A
                             // disputed mirrored artist roster cannot be
                             // stripped from its held qualification boundary.
-                            for(key in listOf("raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash",NexusE08HeldExposure.MARKER)){
+                            for(key in listOf("raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","publicationGroups","perceptualHash",NexusE08HeldExposure.MARKER)){
                                 require(p.canonical(page.opt(key))==p.canonical(metadata.opt(key))){"The exact semantic page provenance changed"}
                                 if(metadata.has(key))entry.put(key,metadata.get(key))
                             }
@@ -2803,6 +2803,13 @@ internal object NexusCreatorTraining {
             .put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw)).also{row->
                 request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject(NexusE08PairedGrowth.FIELD)?.let{row.put(NexusE08PairedGrowth.FIELD,p.copy(it))}
             }
+    }
+    /** Presence is deliberately not admission. A partially staged signed
+     * request is enough to prevent selecting a new sealed test post-enrollment. */
+    internal fun localCreatorEnrollmentPresent(c:Context,id:String):Boolean{
+        require(p.uuid.matches(id));val root=File(c.noBackupFilesDir.canonicalFile,"nexus-creator-components/$id")
+        require(root.canonicalFile==root)
+        return listOf("0.signed","0.signed.bak","0.signed.new").any{name->File(root,name).exists()}
     }
     internal fun ordinaryRawHeadPresent(c:Context,head:JSONObject):Boolean{
         val id=head.optString("job")

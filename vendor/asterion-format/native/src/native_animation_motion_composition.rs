@@ -36,7 +36,10 @@ fn read_curve(channel:gltf::animation::Channel<'_>,bin:&[u8],source_nodes:usize,
 }
 fn read_last(raw:&[u8],source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<BTreeMap<(usize,&'static str),Curve>>{
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_INTEGRITY: complete composite input BIN")?;
-    let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    if j["animations"].as_array().and_then(|a|a.last()).and_then(|a|a["channels"].as_array()).is_some_and(|a|a.iter().any(|ch|ch["target"]["path"]=="pointer")){
+        return Err("E_CAPABILITY: composite optical channels require independent exact preservation; retain original appearance clip".into());
+    }
     let animation=doc.animations().last().ok_or("E_EVIDENCE: actual independently derived clip")?;
     let mut result=BTreeMap::new();
     for channel in animation.channels(){let curve=read_curve(channel,bin,source_nodes,b,c)?;let key=(curve.track.node,curve.track.path);

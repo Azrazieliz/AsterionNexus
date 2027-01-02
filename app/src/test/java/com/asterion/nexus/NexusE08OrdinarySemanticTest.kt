@@ -9,6 +9,25 @@ class NexusE08OrdinarySemanticTest {
     private fun pin(n:Int,artist:String,partition:String)=JSONObject().put("source",sha(n)).put("group",sha(n+100))
         .put("raster",sha(n+200)).put("location",sha(n+300)).put("projectionDigest",sha(n+400))
         .put("duplicateGroup",sha(n+500)).put("artistGroup",artist).put("partition",partition)
+    @Test fun allPublicationWitnessesReserveUnknownArtistCohortWithoutExcludingDistinctPageServing(){
+        fun group(held:Boolean)=generateSequence(0){it+1}.map{sha(it+800)}.first{
+            (NexusE08OrdinarySemantic.partition(JSONObject().put("group",it))=="held")==held
+        }
+        val study=group(false);val held=group(true)
+        fun member(n:Int,ids:List<String>)=pin(n,sha(999),"study").apply{
+            remove("artistGroup");put("group",ids.sorted().first());put("publicationGroups",org.json.JSONArray(ids.sorted()))
+        }
+        val a=member(1,listOf(study));val mirror=member(2,listOf(study,held)).put("partition","held")
+        assertEquals("study",NexusE08OrdinarySemantic.partition(a));assertEquals("held",NexusE08OrdinarySemantic.partition(mirror))
+        assertFalse(NexusE08OrdinarySemantic.independent(a,mirror));assertTrue(NexusE08OrdinarySemantic.carriesFitCustody(a,mirror))
+        assertFalse(NexusE08OrdinarySemantic.carriesAliasCustody(a,mirror));assertTrue(NexusE08OrdinarySemantic.productionIndependent(a,mirror))
+        assertTrue(NexusE08HeldExposure.keys(mirror).containsAll(NexusE08OrdinarySemantic.publications(mirror).map{NexusCorpusProtocol.digest("group:$it")}))
+        val historical=JSONObject(a.toString()).apply{remove("publicationGroups")}
+        assertTrue(NexusE08OrdinarySemantic.publicationOverlap(historical,mirror))
+        val family=org.json.JSONArray(listOf(org.json.JSONArray(listOf(a,mirror))))
+        val model=JSONObject().put("studySources",org.json.JSONArray(listOf(historical))).put("heldSources",org.json.JSONArray(listOf(member(3,listOf(held)))))
+        assertTrue(NexusE08OrdinarySemantic.compromisedMode(model,family))
+    }
     @Test fun nearRasterAliasBridgesAreNotTreatedAsIndependentProductionQueries(){
         fun pin(group:String,hash:String)=JSONObject().put("group",group).put("duplicateGroup",group)
             .put("perceptualHash",hash).put("partition","study")

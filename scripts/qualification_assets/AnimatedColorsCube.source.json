@@ -1,0 +1,14 @@
+{
+  "file": "AnimatedColorsCube.glb",
+  "bytes": 15184,
+  "sha256": "995bb9db5bd011b64bc9fc2235c60e5455e2931e509db5e715b4d20afc5ba71e",
+  "title": "Animated Colors Cube",
+  "author": "Ed Mackey",
+  "year": 2024,
+  "license": "CC0-1.0",
+  "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+  "upstreamAsset": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/AnimatedColorsCube/glTF-Binary/AnimatedColorsCube.glb",
+  "upstreamCreditAndLicense": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/AnimatedColorsCube/README.md",
+  "purpose": "Independent source-only authored animation qualification; not an app asset or learning-label authority",
+  "originalBytesRetained": true
+}

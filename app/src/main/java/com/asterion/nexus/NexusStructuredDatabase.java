@@ -2,6 +2,7 @@ package com.asterion.nexus;
 
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteCursor;
 import java.io.*;
 import java.util.*;
 import java.nio.charset.*;
@@ -60,14 +61,16 @@ final class NexusStructuredDatabase {
                         emit(out,root,"Schema only",Kind.NOTICE,"No view, trigger, index or virtual table is executed.",LOGICAL);continue;
                     }
                     try{
-                        if(inspectRowid(db,table,root,encoding,out,stop))continue;
+                        if(inspectRowid(db,table,root,encoding,out,stop)||inspectWithoutRowid(db,table,root,encoding,out,stop))continue;
                     }catch(android.database.sqlite.SQLiteException failure){
                         emit(out,root,"Unreadable rows",Kind.NOTICE,"Some rows could not be inspected with the selected SQLite reader: "+failure.getClass().getSimpleName(),LOGICAL);
                         continue;
                     }
-                    // WITHOUT ROWID or unusual very wide tables retain the
-                    // ordinary cursor fallback, with explicit unreadable
-                    // row reporting rather than hidden data removal.
+                    // Unsupported custom collations or unusual very wide
+                    // tables retain the read-only cursor fallback, with
+                    // explicit unreadable row reporting rather than hidden
+                    // data removal. Ordinary WITHOUT ROWID tables use the
+                    // exact primary-key projection above.
                     try(Cursor rows=db.rawQuery("SELECT * FROM "+quote(table),null)){
                         long row=0;
                         String[] cols=rows.getColumnNames();
@@ -180,6 +183,156 @@ final class NexusStructuredDatabase {
         }
         return true;
     }
+    /** SQLite's WITHOUT ROWID b-tree stores rows directly by its declared
+     * primary key. Use a single bounded metadata/short-cell cursor and fetch
+     * oversized cells through that actual composite typed key. A key that
+     * itself exceeds the current cursor window still has an exact ordinal
+     * in this immutable selected snapshot; only that exceptional large cell
+     * needs a key-ordered ordinal replay. No table is copied or modified. */
+    private static boolean inspectWithoutRowid(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop)throws IOException {
+        boolean exact=false;
+        try(Cursor c=db.rawQuery("PRAGMA table_list",null)){
+            int schema=c.getColumnIndex("schema"),name=c.getColumnIndex("name"),wr=c.getColumnIndex("wr");
+            if(schema<0||name<0||wr<0)return false;
+            while(c.moveToNext())if("main".equals(c.getString(schema))&&table.equals(c.getString(name))){exact=c.getInt(wr)==1;break;}
+        }catch(android.database.sqlite.SQLiteException unavailable){return false;}
+        if(!exact)return false;
+        TreeMap<Integer,String> keys=new TreeMap<>();
+        try(Cursor c=db.rawQuery("PRAGMA table_xinfo("+quote(table)+")",null)){
+            int order=c.getColumnIndex("pk"),name=c.getColumnIndex("name");
+            if(order<0||name<0)return false;
+            while(c.moveToNext()){int n=c.getInt(order);if(n>0)keys.put(n,c.getString(name));}
+        }
+        if(keys.isEmpty())return false;
+        ArrayList<String> names=new ArrayList<>();
+        try(Cursor c=db.rawQuery("SELECT * FROM "+quote(table)+" LIMIT 0",null)){Collections.addAll(names,c.getColumnNames());}
+        if(names.isEmpty()||names.size()>600||!names.containsAll(keys.values()))return false;
+        int cellWindow=Math.max(128,524288/names.size());
+        // A PRIMARY KEY term may override its column's default collation
+        // and direction. Use its actual index roster both for equality and
+        // ordered fallback; default collation could otherwise join distinct
+        // case-sensitive primary keys or choose the wrong ordinal.
+        String index=null;
+        try(Cursor c=db.rawQuery("PRAGMA index_list("+quote(table)+")",null)){
+            int origin=c.getColumnIndex("origin"),name=c.getColumnIndex("name");
+            if(origin<0||name<0)return false;
+            while(c.moveToNext())if("pk".equals(c.getString(origin))){index=c.getString(name);break;}
+        }
+        if(index==null)return false;
+        TreeMap<Integer,String> expressions=new TreeMap<>(),directions=new TreeMap<>();
+        try(Cursor c=db.rawQuery("PRAGMA index_xinfo("+quote(index)+")",null)){
+            int seq=c.getColumnIndex("seqno"),name=c.getColumnIndex("name"),coll=c.getColumnIndex("coll"),desc=c.getColumnIndex("desc"),key=c.getColumnIndex("key");
+            if(seq<0||name<0||coll<0||desc<0||key<0)return false;
+            while(c.moveToNext())if(c.getInt(key)==1){
+                int n=c.getInt(seq)+1;String column=c.getString(name),collation=c.getString(coll);
+                if(column==null||!column.equals(keys.get(n))||collation==null)return false;
+                String expression=quote(column)+" COLLATE "+quote(collation);
+                expressions.put(n,expression);directions.put(n,expression+(c.getInt(desc)==1?" DESC":" ASC"));
+            }
+        }
+        if(!expressions.keySet().equals(keys.keySet()))return false;
+        String order=String.join(",",directions.values());
+        String where=String.join(" AND ",expressions.values().stream().map(n->n+"=?").collect(java.util.stream.Collectors.toList()));
+        int[] keyColumns=keys.values().stream().mapToInt(names::indexOf).toArray();
+        StringBuilder query=new StringBuilder("SELECT ");
+        for(int i=0;i<names.size();i++){
+            if(i>0)query.append(',');String col=quote(names.get(i)),type="typeof("+col+")",bytes="length(CAST("+col+" AS BLOB))";
+            query.append(type).append(',').append(bytes).append(",CASE WHEN ").append(type).append(" IN ('integer','real','null') THEN ").append(col)
+                .append(" WHEN ").append(bytes).append("<=").append(cellWindow).append(" THEN CAST(").append(col).append(" AS BLOB) ELSE NULL END");
+        }
+        query.append(" FROM ").append(quote(table)).append(" ORDER BY ").append(order);
+        try(Cursor rows=db.rawQuery(query.toString(),null)){
+            long row=0;
+            while(rows.moveToNext()){
+                active(stop);long ordinal=row++;String record=root+"/pk-row/"+ordinal;
+                emit(out,record,"Row "+row,Kind.ROW,"Primary-key order; original key values follow",LOGICAL);
+                Object[] identity=new Object[keyColumns.length];boolean bindable=true;
+                for(int k=0;k<keyColumns.length;k++){
+                    int base=keyColumns[k]*3;String type=rows.getString(base);long size=rows.getLong(base+1);
+                    switch(type){
+                        case "integer" -> identity[k]=rows.getLong(base+2);
+                        case "real" -> identity[k]=rows.getDouble(base+2);
+                        case "blob","text" -> {
+                            if(size>cellWindow){bindable=false;break;}
+                            byte[] raw=rows.getBlob(base+2);if(raw==null){bindable=false;break;}
+                            if(type.equals("blob"))identity[k]=raw;
+                            else try{identity[k]=encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                                    .decode(java.nio.ByteBuffer.wrap(raw)).toString();}
+                                catch(CharacterCodingException invalid){bindable=false;}
+                        }
+                        default -> bindable=false;
+                    }
+                }
+                final Object[] locator=bindable?identity:null;
+                for(int c=0;c<names.size();c++){
+                    active(stop);int base=c*3;String type=rows.getString(base),name=names.get(c),location=record+"/"+c;
+                    long size=rows.getLong(base+1);
+                    switch(type){
+                        case "null" -> emit(out,location,name,Kind.NULL,"null",LOGICAL);
+                        case "integer" -> emit(out,location,name,Kind.NUMBER,Long.toString(rows.getLong(base+2)),LOGICAL);
+                        case "real" -> {
+                            double value=rows.getDouble(base+2);emit(out,location,name,Kind.NUMBER,Double.toString(value),LOGICAL);
+                            emit(out,location+"/binary64",name+" (IEEE 754)",Kind.BINARY,Long.toUnsignedString(Double.doubleToRawLongBits(value),16),LOGICAL);
+                        }
+                        case "text","blob" -> {
+                            String col=quote(name);
+                            java.util.function.Supplier<InputStream> input=size<=cellWindow?
+                                ()->new ByteArrayInputStream(rows.getBlob(base+2)):
+                                ()->new CompositeCellBytes(db,table,col,where,order,locator,ordinal,size,stop);
+                            if(type.equals("blob"))try(InputStream bytes=input.get()){hex(out,location,name,bytes,stop);}
+                            else{
+                                try(InputStream bytes=input.get();Reader reader=new InputStreamReader(bytes,encoding.newDecoder()
+                                    .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))){text(out,location,name,reader,stop);}
+                                catch(CharacterCodingException invalid){
+                                    emit(out,location,name,Kind.NOTICE,"Invalid stored text encoding; exact storage bytes follow.",LOGICAL);
+                                    try(InputStream bytes=input.get()){hex(out,location+"/storage-bytes",name,bytes,stop);}
+                                }
+                            }
+                        }
+                        default -> throw new IOException("Unknown SQLite storage class at "+location);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    /** Android's string-only rawQuery arguments would coerce numeric and
+     * blob primary keys. Bind the actual SQLite storage classes in the
+     * private, read-only snapshot instead. All SQL is host-authored. */
+    private static Cursor typedQuery(SQLiteDatabase db,String sql,Object[] args){
+        return db.rawQueryWithFactory((database,driver,editTable,query)->{
+            for(int i=0;i<args.length;i++){
+                Object value=args[i];int index=i+1;
+                if(value instanceof Long n)query.bindLong(index,n);
+                else if(value instanceof Double n)query.bindDouble(index,n);
+                else if(value instanceof byte[] bytes)query.bindBlob(index,bytes);
+                else if(value instanceof String literal)query.bindString(index,literal);
+                else throw new IllegalArgumentException("Unsupported exact SQLite key storage class");
+            }
+            return new SQLiteCursor(driver,editTable,query);
+        },sql,null,null);
+    }
+    private static final class CompositeCellBytes extends InputStream {
+        final SQLiteDatabase db;final String query;final Object[] key;final long ordinal,size;final BooleanSupplier stop;
+        long delivered;byte[] chunk=new byte[0];int at;
+        CompositeCellBytes(SQLiteDatabase db,String table,String col,String where,String order,Object[] key,long ordinal,long size,BooleanSupplier stop){
+            this.db=db;this.key=key;this.ordinal=ordinal;this.size=size;this.stop=stop;
+            query="SELECT substr(CAST("+col+" AS BLOB),?,?) FROM "+quote(table)+(key==null?" ORDER BY "+order+" LIMIT 1 OFFSET ?":" WHERE "+where);
+        }
+        private boolean ready()throws IOException{
+            active(stop);if(at<chunk.length)return true;if(delivered==size)return false;
+            Object[] args=new Object[2+(key==null?1:key.length)];args[0]=delivered+1;args[1]=Math.min(32768,size-delivered);
+            if(key==null)args[2]=ordinal;else System.arraycopy(key,0,args,2,key.length);
+            try(Cursor c=typedQuery(db,query,args)){
+                if(!c.moveToFirst())throw new EOFException("Exact primary-key row disappeared");
+                chunk=c.getBlob(0);at=0;
+                if(chunk==null||chunk.length!=Math.min(32768,size-delivered)||c.moveToNext())throw new EOFException("Incomplete or ambiguous primary-key cell");
+                return true;
+            }
+        }
+        @Override public int read()throws IOException{if(!ready())return -1;delivered++;return chunk[at++]&255;}
+        @Override public int read(byte[] b,int off,int len)throws IOException{if(len==0)return 0;if(!ready())return -1;int n=Math.min(len,chunk.length-at);System.arraycopy(chunk,at,b,off,n);at+=n;delivered+=n;return n;}
+    }
     private static final class CellBytes extends InputStream {
         final SQLiteDatabase db;
         final String query,row;
@@ -219,12 +372,23 @@ final class NexusStructuredDatabase {
             out.accept(new Fact(path,label,Kind.BINARY,value.toString(),LOGICAL,part++,n==0));
         }
     }
+    /** Bound every emitted part to a complete Unicode sequence even when
+     * the decoder splits a supplementary character at its buffer boundary. */
+    static int readTextChunk(Reader reader,char[] chars,BooleanSupplier stop)throws IOException{
+        if(chars.length<2)throw new IllegalArgumentException("Unicode stream buffer");
+        int n;do{active(stop);n=reader.read(chars,0,chars.length-1);}while(n==0);
+        if(n>0&&Character.isHighSurrogate(chars[n-1])){
+            int tail=reader.read();if(tail<0||!Character.isLowSurrogate((char)tail))throw new CharacterCodingException();
+            chars[n++]=(char)tail;
+        }
+        return n;
+    }
     private static void text(Sink out,String path,String label,Reader reader,BooleanSupplier stop)throws IOException{
-        char[] chars=new char[CHUNK];int part=1,n=reader.read(chars);
-        if(n<=0){out.accept(new Fact(path,label,Kind.STRING,"",LOGICAL,1,true));return;}
+        char[] chars=new char[CHUNK+1];int part=1,n=readTextChunk(reader,chars,stop);
+        if(n<0){out.accept(new Fact(path,label,Kind.STRING,"",LOGICAL,1,true));return;}
         while(n>0){
             active(stop);String value=new String(chars,0,n);
-            n=reader.read(chars);
+            n=readTextChunk(reader,chars,stop);
             out.accept(new Fact(path,label,Kind.STRING,value,LOGICAL,part++,n<0));
         }
     }

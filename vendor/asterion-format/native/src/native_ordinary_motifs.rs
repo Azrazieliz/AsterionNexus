@@ -544,6 +544,18 @@ fn semantic_pin_fields<'a>(row:&'a Value,partition:&str,mut validate:impl FnMut(
     for key in ["artistGroup","publisherGroup","duplicateGroup"]{
         if !row[key].is_null(){validate(&row[key])?;}
     }
+    let mut publication_cohort=None;
+    if !row["publicationGroups"].is_null(){
+        let values=row["publicationGroups"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact publication custody")?;
+        let mut previous=None;let mut held=None;let mut primary=false;
+        for value in values{let candidate=validate(value)?;
+            if previous.is_some_and(|v|v>=candidate){return Err("E_SCOPE: unique ordered publication custody".into())}
+            previous=Some(candidate);primary|=row["group"]==candidate;
+            if held.is_none()&&semantic_held(candidate){held=Some(candidate)}
+        }
+        if !primary{return Err("E_SCOPE: primary publication missing from custody".into())}
+        publication_cohort=held.or_else(||values[0].as_str());
+    }
     if !row["unresolvedArtistGroups"].is_null(){
         let values=row["unresolvedArtistGroups"].as_array().filter(|v|v.len()>=2&&row["artistGroup"].is_null()&&row["publisherGroup"].is_null()).ok_or("E_SCOPE: uncertain artist cohort custody")?;
         let mut previous=None;let mut held=None;
@@ -553,7 +565,7 @@ fn semantic_pin_fields<'a>(row:&'a Value,partition:&str,mut validate:impl FnMut(
         }
         return Ok(held.unwrap_or(values[0].as_str().ok_or("E_EVIDENCE: possible artist cohort")?))
     }
-    ["artistGroup","duplicateGroup","group"].into_iter().find_map(|k|row[k].as_str())
+    row["artistGroup"].as_str().or(publication_cohort).or_else(||["duplicateGroup","group"].into_iter().find_map(|k|row[k].as_str()))
         .ok_or_else(||"E_EVIDENCE: exact semantic cohort identity".into())
 }
 fn validate_semantic_fingerprint(row:&Value)->Result<()> {
@@ -575,12 +587,21 @@ fn semantic_pin(row:&Value,partition:&str)->Result<Value>{
     }
     if row["perceptualHash"].is_string(){result["perceptualHash"]=row["perceptualHash"].clone();}
     if row["unresolvedArtistGroups"].is_array(){result["unresolvedArtistGroups"]=row["unresolvedArtistGroups"].clone();}
+    if row["publicationGroups"].is_array(){result["publicationGroups"]=row["publicationGroups"].clone();}
     Ok(result)
 }
 fn possible_artists(pin:&Value)->impl Iterator<Item=&str>{
     pin["artistGroup"].as_str().into_iter().chain(pin["unresolvedArtistGroups"].as_array().into_iter().flatten().filter_map(Value::as_str))
 }
-fn artist_candidates(pin:&Value)->u64{pin["unresolvedArtistGroups"].as_array().map_or(0,|v|v.len()as u64)}
+fn artist_candidates(pin:&Value)->u64{pin["unresolvedArtistGroups"].as_array().map_or(0,|v|v.len()as u64)+pin["publicationGroups"].as_array().map_or(0,|v|v.len()as u64)}
+fn publications(pin:&Value)->impl Iterator<Item=&str>{pin["publicationGroups"].as_array().into_iter().flatten().filter_map(Value::as_str)}
+fn publication_overlap(a:&Value,z:&Value)->bool{
+    if publications(a).any(|v|z["group"]==v)||publications(z).any(|v|a["group"]==v){return true}
+    let(mut a,mut z)=(publications(a).peekable(),publications(z).peekable());
+    while let (Some(x),Some(y))=(a.peek(),z.peek()){
+        match x.cmp(y){std::cmp::Ordering::Equal=>return true,std::cmp::Ordering::Less=>{a.next();},std::cmp::Ordering::Greater=>{z.next();}}
+    }false
+}
 fn artist_overlap(a:&Value,z:&Value)->bool{
     // Validated possible artist rosters are sorted and unique. Do not
     // multiply work by their Cartesian product when a work has mirrors.
@@ -648,7 +669,7 @@ impl<'a> QueryPinChecks<'a>{
 }
 struct SemanticBag {
     pin:Value, aliases:Vec<Value>, quarantined:bool, previously_consulted:bool, rows:Rows, context:Option<Rows>, interactions:Option<Rows>, relative:Option<Rows>, topics:BTreeSet<String>, artist:Option<String>,
-    publisher:Option<String>,
+    publisher:Option<String>, publication_group:Option<String>,
 }
 impl SemanticBag {
     fn read(row:&Value,want_context:bool,want_interactions:bool,want_relative:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -696,10 +717,10 @@ impl SemanticBag {
         }
         let interactions=if want_interactions&&!previously_consulted{Some(interaction_rows(&rows,b,c)?)}else{None};
         let relative=if want_relative&&!previously_consulted{Some(regional_contrast_rows(&rows,b,c)?)}else{None};
-        Ok(Self{pin,aliases:Vec::new(),quarantined:false,previously_consulted,rows,context,interactions,relative,topics,artist,publisher})
+        Ok(Self{pin,aliases:Vec::new(),quarantined:false,previously_consulted,rows,context,interactions,relative,topics,artist,publisher,publication_group:None})
     }
     fn positive(&self,concept:&str)->bool{self.topics.contains(concept)}
-    fn group(&self)->&str{self.pin["group"].as_str().unwrap()}
+    fn group(&self)->&str{self.publication_group.as_deref().unwrap_or_else(||self.pin["group"].as_str().unwrap())}
     fn held(&self)->bool{self.pin["partition"]=="held"}
     fn custody(&self)->impl Iterator<Item=&Value>{std::iter::once(&self.pin).chain(self.aliases.iter())}
 
@@ -829,11 +850,41 @@ fn semantic_bags_from(rows:&[Value],concept:Option<&str>,b:&mut Budget,c:&Atomic
             for key in bands(hash){b.reserve(key.2.len()as u64+96)?;fingerprint_index.entry(key).or_default().push(index);}
         }
     }
-    let result=result.into_iter().flatten().collect::<Vec<_>>();
+    let mut result=result.into_iter().flatten().collect::<Vec<_>>();
+    reconcile_publication_custody(&mut result,b,c)?;
     if result.iter().any(|r|r.rows.d!=result.first().map_or(r.rows.d,|z|z.rows.d)){
         return Err("E_SHAPE: shared semantic region encoder".into())
     }
     Ok(result)
+}
+/// Transitive publication custody is separate from physical pixel equivalence.
+fn reconcile_publication_custody(bags:&mut [SemanticBag],b:&mut Budget,c:&AtomicBool)->Result<()> {
+    if !bags.iter().any(|bag|bag.custody().any(|pin|pin["publicationGroups"].is_array())){return Ok(())}
+    fn root(parent:&mut [usize],mut i:usize)->usize{while parent[i]!=i{parent[i]=parent[parent[i]];i=parent[i]}i}
+    fn link(parent:&mut [usize],a:usize,z:usize){let a=root(parent,a);let z=root(parent,z);if a!=z{parent[a.max(z)]=a.min(z)}}
+    let groups=b.with_live_scope(|b|->Result<BTreeMap<usize,Vec<usize>>>{
+        b.reserve(bags.len()as u64*40)?;
+        let mut parents=(0..bags.len()).collect::<Vec<_>>();let mut known=BTreeMap::<&str,usize>::new();
+        for (i,bag) in bags.iter().enumerate(){for pin in bag.custody(){for publication in publications(pin){
+            b.charge(1,c)?;if let Some(&j)=known.get(publication){link(&mut parents,i,j)}else{b.reserve(96)?;known.insert(publication,i);}
+        }}}
+        for(i,bag)in bags.iter().enumerate(){for pin in bag.custody(){
+            b.charge(1,c)?;if let Some(&j)=pin["group"].as_str().and_then(|v|known.get(v)){link(&mut parents,i,j)}
+        }}
+        let mut clusters=BTreeMap::<usize,Vec<usize>>::new();
+        for i in 0..bags.len(){clusters.entry(root(&mut parents,i)).or_default().push(i)}
+        Ok(clusters)
+    })?;
+    b.reserve(bags.len()as u64*40)?;
+    for indices in groups.values(){
+        let group=indices.iter().flat_map(|&i|bags[i].custody()).flat_map(publications).min().map(str::to_owned);
+        let Some(group)=group else{continue};
+        let held=indices.iter().any(|&i|bags[i].held());let study=indices.iter().any(|&i|!bags[i].held());
+        let bad=held&&study||indices.iter().any(|&i|bags[i].quarantined);
+        let spent=indices.iter().any(|&i|bags[i].previously_consulted);
+        for &i in indices{b.charge(1,c)?;b.reserve(group.len()as u64+64)?;bags[i].publication_group=Some(group.clone());bags[i].quarantined|=bad;bags[i].previously_consulted|=spent;}
+    }
+    Ok(())
 }
 fn local_score(rows:&Rows,center:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(f64,Option<usize>,f64)>{
     let Some(whole)=rows.whole.as_ref()else{return Ok((-1.,None,0.))};
@@ -1256,7 +1307,9 @@ pub(crate) fn semantic_fit_paged(q:&Value,b:&mut Budget,c:&AtomicBool,
 fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image:bool,allow_discriminative:bool,allow_density:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let study=bags.iter().filter(|v|!v.held()&&!v.quarantined&&!v.previously_consulted).collect::<Vec<_>>();
     let prior_exposure=bags.iter().filter(|v|v.previously_consulted).count();
-    let quarantined_families=bags.iter().filter(|v|v.quarantined).map(|v|v.custody().collect::<Vec<_>>()).collect::<Vec<_>>();
+    let mut quarantined_groups=BTreeMap::<&str,Vec<&Value>>::new();
+    for bag in bags.iter().filter(|v|v.quarantined){quarantined_groups.entry(bag.group()).or_default().extend(bag.custody());}
+    let quarantined_families=quarantined_groups.into_values().collect::<Vec<_>>();
     let excluded=quarantined_families.iter().flatten().copied().collect::<Vec<_>>();
     for pin in &excluded{b.reserve(crate::operative::canonical(pin)?.len()as u64*2+128)?;}
     // A bridge discovered later can reveal that an already active bank
@@ -1264,7 +1317,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
     // directions cannot save that invalid qualification. Identify only
     // priors actually touching BOTH sides of the same excluded family.
     let alias=|a:&Value,z:&Value|["source","raster","location","projectionDigest","duplicateGroup"].iter().any(|k|
-        a[*k].as_str().zip(z[*k].as_str()).is_some_and(|(x,y)|x==y))||!fingerprint_disjoint(a,z);
+        a[*k].as_str().zip(z[*k].as_str()).is_some_and(|(x,y)|x==y))||!fingerprint_disjoint(a,z)||publication_overlap(a,z);
     let mut contaminated=BTreeSet::<String>::new();
     if let Some(prior)=prior.as_array().filter(|_|!quarantined_families.is_empty()){for item in prior{
         let id=digest(&item["id"])?;let model=&item["model"];
@@ -1767,7 +1820,7 @@ fn joint_qualification_refs(concept:&str,study:&[&SemanticBag],held:&[&SemanticB
     // all excluded, not just identical database row ids.
     let disjoint_cohort=|a:&Value,z:&Value|disjoint(a,z)&&
         a["duplicateGroup"].as_str().zip(z["duplicateGroup"].as_str()).is_none_or(|(x,y)|x!=y)&&
-        !artist_overlap(a,z);
+        !artist_overlap(a,z)&&!publication_overlap(a,z);
     for current in study{
         for pin in prior_held.values(){for row in current.custody(){b.charge(1+artist_candidates(row)+artist_candidates(pin),c)?;if !disjoint_cohort(row,pin){return Ok(None)}}}
     }
@@ -2071,6 +2124,36 @@ mod tests{
         let projection=format!("{:x}",Sha256::digest(crate::operative::canonical(&v).unwrap()));
         json!({"source":id,"group":group,"raster":id,"location":id,"projectionDigest":projection,
             "partition":partition,"projection":v,"topics":topics,"artistGroup":fingerprint})
+    }
+    #[test]fn publication_mirror_custody_groups_pages_without_merging_pixels_or_labels()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(32_000_000,20_000_000);
+        let group=|name:&str,held:bool|(0u64..).map(|i|format!("{:x}",Sha256::digest(format!("publication:{name}:{i}").as_bytes()))).find(|v|semantic_held(v)==held).unwrap();
+        let a=group("a",false);let z=group("b",false);let h=group("held",true);
+        let make=|i:u64,partition:&str,v:Value,topics:&[&str],mut pubs:Vec<String>|{
+            let mut row=semantic_original(i,partition,v,topics,"unused");row.as_object_mut().unwrap().remove("artistGroup");
+            pubs.sort();row["group"]=json!(pubs[0]);row["publicationGroups"]=json!(pubs);
+            row["duplicateGroup"]=row["source"].clone();row
+        };
+        let left=make(901,"study",rows(vec![1.,0.,0.,0.,1.,0.],&mut b,&c)?,&["one"],vec![a.clone()]);
+        let middle=make(902,"study",rows(vec![0.,0.,1.,0.,1.,0.],&mut b,&c)?,&["other"],vec![z.clone(),a.clone()]);
+        let right=make(903,"held",rows(vec![0.,1.,0.,-1.,0.,0.],&mut b,&c)?,&["other"],vec![z.clone(),h.clone()]);
+        let clean=semantic_bags(&json!({"concept":"one","sources":[left,middle]}),&mut b,&c)?;
+        assert_eq!(clean.len(),2);assert_eq!(clean[0].group(),clean[1].group());
+        assert!(clean[0].positive("one"));assert!(!clean[1].positive("one"));
+        assert_ne!(clean[0].rows.local[0].1,clean[1].rows.local[0].1);
+        let rates=group_scores(clean.iter(),&[1.,0.,0.],"one",AssociationScope::Local,&mut b,&c)?;
+        assert_eq!(rates.len(),1);assert!(rates[0].1);
+        let mixed=semantic_bags(&json!({"concept":"one","sources":[left,middle,right]}),&mut b,&c)?;
+        assert_eq!(mixed.len(),3);assert!(mixed.iter().all(|bag|bag.quarantined));
+        assert!(mixed.iter().all(|bag|bag.group()==mixed[0].group()));
+        assert_eq!(mixed.iter().filter(|bag|bag.positive("one")).count(),1);
+        assert!(query_disjoint(&left,&middle));
+        let mut malformed=right.clone();malformed["publicationGroups"].as_array_mut().unwrap().reverse();
+        assert!(semantic_pin(&malformed,"held").is_err());
+        let result=semantic_fit(&json!({"concept":"one","sources":[left,middle,right]}),&mut b,&c)?;
+        assert_eq!(result["quarantinedFamilies"].as_array().unwrap().len(),1);
+        assert_eq!(result["quarantinedFamilies"][0].as_array().unwrap().len(),3);
+        Ok(())
     }
     #[test]fn ordinary_density_study_is_archival_and_uses_only_study_parameters()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(192_000_000,300_000_000);

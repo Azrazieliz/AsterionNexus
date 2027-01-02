@@ -33,6 +33,10 @@ pub(crate) fn sample_portable_cubic_weights(times:&[f32],values:&[f32],width:usi
     dynamic::sample_portable_cubic_weights(times,values,width,time)
 }
 
+pub(crate) fn sample_retained_pointer(path:&str,times:&[f32],values:&[f32],width:usize,cubic:bool,linear:bool,gain:f64,time:f64)->Result<Vec<f32>>{
+    portable_material::sample_retained_pointer(path,times,values,width,cubic,linear,gain,time)
+}
+
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)
 }

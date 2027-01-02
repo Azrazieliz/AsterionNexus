@@ -3,6 +3,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 #[path="vocal_acoustic_model.rs"]mod acquired;
+#[path="vocal_ordered_acoustic.rs"]mod ordered;
 
 fn extent(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual vocal alignment extent")?)?)}
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual vocal alignment array".into())}
@@ -10,6 +11,9 @@ fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual
 /// Observe the acoustic alphabet alone, without a supplied text, label path,
 /// lexicon or speaker identity. Collapse repeats only across consecutive frames.
 pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if input["policy"]==ordered::POLICY{return match input["mode"].as_str(){
+        Some("project")=>ordered::project(input,b,c),Some("fit")=>ordered::fit(input,b,c),Some("observe")=>ordered::observe(input,b,c),
+        _=>Err("E_SCOPE: experimental ordered acoustic operation".into())};}
     if input["policy"]==acquired::POLICY{return match input["mode"].as_str(){
         Some("fit")=>acquired::fit(input,b,c),Some("observe")=>acquired::observe(input,b,c),
         _=>Err("E_SCOPE: exact fitted acoustic Voice operation".into())};}

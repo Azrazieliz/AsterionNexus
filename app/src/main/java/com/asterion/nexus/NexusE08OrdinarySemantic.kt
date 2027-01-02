@@ -36,6 +36,8 @@ internal object NexusE08OrdinarySemantic {
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_source_due ON nx_e08_semantic_pending(scope,basis,due,image)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_frontier(scope TEXT NOT NULL,basis TEXT NOT NULL,after_image INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_publication_migration(scope TEXT NOT NULL,basis TEXT NOT NULL,after_image INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_turn(scope TEXT NOT NULL,basis TEXT NOT NULL,turn INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_taxonomy(scope TEXT NOT NULL,basis TEXT NOT NULL,head TEXT NOT NULL,
@@ -110,14 +112,25 @@ internal object NexusE08OrdinarySemantic {
         }
         return setOfNotNull(pin.optString("artistGroup").takeIf(p.sha::matches))
     }
+    internal fun publications(pin:JSONObject):Set<String>{
+        val rows=pin.optJSONArray("publicationGroups")?:return emptySet()
+        val values=List(rows.length(),rows::getString)
+        require(values.isNotEmpty()&&values==values.distinct().sorted()&&values.all(p.sha::matches)&&pin.optString("group") in values)
+        return values.toSet()
+    }
+    internal fun publicationOverlap(a:JSONObject,b:JSONObject):Boolean{
+        val x=publications(a);val y=publications(b)
+        return x.any{it in y||it==b.optString("group")}||y.any{it==a.optString("group")}
+    }
     internal fun partition(pin:JSONObject):String{
         fun held(group:String)=p.digest("e08-weak-held/1:$group").substring(0,8).toLong(16)%4==0L
         // A disputed mirror may match several independently known
         // artists. Reserve it if ANY possible account belongs to the held
         // cohort. Native additionally excludes that held source when a
         // possible account overlaps the actual study population.
-        val possible=artists(pin)
+        val possible=artists(pin);val publications=publications(pin)
         if(possible.isNotEmpty())return if(possible.any(::held))"held" else "study"
+        if(publications.isNotEmpty())return if(publications.any(::held))"held" else "study"
         val group=listOf("duplicateGroup","group").firstNotNullOfOrNull{k->pin.optString(k).takeIf(p.sha::matches)}
             ?:error("Unknown source group")
         return if(held(group))"held" else "study"
@@ -142,6 +155,7 @@ internal object NexusE08OrdinarySemantic {
             // broader than exact publication content, so retain BOTH.
             source.pin.optString("group").takeIf(p.sha::matches)?.let{put("duplicateGroup",it)}
             put("group",publication)
+            evidence.optJSONArray("publicationGroups")?.let{put("publicationGroups",it)}
         }
         put("partition",partition(this))
     }
@@ -162,6 +176,26 @@ internal object NexusE08OrdinarySemantic {
             db.execSQL("UPDATE nx_e08_semantic_frontier SET after_image=? WHERE scope=? AND basis=?",arrayOf(ids.lastOrNull()?:-1,scope,basis))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+    }
+    /** Recover old multi-witness and unresolved-artist publication custody
+     * incrementally from the existing compact evidence, never originals.
+     * Sole known-artist pins already bind their complete publication. */
+    private fun seedPublicationCustody(db:SQLiteDatabase,scope:String,basis:String):Boolean{
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_publication_migration(scope,basis) VALUES(?,?)",arrayOf(scope,basis))
+        val at=db.rawQuery("SELECT after_image FROM nx_e08_semantic_publication_migration WHERE scope=? AND basis=?",arrayOf(scope,basis)).use{r->r.moveToFirst();r.getInt(0)}
+        if(at<0)return false
+        val rows=db.rawQuery("SELECT image,evidence FROM nx_e08_semantic_source WHERE scope=? AND basis=? AND image>? ORDER BY image LIMIT 64",arrayOf(scope,basis,at.toString()))
+            .use{r->buildList{while(r.moveToNext())add(r.getInt(0) to JSONObject(r.getString(1)))}}
+        db.beginTransactionNonExclusive();try{
+            rows.forEach{(image,evidence)->
+                val support=evidence.optJSONArray("support")
+                if(!evidence.has("publicationGroups")&&support!=null&&support.length()>0&&(support.length()>1||!evidence.has("artistGroup")))
+                    db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_pending(scope,basis,image) VALUES(?,?,?)",arrayOf(scope,basis,image))
+            }
+            db.execSQL("UPDATE nx_e08_semantic_publication_migration SET after_image=? WHERE scope=? AND basis=?",arrayOf(rows.lastOrNull()?.first?:-1,scope,basis))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return rows.isNotEmpty()
     }
     /** A publication evidence change invalidates only actual contributor
      * models and topic work, never unrelated encoder acquisition. */
@@ -222,7 +256,7 @@ internal object NexusE08OrdinarySemantic {
      * recorded group and determines whether independent transfer is proven. */
     internal fun independent(a:JSONObject,b:JSONObject):Boolean=listOf("source","group","raster","location","projectionDigest","duplicateGroup").all{k->
         val x=a.optString(k);val y=b.optString(k);x.isBlank()||y.isBlank()||x!=y
-    }&&(a.optString("partition")==b.optString("partition")||
+    }&&!publicationOverlap(a,b)&&(a.optString("partition")==b.optString("partition")||
         artists(a).intersect(artists(b)).isEmpty())
 
     /** Preserve actual exact/near-original aliases in the native fit
@@ -243,6 +277,9 @@ internal object NexusE08OrdinarySemantic {
         }
         return true
     }
+    /** Distinct publication pages may bridge custody without becoming pixel aliases. */
+    internal fun carriesFitCustody(a:JSONObject,b:JSONObject):Boolean=carriesAliasCustody(a,b)||
+        (publicationOverlap(a,b)&&(publications(a)!=publications(b)||a.optString("partition")!=b.optString("partition")))
     /** Serving is not a new held-out experiment. Familiar artists and other
      * independent attachments of the same publication are legitimate new
      * queries. Exact raster, duplicate family and source custody remain hard
@@ -466,7 +503,7 @@ internal object NexusE08OrdinarySemantic {
                 // Optional out-of-order controls cannot suppress the
                 // ordinary source census; native must see any later alias
                 // bridge or shared publication from the normal cursor.
-                if(next==null||selected.any{!it.hard&&!independent(it.pin,next.pin)}&&selected.none{!it.hard&&carriesAliasCustody(it.pin,next.pin)}){after=image;continue}
+                if(next==null||selected.any{!it.hard&&!independent(it.pin,next.pin)}&&selected.none{!it.hard&&carriesFitCustody(it.pin,next.pin)}){after=image;continue}
                 val extent=next.extent
                 val descriptor=descriptorExtent(next.pin)
                 if(used+extent>ceiling||descriptorUsed+descriptor>descriptorBudget){end=2;break}
@@ -643,8 +680,8 @@ internal object NexusE08OrdinarySemantic {
             val family=families.getJSONArray(i)
             if(family.length()<2)continue
             val pins=rows(family)
-            if(rows(study).any{source->pins.any{carriesAliasCustody(source,it)}}&&
-                rows(held).any{source->pins.any{carriesAliasCustody(source,it)}})return true
+            if(rows(study).any{source->pins.any{carriesAliasCustody(source,it)||publicationOverlap(source,it)}}&&
+                rows(held).any{source->pins.any{carriesAliasCustody(source,it)||publicationOverlap(source,it)}})return true
         }
         return false
     }
@@ -822,7 +859,7 @@ internal object NexusE08OrdinarySemantic {
     /** One incremental source or concept fit per independent scheduler turn. */
     fun runSlice(c:Context,db:SQLiteDatabase,scope:String,basis:String,signal:CancellationSignal,
                  get:(Int)->Source?,pageRoom:()->Long,fit:(String,List<JSONObject>,List<JSONObject>,(JSONObject)->JSONObject)->JSONObject):Boolean{
-        install(db);NexusE08HeldExposure.install(db);pagedTransport(db,scope,basis);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
+        install(db);NexusE08HeldExposure.install(db);pagedTransport(db,scope,basis);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);val publicationMigrationAdvanced=seedPublicationCustody(db,scope,basis);sourceChanges(c,db,scope,basis)
         if(recoverOne(c,db,scope,basis,get,signal))return true
         // Fit and indexing are independently resumable. Alternate using the
         // persisted count parity so new arrivals cannot starve qualification.
@@ -1026,7 +1063,7 @@ internal object NexusE08OrdinarySemantic {
             catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE nx_e08_semantic_pending SET due=? WHERE scope=? AND basis=? AND image=?",arrayOf(now()+5*60_000L,scope,basis,image))}
             return true
         }
-        return fitOne()
+        return fitOne()||publicationMigrationAdvanced
     }
     fun roster(db:SQLiteDatabase,scope:String,basis:String):String{
         val digest=java.security.MessageDigest.getInstance("SHA-256")

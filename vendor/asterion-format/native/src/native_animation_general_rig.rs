@@ -1771,8 +1771,8 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
         if mode=="general-rig-render"{return render(&raw,usize::try_from(size)?,q,stage_cameras.as_deref(),cached,retained,&mut numeric,c);}
         if mode=="general-rig-inspect"{
             let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
-            let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
-            let all_clips=json!(doc.animations().filter(|clip|clip.channels().count()>0&&j["animations"][clip.index()]["channels"].as_array().is_some_and(|r|r.len()==clip.channels().count())).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
+            let (doc,j,view)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
+            let all_clips=original_scene::roster(&doc,&j,&view,&mut numeric,c)?;
             let rig=match Rig::read(&doc,&j,bin,&mut numeric,c){Ok(r)=>r,Err(e)if e.to_string().starts_with("E_EVIDENCE: selected E03 model has no active editable skin")&&all_clips.as_array().is_some_and(|r|!r.is_empty())&&q.get("observedPeriodicCurve").is_none()&&q["includeSpatialTranslation"]!=true=>{
                 return Ok(json!({"schema":"asterion.e04-general-rig/1","joints":[],"authoredClips":[],"originalSceneClips":all_clips,"directJointContexts":[],"sourceGeometryUnmodified":true,"rigAvailable":false}));
             },Err(e)=>return Err(e)};let mut description=rig.description();description["originalSceneClips"]=all_clips;

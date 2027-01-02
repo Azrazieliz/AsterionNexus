@@ -70,7 +70,7 @@ pub(super) fn project(samples:&[f64],rate:usize,b:&mut Budget,c:&AtomicBool)->Re
         b.charge(metered.get(),c)?;result
     })
 }
-fn signal<'a>(input:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<(&'a Vec<Value>,usize,usize,usize,String)> {
+pub(super) fn signal<'a>(input:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<(&'a Vec<Value>,usize,usize,usize,String)> {
     let rate=uint(&input["sampleRate"])?;let audio=&input["audio"];let count=uint(&audio["shape"][2])?;let channels=uint(&audio["shape"][1])?;
     if rate==0||count==0||channels==0||audio["shape"]!=json!([1,channels,count]){return Err("E_SHAPE: actual observed phonetic original".into())}
     let raw=rows(&audio["values"])?;if count.checked_mul(channels)!=Some(raw.len()){return Err("E_SHAPE: exact observed phonetic samples".into())}

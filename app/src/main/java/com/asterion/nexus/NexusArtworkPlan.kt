@@ -99,7 +99,8 @@ internal data class NexusArtworkPlan(val candidates:Int=1,val steps:Int?=null,va
     /** Candidate paths share one immutable parent. Quality ordering uses
      * actual technical observations, not the strength of saturation or detail
      * as a proxy for taste. Prefer structural fidelity before local changes. */
-    fun compare(phase:Phase,a:JSONObject,b:JSONObject):Boolean{
+    fun compare(phase:Phase,a:JSONObject,b:JSONObject,preserveIdentityEvidence:Boolean=false):Boolean{
+        if(preserveIdentityEvidence&&NexusArtworkCoherence.lostIdentitySupport(a,b).isNotEmpty())return false
         fun error(r:JSONObject,prefix:String):Double {
             val e=r.getJSONObject("errors")
             return e.keys().asSequence().filter{it.startsWith(prefix)}.sumOf{e.getDouble(it)}
@@ -113,7 +114,10 @@ internal data class NexusArtworkPlan(val candidates:Int=1,val steps:Int?=null,va
             Phase.FINAL_COHERENCE->listOf("absent/","relation/","identity/","shape/","fragmentation/","swatch/")
         }
         for(prefix in priorities){
-            val c=compareMetric(error(a,prefix),error(b,prefix))
+            val c=if(preserveIdentityEvidence&&prefix=="identity/"){
+                val (before,after)=NexusArtworkCoherence.comparableIdentityError(a,b)
+                compareMetric(before,after)
+            }else compareMetric(error(a,prefix),error(b,prefix))
             if(c!=0)return c>0
         }
         val uncertainty=a.getJSONArray("ambiguous").length().compareTo(b.getJSONArray("ambiguous").length())
@@ -128,7 +132,7 @@ internal data class NexusArtworkPlan(val candidates:Int=1,val steps:Int?=null,va
         // defect criteria are tied. A technical match is not artistry.
         return NexusArtworkCompositionControls.prefers(a,b)
     }
-    fun improvesObservedIdentity(before:JSONObject,after:JSONObject):Boolean{
+    fun improvesObservedIdentity(before:JSONObject,after:JSONObject,preserveIdentityEvidence:Boolean=false):Boolean{
         fun residuals(row:JSONObject):Map<String,Double>{
             val errors=row.getJSONObject("errors")
             return errors.keys().asSequence().filter{it.startsWith("identity/")}.associateWith{errors.getDouble(it)}
@@ -137,23 +141,24 @@ internal data class NexusArtworkPlan(val candidates:Int=1,val steps:Int?=null,va
         // Missing observations are never an improvement. Nor can a gain
         // for one Character purchase a regression for another Character.
         if(old.isEmpty()||old.keys!=next.keys||old.any{(k,v)->next.getValue(k)>v+1e-8})return false
-        val losses=NexusSceneGoals.changes(before,after).getJSONArray("losses")
+        val losses=NexusSceneGoals.changes(before,after,preserveIdentityEvidence).getJSONArray("losses")
         if((0 until losses.length()).any{losses.getString(it).startsWith("scale collapse/")})return false
         return next.values.sum()+1e-8<old.values.sum()&&
-            !preserveParent(Phase.IDENTITY_GEOMETRY,before,after)&&defects(after).isEmpty()
+            !preserveParent(Phase.IDENTITY_GEOMETRY,before,after,preserveIdentityEvidence)&&defects(after).isEmpty()
     }
     /** A phase is a controlled artistic alternative, not a requirement that
      * every descriptive statistic simultaneously improves. Keep the actual
      * prior construction when it loses protected structures. Permit observed
      * geometry and lighting tradeoffs in their own passes, rather than making
      * a shift in colour a blanket veto of an improved subject. */
-    fun preserveParent(phase:Phase,parent:JSONObject,candidate:JSONObject):Boolean{
-        val changes=NexusSceneGoals.changes(parent,candidate).getJSONArray("losses")
+    fun preserveParent(phase:Phase,parent:JSONObject,candidate:JSONObject,preserveIdentityEvidence:Boolean=false):Boolean{
+        val changes=NexusSceneGoals.changes(parent,candidate,preserveIdentityEvidence).getJSONArray("losses")
         if(renderingProtocol=="legacy/1")return changes.length()!=0
         val losses=(0 until changes.length()).map{changes.getString(it)}
-        if(losses.any{it.startsWith("absent/")||it.startsWith("relation/")||it=="ambiguous supports"||it=="clipping risk"})return true
+        if(losses.any{it.startsWith("absent/")||it.startsWith("relation/")||it=="ambiguous supports"||it=="clipping risk"||
+                preserveIdentityEvidence&&it.startsWith("identity/unlocalized/")})return true
         if(phase!=Phase.IDENTITY_GEOMETRY&&losses.any{it.startsWith("identity/")||it.startsWith("shape/")||it.startsWith("fragmentation/")})return true
-        return compare(phase,candidate,parent)
+        return compare(phase,candidate,parent,preserveIdentityEvidence)
     }
     /** A raster with no variation, an explicitly missing construction part,
      * is not a finished production. Unknown

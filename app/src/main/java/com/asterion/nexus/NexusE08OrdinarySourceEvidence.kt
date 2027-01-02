@@ -82,12 +82,20 @@ internal object NexusE08OrdinarySourceEvidence {
             if(distinct.size>1)put("unresolvedArtistGroups",JSONArray(distinct))
         }
     }
+    /** Exact verified publication roster, independent of receipt order. */
+    internal fun publicationCohort(publications:Collection<String>):JSONObject{
+        val ids=publications.filter(p.sha::matches).distinct().sorted()
+        return JSONObject().apply{if(ids.isNotEmpty())put("publicationGroups",JSONArray(ids)).put("group",ids.first())}
+    }
     fun trainingPartitionPin(c:Context,sha:String,bytes:Long,signal:CancellationSignal):JSONObject{
         require(p.sha.matches(sha)&&bytes>0);signal.throwIfCanceled()
         val family=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(sha)
         val publications=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(sha,bytes)}
         signal.throwIfCanceled()
-        return artistCohort(publications.map(::artistGroup)).put("group",publications.firstOrNull()?.publication?:family).put("duplicateGroup",family)
+        val cohort=publicationCohort(publications.map{it.publication})
+        val result=artistCohort(publications.map(::artistGroup)).put("group",cohort.optString("group").takeIf(p.sha::matches)?:family).put("duplicateGroup",family)
+        cohort.optJSONArray("publicationGroups")?.takeIf{it.length()>1||!result.has("artistGroup")}?.let{result.put("publicationGroups",it)}
+        return result
     }
     fun forOriginal(c:Context,sha:String,bytes:Long,signal:CancellationSignal):JSONObject?{
         if(!p.sha.matches(sha)||bytes<=0)return null
@@ -127,12 +135,12 @@ internal object NexusE08OrdinarySourceEvidence {
         // A whole publication, not every attachment or mirror, is the unit
         // of held-out separation. Exactly identical bytes share a second
         // group across independent publisher pages and renamed locations.
-        val first=publications.first()
+        val publicationCohort=publicationCohort(publications.map{it.publication})
         val artistCohort=artistCohort((0 until support.length()).map{support.getJSONObject(it).optString("artist").takeIf(p.sha::matches)})
         val witness=artistCohort.put("schema","nexus.e08-ordinary-publisher-evidence/1").put("sourceSha",sha).put("sourceBytes",bytes)
             .put("taxonomy",canonical.getJSONObject("taxonomy")).put("support",support)
             .put("topics",JSONArray(topics.sorted())).put("characters",JSONArray(characters.sorted())).put("series",JSONArray(series.sorted()))
-            .put("group",first.publication)
+            .put("group",publicationCohort.getString("group"))
             .put("duplicateGroup",p.digest("e08-exact-original:$sha:$bytes")).put("positiveOnly",true)
             .put("weakPublicationLabels",true).put("ownerConfirmed",false).put("canonicalWrite",false)
         // A host such as Pixiv is not itself the creator/publisher of
@@ -146,6 +154,11 @@ internal object NexusE08OrdinarySourceEvidence {
                 if(support.getJSONObject(i).optString("artist")==artist)p.digest("publisher-account:"+publications[i].publisher+":"+artist)else null
             }.distinct().singleOrNull()?.let{witness.put("publisherGroup",it)}
         }
+        // Keep a sole known-artist receipt's exact old pin/digest: its
+        // existing artist partition and primary publication already bind
+        // complete custody. New multi-witness/unknown-artist pins need the
+        // explicit list to fence all alternative publication identities.
+        publicationCohort.getJSONArray("publicationGroups").takeIf{it.length()>1||!witness.has("artistGroup")}?.let{witness.put("publicationGroups",it)}
         witness.put("evidenceDigest",p.digest(witness))
         return witness
     }

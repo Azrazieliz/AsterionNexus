@@ -17,6 +17,16 @@ public class NexusDocumentComprehensionCoreTest {
             }
         },question,prior,NexusDocumentComprehensionCore.Detail.parse(detail),budget,null,()->{});
     }
+    @Test public void lateDistinctPositionSurvivesRepeatedEarlierClaimsWithBoundedMemory()throws Exception{
+        List<String> pages=new ArrayList<>(Collections.nCopies(512,"Reservoir capacity is 14 kg."));
+        pages.add("Reservoir capacity is 15 kg.");
+        var answer=read(pages,"What is the reservoir capacity?",null,"brief",65536);
+        assertEquals(513,answer.sections());
+        assertTrue(answer.text(),answer.text().contains("Different or opposing stated positions"));
+        assertTrue(answer.text(),answer.text().contains("Neither statement is silently selected"));
+        var late=answer.citations().stream().filter(a->a.section()==512).findFirst().orElseThrow();
+        assertEquals(pages.get(512),late.source());
+    }
     @Test public void pairedMetricTransitionsRemainSeparateAndUsePercentagePoints()throws Exception{
         String literal="Precision 82.4%→82.2%, recall 47.9%→48.5%.";
         var recall=read(List.of(literal),"What is the difference in recall?",null,"detailed",1<<20);

@@ -354,6 +354,41 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
     }
     Ok(json!(clips))
 }
+fn sample_values<T:Copy+Into<f64>>(times:&[T],values:&[f32],property:Property,mode:Mode,gain:f64,time:f64,admit:&dyn Fn(u64)->Result<()>)->Result<[f32;4]>{
+            admit(192+u64::from(usize::BITS-times.len().leading_zeros())*24)?;
+            let i=times.partition_point(|t|(*t).into()<=time).saturating_sub(1);
+            let j=(i+1).min(times.len()-1);let width=property.width();
+            let cubic=matches!(mode,Mode::Cubic);let slots=if cubic{3}else{1};
+            let dt=times[j].into()-times[i].into();
+            let u=if dt>0.{((time-times[i].into())/dt).clamp(0.,1.)}else{0.};
+            let sample=|i:usize,slot:usize,k:usize|f64::from(values[(i*slots+slot)*width+k]);
+            let mut v=[0.;4];let [lo,hi]=property.range();
+            for (k,result) in v[..width].iter_mut().enumerate(){
+                let a=sample(i,if cubic{1}else{0},k);let z=sample(j,if cubic{1}else{0},k);
+                let value=if u==0.||matches!(mode,Mode::Step){a}
+                    else if u==1.{z}
+                    else if cubic{
+                        let p=1.-u;
+                        a*p*p*p+3.*(a+dt*sample(i,2,k)/3.)*p*p*u
+                            +3.*(z-dt*sample(j,0,k)/3.)*p*u*u+z*u*u*u
+                    }else{a*(1.-u)+z*u};
+                let f=value.clamp(lo,hi)*gain;
+                if !f.is_finite()||f.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual posed material pointer sample".into());}
+                *result=f as f32;
+            }
+            Ok(v)
+    }
+/// Retimed ordinary scene qualification samples the same property-domain and
+/// actual native render interpolation, including emissive gain.
+pub(super) fn sample_retained_pointer(path:&str,times:&[f32],values:&[f32],width:usize,cubic:bool,linear:bool,gain:f64,time:f64)->Result<Vec<f32>>{
+    let property=if path.starts_with("/materials/"){let (_,field)=path["/materials/".len()..].split_once('/').ok_or("E_BINDING: exact admitted material field")?;Property::parse(field)?}
+        else if path.starts_with("/cameras/")&&path.ends_with("/perspective/yfov"){Property::LensYfov}
+        else if path.starts_with("/extensions/KHR_lights_punctual/lights/"){match path.rsplit('/').next(){Some("color")=>Property::LightColor,Some("intensity")=>Property::LightIntensity,Some("range")=>Property::LightRange,_=>return Err("E_BINDING: exact admitted light field".into())}}
+        else{return Err("E_BINDING: native original pointer field".into())};
+    let mode=if cubic{Mode::Cubic}else if linear{Mode::Linear}else{Mode::Step};
+    if width!=property.width()||times.is_empty()||times.len().checked_mul(width).and_then(|n|n.checked_mul(if cubic{3}else{1}))!=Some(values.len())||!gain.is_finite()||gain<0.{return Err("E_BINDING: complete native pointer sample".into())}
+    Ok(sample_values(times,values,property,mode,gain,time,&|_|Ok(()))?[..width].to_vec())
+}
 impl Tracks{
     pub(super) fn load(clip:&Clip,doc:&gltf::Document,blob:&[u8],materials:&[Material],instances:&[Instance],remaining:usize,
         work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<(Option<Self>,f64,f64,usize)>{
@@ -425,28 +460,7 @@ impl Tracks{
         Ok(())
     }
     fn sample(track:&Track,time:f64,admit:&dyn Fn(u64)->Result<()>)->Result<[f32;4]>{
-            admit(192+u64::from(usize::BITS-track.times.len().leading_zeros())*24)?;
-            let i=track.times.partition_point(|t|*t<=time).saturating_sub(1);
-            let j=(i+1).min(track.times.len()-1);let width=track.property.width();
-            let cubic=matches!(track.mode,Mode::Cubic);let slots=if cubic{3}else{1};
-            let dt=track.times[j]-track.times[i];
-            let u=if dt>0.{((time-track.times[i])/dt).clamp(0.,1.)}else{0.};
-            let sample=|i:usize,slot:usize,k:usize|f64::from(track.values[(i*slots+slot)*width+k]);
-            let mut v=[0.;4];let [lo,hi]=track.property.range();
-            for (k,result) in v[..width].iter_mut().enumerate(){
-                let a=sample(i,if cubic{1}else{0},k);let z=sample(j,if cubic{1}else{0},k);
-                let value=if u==0.||matches!(track.mode,Mode::Step){a}
-                    else if u==1.{z}
-                    else if cubic{
-                        let p=1.-u;
-                        a*p*p*p+3.*(a+dt*sample(i,2,k)/3.)*p*p*u
-                            +3.*(z-dt*sample(j,0,k)/3.)*p*u*u+z*u*u*u
-                    }else{a*(1.-u)+z*u};
-                let f=value.clamp(lo,hi)*track.gain;
-                if !f.is_finite()||f.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual posed material pointer sample".into());}
-                *result=f as f32;
-            }
-            Ok(v)
+        sample_values(&track.times,&track.values,track.property,track.mode,track.gain,time,admit)
     }
     pub(super) fn lens(&self,slot:usize,time:f64,admit:&dyn Fn(u64)->Result<()>)->Result<Option<f32>>{
         for track in &self.tracks{

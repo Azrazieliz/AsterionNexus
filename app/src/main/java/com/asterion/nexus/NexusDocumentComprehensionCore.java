@@ -398,10 +398,10 @@ final class NexusDocumentComprehensionCore {
     private static final class Reading {
         final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;
         long points,units,uncertain;int sections,previousSection=-1;Fact champion;boolean sectionUncertain;
-        final long contextGrant;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
+        final long contextGrant;final PositionEvidence positions;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
         Reading(String query,String prior,long grant){question=query==null?"":query.strip();mode=qmode(question);
             currentWanted=terms(question);String lowered=folded(question);
-            contextGrant=Math.max(1024L,grant/16);uncertaintyQuestion=lowered.matches("(?s).*\\b(unqualified|unverified|untested|uncertain|unknown|limitations?|missing|unavailable|not established|not proven|not tested|not verified)\\b.*");
+            contextGrant=Math.max(1024L,grant/16);positions=new PositionEvidence(Math.max(1024L,grant/16));uncertaintyQuestion=lowered.matches("(?s).*\\b(unqualified|unverified|untested|uncertain|unknown|limitations?|missing|unavailable|not established|not proven|not tested|not verified)\\b.*");
             followup=!question.isBlank()&&prior!=null&&!prior.isBlank()&&(currentWanted.isEmpty()||lowered.matches("(?s).*\\b(it|they|them|that|those|this|these|their|its|then|also|instead|same|other|what about|how about)\\b.*"));
             priorWanted=followup?terms(prior):Set.of();wanted=new LinkedHashSet<>(currentWanted);wanted.addAll(priorWanted);
             // Native encoding may use the previous *question* as explicitly
@@ -439,6 +439,7 @@ final class NexusDocumentComprehensionCore {
             boolean explicitBlank=row.cell()!=null&&Set.of("structured_empty","structured_whitespace","empty_value").contains(row.cell().field());
             if(a.source().isBlank()&&!explicitBlank)return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
             context(fact,row.cell()!=null);
+            if(!question.isBlank()&&row.cell()==null&&evidence>0)positions.add(fact);
             if(champion==null||w>importance(champion))champion=fact;
             if(fact.kind()!=Kind.TEXT&&!fact.subject().isBlank())relations.add(fact,w+evidence);
             if(question.isBlank())relevant.add(fact,w);
@@ -621,26 +622,49 @@ final class NexusDocumentComprehensionCore {
                 if(!unit.isBlank())amount=new Quantity(number(exact.group(2)),unit,fact.anchor(),fact.subject(),"",false,List.of());}}
         return new StatedPosition(fact,folded(trimmed),neg,amount);
     }
+    /** Query-relevant distinct stated positions are retained during the full
+     * source scan, independent of response ranking. Repeated passages must
+     * not fill the top-K evidence queue and conceal a late opposing witness.
+     * This indexes literal positions only, not inferred semantic claims. */
+    private static final class PositionEvidence {
+        final long maximum;long used;boolean reduced;
+        final LinkedHashMap<PositionKey,StatedPosition> distinct=new LinkedHashMap<>();
+        PositionEvidence(long maximum){this.maximum=maximum;}
+        void add(Fact fact){
+            StatedPosition p=position(fact);if(p==null)return;
+            PositionKey key=new PositionKey(folded(phrase(fact.subject())),folded(fact.predicate()),p.value(),p.negative());
+            if(distinct.containsKey(key))return;
+            long cost=768L+2L*(key.subject().length()+key.predicate().length()+key.value().length()+fact.anchor().source().length()+fact.anchor().title().length())+fact.words().stream().mapToLong(w->64L+2L*w.length()).sum();
+            if(cost>maximum-used){reduced=true;return;}distinct.put(key,p);used+=cost;
+        }
+        record PositionKey(String subject,String predicate,String value,boolean negative){}
+    }
     private static void sourceOppositions(List<Fact> supported,Reading r,StringBuilder out,LinkedHashMap<Anchor,Integer> refs,long grant){
         if(supported.isEmpty())return;Set<String> subjects=new HashSet<>();Map<String,List<StatedPosition>> groups=new LinkedHashMap<>();
         for(Fact fact:supported)subjects.add(folded(phrase(fact.subject()))+"\u0000"+folded(fact.predicate()));
-        LinkedHashMap<Anchor,Fact> exact=new LinkedHashMap<>();for(Fact fact:supported)exact.put(fact.anchor(),fact);
+        LinkedHashMap<Anchor,Fact> exact=new LinkedHashMap<>();
+        // Scan-retained distinct witnesses precede response duplicates.
+        for(StatedPosition p:r.positions.distinct.values())exact.putIfAbsent(p.fact().anchor(),p.fact());
+        for(Fact fact:supported)exact.putIfAbsent(fact.anchor(),fact);
         for(Candidate c:r.relations.rows())exact.putIfAbsent(c.fact().anchor(),c.fact());for(Candidate c:r.relevant.rows())exact.putIfAbsent(c.fact().anchor(),c.fact());
-        long retained=0L;for(Fact fact:exact.values()){
+        long retained=0L;Set<PositionEvidence.PositionKey> seen=new HashSet<>();boolean reduced=r.positions.reduced;for(Fact fact:exact.values()){
             String key=folded(phrase(fact.subject()))+"\u0000"+folded(fact.predicate());if(!subjects.contains(key))continue;
             StatedPosition position=position(fact);if(position==null)continue;long bytes=256L+2L*(key.length()+position.value().length()+fact.anchor().source().length());
-            if(bytes>grant-retained)continue;retained+=bytes;groups.computeIfAbsent(key,ignored->new ArrayList<>()).add(position);
+            var distinct=new PositionEvidence.PositionKey(folded(phrase(fact.subject())),folded(fact.predicate()),position.value(),position.negative());
+            if(!seen.add(distinct))continue;
+            if(bytes>grant-retained){reduced=true;continue;}retained+=bytes;groups.computeIfAbsent(key,ignored->new ArrayList<>()).add(position);
         }
         boolean heading=false;Set<Anchor> shown=new HashSet<>();long compared=0,used=0;
         outer: for(List<StatedPosition> group:groups.values())for(int i=0;i<group.size();i++)for(int j=i+1;j<group.size();j++){
-            if(++compared>grant/64)break outer;StatedPosition a=group.get(i),z=group.get(j);
+            if(++compared>grant/64){reduced=true;break outer;}StatedPosition a=group.get(i),z=group.get(j);
             boolean opposing=a.negative()!=z.negative()&&a.value().equals(z.value());boolean different=a.amount()!=null&&z.amount()!=null&&compatible(a.amount().unit(),z.amount().unit())&&baseValue(a.amount()).compareTo(baseValue(z.amount()))!=0;
             if(!opposing&&!different||shown.contains(a.fact().anchor())&&shown.contains(z.fact().anchor()))continue;
-            long cost=512L+4L*(a.fact().anchor().source().length()+z.fact().anchor().source().length());if(cost>grant-used)break outer;used+=cost;
+            long cost=512L+4L*(a.fact().anchor().source().length()+z.fact().anchor().source().length());if(cost>grant-used){reduced=true;break outer;}used+=cost;
             if(!heading){out.append("\nDifferent or opposing stated positions (same exact subject and predicate; chronology/identity not independently resolved):\n");heading=true;}
             out.append("• ");statement(out,refs,a.fact());out.append(" ↔ ");statement(out,refs,z.fact());out.append('\n');shown.add(a.fact().anchor());shown.add(z.fact().anchor());
         }
         if(heading)out.append("Neither statement is silently selected as the correct one. A source may describe different times, conditions or subjects with the same name.\n");
+        if(reduced)out.append("\nOpposing-position comparison was resource-reduced; further contradictory statements may be present.\n");
     }
     private static String claimText(NativeClaim claim){
         StringBuilder text=new StringBuilder();

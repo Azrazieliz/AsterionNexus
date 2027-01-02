@@ -129,7 +129,7 @@ internal object NexusSceneGoals {
         }
         scene.put("knowledgeWitnesses",evidence).put("withheld",unresolved)
     }
-    fun changes(a:JSONObject,z:JSONObject):JSONObject{
+    fun changes(a:JSONObject,z:JSONObject,preserveIdentityEvidence:Boolean=false):JSONObject{
         val old=a.getJSONObject("errors");val next=z.getJSONObject("errors")
         val wins=JSONArray();val losses=JSONArray()
         for(k in (old.keys().asSequence().toSet()+next.keys().asSequence().toSet()).sorted()){
@@ -141,6 +141,7 @@ internal object NexusSceneGoals {
             if(d>band)wins.put(k)
             if(d< -band)losses.put(k)
         }
+        if(preserveIdentityEvidence)NexusArtworkCoherence.appendIdentityLosses(a,z,losses)
         if(z.getDouble("saturationBoundary")>a.getDouble("saturationBoundary")+0.03)losses.put("clipping risk")
         if(z.getJSONArray("ambiguous").length()>a.getJSONArray("ambiguous").length())losses.put("ambiguous supports")
         // The fine radius is one observed pixel. Different observation

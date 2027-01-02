@@ -108,6 +108,9 @@ jobs:
                                   includeTestsMatching '*NexusWritingAssertionLessonTest'
                                   includeTestsMatching '*NexusLearnedVisualPriorTest'
                                   includeTestsMatching '*NexusLearnedViewSupportTest'
+                                  includeTestsMatching '*NexusArtworkCoherenceTest'
+                                  includeTestsMatching '*NexusCreatorHoldoutPolicyTest'
+                                  includeTestsMatching '*NexusStructuredDatabaseTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusArtworkVisitCoverageTest'
                                   includeTestsMatching '*NexusArtworkPackedHeldoutMetricsTest'
@@ -273,6 +276,8 @@ jobs:
           python3 scripts/test_nexus_video_junk_family_recovery.py
           python3 scripts/test_nexus_download_review_rows.py
           python3 scripts/test_nexus_tier_snapshot_recovery.py
+          python3 scripts/test_nexus_structured_primary_key.py
+          python3 scripts/test_nexus_e08_publication_migration.py
           PYTHONPATH=vendor/asterion-format python3 -m unittest discover -s vendor/asterion-format/tests -p test_vocal_acoustic_admission.py
           python3 scripts/test_nexus_release_inventory.py
           python3 scripts/test_admit_asterion_runtime.py NativeHandoffTests.test_only_exact_nexus_graphs_and_admitted_aar_assets_can_ship
@@ -365,6 +370,9 @@ jobs:
               structured_sections_preserve_types_scope_and_complete_actual_roster
               actual_tokenizer_reduces_same_original_structured_context_without_losing_observations
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
+              original_cubic_appearance_clip_preserves_actual_binary_law_and_raw_ordinal
+              ordered_soft_posterior_uses_exact_sequence_without_observed_region_claim
+              projection_and_independent_source_fences_preserve_uncertainty
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
               ordinary_optional_continuous_translation_rejects_actual_hidden_stage_crossing
               semantic_page_exposure_marker_is_exact_paged_custody
@@ -481,6 +489,19 @@ jobs:
               echo "PASS with exact authored GLB sources: $test" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "FAIL with exact authored GLB sources: $test" >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+            rm -f "$log"
+            export ASTERION_TEST_ANIMATED_COLORS_GLB="$GITHUB_WORKSPACE/scripts/qualification_assets/AnimatedColorsCube.glb"
+            printf '%s  %s\n' 995bb9db5bd011b64bc9fc2235c60e5455e2931e509db5e715b4d20afc5ba71e "$ASTERION_TEST_ANIMATED_COLORS_GLB" | sha256sum --check --strict
+            log="$(mktemp)"
+            test=original_appearance_and_scene_clocks_reopen_without_losing_source_channels
+            if "$NEXUS_NATIVE_TEST_BINARY" "$test" --ignored --test-threads=1 2>&1 | tee "$log" &&
+              grep -Eq '^running 1 test$' "$log" &&
+              grep -Eq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"; then
+              echo "PASS with exact authored CC0 optical animation: $test" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "FAIL with exact authored CC0 optical animation: $test" >> "$GITHUB_STEP_SUMMARY"
               status=1
             fi
             rm -f "$log"

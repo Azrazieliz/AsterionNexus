@@ -994,12 +994,19 @@ internal object NexusSelfTraining {
             // Freeze an independent work before the optimizer sees the new
             // construction exercises. Holdout bytes never enter prepare().
             val held=row.optJSONObject("fullCreatorHoldout")?:run{
+                // A sealed test is an enrollment prerequisite, never a new
+                // test chosen after seeing any numerical checkpoint. Retain
+                // an older or interrupted enrollment with missing custody.
+                if(row.has("fullCreatorLearning")||NexusCreatorTraining.localCreatorEnrollmentPresent(c,id)){
+                    record(c,row,"blocked","The exact independent Creator holdout must be recovered before continuing the existing signed acquisition. No new test was selected.",s)
+                    return false
+                }
                 val holdId=UUID.nameUUIDFromBytes(p.utf8("$id/full-creator-holdout")).toString()
                 val trainingPair=frozen.optJSONObject("fullPair")
                 val diagnostic=frozen.optJSONObject("correctiveFocus")
                 fun ordinaryHoldout()=if(trainingPair?.has("pairs")==true)NexusCreatorFullPair.selectCurriculum(c,id,true,s)
                     else trainingPair?.let{NexusCreatorFullPair.selectSingleHeldout(c,id,it,s)}?:NexusCreatorFullPair.select(c,id,true,s)
-                val evaluation=if(diagnostic!=null&&trainingPair!=null)try{
+                val evaluation=try{if(diagnostic!=null&&trainingPair!=null)try{
                     NexusCreatorFullPair.correctiveHeldout(c,holdId,trainingPair,diagnostic,s)
                 }catch(_:NexusCreatorFullPair.IndependentExerciseUnavailable){
                     // No optimizer request exists yet. Resume the ordinary
@@ -1018,7 +1025,27 @@ internal object NexusSelfTraining {
                     frozen.remove("correctiveFocus");row.remove("creatorDiagnostic")
                     row.put("deferredCorrectiveFocus",diagnostic)
                     ordinaryHoldout()
-                }else ordinaryHoldout()
+                }else ordinaryHoldout()}catch(_:NexusCreatorFullPair.IndependentExerciseUnavailable){
+                    // The owner may remove/evolve an exact original or the
+                    // independent target may no longer be admissible. No
+                    // optimizer request exists. Archive the frozen work and
+                    // defer this source; never manufacture a test or count
+                    // this as learning. Other independent sources continue.
+                    s.throwIfCanceled()
+                    row.put("creatorHoldoutUnavailable",JSONObject().put("sources",JSONArray(allRoots.sorted()))
+                        .put("optimizerStarted",false).put("accepted",false))
+                    if(NexusCreatorHoldoutPolicy.continueOtherSources(row.has("creatorAutoEvidenceSha"),exhaustedReplay,
+                            row.optBoolean("creatorRemaining"),allRoots.isNotEmpty())){
+                        NexusSelfTrainingCoverage(c,"E09").use{it.mark(campaign,allRoots,false)}
+                        record(c,row,"preparing","The independently held source is unavailable. Preserving this exact untrained course and continuing other sources.",s)
+                        nextCreatorRound(c,row,campaign,s)
+                    }else{
+                        if(row.has("creatorAutoEvidenceSha"))row.put("creatorAutoCourseDeferred",true)
+                        NexusSelfTrainingCoverage(c,"E09").use{it.finish(campaign)}
+                        record(c,row,"complete","This Creator study is deferred until an independent source is available. No numerical work was performed or accepted.",s)
+                    }
+                    return false
+                }
                 NexusLocalCreatorGenesis.freeze(holdId,System.currentTimeMillis(),frozen.getJSONObject("recipe").getLong("maximum"),s,
                     heldOut=true,fullPair=evaluation,graph=NexusCreatorIntake.Graph.frozen(frozen))
             }.also{

@@ -29,6 +29,7 @@ internal object NexusE08HeldExposure {
         // The group fallback was used by earlier pins without an explicit
         // physical duplicate family; keep its exact source custody.
         pin.optString("duplicateGroup").ifBlank{pin.optString("group")}.takeIf(p.sha::matches)?.let{value+=p.digest("duplicate-family:$it")}
+        for(publication in NexusE08OrdinarySemantic.publications(pin))value+=p.digest("group:$publication")
         for(artist in NexusE08OrdinarySemantic.artists(pin))value+=p.digest("artist:$artist")
         return value
     }

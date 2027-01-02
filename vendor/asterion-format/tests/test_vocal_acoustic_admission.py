@@ -31,6 +31,13 @@ class VocalAcousticAdmission(unittest.TestCase):
             else:model["mayAuthorizeNewSignedModel"]=False
             with self.assertRaises(OwnedFault):fitted_acoustic_policy(broken,evidence,{1})
 
+    def test_whole_utterance_order_learning_never_asserts_regional_authority(self):
+        value,evidence=self.fixture()
+        value["model"]["policy"]="asterion.voice-weak-ordered-acoustic-sequence/1"
+        value["model"]["observedHeldImprovement"]=True
+        value["model"]["contextualSelectedFromCalibration"]=True
+        with self.assertRaises(OwnedFault):fitted_acoustic_policy(value,evidence,{1})
+
     def test_learned_metric_cannot_use_held_validation_as_calibration(self):
         value,evidence=self.fixture();model=value["model"]
         model["roots"]["calibration"].append("9"*64);evidence.add("9"*64)
