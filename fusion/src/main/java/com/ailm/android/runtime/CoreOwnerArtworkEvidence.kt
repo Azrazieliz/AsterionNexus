@@ -47,9 +47,15 @@ internal object CoreOwnerArtworkEvidence {
                 edition TEXT NOT NULL, authority INTEGER NOT NULL,
                 source_sha TEXT NOT NULL, scope TEXT NOT NULL, term TEXT NOT NULL,
                 embedding TEXT NOT NULL, positive INTEGER NOT NULL,
-                proof TEXT NOT NULL, PRIMARY KEY(edition,authority,source_sha,scope,term)
+                proof TEXT NOT NULL,taxonomy_pin_json TEXT NOT NULL DEFAULT 'null',label_proof TEXT NOT NULL DEFAULT '', PRIMARY KEY(edition,authority,source_sha,scope,term)
             )
         """.trimIndent())
+        if(!db.rawQuery("PRAGMA table_info(fusion_e08_concept_review)",null).use{r->
+            var found=false;while(r.moveToNext())if(r.getString(1)=="taxonomy_pin_json")found=true;found
+        })db.execSQL("ALTER TABLE fusion_e08_concept_review ADD COLUMN taxonomy_pin_json TEXT NOT NULL DEFAULT 'null'")
+        if(!db.rawQuery("PRAGMA table_info(fusion_e08_concept_review)",null).use{r->
+            var found=false;while(r.moveToNext())if(r.getString(1)=="label_proof")found=true;found
+        })db.execSQL("ALTER TABLE fusion_e08_concept_review ADD COLUMN label_proof TEXT NOT NULL DEFAULT ''")
         // Whole-image labels remain distinct from subject labels. Persist
         // only a proof-bound verified group set when the owner reviews the
         // image; several labels reuse a single retained representation.
@@ -107,6 +113,7 @@ internal object CoreOwnerArtworkEvidence {
             source_sha TEXT NOT NULL,proof TEXT NOT NULL,group_id TEXT NOT NULL,term TEXT NOT NULL,scope TEXT NOT NULL,
             name TEXT NOT NULL,included INTEGER NOT NULL,taxonomy_pin TEXT NOT NULL,
             PRIMARY KEY(image_id,source_sha,group_id,scope,term))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_owner_field_teaching_pin ON nexus_e08_owner_field_decisions(source_sha,proof,scope,term,group_id)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_rating_decisions(
             image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
             source_sha TEXT NOT NULL,term TEXT NOT NULL,included INTEGER NOT NULL,
@@ -235,6 +242,13 @@ internal object CoreOwnerArtworkEvidence {
             .put("taxonomyTermPin",taxonomyPin))
         retainReviewSource(db,ref,source,"core-image:$imageId")
     }
+    private fun validImageCorrectionPin(pin:JSONObject,term:String):Boolean{
+        val family=pin.optString("family")
+        return pin.optString("schema")=="nexus.signed-k07-image-term/1"&&pin.optString("term")==term&&
+            pin.optString("scope")=="image"&&pin.opt("canonicalWrite")==false&&family.matches(Regex("[A-Z]{2}"))&&family !in setOf("CH","SE","RT")&&
+            term.startsWith(family)&&pin.optString("namespace").isNotBlank()&&
+            listOf("revision","sha256","entryDigest","semanticDigest").all{pin.optString(it).matches(Regex("[a-f0-9]{64}"))}
+    }
     /** Exact owner edits are kept by original bytes and native group ID,
      * never inferred from a flat tag union or applied to another subject. */
     fun correctNativeField(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,
@@ -253,6 +267,7 @@ internal object CoreOwnerArtworkEvidence {
         }else ""
         val scope=if(index>=0)"character_observed"else "illustration"
         if(field.signedTermPin==null)return false
+        if(index<0&&!validImageCorrectionPin(JSONObject(field.signedTermPin),field.term))return false
         if(index>=0&&!db.rawQuery("SELECT prominence FROM fusion_image_subjects WHERE image_id=? AND subject_index=?",
             arrayOf(imageId.toString(),index.toString())).use{it.moveToFirst()&&it.getDouble(0)==slots.getJSONObject(index).getDouble("prominence")})return false
         // Old installations may not yet have materialized this retained
@@ -268,7 +283,24 @@ internal object CoreOwnerArtworkEvidence {
         applyOwnerFields(db,imageId,body,retained.proof)
         if(index>=0)teachExactNativeIdentity(db,ref,imageId,revision,retained,index,field.term,include,
             field.signedTermPin?.let(::JSONObject))
-        else teachConcept(db,imageId,revision,ref,field.term,include,"illustration",null)
+        else {
+            val pin=JSONObject(field.signedTermPin)
+            teachConcept(db,imageId,revision,ref,field.term,include,"illustration",null,pin)
+            // A temporary feature-read failure must not keep an older
+            // contrary personal label in the exact same source/edition.
+            // This changes supervision only on an already reviewed real
+            // source embedding, never on a model-generated observation.
+            // Its original feature proof (and exact retained region bag)
+            // stays intact; the current personal verdict has its own proof.
+            val old=db.rawQuery("""SELECT 1 FROM fusion_e08_concept_review WHERE edition=? AND authority=? AND source_sha=?
+                AND scope='image' AND term=? AND (positive<>? OR COALESCE(NULLIF(label_proof,''),proof)<>? OR taxonomy_pin_json<>?)""",
+                arrayOf(ref.edition,ref.authority.toString(),sha,field.term,if(include)"1" else "0",retained.proof,pin.toString())).use{it.moveToFirst()}
+            if(old){
+                db.execSQL("""UPDATE fusion_e08_concept_review SET positive=?,label_proof=?,taxonomy_pin_json=? WHERE edition=? AND authority=? AND source_sha=? AND scope='image' AND term=?""",
+                    arrayOf(if(include)1 else 0,retained.proof,pin.toString(),ref.edition,ref.authority,sha,field.term))
+                db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1");bank=null
+            }
+        }
         return true
     }
 
@@ -414,7 +446,11 @@ internal object CoreOwnerArtworkEvidence {
                 CoreE08SourceGroups.group(sequence{while(cursor.moveToNext())yield(cursor.getString(0) to cursor.getString(1))})
             }
             val historicalBags=hashMapOf<Pair<String,String>,JSONArray?>()
-            db.rawQuery("""SELECT r.source_sha,r.scope,r.term,r.embedding,r.positive,'sole-observation' AS aperture,'null' AS taxonomy_pin_json,
+            db.rawQuery("""SELECT r.source_sha,r.scope,r.term,r.embedding,r.positive,'sole-observation' AS aperture,
+            COALESCE(NULLIF(r.taxonomy_pin_json,'null'), (SELECT CASE WHEN COUNT(DISTINCT d.taxonomy_pin)=1 THEN MIN(d.taxonomy_pin)
+                WHEN COUNT(DISTINCT d.taxonomy_pin)>1 THEN '{}' ELSE NULL END FROM nexus_e08_owner_field_decisions d
+                WHERE r.scope='image' AND d.source_sha=r.source_sha AND d.proof=COALESCE(NULLIF(r.label_proof,''),r.proof) AND d.term=r.term
+                    AND d.scope='illustration' AND d.group_id=''),'null') AS taxonomy_pin_json,
             COALESCE(b.region_embeddings,'null') AS image_regions,r.proof AS source_proof FROM fusion_e08_concept_review r
             LEFT JOIN fusion_e08_image_review_bags b ON r.edition=b.edition AND r.authority=b.authority
                  AND r.source_sha=b.source_sha AND r.proof=b.proof AND r.scope='image'
@@ -581,7 +617,7 @@ internal object CoreOwnerArtworkEvidence {
      * masks; until that correction is explicitly region-bound, only a
      * single unequivocal subject can be joined safely. */
     fun teachConcept(db:SQLiteDatabase,imageId:Int,sourceRevision:String,
-                           ref:CoreOwnerArtworkAnalysis.Ref,tag:String,include:Boolean,scope:String,subjectIndex:Int?){
+                           ref:CoreOwnerArtworkAnalysis.Ref,tag:String,include:Boolean,scope:String,subjectIndex:Int?,taxonomyPin:JSONObject?=null){
         check(db.inTransaction())
         if(!tag.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*")))return
         val row=db.rawQuery("""SELECT proof,evidence FROM fusion_native_recognition_evidence
@@ -601,10 +637,14 @@ internal object CoreOwnerArtworkEvidence {
             "subject" to subjects.getJSONObject(0).optJSONArray("embedding")
         }else return
         if(embedding==null||embedding.length()==0)return
+        // Only the owner's exact signed image-field correction supplies this
+        // pin. Never derive it from a predicted observation, source tag, or
+        // unreviewed acquisition. Existing older review rows stay readable.
+        if(taxonomyPin!=null)require(kind=="image"&&scope=="illustration"&&validImageCorrectionPin(taxonomyPin,tag))
         val data=ContentValues().apply{
             put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source)
             put("scope",kind);put("term",tag);put("embedding",embedding.toString())
-            put("positive",if(include)1 else 0);put("proof",row.first)
+            put("positive",if(include)1 else 0);put("proof",row.first);put("label_proof",row.first);put("taxonomy_pin_json",taxonomyPin?.toString()?:"null")
         }
         if(kind=="subject"&&include&&tag.matches(Regex("CH[0-9]+"))){
             // Exact single-subject identity replacements retract the former

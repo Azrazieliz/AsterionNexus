@@ -26,11 +26,22 @@ internal object NexusInitialEditionPreparation {
         for(profile in NexusExecutableInitialReadiness.templates.keys){
             signal.throwIfCanceled()
             if(!NexusInitiativePower.intensiveReady(c))break
-            // The five native source-corpus specialists own their actual
-            // preparation and private acquisition FFI. A missing historical
-            // Genesis lowering declaration must not block their first study.
-            if(!NexusLocalLearningPolicy.sourcePreparationAvailable(profile,genesis))continue
             try {
+                val retained=store.firstUse(c,profile)
+                if(!retained.edition&&!retained.trial&&!retained.checkpoint&&retained.learning==null&&
+                    store.hasIndexedGeneralSource(c,profile)){
+                    // A previously authorized independent signed edition can
+                    // be restored without the historical Genesis compiler or
+                    // another executable. Never duplicate its learning based
+                    // on an empty local index. Retry inaccessible sources;
+                    // their metadata alone does not establish competence.
+                    if(store.recoverInitialIndexedSource(c,profile,signal)!=null)progressed=true
+                    continue
+                }
+                // The native source-corpus specialists own their actual
+                // preparation and private acquisition FFI. A missing historical
+                // Genesis lowering declaration must not block their first study.
+                if(!NexusLocalLearningPolicy.sourcePreparationAvailable(profile,genesis))continue
                 if(profile in setOf("E03","E04")&&NexusSelfTraining.prepareExpandedSpatial(c,profile)){progressed=true;continue}
                 val state=store.firstUse(c,profile)
                 val checkpoint=store.acquisition(c,profile)

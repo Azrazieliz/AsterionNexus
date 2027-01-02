@@ -542,6 +542,14 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
         String actual=indexedField(cell.sheet(),cell.row(),cell.column(),cell.field(),cell.start(),cell.points());
         if(!NexusOriginalStore.sourceKey(actual).equals(cell.digest()))throw new IOException("Actual spreadsheet cell text differs from private index");
     }
+    synchronized int pageForCitation(NexusSpreadsheetTextIndex.Match match,NexusDocumentComprehension.Citation citation)throws IOException{
+        if(closed)throw new IOException("Spreadsheet is closed");active();
+        NexusSpreadsheetTextIndex.cited(match,citation.title(),citation.source(),citation.startCodePoint(),citation.endCodePoint());
+        NexusSpreadsheetTextIndex.Cell cell=match.first();
+        String actual=indexedField(cell.sheet(),cell.row(),cell.column(),cell.field(),cell.start(),cell.points());
+        NexusSpreadsheetTextIndex.verifyCitedText(match,actual,citation.source(),citation.startCodePoint(),citation.endCodePoint());
+        return pageFor(match);
+    }
     synchronized int pageFor(NexusSpreadsheetTextIndex.Match match)throws IOException{
         if(closed)throw new IOException("Spreadsheet is closed");
         NexusSpreadsheetTextIndex.Cell cell=match.first();

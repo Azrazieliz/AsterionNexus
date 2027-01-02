@@ -26,17 +26,17 @@ internal object NexusE08TaxonomyReviewScope {
             .put("scope",term.getString("taxonomyScope")).put("meaning",definition?:term.getString("canonicalName"))
             .put("explicitDefinition",definition!=null))
     }
-    private fun exact(row:JSONObject?,term:String,family:String):JSONObject?=row?.takeIf{
+    private fun exact(row:JSONObject?,term:String,family:String,scope:String):JSONObject?=row?.takeIf{
         it.optString("canonicalNamespace")==family&&it.optString("canonicalId")==term&&it.optString("lifecycle")=="active"&&
-            it.optString("taxonomyScope")=="subject"&&p.sha.matches(it.optString("entryDigest"))&&it.optString("canonicalName").isNotBlank()
+            it.optString("taxonomyScope")==scope&&p.sha.matches(it.optString("entryDigest"))&&it.optString("canonicalName").isNotBlank()
     }
     internal fun compatible(pin:JSONObject,head:Head,term:String,scope:String,current:JSONObject?,historical:()->JSONObject?):Boolean{
         val family=pin.optString("family")
-        if(pin.optString("schema")!="nexus.signed-k07-subject-term/1"||pin.optString("namespace")!=head.namespace||pin.optString("scope")!="subject"||
-            pin.opt("canonicalWrite")!=false||scope!="subject"||pin.optString("term")!=term||!term.startsWith(family)||family.isBlank()||
+        if(scope !in setOf("subject","image")||pin.optString("schema")!="nexus.signed-k07-$scope-term/1"||pin.optString("namespace")!=head.namespace||pin.optString("scope")!=scope||
+            pin.opt("canonicalWrite")!=false||pin.optString("term")!=term||!term.startsWith(family)||family.isBlank()||
             !listOf("revision","sha256","entryDigest").all{p.sha.matches(pin.optString(it))})return false
         if(pin.getString("revision")==head.revision&&pin.getString("sha256")!=head.sha)return false
-        val entry=exact(current,term,family)?:return false
+        val entry=exact(current,term,family,scope)?:return false
         if(pin.getString("entryDigest")==entry.getString("entryDigest")){
             // A current semantic witness may additionally cover effective
             // live term definitions; a changed one must not learn stale meaning.
@@ -46,7 +46,7 @@ internal object NexusE08TaxonomyReviewScope {
         if(pin.has("semanticDigest"))return p.sha.matches(pin.optString("semanticDigest"))&&pin.getString("semanticDigest")==semanticDigest(entry)
         // Legacy pins can be rebound from the exact retained historical
         // source, never by guessing what its old display label meant.
-        val old=exact(historical(),term,family)?:return false
+        val old=exact(historical(),term,family,scope)?:return false
         return old.getString("entryDigest")==pin.getString("entryDigest")&&semanticDigest(old)==semanticDigest(entry)
     }
     @Synchronized fun project(snapshot:ConceptSnapshot,head:Head,current:(String,String)->JSONObject?,historical:(JSONObject)->JSONObject?,check:()->Unit={},identity:(String)->JSONObject?={null},identityProjection:Boolean=false,identityContext:String=""):ConceptSnapshot{
@@ -76,7 +76,7 @@ internal object NexusE08TaxonomyReviewScope {
             }
             val term=row.getString("term");val family=pin.optString("family");val scope=row.getString("scope")
             val key=family to term
-            if(!live.containsKey(key))live[key]=if(family.matches(Regex("[A-Za-z]+"))&&family !in setOf("CH","SE")&&term.startsWith(family)&&pin.optString("schema")=="nexus.signed-k07-subject-term/1"&&pin.optString("namespace")==head.namespace)current(family,term) else null
+            if(!live.containsKey(key))live[key]=if(family.matches(Regex("[A-Za-z]+"))&&family !in setOf("CH","SE")&&term.startsWith(family)&&scope in setOf("subject","image")&&pin.optString("schema")=="nexus.signed-k07-$scope-term/1"&&pin.optString("namespace")==head.namespace)current(family,term) else null
             if(compatible(pin,head,term,scope,live[key]){
                 val k=p.canonical(pin);if(!history.containsKey(k))history[k]=historical(pin);history[k]
             })result.put(row)

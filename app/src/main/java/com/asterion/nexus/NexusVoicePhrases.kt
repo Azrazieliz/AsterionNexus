@@ -79,6 +79,7 @@ internal object NexusVoicePhrases {
         val contextPolicy="asterion.voice-contextual-preflight/1"
         val contextual=checked.optString("contextualPlanningPolicy")==contextPolicy
         val pronunciationChoice=checked.optString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY
+        val pronunciationReadback=pronunciationChoice&&checked.optString("pronunciationReadbackPolicy")==NexusVoicePronunciationChoice.READBACK
         var history=""
         var accepted=0
         NexusVoicePhrasePlan.measuredDraftByLine(script,signal::throwIfCanceled){line,text->
@@ -91,12 +92,13 @@ internal object NexusVoicePhrases {
                 .put("seed",JSONArray(List(32){0})).apply{actualRoute?.let{put("audioSpecialistRoute",it)};if(fullSelected)put("describeSelectedVocalPlanning",true);delivery?.let{put("voiceDelivery",it.wire())}}
             if(contextual)request.put("planningPrior",JSONObject().put("policy",contextPolicy).put("ordinal",accepted).put("previousText",history))
             if(pronunciationChoice)request.put("pronunciationChoicePolicy",NexusVoicePronunciationChoice.POLICY)
+            if(pronunciationReadback)request.put("pronunciationReadbackPolicy",NexusVoicePronunciationChoice.READBACK)
             try{
                 val observed=JSONObject(native.request(request.toString()))
                 require(observed.getString("revision")==pin.revision&&observed.getBoolean("planOnly")&&
                     observed.getInt("sampleRate")==inventory.rate&&observed.getInt("frames") in 1..inventory.samples&&
                     observed.getInt("phoneCount") in 1..inventory.capacity)
-                if(pronunciationChoice)NexusVoicePronunciationChoice.verify(observed,text,requested,observed.getInt("phoneCount"))
+                if(pronunciationChoice)NexusVoicePronunciationChoice.verify(observed,text,requested,observed.getInt("phoneCount"),pronunciationReadback)
                 actualRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
                 if(fullSelected){
                     require(!observed.has("audioSpecialistSelection"))
@@ -381,6 +383,19 @@ internal object NexusVoicePhrases {
         val languageGuidance=route==null&&approvedTask==null&&originalSinging==null&&!languageRetained&&
             lines.any{NexusVoicePronunciationChoice.automatic(it)&&it.getString("language").isEmpty()&&NexusVoiceLanguage.hint(it.getString("text"))!=null}
         if(languageGuidance)identity.put("voiceScriptLanguagePolicy",NexusVoiceLanguage.POLICY)
+        // Add the stronger readback only after every earlier take-identity
+        // option has been resolved. Already retained takes keep their exact
+        // work identity and historical native proof, which is still checked
+        // against the literal's actual canonical digest.
+        val priorPronunciationWitness=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val existingPronunciationWitness=if(priorPronunciationWitness.isDirectory){
+            require(priorPronunciationWitness.canonicalFile==priorPronunciationWitness)
+            File(priorPronunciationWitness,"0.json").isFile||File(priorPronunciationWitness,"0.json.bak").isFile||
+                File(priorPronunciationWitness,"phrases.wav").length()>44L||File(priorPronunciationWitness,"audio-publication.signed").isFile||
+                File(priorPronunciationWitness,"audio-publication.signed.bak").isFile
+        }else false
+        val pronunciationReadback=pronunciationChoice&&!existingPronunciationWitness&&choiceInfo?.optString("pronunciationReadbackPolicy")==NexusVoicePronunciationChoice.READBACK
+        if(pronunciationReadback)identity.put("pronunciationReadbackPolicy",NexusVoicePronunciationChoice.READBACK)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -438,12 +453,13 @@ internal object NexusVoicePhrases {
                 }
                 if(pronunciationChoice){
                     require(record.getString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY)
+                    if(pronunciationReadback)require(record.getString("pronunciationReadbackPolicy")==NexusVoicePronunciationChoice.READBACK)
                     val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
                     require(retained.size==lines.size)
                     for(i in lines.indices)if(NexusVoicePronunciationChoice.automatic(lines[i])){
                         val phrase=retained.row(i);val line=lines[i]
                         NexusVoicePronunciationChoice.verify(phrase,line.getString("text"),line.getString("language").ifBlank{phrase.getString("language")},
-                            phrase.getJSONObject("timeline").getJSONArray("segments").length())
+                            phrase.getJSONObject("timeline").getJSONArray("segments").length(),pronunciationReadback)
                     }
                 }
                 if(owned!=null){
@@ -631,6 +647,7 @@ internal object NexusVoicePhrases {
             require(!scorePitchRealization||limits.optString("scorePitchRealizationPolicy")==NexusVoicePitchRealization.SCORE_POLICY){"The selected Voice edition has no acquired own-wave score pitch realization."}
             require(!spectralRealization||limits.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY){"The selected Voice edition has no acquired spectral realization."}
             require(!pronunciationChoice||limits.optString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY){"The selected Voice edition has no acquired literal pronunciation selector."}
+            require(!pronunciationReadback||limits.optString("pronunciationReadbackPolicy")==NexusVoicePronunciationChoice.READBACK){"The current native Voice runtime cannot bind the exact literal and emitted phonetic roster."}
             val continuityAvailable=limits.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"&&
                 route==null&&(requiredVoice==null||knowledgeContinuity)&&approvedTask==null
             val existingFirst=if(continuityAvailable)try{NexusVoiceTimeline.read(dir,0)}catch(e:java.io.FileNotFoundException){
@@ -690,6 +707,7 @@ internal object NexusVoicePhrases {
                     if(realizeSpectrum)request.put("spectralRealizationPolicy",NexusVoiceSpectralRealization.POLICY)
                     val choosePronunciation=pronunciationChoice&&NexusVoicePronunciationChoice.automatic(line)
                     if(choosePronunciation)request.put("pronunciationChoicePolicy",NexusVoicePronunciationChoice.POLICY)
+                    if(choosePronunciation&&pronunciationReadback)request.put("pronunciationReadbackPolicy",NexusVoicePronunciationChoice.READBACK)
                     if(knowledgeContinuity)request.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
                     if(knowledgeArticulation)request.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
                     delivery?.let{request.put("voiceDelivery",it.wire())}
@@ -724,7 +742,7 @@ internal object NexusVoicePhrases {
                     if(realizeSpectrum)NexusVoiceSpectralRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(locale.isNotEmpty())require(record.getString("language")==locale){"The acquired Voice renderer changed the requested language."}
                     if(choosePronunciation)NexusVoicePronunciationChoice.verify(record,line.getString("text"),locale.ifBlank{record.getString("language")},
-                        record.getJSONObject("timeline").getJSONArray("segments").length())
+                        record.getJSONObject("timeline").getJSONArray("segments").length(),pronunciationReadback)
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     owned?.let{NexusVoiceArtists.verifyOrdinary(record,it,record.getInt("sampleRate"),record.getJSONObject("timeline").getInt("end"))}
                     if(knowledgeContinuity)require(record.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)

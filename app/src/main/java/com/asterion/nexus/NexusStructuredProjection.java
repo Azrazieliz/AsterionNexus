@@ -330,7 +330,7 @@ final class NexusStructuredProjection {
         }
     }
 
-    private record Level(int indent,String path){}
+    private record Level(int indent,String path,boolean indentlessSequence){}
     private record LiteralBlock(int parentIndent,String path){}
     private record ExplicitYamlKey(int indent,String entry){}
     private static void lines(Input in,Sink out,Format format)throws IOException{
@@ -441,13 +441,23 @@ final class NexusStructuredProjection {
             String parent=section;
             boolean sequence=false;
             if(format==Format.YAML){
-                while(!levels.isEmpty()&&indent<=levels.peek().indent())levels.pop();
+                boolean sequenceIndicator=trim.equals("-")||trim.startsWith("- ");
+                // YAML permits a block sequence at the same indentation as
+                // its mapping key (and explicit value indicator). Retain
+                // that value owner, while always closing the preceding item
+                // at the same indentation. A following ordinary sibling
+                // closes the value owner as before.
+                while(!levels.isEmpty()){
+                    Level level=levels.peek();
+                    if(indent>level.indent()||indent==level.indent()&&sequenceIndicator&&level.indentlessSequence())break;
+                    levels.pop();
+                }
                 parent=levels.isEmpty()?"":levels.peek().path();
-                if(trim.equals("-")||trim.startsWith("- ")){
+                if(sequenceIndicator){
                     parent=child(parent,"item@"+pos.line());sequence=true;
                     one(out,parent,"Item at line "+pos.line(),Kind.ROW,"",pos);
                     trim=trim.length()>1?trim.substring(1).stripLeading():"";
-                    levels.push(new Level(indent,parent));
+                    levels.push(new Level(indent,parent,false));
                 }
             }
             int trimOffset=raw.indexOf(trim,indent);if(trimOffset<0)trimOffset=indent;
@@ -465,21 +475,21 @@ final class NexusStructuredProjection {
                     explicitKeys.put(slot,new ExplicitYamlKey(entryIndent,entry));
                     one(out,entry,"Explicit mapping entry",Kind.OBJECT,"",pos);
                     String key=trim.substring(1).stripLeading();Position keyPos=at(pos,trimOffset+trim.length()-key.length());
-                    if(key.isEmpty()){one(out,keyPath,"Explicit key",Kind.EXPRESSION,"",keyPos);levels.push(new Level(entryIndent,keyPath));}
+                    if(key.isEmpty()){one(out,keyPath,"Explicit key",Kind.EXPRESSION,"",keyPos);levels.push(new Level(entryIndent,keyPath,true));}
                     else if(key.matches("[|>](?:[1-9][+-]?|[+-][1-9]?|)(?:\\s+#.*)?")){
                         one(out,keyPath,"Explicit key",Kind.EXPRESSION,key,keyPos);block=new LiteralBlock(entryIndent,keyPath);
                     }else{configValue(format,in,out,anchors,keyPath,"Explicit key",key,keyPos,eol);
-                        if(key.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(entryIndent,keyPath));}
+                        if(key.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(entryIndent,keyPath,true));}
                     continue;
                 }
                 ExplicitYamlKey pending=explicitKeys.remove(slot);
                 if(valueMark&&pending!=null){
                     String valuePath=child(pending.entry(),"value"),value=trim.substring(1).stripLeading();Position valuePos=at(pos,trimOffset+trim.length()-value.length());
-                    if(value.isEmpty()){one(out,valuePath,"Explicit value",Kind.EXPRESSION,"",valuePos);levels.push(new Level(entryIndent,valuePath));}
+                    if(value.isEmpty()){one(out,valuePath,"Explicit value",Kind.EXPRESSION,"",valuePos);levels.push(new Level(entryIndent,valuePath,true));}
                     else if(value.matches("[|>](?:[1-9][+-]?|[+-][1-9]?|)(?:\\s+#.*)?")){
                         one(out,valuePath,"Explicit value",Kind.EXPRESSION,value,valuePos);block=new LiteralBlock(entryIndent,valuePath);
                     }else{configValue(format,in,out,anchors,valuePath,"Explicit value",value,valuePos,eol);
-                        if(value.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(entryIndent,valuePath));}
+                        if(value.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(entryIndent,valuePath,true));}
                     continue;
                 }
             }
@@ -500,13 +510,13 @@ final class NexusStructuredProjection {
                 int valueOffset=trimOffset+sep+1+(trim.substring(sep+1).length()-value.length());
                 Position valuePos=at(pos,valueOffset);
                 if(format==Format.YAML&&value.isEmpty()){
-                    one(out,path,label,Kind.EXPRESSION,"",pos);levels.push(new Level(sequence?indent+2:indent,path));
+                    one(out,path,label,Kind.EXPRESSION,"",pos);levels.push(new Level(sequence?indent+2:indent,path,true));
                 }else{
                     if(format==Format.YAML&&value.matches("[|>](?:[1-9][+-]?|[+-][1-9]?|)(?:\\s+#.*)?")){
                         one(out,path,label,Kind.EXPRESSION,value,valuePos);block=new LiteralBlock(sequence?indent+2:indent,path);
                     }else if(format==Format.YAML||format==Format.TOML){
                         configValue(format,in,out,anchors,path,label,value,valuePos,eol);
-                        if(format==Format.YAML&&value.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(sequence?indent+2:indent,path));
+                        if(format==Format.YAML&&value.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(sequence?indent+2:indent,path,true));
                     }else one(out,path,label,scalarKind(format,value),value,valuePos);
                 }
             }else if(sequence&&!trim.isEmpty()){

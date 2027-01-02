@@ -21,6 +21,20 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_owned_articulation.rs"]pub(crate) mod owned_articulation;
 #[path="voice_delivery_control.rs"]pub(crate) mod delivery_control;
 
+const PRONUNCIATION_READBACK:&str="asterion.voice-pronunciation-timeline-readback/1";
+/// Bind the actual verified selected literal and its emitted phonetic roster
+/// to ordinary production. This adds no authority, recognition, or identity
+/// claim: the signed pronunciation selection was already independently
+/// checked against the actual native timeline before this receipt is built.
+fn pronunciation_readback(text:&str,proof:&Value,segments:&[Value],b:&mut Budget<'_>)->Result<Value>{
+    b.charge((text.len()as u64).checked_mul(4).and_then(|n|n.checked_add((segments.len()as u64).checked_mul(128)?)).ok_or("E_LIMIT: pronunciation literal readback")?,0)?;
+    let phones=segments.iter().map(|row|row["phone"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: exact emitted phonetic roster")).collect::<std::result::Result<Vec<_>,_>>()?;
+    Ok(json!({"policy":PRONUNCIATION_READBACK,"rawLiteralSha256":format!("{:x}",Sha256::digest(text.as_bytes())),
+        "transcriptDigest":proof["transcriptDigest"],"pronunciationDigest":proof["pronunciationDigest"],
+        "phoneSequenceDigest":operative::digest("voice-selected-pronunciation-phones",&json!(phones))?,"phoneCount":phones.len(),
+        "claimsIdentity":false,"claimsIntelligibility":false}))
+}
+
 // A measured phrase and the reviewer must hear exactly the same
 // quantized samples, even when the producer emits a signed 32-bit WAV.
 pub(super) fn pcm24(sample:i32,bits:u16)->Result<i32>{
@@ -629,7 +643,10 @@ impl NativeSession{
                 result["ownedVocalArticulationActive"]=json!(owned.is_some());
                 if let Some(selection)=&owned{result["ownedVocalArticulationSource"]=selection.source.clone();}
             }
-            if config["pronunciationChoicePolicy"]==pronunciation_choice::POLICY{result["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);}
+            if config["pronunciationChoicePolicy"]==pronunciation_choice::POLICY{
+                result["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);
+                result["pronunciationReadbackPolicy"]=json!(PRONUNCIATION_READBACK);
+            }
             if config["pitchRealizationPolicy"]==pitch_realization::POLICY{result["pitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
             if config["scorePitchRealizationPolicy"]==pitch_realization::SCORE_POLICY{result["scorePitchRealizationPolicy"]=json!(pitch_realization::SCORE_POLICY);}
             if config["spectralRealizationPolicy"]==spectral_realization::POLICY{result["spectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
@@ -806,6 +823,10 @@ impl NativeSession{
             q["reviewTransition"]==true||!phones.is_empty()||!notes.is_empty()){
             return Err("E_SCOPE: acquired automatic literal Voice pronunciation unavailable".into())
         }
+        let pronunciation_witness=q["pronunciationReadbackPolicy"]==PRONUNCIATION_READBACK;
+        if q.get("pronunciationReadbackPolicy").is_some()&&(!pronunciation_witness||!select_pronunciation){
+            return Err("E_SCOPE: exact literal readback requires actual acquired pronunciation selection".into());
+        }
         let verify_pronunciation=|receipt:&Value,pronunciation:&Value,segments:&[Value],b:&mut Budget<'_>|->Result<()>{
             let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
             let memory=(b.limits.memory_bytes/2).min(self.available_memory()?/2);
@@ -862,6 +883,7 @@ impl NativeSession{
             let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
             if select_pronunciation{output["pronunciationChoice"]=plan["pronunciationChoice"].clone();}
+            if pronunciation_witness{output["pronunciationReadback"]=pronunciation_readback(text,&plan["pronunciationChoice"],units,b)?;}
             if selected_vocal_planning{
                 if plan.get("audioSpecialistSelection").is_some()&&!plan["audioSpecialistSelection"].is_null(){
                     return Err("E_INTEGRITY: selected vocal planning invoked a different specialist route".into())
@@ -1058,6 +1080,7 @@ impl NativeSession{
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if select_pronunciation{output["pronunciationChoice"]=payload["pronunciationChoice"].clone();}
+        if pronunciation_witness{output["pronunciationReadback"]=pronunciation_readback(text,&payload["pronunciationChoice"],segments,b)?;}
         if let Some(selection)=&owned{
             output["ownedVocalArticulation"]=owned_articulation::readback(selection,payload,&response["dependencies"],&artifact["sha256"],rate,end)?;
         }
@@ -1157,6 +1180,19 @@ fn observe_notes(pcm:&[i32],rate:usize,channels:usize,segments:&[Value],notes:&[
 #[cfg(test)]
 mod performance_fit_tests{
     use super::*;
+    #[test]
+    fn literal_readback_binds_actual_native_phone_roster_without_identity_claim()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let text="明日は雨です。";let proof=json!({"transcriptDigest":operative::digest("voice-selected-pronunciation-transcript",&json!(text))?,"pronunciationDigest":"b".repeat(64)});
+        let segments=vec![json!({"phone":12}),json!({"phone":37}),json!({"phone":9})];
+        let receipt=pronunciation_readback(text,&proof,&segments,&mut b)?;
+        assert_eq!(receipt["transcriptDigest"],"03e5e622b947c8a85d756eb331ab2fa7f213b18fe1a08db191d5d7f91fbe6992");
+        assert_eq!(receipt["phoneSequenceDigest"],"3ad03c0e241bf5e73c2c6931e01bd4dab5af442c9f87ddc53e75a543cfdfa6fd");
+        assert_eq!(receipt["claimsIdentity"],false);assert_eq!(receipt["claimsIntelligibility"],false);
+        let changed=pronunciation_readback("明日は雪です。",&proof,&segments,&mut b)?;assert_ne!(changed["rawLiteralSha256"],receipt["rawLiteralSha256"]);
+        let mut reordered=segments.clone();reordered.swap(0,1);assert_ne!(pronunciation_readback(text,&proof,&reordered,&mut b)?["phoneSequenceDigest"],receipt["phoneSequenceDigest"]);
+        assert!(pronunciation_readback(text,&proof,&[json!({"phone":0})],&mut b).is_err());Ok(())
+    }
     #[test]
     fn acquired_acoustic_columns_survive_wider_specialists_and_compare_real_pcm()->Result<()>{
         let cancel=AtomicBool::new(false);

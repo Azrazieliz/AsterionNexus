@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntConsumer;
+import java.util.function.Consumer;
 
 /** A contextual, read-only document session. Work and evidence are scoped to
  * the exact reader source; neither questions nor extracted text become global
@@ -41,7 +42,7 @@ public final class NexusDocumentReaderActions {
      * sequence. Current visual pages and selected passages use the reader
      * projection rather than confusing cell ordinals with its grid pages. */
     public static void showGrid(Activity host,Uri source,String title,String sha,int page,int count,boolean ask,
-            NexusDocumentComprehension.SectionProvider direct,IntConsumer pageCitation,IntConsumer cellCitation){
+            NexusDocumentComprehension.SectionProvider direct,IntConsumer pageCitation,Consumer<NexusDocumentComprehension.Citation> cellCitation){
         open(host,title,page,count,ask,(first,last,question,prior,detail,stop)->{
             if(first!=-1)return NexusDocumentComprehension.analyze(host.getApplicationContext(),direct,first,last,question,prior,detail,stop);
             NexusRegistry.Item original=NexusReaderActivity.registeredOriginal(host.getApplicationContext(),source,sha);
@@ -51,7 +52,7 @@ public final class NexusDocumentReaderActions {
         },pageCitation,direct,cellCitation);
     }
     private static void open(Activity host,String title,int page,int count,boolean ask,Analyzer analyzer,
-            IntConsumer citation,NexusDocumentComprehension.SectionProvider direct,IntConsumer fullGridCitation){
+            IntConsumer citation,NexusDocumentComprehension.SectionProvider direct,Consumer<NexusDocumentComprehension.Citation> fullGridCitation){
         if(host.isFinishing()||host.isDestroyed()||count<1)return;
         final int current=Math.max(0,Math.min(count-1,page));
         final ExecutorService executor=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"nexus-document-understanding");t.setDaemon(true);return t;});
@@ -128,12 +129,12 @@ public final class NexusDocumentReaderActions {
                             int location=excerpt==null?ref.section():current;
                             TextView line=new TextView(host);line.setTextColor(NexusViewRoles.ACCENT);line.setText("\n"+ref.title()+(ref.endCodePoint()>ref.startCodePoint()?" · characters "+(ref.startCodePoint()+1)+"–"+ref.endCodePoint():" · empty source value")+"\n"+ref.source()+"\n");line.setTextIsSelectable(true);references.addView(line);
                             boolean cell=from==-1&&fullGridCitation!=null;
-                            IntConsumer destination=cell?fullGridCitation:citation;
+                            boolean destinationAvailable=cell||citation!=null;
                             if(!cell&&direct!=null&&(excerpt!=null||direct.passageAddresses())&&location>=0&&location<count&&!ref.source().isBlank()){
                                 TextView inspect=new TextView(host);inspect.setText("Inspect exact cited passage");inspect.setTextColor(NexusViewRoles.ACCENT);inspect.setPadding(0,pad/2,0,pad/2);
                                 inspect.setOnClickListener(x->NexusDocumentPassageSelector.inspect(host,direct,ref));references.addView(inspect);
                             }
-                            if(destination!=null&&location>=0&&(cell||location<count)){TextView go=new TextView(host);go.setText(cell?"Open source cell":"Open source section "+(location+1));go.setTextColor(NexusViewRoles.ACCENT);go.setPadding(0,pad/2,0,pad/2);go.setOnClickListener(x->{dialog.dismiss();destination.accept(location);});references.addView(go);}
+                            if(destinationAvailable&&location>=0&&(cell||location<count)){TextView go=new TextView(host);go.setText(cell?"Open source cell":"Open source section "+(location+1));go.setTextColor(NexusViewRoles.ACCENT);go.setPadding(0,pad/2,0,pad/2);go.setOnClickListener(x->{dialog.dismiss();if(cell)fullGridCitation.accept(ref);else citation.accept(location);});references.addView(go);}
                         }
                     });
                 }catch(Exception failure){host.runOnUiThread(()->{if(closed[0]||host.isDestroyed()||active[0]!=stop)return;active[0]=null;submit.setEnabled(true);status.setText(stop.isCanceled()?"Analysis cancelled.":failure.getMessage()==null?"Unable to analyse the selected source. Retry.":failure.getMessage());});}

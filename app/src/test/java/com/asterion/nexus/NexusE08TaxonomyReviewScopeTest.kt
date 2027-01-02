@@ -25,6 +25,24 @@ class NexusE08TaxonomyReviewScopeTest{
         assertFalse(NexusE08TaxonomyReviewScope.compatible(modern,h,"HC1","subject",changedName.put("lifecycle","retired")){null})
         assertFalse(NexusE08TaxonomyReviewScope.compatible(modern,h.copy(namespace="other"),"HC1","subject",entry()){null})
     }
+    @Test fun explicitImageCorrectionKeepsExactMeaningAndCannotBecomeSubjectTeaching(){
+        val original=entry("Cloudy sky","Visible cloudy sky").put("canonicalNamespace","BG").put("canonicalId","BG1").put("taxonomyScope","image")
+        val signed=pin(original).put("schema","nexus.signed-k07-image-term/1").put("scope","image").put("family","BG").put("term","BG1")
+        val rename=JSONObject(original.toString()).put("canonicalName","Overcast").put("entryDigest","f".repeat(64))
+        val changed=JSONObject(rename.toString()).put("definition","An interior ceiling")
+        val retired=JSONObject(rename.toString()).put("lifecycle","retired")
+        assertTrue(NexusE08TaxonomyReviewScope.compatible(signed,h,"BG1","image",rename){null})
+        assertFalse(NexusE08TaxonomyReviewScope.compatible(signed,h,"BG1","subject",rename){null})
+        assertFalse(NexusE08TaxonomyReviewScope.compatible(signed,h,"BG1","image",changed){null})
+        assertFalse(NexusE08TaxonomyReviewScope.compatible(signed,h,"BG1","image",retired){null})
+        val rows=JSONArray(listOf(JSONObject().put("scope","image").put("term","BG1").put("taxonomyTermPin",signed),
+            JSONObject().put("scope","image").put("term","BG2")))
+        val snapshot=ConceptSnapshot(rows.toString(),"original-digest","{}")
+        assertEquals(snapshot.reviewedRows,NexusE08TaxonomyReviewScope.project(snapshot,h,{_,_->rename},{null}).reviewedRows)
+        val after=NexusE08TaxonomyReviewScope.project(snapshot,h.copy(revision="1".repeat(64)),{_,_->changed},{null})
+        assertEquals("BG2",JSONArray(after.reviewedRows).getJSONObject(0).getString("term"))
+        assertEquals(2,JSONArray(snapshot.reviewedRows).length())
+    }
     @Test fun currentProjectionRetainsExactRowsAndOnlyRevisesAffectedConcepts(){
         val modern=pin();val rows=JSONArray(listOf(JSONObject().put("scope","subject").put("term","HC1").put("taxonomyTermPin",modern),JSONObject().put("scope","subject").put("term","CH5")))
         val raw=rows.toString();val source=ConceptSnapshot(raw,"old-digest","{}");var reads=0

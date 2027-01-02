@@ -113,6 +113,8 @@ jobs:
                                   includeTestsMatching '*NexusVoiceWindowCoverageTest'
                                   includeTestsMatching '*NexusOwnerMethodologyRecoveryTest'
                                   includeTestsMatching '*NexusNeutralVisualAdmissionTest'
+                                  includeTestsMatching '*NexusE08TaxonomyReviewScopeTest'
+                                  includeTestsMatching '*NexusSpreadsheetCitationTest'
                                   includeTestsMatching '*NexusCreatorHoldoutPolicyTest'
                                   includeTestsMatching '*NexusSelfTrainingRetryTest'
                                   includeTestsMatching '*NexusDocumentLiteralRecallTest'
@@ -285,6 +287,7 @@ jobs:
           python3 scripts/test_nexus_structured_primary_key.py
           python3 scripts/test_nexus_e08_publication_migration.py
           python3 scripts/test_nexus_e08_subject_page_recovery.py
+          python3 scripts/test_nexus_e08_image_correction_custody.py
           PYTHONPATH=vendor/asterion-format python3 -m unittest discover -s vendor/asterion-format/tests -p test_vocal_acoustic_admission.py
           python3 scripts/test_nexus_release_inventory.py
           python3 scripts/test_admit_asterion_runtime.py NativeHandoffTests.test_only_exact_nexus_graphs_and_admitted_aar_assets_can_ship
@@ -379,6 +382,7 @@ jobs:
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
               original_cubic_appearance_clip_preserves_actual_binary_law_and_raw_ordinal
               ordered_soft_posterior_uses_exact_sequence_without_observed_region_claim
+              literal_readback_binds_actual_native_phone_roster_without_identity_claim
               projection_and_independent_source_fences_preserve_uncertainty
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
               ordinary_original_optics_and_signed_joint_motion_keep_one_exact_clip_and_raw_ordinals

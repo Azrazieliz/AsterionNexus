@@ -145,13 +145,15 @@ public final class NexusDocumentComprehension {
             try(Cursor c=db.rawQuery(sql,args,signal)){
                 while(c.moveToNext()){
                     signal.throwIfCanceled();int i=c.getInt(0),table=c.getInt(1);String tableName=c.getString(2);long row=c.getLong(3),column=c.getLong(4);String field=c.getString(5);int part=c.getInt(6);String literal=c.getString(11);
-                    if(literal==null||literal.length()!=c.getLong(10)||!NexusOriginalStore.sourceKey(literal).equals(c.getString(9)))throw new IOException("Indexed spreadsheet cell changed");
+                    long cellStart=c.getLong(7),cellPoints=c.getLong(8);
+                    if(literal==null||literal.length()!=c.getLong(10)||cellStart<1||cellPoints<0||!Set.of("value","formula","empty").contains(field)||NexusSpreadsheetTextIndex.displayedPoints(field,cellStart,cellPoints)!=literal.codePointCount(0,literal.length())||!NexusOriginalStore.sourceKey(literal).equals(c.getString(9)))throw new IOException("Indexed spreadsheet cell changed");
+                    long cellOffset=NexusSpreadsheetTextIndex.displayedStart(field,cellStart),cellEnd=Math.addExact(cellOffset,NexusSpreadsheetTextIndex.displayedPoints(field,cellStart,cellPoints));
                     if(table!=sheet){sheet=table;headers.clear();retained=0;headerRow=-1;lastRow=-1;headersComplete=true;}
                     if(row!=lastRow){lastRow=row;rowLabel="";rowWitness=null;}
                     boolean value=field.equals("value");boolean multipart=part!=0||c.getInt(13)!=0;
                     String title=tableName+" · "+NexusSpreadsheetGrid.column(column)+row;if(field.equals("formula"))title+=" · stored formula";
                     String coverage=c.getString(12);if(coverage==null||coverage.isBlank())coverage="unconfirmed_grid_text";
-                    NexusDocumentComprehensionCore.Anchor anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,0,literal.codePointCount(0,literal.length()),coverage);
+                    NexusDocumentComprehensionCore.Anchor anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,cellOffset,cellEnd,coverage);
                     if(value&&part==0&&headerRow<0)headerRow=row;
                     if(value&&part==0&&row==headerRow){
                         long size=128L+literal.length()*2L;if(size>memory-retained){headersComplete=false;headers.clear();}
@@ -164,7 +166,7 @@ public final class NexusDocumentComprehension {
                     // A summary or subtotal row cannot silently double a total.
                     String lower=rowLabel.toLowerCase(Locale.ROOT);if(lower.matches(".*\\b(total|subtotal|grand total|sum)\\b.*"))header="";
                     String symbol=header.matches("(?i).*\\(USD\\).*")?"USD":header.matches("(?i).*\\(EUR\\).*")?"EUR":header.matches("(?i).*\\(GBP\\).*")?"GBP":header.contains("%")?"%":"";
-                    if(!headersComplete)anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,0,literal.codePointCount(0,literal.length()),"unconfirmed_grid_headers");
+                    if(!headersComplete)anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,cellOffset,cellEnd,"unconfirmed_grid_headers");
                     target.accept(new NexusDocumentComprehensionCore.Evidence(anchor,new NexusDocumentComprehensionCore.Cell(tableName,row,column,field,header,rowLabel,symbol,headerWitness,rowWitness)));
                 }
             }

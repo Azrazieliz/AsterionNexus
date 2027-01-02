@@ -128,6 +128,21 @@ public final class NexusStructuredProjectionTest {
         assertEquals("[1, {bad: 2]",get(ambiguous,"/value",Kind.EXPRESSION).value());
         assertFalse(ambiguous.stream().anyMatch(x->x.path().startsWith("/value/")));
     }
+    @Test public void yamlIndentlessSequencesPreserveTheirMappingOwnerAndNestedItems()throws Exception{
+        String raw="records:\n- name: first\n  values:\n  - 1.230\n  - null\n- name: second\n  values:\n  - true\noutside: 8\nother: &ref\n- west\ncopy: *ref\n";
+        var rows=parse(Format.YAML,raw);
+        assertEquals("first",get(rows,"/records/item@2/name",Kind.EXPRESSION).value());
+        var first=get(rows,"/records/item@2/values/item@4",Kind.NUMBER);
+        assertEquals("1.230",first.value());
+        assertEquals(raw.indexOf("1.230"),first.source().offset());
+        assertEquals("null",get(rows,"/records/item@2/values/item@5",Kind.NULL).value());
+        assertEquals("second",get(rows,"/records/item@6/name",Kind.EXPRESSION).value());
+        assertEquals("true",get(rows,"/records/item@6/values/item@8",Kind.BOOLEAN).value());
+        assertEquals("8",get(rows,"/outside",Kind.NUMBER).value());
+        assertEquals("west",get(rows,"/other/item@11",Kind.EXPRESSION).value());
+        assertTrue(get(rows,"/copy",Kind.NOTICE).value().contains("/other"));
+        assertFalse(rows.stream().anyMatch(x->x.path().startsWith("/item@")));
+    }
     @Test public void blockScalarsAndRepeatedTableInstancesRemainDistinct()throws Exception{
         var rows=parse(Format.YAML,"summary: |\n  name: not a mapping\n  second line\nnext: true\n");
         assertEquals("  name: not a mapping",get(rows,"/summary/line@2",Kind.TEXT).value());

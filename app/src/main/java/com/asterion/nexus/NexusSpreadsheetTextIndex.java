@@ -26,6 +26,8 @@ final class NexusSpreadsheetTextIndex {
         }
         boolean sameField(Cell other){return other!=null&&sheet==other.sheet&&sheetName.equals(other.sheetName)&&row==other.row&&column==other.column&&field.equals(other.field);}
         String label(){return sheetName+" · "+NexusSpreadsheetGrid.column(column)+row;}
+        long displayStart(){return displayedStart(field,start);}
+        long displayPoints(){return displayedPoints(field,start,points);}
     }
     record Match(Cell first,Cell continuation){
         Match{
@@ -34,6 +36,33 @@ final class NexusSpreadsheetTextIndex {
                 Math.addExact(first.start,(long)first.points)!=continuation.start))
                 throw new IllegalArgumentException("Spreadsheet search crossed unrelated fields");
         }
+    }
+    // Formula index coordinates count the actual stored raw formula. The
+    // first projected part also presents the literal leading '=' exactly
+    // once; subsequent parts therefore start one displayed scalar later.
+    static long displayedStart(String field,long start){return field.equals("formula")&&start>1?start:start-1;}
+    static long displayedPoints(String field,long start,long points){return Math.addExact(points,field.equals("formula")&&start==1?1:0);}
+    /** Rebind a document-analysis citation to the exact cell field address.
+     * An ordinal alone is never authority after an index reconstruction. */
+    static Match cited(Match current,String title,String source,long startCodePoint,long endCodePoint)throws IOException{
+        Cell first=current.first();String expectedTitle=first.label()+(first.field().equals("formula")?" · stored formula":"");
+        long start=first.displayStart(),end=Math.addExact(start,first.displayPoints());
+        if(current.continuation()!=null||first.field().equals("empty")||!expectedTitle.equals(title)||source==null||
+            startCodePoint<start||endCodePoint<startCodePoint||endCodePoint>end||source.codePointCount(0,source.length())!=endCodePoint-startCodePoint)
+            throw new IOException("Cited spreadsheet address no longer matches the original index");
+        if(startCodePoint==start&&endCodePoint==end&&!first.digest().equals(NexusOriginalStore.sourceKey(source)))throw new IOException("Cited spreadsheet field changed");
+        return current;
+    }
+    /** A partial machine-observed paragraph may cite only some of a cell's
+     * displayed part. Read its exact source from the current spreadsheet,
+     * not the possibly changed private index or a synthetic formula. */
+    static void verifyCitedText(Match current,String actual,String source,long startCodePoint,long endCodePoint)throws IOException{
+        Cell first=current.first();long start=first.displayStart(),points=first.displayPoints();
+        if(actual==null||source==null||actual.codePointCount(0,actual.length())!=points||!NexusOriginalStore.sourceKey(actual).equals(first.digest())||
+            startCodePoint<start||endCodePoint<startCodePoint||endCodePoint>Math.addExact(start,points))throw new IOException("Cited spreadsheet field changed");
+        int from=actual.offsetByCodePoints(0,Math.toIntExact(startCodePoint-start));
+        int to=actual.offsetByCodePoints(0,Math.toIntExact(endCodePoint-start));
+        if(!actual.substring(from,to).equals(source))throw new IOException("Exact cited spreadsheet passage changed");
     }
     static void stage(SQLiteDatabase db,String sha,int chapter,Cell cell,String body){
         if(!db.inTransaction()||!NexusOriginalStore.sourceKey(body).equals(cell.digest()))throw new IllegalStateException("Unbound spreadsheet text");

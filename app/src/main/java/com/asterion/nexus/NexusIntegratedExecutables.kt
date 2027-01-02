@@ -1230,8 +1230,11 @@ internal object NexusIntegratedExecutables {
      * from an incomplete transaction are never selected by directory ordering. */
     fun install(c: Context, profile: String, source: File, granted: NexusNativeTaskOptions.Admission,
                 signal: CancellationSignal, candidateBaseline:String? = null, evidence:JSONObject?=null, journal:JSONObject?=null,
-                prepared:JSONObject?=null,creatorArtwork:JSONObject?=null): Revision = locked(c, profile) { directory ->
+                prepared:JSONObject?=null,creatorArtwork:JSONObject?=null,requireEmptyInitialIdentity:Boolean=false): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
+        if(requireEmptyInitialIdentity)require(initialSourceRecoveryAllowed(identity)){
+            "A retained edition or learning identity appeared during automatic source recovery."
+        }
         val opening=attenuate(granted,identity)
         if(creatorArtwork!=null){
             require(profile in NexusE09ArtworkAdmission.publishedProfiles&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
@@ -2142,13 +2145,19 @@ internal object NexusIntegratedExecutables {
     internal fun coreRecognitionPin(c:Context):NexusPrivateReviewSource.Binding?=locked(c,"E08"){dir->
         val current=routing(dir,state(dir,"E08"),"E08")?.general?.takeUnless{it.candidate}?.binding
         if(current!=null)return@locked current
-        val available=NexusExecutablePack.installed(c).flatMap{edition->edition.files.filter{it.profile=="E08"}.map{entry->
-            NexusPrivateReviewSource.Binding("integrated",entry.sha256,entry.namespace,"E08",entry.revision,entry.sha256,entry.bytes)
-        }}+NexusFirstFiles.entries(c).filter{!it.optBoolean("incomplete")&&it.optString("profile")=="E08"}.map{row->
+        indexedGeneralSourcePin(c,"E08")
+    }
+
+    /** Multiple locators for the same exact signed bytes are one candidate.
+     * Different authorized revisions remain a real selection ambiguity. */
+    private fun indexedGeneralSourcePin(c:Context,profile:String):NexusPrivateReviewSource.Binding? {
+        val available=NexusExecutablePack.installed(c).flatMap{edition->edition.files.filter{it.profile==profile}.map{entry->
+            NexusPrivateReviewSource.Binding("integrated",entry.sha256,entry.namespace,profile,entry.revision,entry.sha256,entry.bytes)
+        }}+NexusFirstFiles.entries(c).filter{!it.optBoolean("incomplete")&&it.optString("profile")==profile}.map{row->
             val source=NexusFirstFiles.binding(row)
-            NexusPrivateReviewSource.Binding("integrated",source.sha,source.namespace,"E08",source.revision,source.sha,source.bytes)
+            NexusPrivateReviewSource.Binding("integrated",source.sha,source.namespace,profile,source.revision,source.sha,source.bytes)
         }
-        available.distinct().singleOrNull()
+        return available.distinct().singleOrNull()
     }
 
     internal fun reopenSavedGeneralEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
@@ -2171,11 +2180,29 @@ internal object NexusIntegratedExecutables {
         return head?.let { generalUse(c,it,signal) }
     }
 
-    private fun recoverSignedEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
+    private fun initialSourceRecoveryAllowed(row:JSONObject)=NexusLocalLearningPolicy.retainedSourceRecoveryAllowed(
+        row.getJSONArray("revisions").length()>0,(row.optJSONArray("candidates")?.length()?:0)>0,
+        (row.optJSONArray("retainedTrials")?.length()?:0)>0,row.optJSONObject("acquisition")!=null,
+        row.optJSONObject("learning")!=null,row.has("activation"))
+
+    /** Unattended recovery is existing exact signed source admission, not
+     * automatic candidate selection. Both the learning lease and commit-time
+     * empty identity guard preserve concurrent learning and existing heads. */
+    internal fun recoverInitialIndexedSource(c:Context,profile:String,signal:CancellationSignal):Revision? =
+        learningLease(c,profile){
+            if(!locked(c,profile){initialSourceRecoveryAllowed(state(it,profile))})return@learningLease null
+            recoverSignedEdition(c,profile,signal,requireEmptyInitialIdentity=true)
+        }
+
+    private fun recoverSignedEdition(c:Context,profile:String,signal:CancellationSignal,requireEmptyInitialIdentity:Boolean=false):Revision? {
         // Ordinary E08 is one identity. With no selected route, several
         // unrelated authorized retained packages are not an implicit choice.
         // A unique indexed exact candidate can be reopened automatically.
-        val exact=if(profile=="E08")coreRecognitionPin(c)?:return null else null
+        val exact=when{
+            requireEmptyInitialIdentity->indexedGeneralSourcePin(c,profile)?:return null
+            profile=="E08"->coreRecognitionPin(c)?:return null
+            else->null
+        }
         fun matches(pin:NexusPrivateReviewSource.Binding)=exact==null||
             (pin.profile==exact.profile&&pin.namespace==exact.namespace&&pin.revision==exact.revision&&pin.sha==exact.sha&&pin.bytes==exact.bytes)
         for (edition in NexusExecutablePack.installed(c)) {
@@ -2184,7 +2211,7 @@ internal object NexusIntegratedExecutables {
             val pin = NexusPrivateReviewSource.Binding("pack", edition.id, entry.namespace, profile,
                 entry.revision, entry.sha256, entry.bytes)
             if(!matches(pin))continue
-            try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusExecutablePack.admission(c,pin),signal),signal) }
+            try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusExecutablePack.admission(c,pin),signal,requireEmptyInitialIdentity=requireEmptyInitialIdentity),signal) }
             catch (failure: Exception) {
                 signal.throwIfCanceled()
                 NexusResidentBudget.preserveJournal(failure)
@@ -2198,7 +2225,7 @@ internal object NexusIntegratedExecutables {
             val grant = row.optJSONObject("opening") ?: p.copy(row.getJSONObject("trust"))
                 .put("resources", NexusNativeTaskOptions.defaultResources())
                 .put("maximumStoreBytes", maxOf(pin.bytes, 256L shl 20))
-            try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusNativeTaskOptions.parse(grant.toString()),signal),signal) }
+            try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusNativeTaskOptions.parse(grant.toString()),signal,requireEmptyInitialIdentity=requireEmptyInitialIdentity),signal) }
             catch (failure: Exception) {
                 signal.throwIfCanceled()
                 NexusResidentBudget.preserveJournal(failure)

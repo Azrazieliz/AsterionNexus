@@ -1234,7 +1234,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             NexusDocumentReaderActions.showGrid(this,openedSource,label,sha,Math.max(0,current),total,ask,provider,pageCitation,cell->prefetch.submit(()->{
                 try{
                     verifyOriginalRevision();verifyPageScope();NexusRegistry.Item original=registeredOriginal(this,openedSource,sha);
-                    NexusSpreadsheetTextIndex.Match coordinate=new NexusBookIndex(this).gridMatch(original,cell,false);int page=exact.pageFor(coordinate);
+                    NexusSpreadsheetTextIndex.Match coordinate=new NexusBookIndex(this).gridMatch(original,cell.section(),false);
+                    int page=exact.pageForCitation(coordinate,cell);
                     verifyOriginalRevision();verifyPageScope();runOnUiThread(()->{
                         if(readerClosed||!ready||mode!=openedMode||spreadsheet.get()!=exact||!openedSource.equals(source)||!revision.equals(readerRevision()))return;
                         indexedGridMatch=coordinate;indexedChapter=page;indexedMatch=null;display(page);
