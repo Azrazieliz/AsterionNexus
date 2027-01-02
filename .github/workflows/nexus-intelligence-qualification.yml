@@ -93,6 +93,7 @@ jobs:
                               includeTestsMatching '*NexusMethodologyOutputAuthorityTest'
                               if (System.getenv('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101') {
                                   includeTestsMatching '*NexusDocumentComprehensionCoreTest'
+                                  includeTestsMatching '*NexusDocumentDialogueTest'
                                   includeTestsMatching '*NexusDocumentComprehensionNativeTest'
                                   includeTestsMatching '*NexusDocumentPassageSelectorTest'
                                   includeTestsMatching '*NexusDocumentPassageLocationTest'

@@ -175,6 +175,8 @@ final class NexusDocumentComprehensionCore {
         }
     }
     private record Candidate(Fact fact,double score) {}
+    private record Reported(NexusDocumentDialogue.Report report,double score,long bytes){}
+    private static final Pattern EXPLICIT_CHOICE=Pattern.compile("(?i)^which\\s+(.+?)\\s+(?:did|do|does|is|are|was|were|has|have|had|can|could|will|would|should)\\b");
     private static String folded(String text){return Normalizer.normalize(text,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);}
     private static Set<String> terms(String text){
         LinkedHashSet<String> result=new LinkedHashSet<>();Matcher m=WORD.matcher(folded(text));
@@ -460,16 +462,34 @@ final class NexusDocumentComprehensionCore {
     private static final class Reading {
         final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;
         long points,units,uncertain;int sections,previousSection=-1;Fact champion;boolean sectionUncertain;
-        final long contextGrant;final PositionEvidence positions;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
+        final long contextGrant,reportGrant;final PositionEvidence positions;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
+        final Set<String> requiredChoice,observedChoice=new HashSet<>();final NexusDocumentDialogue dialogue;
+        final PriorityQueue<Reported> reports=new PriorityQueue<>(Comparator.comparingDouble(Reported::score).thenComparing((Reported r)->r.report().witness().section(),Comparator.reverseOrder()).thenComparing((Reported r)->r.report().witness().startCodePoint(),Comparator.reverseOrder()));long reportBytes;
+        boolean missingChoice(){return !observedChoice.containsAll(requiredChoice);}
         Reading(String query,String prior,long grant){question=query==null?"":query.strip();mode=qmode(question);
             currentWanted=terms(question);String lowered=folded(question);
-            contextGrant=Math.max(1024L,grant/16);positions=new PositionEvidence(Math.max(1024L,grant/16));uncertaintyQuestion=lowered.matches("(?s).*\\b(unqualified|unverified|untested|uncertain|unknown|limitations?|missing|unavailable|not established|not proven|not tested|not verified)\\b.*");
+            contextGrant=Math.max(1024L,grant/24);positions=new PositionEvidence(Math.max(1024L,grant/24));reportGrant=Math.max(1024L,grant/48);dialogue=new NexusDocumentDialogue(Math.max(1024L,grant/48),this::report);
+            Matcher explicitChoice=EXPLICIT_CHOICE.matcher(question);requiredChoice=explicitChoice.find()?terms(explicitChoice.group(1)):Set.of();uncertaintyQuestion=lowered.matches("(?s).*\\b(unqualified|unverified|untested|uncertain|unknown|limitations?|missing|unavailable|not established|not proven|not tested|not verified)\\b.*");
             followup=!question.isBlank()&&prior!=null&&!prior.isBlank()&&(currentWanted.isEmpty()||lowered.matches("(?s).*\\b(it|they|them|that|those|this|these|their|its|then|also|instead|same|other|what about|how about)\\b.*"));
             priorWanted=followup?terms(prior):Set.of();wanted=new LinkedHashSet<>(currentWanted);wanted.addAll(priorWanted);
             // Native encoding may use the previous *question* as explicitly
             // scoped retrieval context, never as an answer or source fact.
             nativeQuery=followup?"Current question: "+question+"\nPrevious question (context only): "+prior:question;
             relevant=new Retained(grant/2);bestBySection=new Retained(grant/8);relations=new Retained(grant/8);amounts=new Amounts(grant/8);}
+        void report(NexusDocumentDialogue.Report report){
+            if(question.isBlank())return;
+            Set<String> speaker=terms(report.speaker()),utterance=terms(report.utterance()),joint=new HashSet<>(speaker);joint.addAll(utterance);
+            Set<String> spokenTarget=new HashSet<>(wanted);spokenTarget.removeAll(speaker);
+            // Every literal component of the explicitly named speaker must
+            // match the question; an independently matching spoken subject
+            // is then a related quote witness, not a fully answered claim.
+            if(speaker.isEmpty()||!wanted.containsAll(speaker)||Collections.disjoint(spokenTarget,utterance))return;
+            Anchor a=report.witness();long cost=512L+2L*(a.source().length()+report.speaker().length()+report.utterance().length()+a.title().length());
+            if(cost>reportGrant)return;Reported candidate=new Reported(report,score(joint),cost);
+            if(reportBytes+cost>reportGrant&&!reports.isEmpty()&&reports.comparator().compare(candidate,reports.peek())<=0)return;
+            while(reportBytes+cost>reportGrant&&!reports.isEmpty())reportBytes-=reports.remove().bytes();
+            reports.add(candidate);reportBytes+=cost;
+        }
         double score(Set<String> words){if(!followup||currentWanted.isEmpty()||priorWanted.isEmpty())return relevance(wanted,words);return .8*relevance(currentWanted,words)+.2*relevance(priorWanted,words);}
         boolean covers(Set<String> words){if(!followup||currentWanted.isEmpty()||priorWanted.isEmpty())return relevance(wanted,words)>=.6;
             return relevance(currentWanted,words)>=.6&&relevance(priorWanted,words)>0;}
@@ -499,8 +519,10 @@ final class NexusDocumentComprehensionCore {
             points=Math.addExact(points,a.endCodePoint()-a.startCodePoint());
             if(!Set.of("native_text","certified_rendered_text","empty").contains(a.coverage()))sectionUncertain=true;
             if(a.coverage().equals("unconfirmed_grid_headers"))amounts.incompleteGrid=true;
+            if(!question.isBlank()&&row.cell()==null)dialogue.accept(a);
             boolean explicitBlank=row.cell()!=null&&Set.of("structured_empty","structured_whitespace","empty_value").contains(row.cell().field());
             if(a.source().isBlank()&&!explicitBlank)return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
+            for(String key:requiredChoice)if(fact.words().contains(key))observedChoice.add(key);
             context(fact,row.cell()!=null);
             if(!question.isBlank()&&row.cell()==null&&evidence>0)positions.add(fact);
             if(champion==null||w>importance(champion))champion=fact;
@@ -514,7 +536,7 @@ final class NexusDocumentComprehensionCore {
         }
     }
     private static boolean directCoverage(Fact fact,Reading reading){
-        if(reading.wanted.isEmpty())return false;
+        if(reading.wanted.isEmpty()||reading.missingChoice())return false;
         // At least the principal term and most explicit requested terms must
         // occur in the proposition before it can support an answer. Missing
         // relations/polarity can never be inferred from mere word overlap.
@@ -834,7 +856,7 @@ final class NexusDocumentComprehensionCore {
         out.append("\nSource sections represented in this overview: ").append(mentioned).append(" of ").append(r.sections).append("; ").append(selected.size()).append(" selected source units of ").append(r.units).append(" scanned.");
     }
     static Output analyze(Scan scan,String question,String prior,Detail detail,long memory,ContextRanking context,Runnable cancellation)throws Exception{
-        Reading r=new Reading(question,prior,Math.max(16384L,memory));scan.scan(row->{cancellation.run();r.consume(row);});r.closeSection();cancellation.run();
+        Reading r=new Reading(question,prior,Math.max(16384L,memory));scan.scan(row->{cancellation.run();r.consume(row);});r.closeSection();r.dialogue.finish();cancellation.run();
         return finish(r,detail,memory,context,ContextEvidence.empty(),cancellation);
     }
     static Output analyzeProgressively(Scan scan,String question,String prior,Detail detail,long memory,ProgressiveContext context,Runnable cancellation)throws Exception{
@@ -845,7 +867,7 @@ final class NexusDocumentComprehensionCore {
         ContextEvidence acquisition;
         if(context==null||Set.of("sum","average","min","max","percent").contains(r.mode)){scan.scan(projection);acquisition=ContextEvidence.empty();}
         else acquisition=context.evidence(r.nativeQuery,scan,projection);
-        r.closeSection();cancellation.run();return finish(r,detail,memory,null,acquisition==null?ContextEvidence.empty():acquisition,cancellation);
+        r.closeSection();r.dialogue.finish();cancellation.run();return finish(r,detail,memory,null,acquisition==null?ContextEvidence.empty():acquisition,cancellation);
     }
     private static Output finish(Reading r,Detail detail,long memory,ContextRanking context,ContextEvidence acquisition,Runnable cancellation)throws Exception{
         LinkedHashMap<Anchor,Integer> citations=new LinkedHashMap<>();StringBuilder out=new StringBuilder();String method="source-bound discourse and quantity analysis";
@@ -902,7 +924,7 @@ final class NexusDocumentComprehensionCore {
                 reranked.sort(LOWEST.reversed());ordered=reranked;
             }
             final List<Fact> supported=ordered.stream().map(Candidate::fact).filter(f->directCoverage(f,r)).toList();
-            boolean connected=supported.isEmpty()&&!Set.of("why","sum","average","min","max","difference","percent","compare").contains(r.mode)&&relationalSynthesis(r,out,citations,Math.max(4096L,memory/8));
+            boolean connected=supported.isEmpty()&&!r.missingChoice()&&!Set.of("why","sum","average","min","max","difference","percent","compare").contains(r.mode)&&relationalSynthesis(r,out,citations,Math.max(4096L,memory/8));
             if(supported.isEmpty()&&!connected)out.append("A directly supported answer to this question is not established by the readable source.\n");
             else if(r.mode.equals("why"))out.append("The source explicitly connects the following statements; this is its explanation, not independently established causation.\n");
             else if(!connected)out.append("Relevant stated information:\n");
@@ -910,6 +932,17 @@ final class NexusDocumentComprehensionCore {
             for(Fact f:supported){String key=fingerprint(f);if(!fingerprints.add(key))continue;
                 long cost=512L+4L*f.anchor().source().length();if(cost>responseGrant-responseBytes)continue;responseBytes+=cost;
                 out.append("• ");statement(out,citations,f);out.append('\n');if(++n>=responseLimit)break;}
+            if(!r.missingChoice()&&!r.reports.isEmpty()){
+                List<Reported> reported=new ArrayList<>(r.reports);reported.sort(r.reports.comparator().reversed());boolean heading=false;
+                int shown=0;for(Reported value:reported){var report=value.report();if(citations.containsKey(report.witness()))continue;
+                    if(value.bytes()>responseGrant-responseBytes)continue;responseBytes+=value.bytes();
+                    if(!heading){out.append("\nExplicitly attributed source statements (direct speech, not independent assertions):\n");heading=true;}
+                    out.append("• ").append(report.speaker()).append(" states: “").append(phrase(report.utterance())).append('”');anchor(out,citations,report.witness());out.append('\n');
+                    if(++shown>=responseLimit)break;
+                }
+                if(heading){out.append("The named speaker is the explicitly attributed utterer of the outer quotation. Pronouns within quoted or hypothetical speech, other identities, and claim validity remain unverified.\n");method+="; exact dialogue attribution";}
+            }
+            if(r.missingChoice())out.append("The explicitly requested choice was not observed literally in the selected source. Similar wording alone does not establish it.\n");
             if(n==0&&!connected){int k=0;out.append("Related source passages (not an inferred answer):\n");for(Candidate row:ordered){Fact f=row.fact();if(!fingerprints.add(fingerprint(f)))continue;
                 long cost=512L+4L*f.anchor().source().length();if(cost>responseGrant-responseBytes)continue;responseBytes+=cost;
                 out.append("• ").append(phrase(f.anchor().source()));anchor(out,citations,f.anchor());out.append('\n');if(++k>=responseLimit)break;}}
