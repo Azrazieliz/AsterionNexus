@@ -627,6 +627,34 @@ fn append_tracks_named(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&
     readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>,clip_name:&str)->Result<Vec<u8>>{
     append_tracks_named_modes(raw,doc,json,bin,rig,tracks,linear,&BTreeSet::new(),b,c,readback,clip_name)
 }
+// Shared binary/accessor writer for every exact portable local animation
+// channel. The caller retains scene/node authority and independently reopens
+// the final GLB. Cubic TRS uses the same standard accessor incidence as morph
+// weights (VEC3/VEC4 rows rather than scalar morph coefficients).
+fn append_motion_channels(output:&mut Value,bin:&[u8],tracks:Vec<Track>,linear:&BTreeSet<(usize,&'static str)>,cubic:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,clip_name:&str)->Result<Vec<u8>>{
+    let mut binary=Vec::new();let extent=tracks.iter().try_fold(bin.len(),|sum,t|sum.checked_add(t.times.len().checked_add(t.values.len())?.checked_mul(4)?))
+        .ok_or("E_LIMIT: actual GLB animation binary extent")?;
+    b.reserve(extent as u64)?;binary.try_reserve_exact(extent)?;binary.extend_from_slice(bin);
+    let mut samplers=Vec::new();let mut channels=Vec::new();
+    for track in tracks{b.charge((track.times.len()+track.values.len())as u64*8,c)?;
+        if cubic.contains(&(track.node,track.path))&&(!matches!(track.path,"weights"|"translation"|"scale"|"rotation")||track.times.len().checked_mul(track.width).and_then(|n|n.checked_mul(3))!=Some(track.values.len())){
+            return Err("E_SHAPE: actual cubic scene accessor extent".into())
+        }
+        let mut append=|data:&[f32],width:usize,kind:&str,bounds:Option<[f32;2]>|->Result<usize>{
+            let start=binary.len();for v in data{binary.extend_from_slice(&v.to_le_bytes());}
+            let views=output["bufferViews"].as_array_mut().ok_or("E_SHAPE: actual GLB buffer views")?;let view=views.len();views.push(json!({"buffer":0,"byteOffset":start,"byteLength":data.len()*4}));
+            let access=output["accessors"].as_array_mut().ok_or("E_SHAPE: actual GLB accessors")?;let index=access.len();let mut row=json!({"bufferView":view,"componentType":5126,"count":data.len()/width,"type":kind});
+            if let Some([a,z])=bounds{row["min"]=json!([a]);row["max"]=json!([z]);}access.push(row);Ok(index)
+        };
+        let input=append(&track.times,1,"SCALAR",Some([track.times[0],*track.times.last().unwrap()]))?;
+        let out=if track.path=="weights"{append(&track.values,1,"SCALAR",None)?}
+            else{append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?};
+        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":if cubic.contains(&(track.node,track.path)){"CUBICSPLINE"}else if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"}}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
+    }
+    if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
+    animations.push(json!({"name":clip_name,"samplers":samplers,"channels":channels}));
+    output["buffers"][0]["byteLength"]=json!(binary.len());Ok(binary)
+}
 fn append_tracks_named_modes(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,
     linear:&BTreeSet<(usize,&'static str)>,cubic:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,
     readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>,clip_name:&str)->Result<Vec<u8>>{
@@ -660,28 +688,7 @@ fn append_tracks_named_modes(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8]
         node.insert("rotation".into(),json!(local.rotation.map(|v|v as f32)));
         node.insert("scale".into(),json!(local.scale.map(|v|v as f32)));
     }
-    let mut binary=Vec::new();let extent=tracks.iter().try_fold(bin.len(),|sum,t|sum.checked_add(t.times.len().checked_add(t.values.len())?.checked_mul(4)?))
-        .ok_or("E_LIMIT: actual GLB animation binary extent")?;
-    b.reserve(extent as u64)?;binary.try_reserve_exact(extent)?;binary.extend_from_slice(bin);
-    let mut samplers=Vec::new();let mut channels=Vec::new();
-    for track in tracks{b.charge((track.times.len()+track.values.len())as u64*8,c)?;
-        if cubic.contains(&(track.node,track.path))&&(track.path!="weights"||track.times.len().checked_mul(track.width).and_then(|n|n.checked_mul(3))!=Some(track.values.len())){
-            return Err("E_SHAPE: actual cubic weight accessor extent".into())
-        }
-        let mut append=|data:&[f32],width:usize,kind:&str,bounds:Option<[f32;2]>|->Result<usize>{
-            let start=binary.len();for v in data{binary.extend_from_slice(&v.to_le_bytes());}
-            let views=output["bufferViews"].as_array_mut().ok_or("E_SHAPE: actual GLB buffer views")?;let view=views.len();views.push(json!({"buffer":0,"byteOffset":start,"byteLength":data.len()*4}));
-            let access=output["accessors"].as_array_mut().ok_or("E_SHAPE: actual GLB accessors")?;let index=access.len();let mut row=json!({"bufferView":view,"componentType":5126,"count":data.len()/width,"type":kind});
-            if let Some([a,z])=bounds{row["min"]=json!([a]);row["max"]=json!([z]);}access.push(row);Ok(index)
-        };
-        let input=append(&track.times,1,"SCALAR",Some([track.times[0],*track.times.last().unwrap()]))?;
-        let out=if track.path=="weights"{append(&track.values,1,"SCALAR",None)?}
-            else{append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?};
-        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":if cubic.contains(&(track.node,track.path)){"CUBICSPLINE"}else if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"}}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
-    }
-    if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
-    animations.push(json!({"name":clip_name,"samplers":samplers,"channels":channels}));
-    output["buffers"][0]["byteLength"]=json!(binary.len());let mut encoded=serde_json::to_vec(&output)?;while encoded.len()%4!=0{encoded.push(b' ');}
+    let binary=append_motion_channels(&mut output,bin,tracks,linear,cubic,b,c,clip_name)?;let mut encoded=serde_json::to_vec(&output)?;while encoded.len()%4!=0{encoded.push(b' ');}
     let total=28usize.checked_add(encoded.len()).and_then(|v|v.checked_add(binary.len())).ok_or("E_LIMIT: actual portable rig output bytes")?;
     let total32=u32::try_from(total)?;b.reserve(total as u64)?;let mut result=Vec::with_capacity(total);
     for word in [0x46546c67u32,2,total32,u32::try_from(encoded.len())?,0x4e4f534a]{result.extend_from_slice(&word.to_le_bytes());}result.extend_from_slice(&encoded);
@@ -1720,7 +1727,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 numeric.max_work=b.limits.work.saturating_sub(b.work);
                 donor_handle=Some(donor);
                 if compose{
-                    let (donor_bytes,mut witness)=numeric.with_live_scope(|b|retarget::produce(&raw,&original,clip,frames,fps,closed,b,c))?;
+                    let (donor_bytes,mut witness)=numeric.with_live_scope(|b|if sha==expected{original_scene::produce(&raw,clip,frames,fps,closed,b,c)}else{retarget::produce(&raw,&original,clip,frames,fps,closed,b,c)})?;
                     numeric.reserve(donor_bytes.len()as u64)?;
                     let (knowledge_bytes,knowledge_witness)=numeric.with_live_scope(|b|
                         produce_knowledge_composite(&raw,&q["motionRules"],signed,frames,fps,closed,responsive,b,c))?;
@@ -1870,6 +1877,31 @@ mod tests{
         let targets=actual.animations().last().unwrap().channels().map(|ch|ch.target().node().index()).collect::<BTreeSet<_>>();
         assert_eq!(targets,BTreeSet::from([index(&root["node"])?,index(&tip["node"])?]));
         assert!(gltf::binary::Glb::from_slice(&output)?.bin.as_deref().unwrap().starts_with(bin));
+        Ok(())
+    }
+    #[test]fn ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<29,1<<34);let base=original()?;let glb=gltf::binary::Glb::from_slice(&base)?;let bin=glb.bin.as_deref().unwrap();let mut j:Value=serde_json::from_slice(&glb.json)?;
+        // Identity ancestor surrounds the actual bound mesh and both joints;
+        // its authored translation is a legitimate non-skin scene channel.
+        j["nodes"].as_array_mut().unwrap().push(json!({"name":"scene ancestor","children":[0,2]}));j["scenes"][0]["nodes"]=json!([3]);
+        let model=crate::owned_codec::pack_glb(&j,bin,&mut b,&c)?;let glb=gltf::binary::Glb::from_slice(&model)?;let bin=glb.bin.as_deref().unwrap();
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&model,&glb.json,bin,None,&mut b,&c)?;let rig=Rig::read(&doc,&j,bin,&mut b,&c)?;
+        let ancestor=Track{node:3,path:"translation",width:3,times:vec![0.,0.23,1.],values:vec![0.,0.,0.,0.,0.,0.,1.,0.2,0.,0.1,0.,0.,0.25,0.12,0.,0.1,-0.2,0.,0.1,0.,0.,0.,0.,0.,0.,0.,0.]};
+        let tip=Track{node:1,path:"rotation",width:4,times:vec![0.,0.23,1.],values:QID.into_iter().chain(qstep([1.,0.,0.],0.04)).chain(QID).map(|v|v as f32).collect()};
+        let authored=append_tracks_named_modes(&model,&doc,&j,bin,&rig,vec![ancestor.clone(),tip],&BTreeSet::from([(1,"rotation")]),&BTreeSet::from([(3,"translation")]),&mut b,&c,|_,_,_,_|Ok(()),"Original scene")?;
+        let glb=gltf::binary::Glb::from_slice(&authored)?;let before_bin=glb.bin.as_deref().unwrap();let (doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&authored,&glb.json,before_bin,None,&mut b,&c)?;let rig=Rig::read(&doc,&meta,before_bin,&mut b,&c)?;
+        let (donor,source_proof)=original_scene::produce(&authored,Some(0),3,2,false,&mut b,&c)?;
+        assert_eq!(source_proof["motion"]["transferredChannels"].as_array().unwrap().len(),2);
+        let contexts=direct_joint_contexts(&rig,&doc);let tip=rows(&contexts)?.iter().find(|r|r["joint"]["joint"]=="tip").unwrap();let source_sha=format!("{:x}",Sha256::digest(&authored));let digest=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?;
+        let source=json!({"profile":"K06","namespace":"signed-motion","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64)});
+        let k06=json!({"schema":SIGNED_K06_MOTION,"sourceSha256":source_sha,"rigDigest":digest,"frames":3,"fps":2,"loop":false,"pins":[source],
+            "tracks":[{"kind":"rotation","node":tip["node"],"joint":tip["joint"],"domain":{"quantity":"joint-local-quaternion","joint":"tip","parent":"root","restQuaternion":QID},"source":source,"system":"observed-turn","frame":"body","units":"unit-quaternion-xyzw","samples":[QID,qstep([0.,1.,0.],0.03),QID]}]});
+        let (knowledge,_)=produce_signed_k06(&authored,&k06,3,2,false,&mut b,&c)?;let (combined,proof)=motion_composition::compose(&authored,&donor,&knowledge,3,2,false,&mut b,&c)?;
+        let final_glb=gltf::binary::Glb::from_slice(&combined)?;let final_bin=final_glb.bin.as_deref().unwrap();let (final_doc,final_meta,_)=crate::scene_asset::reopen_editable_glb_document(&combined,&final_glb.json,final_bin,None,&mut b,&c)?;
+        assert_eq!(proof["overlappingTracks"],1);assert_eq!(proof["distinctTracks"],1);assert_eq!(proof["retainedCubicSceneTracks"],1);assert_eq!(proof["retainedCubicMorphTracks"],0);assert!(proof["actualCheckedStaticSkinEventAndMidpointSamples"].as_u64().unwrap()>3);
+        assert_eq!(final_doc.animations().len(),2);assert_eq!(final_meta["animations"][0],meta["animations"][0]);assert_eq!(final_meta["nodes"],meta["nodes"]);assert!(final_bin.starts_with(before_bin));
+        let channel=final_doc.animations().last().unwrap().channels().find(|v|v.target().node().index()==3).unwrap();assert_eq!(channel.sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
+        let reader=channel.reader(|_|Some(final_bin));assert_eq!(reader.read_inputs().unwrap().collect::<Vec<_>>(),ancestor.times);let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Translations(v)=>v.flatten().collect::<Vec<_>>(),_=>panic!("actual ancestor translation")};assert_eq!(values,ancestor.values);
         Ok(())
     }
     #[test]fn composed_overlapping_continuous_events_survive_portable_reopening()->Result<()>{
