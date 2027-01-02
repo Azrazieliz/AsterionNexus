@@ -843,7 +843,7 @@ fn arc_sine_cosine<T:ArcNumber>(angle:T)->[T;2]{
 }
 fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     let n=channel.times.len();let lower=channel.times.partition_point(|t|*t<=time).saturating_sub(1).min(n-1);let upper=(lower+1).min(n-1);
-    let span=channel.times[upper]-channel.times[lower];let u=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)as f32}else{0.};
+    let span=channel.times[upper]-channel.times[lower];let u=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
     let components=channel.components;let stride=components*if channel.interpolation==Interpolation::Cubic{3}else{1};
     let center=if channel.interpolation==Interpolation::Cubic{components}else{0};
     let a=&channel.values[lower*stride+center..lower*stride+center+components];
@@ -856,10 +856,16 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     let phase=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
     sample_linear_pose(a,b,phase,channel.property==Property::Rotation)
 }
-fn sample_cubic_components(a:&[f32],z:&[f32],out:&[f32],incoming:&[f32],span:f64,u:f32)->Result<Vec<f32>>{
+fn sample_cubic_components(a:&[f32],z:&[f32],out:&[f32],incoming:&[f32],span:f64,u:f64)->Result<Vec<f32>>{
     let width=a.len();if width==0||[z.len(),out.len(),incoming.len()].iter().any(|&v|v!=width){return Err("E_SHAPE: actual cubic component roster".into());}
     let u2=u*u;let u3=u2*u;
-    let values=(0..width).map(|k|((2.*u3-3.*u2+1.)as f64*a[k]as f64+(u3-2.*u2+u)as f64*span*out[k]as f64+(-2.*u3+3.*u2)as f64*z[k]as f64+(u3-u2)as f64*span*incoming[k]as f64)as f32).collect::<Vec<_>>();
+    // Evaluate the affine Hermite partition in binary64, then materialize
+    // once to the GLB coordinate precision. The previous binary32 basis
+    // amplified roundoff around a real rest/bind offset, and could falsely
+    // reject a transferred subframe skin even when its authored control law
+    // was unchanged. Keep a constant coordinate exact by construction.
+    let h=-2.*u3+3.*u2;
+    let values=(0..width).map(|k|(f64::from(a[k])+h*(f64::from(z[k])-f64::from(a[k]))+(u3-2.*u2+u)*span*f64::from(out[k])+(u3-u2)*span*f64::from(incoming[k]))as f32).collect::<Vec<_>>();
     if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}Ok(values)
 }
 /// Use the actual retained GLB cubic morph sampling arithmetic for owned
@@ -873,7 +879,7 @@ pub(super) fn sample_portable_cubic_weights(times:&[f32],values:&[f32],width:usi
     let z=&values[upper*stride+width..upper*stride+2*width];let out=&values[lower*stride+2*width..(lower+1)*stride];let incoming=&values[upper*stride..upper*stride+width];
     let span=f64::from(times[upper])-f64::from(times[lower]);
     if !span.is_finite()||span<=0.{return Err("E_CLOCK: distinct actual cubic morph keys".into())}
-    sample_cubic_components(a,z,out,incoming,span,((time-f64::from(times[lower]))/span).clamp(0.,1.)as f32)
+    sample_cubic_components(a,z,out,incoming,span,((time-f64::from(times[lower]))/span).clamp(0.,1.))
 }
 /// Native cubic TRS readback uses exactly the materialized renderer
 /// interpolation and quaternion normalization, never an approximate slerp.
@@ -1098,6 +1104,24 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
 #[cfg(test)]
 mod glb_rig_accounting {
     use super::*;
+    #[test]
+    fn cubic_pose_preserves_held_coordinates_without_rest_offset_cancellation()->Result<()>{
+        let times=[0.37f32,1.91f32];let held=[1.234567f32,1024567.,-0.000123456];
+        let values=[0.,0.,0.,held[0],held[1],held[2],0.,0.,0.,0.,0.,0.,held[0],held[1],held[2],0.,0.,0.];
+        for k in 0..=1000{let t=f64::from(times[0])+(f64::from(times[1])-f64::from(times[0]))*k as f64/1000.;let actual=sample_portable_cubic_pose(&times,&values,3,false,t)?;
+            assert!(actual.iter().zip(held).all(|(&x,z)|x.to_bits()==z.to_bits()));}
+        Ok(())
+    }
+    #[test]
+    fn cubic_pose_matches_independent_bernstein_offset_and_tangent_reference()->Result<()>{
+        let times=[0.37f32,1.91f32];let span=f64::from(times[1])-f64::from(times[0]);
+        let a=[1.234567f32,1024567.,-0.000123456];let z=[1.222222f32,1024567.25,-0.000120456];let m=[0.037f32,-0.1,0.000002];let n=[-0.019f32,0.07,-0.000001];
+        let values=[0.,0.,0.,a[0],a[1],a[2],m[0],m[1],m[2],n[0],n[1],n[2],z[0],z[1],z[2],0.,0.,0.];
+        for k in 0..=1000{let t=f64::from(times[0])+span*k as f64/1000.;let u=((t-f64::from(times[0]))/span).clamp(0.,1.);let p=1.-u;
+            let expected=std::array::from_fn::<_,3,_>(|i|(f64::from(a[i])*p*p*p+3.*(f64::from(a[i])+span*f64::from(m[i])/3.)*p*p*u+3.*(f64::from(z[i])-span*f64::from(n[i])/3.)*p*u*u+f64::from(z[i])*u*u*u)as f32);
+            let actual=sample_portable_cubic_pose(&times,&values,3,false,t)?;assert!(actual.iter().zip(expected).all(|(&x,z)|x.to_bits()==z.to_bits()));
+        }Ok(())
+    }
     #[test]
     fn cubic_final_surface_samples_separate_original_incoming_and_outgoing_tangents(){
         let track=SurfaceTrack{node:0,primitive:0,times:vec![0.,1.,2.],positions:vec![vec![[0.;3]];3],

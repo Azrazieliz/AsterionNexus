@@ -24,6 +24,7 @@ import uuid
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'vendor/asterion-format'))
 from asterion.native_host import NativeLibrary
+from asterion.store import Fault
 
 def need(ok,reason):
     if not ok: raise RuntimeError(reason)
@@ -58,7 +59,108 @@ def parameter_tables(node):
     elif isinstance(node,list):
         for value in node:yield from parameter_tables(value)
 
-def run(path,expected_hash,source_revision,profiles,workspace,process_mib,operation_mib):
+def source_gate(provider, package, trust, budget, revision):
+    """The actual Create consumer must reject an untrained source rather
+    than producing a misleading random or procedural successful artwork."""
+    modes={}
+    with provider.open(package,trustedKeys=trust,compute=True,edit=False,budget=budget) as session:
+        for mode in ("inspect","layout"):
+            q={"method":"nativeCanvas","expected":revision,"artworkStudio":True,"mode":mode,
+               "maximumWireBytes":4<<20,"artworkTarget":[128,128]} if mode=="inspect" else {
+                   "method":"nativeCanvas","expected":revision,"artworkStudio":True,"mode":mode,
+                   "maximumWireBytes":4<<20,"width":128,"height":128,"x":0,"y":0,"seed":"0"*64,
+                   "artworkCompositor":"coverage-native/2",
+                   "artworkPhase":"foundation","instruction":"An original neutral still life.","knowledge":[]}
+            try:
+                session.request(q)
+            except Fault as exc:
+                need(exc.code=="E_UNAVAILABLE" and "missing acquired regional flow" in str(exc),
+                     f"Unexpected native source gate: {mode}: {exc}")
+                modes[mode]={"code":exc.code,"reason":str(exc)}
+            else:
+                raise RuntimeError("Untrained image seed returned a successful native artwork operation")
+    return modes
+
+def native_preparation(provider,package,trust,budget,revision,operation,source,source_path,profile,source_extent,prepared_output=None):
+    """Exercise the actual signed original teacher (not a learned producer)
+    with independent licensed original bytes. Compare native detail pixels
+    to the independent source decoder; do not train on held evidence."""
+    from PIL import Image,ImageOps
+    raw=source_path.read_bytes()
+    need(hashlib.sha256(raw).hexdigest()==source["sha256"],"Exact public source digest changed")
+    with Image.open(source_path) as image:
+        decoded=ImageOps.exif_transpose(image).convert("RGBA")
+    with provider.open(package,trustedKeys=trust,compute=True,edit=False,budget=budget) as session:
+        imported=session.request({"method":"nativeImport","path":str(source_path),"mime":"image/png",
+              "filename":source["file"],"purpose":"Independent public source-only teacher qualification",
+              "expectedSha256":source["sha256"],"expectedBytes":len(raw),"maximumBytes":len(raw)})
+        need(imported["state"]=="observed_input" and imported["receiverUnchanged"] is True and imported["sha256"]==source["sha256"],"Native original changed")
+        handle={k:imported[k] for k in ("namespace","revision","object","lease","lease_epoch","generation","selector")}
+        results=[]
+        try:
+            for scale in ("detail","overview"):
+                started=time.monotonic()
+                # Codec/media stage of the exact signed teacher. This arm
+                # intentionally does not request the optional texture target,
+                # optimize any model or imply a learned renderer exists.
+                selection={"artworkScale":scale,"artworkVisitSeed":0,"window":0,"artworkTextureRequired":False}
+                reply=session.request({"method":"nativeInvoke","operation":operation,"revision":revision,
+                                       "inputs":{"resource":handle,"selection":selection,"revision":revision}})
+                actual=reply["result"];fields=actual["fields"]
+                need(actual["canonicalWrite"] is False and actual["empiricalTruthNotInvented"] is True and
+                     actual["sourceRevision"]==revision and actual["source"]["resource"]==handle and reply.get("receipt") is not None,
+                     "Actual signed native teacher source/authority mismatch")
+                c,h,w=map(int,source_extent);need(c==4,"Unexpected source channels")
+                need(fields["originalShape"]==[1,4,decoded.height,decoded.width],"Original orientation/dimension mismatch")
+                _,vy,vx=fields["windowValidExtent"];_,sy,sx=fields["windowStart"]
+                need(0<vx<=w and 0<vy<=h and fields["media"]["shape"]==[1,4,h,w],"Native teacher valid extent mismatch")
+                values=fields["media"]["values"];area=w*h
+                need(len(values)==4*area and all(math.isfinite(v) and -1<=v<=1 for v in values),"Invalid prepared pixel extent")
+                mask=fields["valid"]["values"]
+                need(len(mask) in (area,4*area) and all(v in (0,1) for v in mask),"Invalid teacher validity mask")
+                need(sum(mask)==vx*vy*(len(mask)//area),"Prepared padded sample became valid evidence")
+                for channel in range(len(mask)//area):
+                    for y in range(h):
+                        row=mask[channel*area+y*w:channel*area+(y+1)*w]
+                        need(sum(row)==(vx if y<vy else 0) and all(v==1 for v in row[:vx] if y<vy),
+                             "Teacher mask does not cover exactly its valid aperture")
+                out=bytearray(vx*vy*4)
+                for y in range(vy):
+                    for x in range(vx):
+                        for k in range(4):out[(y*vx+x)*4+k]=max(0,min(255,math.floor((values[k*area+y*w+x]+1)*127.5+.5)))
+                metric={"scope":"actual-native-source-teacher-not-learned-creation","profile":profile,
+                        "sourceSha256":source["sha256"],"author":source["authority"],"sourcePage":source["page"],"license":source["license"],
+                        "scale":scale,"sourceExtent":fields["originalShape"],"validExtent":fields["windowValidExtent"],
+                        "windowStart":fields["windowStart"],"preparedRgbaSha256":hashlib.sha256(out).hexdigest(),
+                        "validMaskSamples":int(sum(mask)),"hostSeconds":time.monotonic()-started,"professionalCompetenceEstablished":False}
+                if scale=="detail":
+                    need(sx+vx<=decoded.width and sy+vy<=decoded.height,"Native crop outside original")
+                    ref=decoded.crop((sx,sy,sx+vx,sy+vy)).tobytes()
+                    alpha=max(abs(ref[i+3]-out[i+3]) for i in range(0,len(ref),4))
+                    visible=sum(ref[i+3]>0 for i in range(0,len(ref),4))
+                    error=sum(abs(ref[i+k]-out[i+k])*ref[i+3]/255 for i in range(0,len(ref),4) for k in range(3))
+                    metric.update(exactIndependentAlphaMaximumCodeError=alpha,visiblePixels=visible,
+                                  alphaWeightedRgbAbsoluteError=error,alphaWeightedRgbMeanCodeError=error/max(1,visible*3))
+                    need(alpha<=1 and error/max(1,visible*3)<=1,"Actual native original detail did not preserve source pixels")
+                else:
+                    need((sx,sy)==(0,0),"Whole original overview did not begin at original origin")
+                    need(abs(vx/vy-decoded.width/decoded.height)<=max(1/vy, vx/(vy*vy))+1e-8,
+                         "Native whole-original overview did not preserve aspect")
+                if prepared_output is not None:
+                    prepared_output.mkdir(parents=True,exist_ok=True)
+                    path=prepared_output/(profile+"-"+scale+".rgba")
+                    # Disposable caller-designated local diagnostic path,
+                    # never overwrite an existing retained original.
+                    with path.open("xb") as f:f.write(out)
+                    metric["localPreparedDerivative"]=path.name
+                print(json.dumps(metric,sort_keys=True),flush=True);results.append(metric)
+                del values,mask,fields,reply,actual,out
+        finally:
+            released=session.request({"method":"nativeReleaseInput","namespace":handle["namespace"],"revision":handle["revision"]})
+            need(released["released"] is True,"Temporary local original not released")
+        return results
+
+def run(path,expected_hash,source_revision,profiles,workspace,process_mib,operation_mib,probe_render=False,public_visual_root=None,prepared_output=None):
     need(sha(path)==expected_hash,'Native library SHA differs from exact requested artifact')
     memory=min(actual_headroom(),process_mib*(1<<20))
     need(memory>=(256<<20)+4096,'Actual shared host headroom cannot admit even the source-only seed safely')
@@ -103,8 +205,25 @@ def run(path,expected_hash,source_revision,profiles,workspace,process_mib,operat
                     'signedSourceExtent':desc['sourceExtent'],'sourceOperations':sorted(exports),'learningRequired':True,'professionalCompetenceEstablished':False,
                     'androidQualified':False,'hostSourceConstructionSeconds':time.monotonic()-started}
                 print(json.dumps(result,sort_keys=True),flush=True)
+                preparation=desc["preparations"]["artwork-texture"]
+                source_extent=desc["sourceExtent"]
+            if probe_render:
+                gate=source_gate(provider,output,trust,budget,revision)
+                need(sha(output)==result["signedSha256"],"Read-only native gate changed signed source bytes")
+                print(json.dumps({"profile":profile,"nativeCreateSourceGate":gate,"signedSha256Unchanged":True,
+                                  "sourceRevision":source_revision,"nativeLibrarySha256":expected_hash}),flush=True)
+            if public_visual_root is not None:
+                from study_nexus_artwork_coherence import SOURCES
+                source=next(r for r in SOURCES if r["file"]==("cells.png" if profile=="E01" else "glove.png"))
+                native_preparation(provider,output,trust,budget,revision,preparation,source,public_visual_root/source["file"],profile,source_extent,prepared_output)
+                need(sha(output)==result["signedSha256"],"Read-only native teacher changed signed source bytes")
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__);cli.add_argument('--native-library',required=True,type=Path);cli.add_argument('--expected-elf-sha256',required=True);cli.add_argument('--source-revision',required=True);cli.add_argument('--profile',action='append',choices=('E01','E02'))
     cli.add_argument('--workspace',required=True,type=Path);cli.add_argument('--process-memory-mib',type=int,default=768);cli.add_argument('--operation-memory-mib',type=int,default=256)
-    args=cli.parse_args();need(0<args.operation_memory_mib<args.process_memory_mib,'Explicit actual operation/process envelopes required');run(args.native_library.resolve(strict=True),args.expected_elf_sha256,args.source_revision,args.profile or ('E01','E02'),args.workspace.resolve(strict=True),args.process_memory_mib,args.operation_memory_mib)
+    cli.add_argument('--probe-render',action='store_true',help='Exercise actual nativeCanvas gate on the signed untrained source')
+    cli.add_argument('--public-visual-root',type=Path,help='Exact independently licensed CC0 originals, for actual signed teacher preparation')
+    cli.add_argument('--prepared-output',type=Path,help='Optional fresh disposable local output directory for derived public RGBA studies')
+    args=cli.parse_args();need(0<args.operation_memory_mib<args.process_memory_mib,'Explicit actual operation/process envelopes required')
+    need(args.prepared_output is None or args.public_visual_root is not None,'Prepared output requires verified public originals')
+    run(args.native_library.resolve(strict=True),args.expected_elf_sha256,args.source_revision,args.profile or ('E01','E02'),args.workspace.resolve(strict=True),args.process_memory_mib,args.operation_memory_mib,args.probe_render,args.public_visual_root,args.prepared_output)

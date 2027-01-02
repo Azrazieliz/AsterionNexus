@@ -71,7 +71,14 @@ def main():
     parser.add_argument("--runtime-classpath", required=True, help="Local Kotlin stdlib and org.json implementation")
     parser.add_argument("--external-public-root", type=Path,
                         help="Optional directory containing the exact independently licensed homer.jpg and facade.jpg; no retrieval or shipping")
+    parser.add_argument("--fresh-cc0-root",type=Path,
+                        help="Evaluate independent CC0 source families from the coherence study directly, in both profiles")
+    parser.add_argument("--native-prepared-root",type=Path,
+                        help="Optional fresh local CC0 derivatives actually prepared by check_neutral_visual_native_source.py")
+    parser.add_argument("--native-prepared-report",type=Path,
+                        help="Native exact source teacher JSONL receipts, with original and derivative pins")
     args = parser.parse_args()
+    assert (args.native_prepared_root is None)==(args.native_prepared_report is None)
     manifest = (ASSETS / "manifest.json").read_bytes()
     assert sha(manifest) == MANIFEST_SHA
     files = json.loads(manifest)["files"]
@@ -106,6 +113,47 @@ def main():
                     name = f"external-{index}-{j}.rgba"
                     (out / name).write_bytes(pixels)
                     group["images"].append({"file": name, "w": w, "h": h, "scale": scale, "sha256": sha(pixels)})
+                rows.append(group)
+        if args.fresh_cc0_root is not None:
+            from study_nexus_artwork_coherence import SOURCES
+            for profile in ("E01","E02"):
+                for source in SOURCES:
+                    assert source["authority"] not in {r["family"] for r in rows if r["profile"]==profile}
+                    raw=(args.fresh_cc0_root/source["file"]).read_bytes()
+                    assert sha(raw)==source["sha256"]
+                    group=dict(profile=profile,family=source["authority"],sha256=source["sha256"],role="fresh-cc0-held",images=[])
+                    for j,(scale,image) in enumerate(observations(raw)):
+                        w,h=image.size;pixels=image.tobytes();name=f"fresh-cc0-{len(rows)}-{j}.rgba"
+                        (out/name).write_bytes(pixels)
+                        group["images"].append(dict(file=name,w=w,h=h,scale=scale,sha256=sha(pixels)))
+                    rows.append(group)
+        if args.native_prepared_root is not None:
+            from study_nexus_artwork_coherence import SOURCES
+            source_by_sha={r["sha256"]:r for r in SOURCES}
+            receipts=[]
+            for line in args.native_prepared_report.read_text().splitlines():
+                if not line.startswith("{"):continue
+                receipt=json.loads(line)
+                if receipt.get("scope")=="actual-native-source-teacher-not-learned-creation" and receipt.get("localPreparedDerivative"):
+                    receipts.append(receipt)
+            assert len(receipts)==4
+            for profile in ("E01","E02"):
+                selected=[r for r in receipts if r["profile"]==profile]
+                assert {r["scale"] for r in selected}=={"detail","overview"}
+                assert len({r["sourceSha256"] for r in selected})==1
+                source=source_by_sha[selected[0]["sourceSha256"]]
+                assert source["authority"] not in {r["family"] for r in rows if r["profile"]==profile and r["role"]=="construction"}
+                group=dict(profile=profile,family=source["authority"],sha256=source["sha256"],role="native-prepared-held",images=[])
+                for receipt in selected:
+                    filename=receipt["localPreparedDerivative"]
+                    assert Path(filename).name==filename and filename==profile+"-"+receipt["scale"]+".rgba"
+                    data=(args.native_prepared_root/filename).read_bytes()
+                    c,h,w=receipt["validExtent"]
+                    assert c==4 and len(data)==w*h*4 and sha(data)==receipt["preparedRgbaSha256"]
+                    assert receipt["professionalCompetenceEstablished"] is False
+                    name=f"native-held-{profile}-{receipt['scale']}.rgba"
+                    (out/name).write_bytes(data)
+                    group["images"].append(dict(file=name,w=w,h=h,scale=receipt["scale"],sha256=sha(data)))
                 rows.append(group)
         (out / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
         classes = out / "classes"
