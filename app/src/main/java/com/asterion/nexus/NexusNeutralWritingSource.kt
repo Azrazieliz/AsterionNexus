@@ -80,6 +80,8 @@ internal object NexusNeutralWritingSource {
      * into a certificate of general writing ability. */
     fun evaluate(course:Course,revision:String,checkpoint:()->Unit,predict:(JSONObject)->JSONObject):JSONObject {
         val observations=JSONArray();var correct=0;var ambiguous=0
+        val labelOrder=listOf("entailed","contradicted","unknown")
+        val confusion=labelOrder.associateWith{(labelOrder+"ambiguous").associateWith{0}.toMutableMap()}
         for(case in course.held){
             checkpoint()
             val out=predict(case.input())
@@ -88,14 +90,30 @@ internal object NexusNeutralWritingSource {
             require(actual in labels||actual=="ambiguous")
             val logits=out.getJSONArray("logits")
             require(logits.length()==3&&(0..2).all{logits.getDouble(it).isFinite()})
+            val scores=List(3){logits.getDouble(it)};val high=scores.max();val winners=scores.indices.filter{scores[it]==high}
+            require(actual==if(winners.size==1)labelOrder[winners.single()]else "ambiguous")
+            val counts=checkNotNull(confusion[case.label]);counts[actual]=checkNotNull(counts[actual])+1
             if(actual==case.label)correct++
             if(actual=="ambiguous")ambiguous++
             observations.put(JSONObject().put("family",case.family).put("sourceSha256",p.digest(case.literal))
-                .put("expected",case.label).put("actual",actual).put("outputDigest",out.getString("outputDigest")))
+                .put("expected",case.label).put("actual",actual).put("logits",JSONArray(scores))
+                .put("outputDigest",out.getString("outputDigest")).apply{
+                    out.optString("predictionDigest").takeIf(p.sha::matches)?.let{put("predictionDigest",it)}
+                })
+        }
+        val byClass=JSONObject()
+        for(expected in labelOrder){
+            val counts=checkNotNull(confusion[expected]);val truePositive=checkNotNull(counts[expected])
+            val relevant=counts.values.sum();val predicted=confusion.values.sumOf{checkNotNull(it[expected])}
+            byClass.put(expected,JSONObject().put("expected",relevant).put("predicted",predicted).put("correct",truePositive)
+                .put("precision",if(predicted==0)JSONObject.NULL else truePositive.toDouble()/predicted)
+                .put("recall",if(relevant==0)JSONObject.NULL else truePositive.toDouble()/relevant))
         }
         return JSONObject().put("schema","nexus.initial-writing-held-originals/1").put("revision",revision)
             .put("sourceCourse",course.digest).put("constructionFamilies",JSONArray(course.constructionFamilies))
             .put("observations",observations).put("correct",correct).put("ambiguous",ambiguous).put("total",course.held.size)
+            .put("confusion",JSONObject(confusion)).put("byClass",byClass)
+            .put("observedPredictedClasses",labelOrder.count{byClass.getJSONObject(it).getInt("predicted")>0})
             .put("scope","independent public-domain literal entailment").put("professionalQualityVerified",false)
     }
 }

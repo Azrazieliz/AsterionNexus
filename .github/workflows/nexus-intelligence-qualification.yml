@@ -355,6 +355,8 @@ jobs:
               mixed_positional_basis_qualifies_independent_regions_and_full_rank_only
               cubic_original_morph_retargets_and_composes_with_exact_portable_readback
               overlapping_cubic_positional_weights_retain_authored_tangents_and_step_events
+              paired_chart_midpoint_preserves_topology_skin_uv_and_actual_fit_coupling
+              uv_aliases_inside_one_component_subdivide_both_original_chart_sides
               cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
               fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
               nonconsecutive_actual_pulse_survives_offbeats_missing_attack_and_exact_recovery

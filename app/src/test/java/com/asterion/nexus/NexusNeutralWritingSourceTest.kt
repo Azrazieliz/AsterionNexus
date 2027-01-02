@@ -93,6 +93,23 @@ class NexusNeutralWritingSourceTest {
         assertEquals(0,report.getInt("correct"))
         assertFalse(report.getBoolean("professionalQualityVerified"))
     }
+    @Test fun measuredClassCollapseIsExposedWithoutChangingTruthOrCreatingConfidence(){
+        val source=course()
+        val report=NexusNeutralWritingSource.evaluate(source,"revision",{}){
+            JSONObject().put("revision","revision").put("label","entailed")
+                .put("logits",org.json.JSONArray().put(3).put(2).put(1)).put("outputDigest","a".repeat(64))
+        }
+        assertEquals(1,report.getInt("observedPredictedClasses"))
+        val classes=report.getJSONObject("byClass")
+        assertEquals(0.0,classes.getJSONObject("contradicted").getDouble("recall"),0.0)
+        assertTrue(classes.getJSONObject("unknown").isNull("precision"))
+        assertEquals(source.held.size,classes.getJSONObject("entailed").getInt("predicted"))
+        assertFalse(report.getBoolean("professionalQualityVerified"))
+        assertThrows(IllegalArgumentException::class.java){NexusNeutralWritingSource.evaluate(source,"revision",{}){
+            JSONObject().put("revision","revision").put("label","unknown")
+                .put("logits",org.json.JSONArray().put(3).put(2).put(1)).put("outputDigest","a".repeat(64))
+        }}
+    }
     @Test fun byteChangeCannotBeEnrolledAsAnExistingNeutralScope() {
         val bytes=File(dir,NexusNeutralWritingSource.ASSET).readBytes()
         bytes[bytes.lastIndex]=32
