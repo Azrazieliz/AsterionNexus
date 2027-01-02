@@ -589,15 +589,19 @@ internal object NexusE08OrdinarySemantic {
      * transition invalidates a current qualified bank merely for its age,
      * changes encoder weights or restreams originals. Version 5 also
      * supplies optional independent hard controls from the retained
-     * locality index, without changing held qualification or originals. */
+     * locality index, without changing held qualification or originals.
+     * Version 6 requalifies retained modes against exact physical-source
+     * topic witnesses: cropped aliases never lend labels to another raster.
+     * Existing models are retained until fresh independent qualification
+     * can prove an improvement; no original is fetched by this migration. */
     private fun pagedTransport(db:SQLiteDatabase,scope:String,basis:String){
-        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=5",arrayOf(scope,basis)).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=6",arrayOf(scope,basis)).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
             db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET finished=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("DELETE FROM nx_e08_semantic_sweep WHERE scope=? AND basis=?",arrayOf(scope,basis))
-            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,5)",arrayOf(scope,basis))
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,6)",arrayOf(scope,basis))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

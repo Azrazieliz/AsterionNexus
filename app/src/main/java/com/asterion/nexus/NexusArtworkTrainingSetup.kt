@@ -452,12 +452,15 @@ internal object NexusArtworkTrainingSetup {
             if(fresh==0L)checkNotNull(targetedReplay) else Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
         }
         val packedFocus=localizedReplay?.optString("focus")==NexusArtworkLocalizedReplay.FOCUS
-        val steps=if(packedFocus)Math.addExact(trainingCount,stages.size.toLong()-1L) else Math.multiplyExact(trainingCount,stages.size.toLong())
-        // Learn the codec before asking the flow to predict its coordinates.
-        // A per-image round robin continuously changed the coordinate system
-        // beneath the vector field. One contiguous visit of each role uses
-        // exactly the same total steps, but detaches flow from a stable codec.
-        val weights=JSONObject().also{j->stages.forEach{j.put(it,if(packedFocus&&it!="codec")1L else trainingCount)}}
+        // Each mixed role in the signed scale-rotation/3 schedule alternates
+        // overview and detail for an original by its committed epoch. An
+        // initial single pass leaves half of that original's scale evidence
+        // unseen by the very codec later used to create its flow targets.
+        // First acquisition covers both actual scales, while fixed-scale
+        // roles, retained incremental courses and focused corrections keep
+        // their exact visit policies. This is coverage, not a workload cap.
+        val weights=NexusArtworkVisitCoverage.weights(stages,trainingCount,prior==null,packedFocus)
+        val steps=stages.fold(0L){total,role->Math.addExact(total,weights.getLong(role))}
         val corpora=JSONObject().also{j->stages.forEach{j.put(it,"artwork")}}
         val opt=s.optimizer;require(opt.getString("kind")=="adamw")
         val rate=opt.getDouble("learningRate");val decay=opt.getDouble("weightDecay");val clip=opt.getDouble("gradientClip")

@@ -103,6 +103,8 @@ jobs:
                                   includeTestsMatching '*NexusControlRoutePolicyTest'
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
+                                  includeTestsMatching '*NexusArtworkVisitCoverageTest'
+                                  includeTestsMatching '*NexusArtworkTrainingSetupTest'
                                   includeTestsMatching '*NexusDownloadPreferenceIdentityTest'
                                   includeTestsMatching '*NexusDownloadSourceReviewIdentityTest'
                                   includeTestsMatching '*NexusVoiceObservationsTest'
@@ -161,7 +163,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusNeutralVisualDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusNeutralVisualDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
               names.add('CoreE08InferredImageObservationsTest')
           ran = set()
           executed = 0
@@ -299,6 +301,8 @@ jobs:
               final_partial_encoder_frame_does_not_shift_earlier_phonetic_clock
               vocal_path_respects_repeated_phone_blank_and_reports_actual_margin
               regional_contrast_removes_shared_nuisance_without_amplifying_repeat_noise
+              ordinary_semantic_late_duplicate_bridge_merges_votes_and_retains_all_custody
+              ordinary_semantic_pixels_localize_disjoint_marks_and_ignore_misleading_query_metadata
               learned_relative_bank_retains_distinctions_when_isolated_feature_marginals_match
               disputed_artist_partition_reserves_every_possible_artist_and_retains_custody
               signed_semantic_page_reopens_exact_projection_and_group

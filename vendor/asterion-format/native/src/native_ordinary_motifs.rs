@@ -697,11 +697,36 @@ impl SemanticBag {
     fn custody(&self)->impl Iterator<Item=&Value>{std::iter::once(&self.pin).chain(self.aliases.iter())}
 
 }
+/// Family-level custody is NOT semantic equivalence of every local pixel.
+/// A crop or transcoded/edited near-original can omit the target or have
+/// different publisher labels. Select an actual target-witness original
+/// before fitting, using only its recorded topics (not numerical scores,
+/// held performance, or prediction). Distinct physical sources never
+/// lend their labels to that representative. Same exact source bytes may
+/// combine independently witnessed publisher-positive topics.
+fn prefer_witness(a:&SemanticBag,z:&SemanticBag,concept:Option<&str>)->bool{
+    let target=|v:&SemanticBag|concept.is_some_and(|id|v.positive(id));
+    let a_positive=target(a);let z_positive=target(z);
+    if a_positive!=z_positive{return a_positive;}
+    fn key(v:&SemanticBag)->[&str;3]{["source","projectionDigest","location"].map(|k|v.pin[k].as_str().unwrap_or(""))}
+    key(a)<=key(z)
+}
+fn merge_witnesses(a:SemanticBag,z:SemanticBag,concept:Option<&str>)->SemanticBag{
+    let disputed_artist=a.artist!=z.artist;let disputed_publisher=a.publisher!=z.publisher;
+    let quarantine=a.quarantined||z.quarantined||a.held()!=z.held();
+    let exact_source=a.pin["source"]==z.pin["source"];
+    let (mut kept,other)=if prefer_witness(&a,&z,concept){(a,z)}else{(z,a)};
+    if exact_source{kept.topics.extend(other.topics);}
+    kept.aliases.push(other.pin);kept.aliases.extend(other.aliases);
+    kept.quarantined|=quarantine;
+    if disputed_artist{kept.artist=None;}if disputed_publisher{kept.publisher=None;}
+    kept
+}
 fn semantic_bags(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<SemanticBag>>{
     let rows=q["sources"].as_array().ok_or("E_SHAPE: semantic evidence bags")?;
-    semantic_bags_from(rows,b,c,|row,b,c|SemanticBag::read(row,q["allowContextScope"]==true,q["allowDiscriminativeFit"]==true,q["allowDiscriminativeFit"]==true&&q["allowRegionalContrast"]!=false,b,c))
+    semantic_bags_from(rows,q["concept"].as_str(),b,c,|row,b,c|SemanticBag::read(row,q["allowContextScope"]==true,q["allowDiscriminativeFit"]==true,q["allowDiscriminativeFit"]==true&&q["allowRegionalContrast"]!=false,b,c))
 }
-fn semantic_bags_from(rows:&[Value],b:&mut Budget,c:&AtomicBool,
+fn semantic_bags_from(rows:&[Value],concept:Option<&str>,b:&mut Budget,c:&AtomicBool,
     mut read:impl FnMut(&Value,&mut Budget,&AtomicBool)->Result<SemanticBag>)->Result<Vec<SemanticBag>>{
     // Alias equivalence is transitive, regardless of encounter order. An
     // exact or near-duplicate bridge may connect two rows already read;
@@ -766,21 +791,23 @@ fn semantic_bags_from(rows:&[Value],b:&mut Budget,c:&AtomicBool,
             b.reserve(crate::operative::canonical(&pin)?.len()as u64+256)?;
             result.push(Some(bag));
         }else{
-            // One existing independently witnessed source counts once even
-            // when a late bridge merges multiple accepted representatives.
-            // The just-read duplicate's numerical buffers are discarded;
-            // old merged buffers remain conservatively charged this trial.
-            let SemanticBag{pin:new_pin,topics,..}=bag;
-            b.live_bytes=prior_bytes;
-            b.reserve(crate::operative::canonical(&new_pin)?.len()as u64+320+
-                topics.iter().map(|t|t.len()as u64+64).sum::<u64>())?;
-            let mut merged=result[chosen].take().ok_or("E_INVARIANT: semantic alias representative")?;
-            merged.quarantined|=quarantine;
-            merged.aliases.push(new_pin);merged.topics.extend(topics);
+            // One independently witnessed family counts once even when a
+            // late bridge connects multiple representatives. Preserve the
+            // exact numerical rows of a real positive source when one
+            // exists, instead of assigning another crop's metadata to an
+            // unrelated representative. The discarded numerical buffers can
+            // be released only when their actual ownership is known;
+            // previously merged buffers remain conservatively charged.
+            let prior=result[chosen].take().ok_or("E_INVARIANT: semantic alias representative")?;
+            if prefer_witness(&prior,&bag,concept){
+                let extra=crate::operative::canonical(&bag.pin)?.len()as u64+320+bag.topics.iter().map(|t|t.len()as u64+64).sum::<u64>();
+                b.live_bytes=prior_bytes;b.reserve(extra)?;
+            }else{b.reserve(128)?;}
+            let mut merged=merge_witnesses(prior,bag,concept);merged.quarantined|=quarantine;
             for other in related.into_iter().filter(|v|*v!=chosen){
                 let other_bag=result[other].take().ok_or("E_INVARIANT: late semantic alias representative")?;
                 parents[other]=chosen;
-                merged.aliases.push(other_bag.pin);merged.aliases.extend(other_bag.aliases);merged.topics.extend(other_bag.topics);
+                merged=merge_witnesses(merged,other_bag,concept);
             }
             result[chosen]=Some(merged);result.push(None);
         }
@@ -1209,7 +1236,7 @@ pub(crate) fn semantic_fit_paged(q:&Value,b:&mut Budget,c:&AtomicBool,
     mut read:impl FnMut(&Value,&mut Budget)->Result<(Value,u64)>)->Result<Value>{
     let concept=semantic_concept(q)?;
     let pages=q["sources"].as_array().ok_or("E_SHAPE: semantic evidence pages")?;
-    let bags=semantic_bags_from(pages,b,c,|descriptor,b,c|{
+    let bags=semantic_bags_from(pages,Some(concept),b,c,|descriptor,b,c|{
         let (page,bytes)=read(descriptor,b)?;
         b.reserve(bytes)?;
         let bag=SemanticBag::read(&page,q["allowContextScope"]==true,q["allowDiscriminativeFit"]==true,q["allowDiscriminativeFit"]==true&&q["allowRegionalContrast"]!=false,b,c);
@@ -1480,6 +1507,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
             "heldSourceGroupsIndependent":!held.is_empty(),"heldArtistGroupsIndependentlyWitnessed":known_artists,
             "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()&&!v.quarantined).count()-held.len(),
             "confidenceKind":scope.confidence_kind(),"localizationScope":scope.wire(),
+            "sourceTopicWitnessPolicy":"exact-physical-original-positive-only/1",
             "semanticAccuracyEstablished":false,"absenceIsUnknown":true,"localizedRegionGroundTruth":false});
         let mut model=json!({"schema":SEMANTIC_MODEL,"concept":concept,"direction":direction,"dimension":center.len(),"cutoff":cutoff,
             "observationScope":scope.wire(),
@@ -1581,6 +1609,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
             "heldSourceGroupsIndependent":!held.is_empty(),"heldArtistGroupsIndependentlyWitnessed":known_artists,
             "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()&&!v.quarantined).count()-held.len(),
             "confidenceKind":scope.confidence_kind(),"localizationScope":scope.wire(),
+            "sourceTopicWitnessPolicy":"exact-physical-original-positive-only/1",
             "semanticAccuracyEstablished":false,"absenceIsUnknown":true,"localizedRegionGroundTruth":false});
         let mut model=json!({"schema":SEMANTIC_MODEL,"concept":concept,"direction":direction,"dimension":center.len(),"cutoff":cutoff,
             "observationScope":scope.wire(),"studySources":study_pins,"heldSources":held_pins,"qualification":qualification,
@@ -1745,6 +1774,8 @@ fn joint_qualification_refs(concept:&str,study:&[&SemanticBag],held:&[&SemanticB
             "confidenceKind":scope.confidence_kind(),"localizationScope":scope.wire(),
             "semanticAccuracyEstablished":false,"absenceIsUnknown":true,"localizedRegionGroundTruth":false,
             "jointFixedModeRequalification":true,"freshJointHeldOnly":true,
+            "sourceTopicWitnessPolicy":model["qualification"]["sourceTopicWitnessPolicy"],
+            "freshQualificationSourceWitnessPolicy":"exact-physical-original-positive-only/1",
             "studyHardUnlabelledContrastRefinement":model["qualification"]["studyHardUnlabelledContrastRefinement"]==true,
             "studyDiscriminativeRegionalFit":model["qualification"]["studyDiscriminativeRegionalFit"]==true,
             "studyRegionalNuisanceResidual":model["qualification"]["studyRegionalNuisanceResidual"]==true,
@@ -2015,9 +2046,23 @@ mod tests{
         let mut z=semantic_original(702,"study",rows(vec![1.,0.2,0.,0.,1.,0.],&mut b,&c)?,&["two"],"z");
         let mut bridge=semantic_original(701,"study",rows(vec![1.,0.3,0.,0.,1.,0.],&mut b,&c)?,&["three"],"bridge");
         a["perceptualHash"]=json!("0".repeat(32));z["perceptualHash"]=json!(format!("f{}f","0".repeat(30)));bridge["perceptualHash"]=json!(format!("f{}","0".repeat(31)));
-        let actual=semantic_bags(&json!({"sources":[a,z,bridge]}),&mut b,&c)?;
+        let actual=semantic_bags(&json!({"concept":"two","sources":[a,z,bridge]}),&mut b,&c)?;
         assert_eq!(actual.len(),1);assert_eq!(actual[0].custody().count(),3);
-        assert_eq!(actual[0].topics,BTreeSet::from(["one".to_owned(),"two".to_owned(),"three".to_owned()]));
+        assert_eq!(actual[0].pin["source"],z["source"]);
+        assert_eq!(actual[0].topics,BTreeSet::from(["two".to_owned()]));
+        assert!(actual[0].artist.is_none());
+        // Reorder the same physical family; the actual positive bytes,
+        // not encounter order, choose the source representation.
+        let reordered=semantic_bags(&json!({"concept":"two","sources":[bridge,a,z]}),&mut b,&c)?;
+        assert_eq!(reordered[0].pin["source"],z["source"]);
+        assert_eq!(reordered[0].topics,actual[0].topics);
+        assert_eq!(reordered[0].custody().count(),3);
+        // Identical exact source bytes may preserve distinct publisher
+        // topics, unlike near-cropped variants with different source hashes.
+        let mut exact=z.clone();exact["topics"]=json!(["four"]);
+        let exact=semantic_bags(&json!({"concept":"two","sources":[z,exact]}),&mut b,&c)?;
+        assert_eq!(exact[0].topics,BTreeSet::from(["two".to_owned(),"four".to_owned()]));
+        assert_eq!(exact[0].custody().count(),2);
         let mut held=semantic_original(703,"held",rows(vec![1.,0.4,0.,0.,1.,0.],&mut b,&c)?,&["two"],"held");
         held["perceptualHash"]=json!(format!("f{}f","0".repeat(30)));
         let other=semantic_original(704,"study",rows(vec![0.,0.,1.,0.,1.,0.],&mut b,&c)?,&["one"],"other");
