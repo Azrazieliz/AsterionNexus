@@ -478,6 +478,20 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
         }
         return result;
     }
+    /** The ordinary visible grid already has a verified decoded source.
+     * Analyse that bounded page directly, without flattening its rendered
+     * labels, repeated formula presentation, or navigation HTML. */
+    synchronized void documentEvidence(int index,java.util.function.Consumer<NexusDocumentComprehensionCore.Evidence> consume,
+                                       android.os.CancellationSignal stop)throws IOException{
+        stop.throwIfCanceled();active();NexusSpreadsheetGrid.Page selected=page(index);
+        long firstStoredRow=Long.MAX_VALUE;
+        try(Cursor row=db.rawQuery("SELECT min(r) FROM cell WHERE s=? AND (txt<>'' OR f<>'')",new String[]{Integer.toString(selected.sheet())})){
+            if(row.moveToFirst()&&!row.isNull(0))firstStoredRow=row.getLong(0);
+        }
+        stop.throwIfCanceled();List<NexusSpreadsheetGrid.Cell> fields=window(selected);
+        NexusSpreadsheetDocumentProjection.scan(index,selected,fields,firstStoredRow,evidence->{stop.throwIfCanceled();consume.accept(evidence);});
+        stop.throwIfCanceled();active();
+    }
     /** Each stored cell field contributes exact Unicode chunks. A short
      * cell is read once, unusually long cells use bounded SQL substrings;
      * neither cell count nor total text is capped. */

@@ -1222,6 +1222,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 ensure();
             }
             public String text(int section)throws Exception{StringBuilder out=new StringBuilder();read(section,out::append);return out.toString();}
+            public boolean passageAddresses(){return openedMode!=7;}
+            public boolean structuredEvidence(int first,int last,java.util.function.Consumer<NexusDocumentComprehensionCore.Evidence> target,
+                                               android.os.CancellationSignal stop)throws Exception{
+                if(openedMode!=7||!(spreadsheet.get() instanceof NexusSpreadsheetStream exact))return false;
+                ensure();
+                for(int section=first;section<=last;section++){
+                    stop.throwIfCanceled();ensure();if(spreadsheet.get()!=exact)throw new IOException("Opened spreadsheet changed");
+                    exact.documentEvidence(section,target,stop);
+                }
+                ensure();return true;
+            }
         };
         // Citation indices come from the real viewer section provider, not
         // a differently paginated search index (especially spreadsheets).

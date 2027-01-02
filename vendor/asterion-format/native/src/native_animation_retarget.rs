@@ -286,8 +286,7 @@ impl Channel{
 struct PortableTrack{track:Track,scheme:&'static str,qualified:bool}
 pub(super) fn portable_sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
     if scheme=="CUBICSPLINE"{
-        if t.path!="weights"{return Err("E_TYPE: qualified cubic receiving track is positional weights".into())}
-        return crate::scene_asset::sample_portable_cubic_weights(&t.times,&t.values,t.width,time)
+        return crate::scene_asset::sample_portable_cubic_pose(&t.times,&t.values,t.width,t.path=="rotation",time)
     }
     crate::scene_asset::sample_portable_pose(&t.times,&t.values,t.width,t.path=="rotation",scheme=="LINEAR",time)
 }
@@ -295,6 +294,16 @@ fn qualified_track_moves(v:&PortableTrack,b:&mut Numeric,c:&AtomicBool)->Result<
     if !v.qualified{return Ok(false)}
     let t=&v.track;let factor=if v.scheme=="CUBICSPLINE"{3}else{1};let offset=usize::from(factor==3);
     let first=&t.values[offset*t.width..(offset+1)*t.width];let rows=t.values.len()/t.width;
+    if factor==3&&t.path=="rotation"{
+        // A radial quaternion tangent changes normalization, not pose. The
+        // actual normalized output, not raw tangent energy, establishes motion.
+        let origin=portable_sample(t,v.scheme,f64::from(t.times[0]))?;
+        let q=qnormalize(origin.iter().map(|&x|f64::from(x)).collect::<Vec<_>>().try_into().map_err(|_|"E_SHAPE: actual cubic quaternion origin")?)?;
+        for pair in t.times.windows(2){for u in [0.,0.2,0.5,0.8,1.]{b.charge(128,c)?;let time=f64::from(pair[0])+(f64::from(pair[1])-f64::from(pair[0]))*u;
+            let p=portable_sample(t,v.scheme,time)?;let p=qnormalize(p.iter().map(|&x|f64::from(x)).collect::<Vec<_>>().try_into().map_err(|_|"E_SHAPE: actual cubic quaternion sample")?)?;
+            let same=(0..4).all(|k|(p[k]-q[k]).abs()<=AXIS_EPS)||(0..4).all(|k|(p[k]+q[k]).abs()<=AXIS_EPS);if !same{return Ok(true)}
+        }}return Ok(false);
+    }
     for (i,row)in t.values.chunks_exact(t.width).enumerate(){b.charge(t.width as u64*8,c)?;
         if factor==3&&i%3!=1{
             // First incoming and final outgoing tangents are unused by glTF.
@@ -322,17 +331,99 @@ pub(super) fn clock_portable(exact:f64,ceil:bool)->f32{
     if !ceil&&f64::from(t)>exact{t=f32::from_bits(t.to_bits()-1);}
     t
 }
+/// The actual authored cubic Hermite values describe affine/linear physical
+/// fields before materialization. Transfer the Bezier control points through
+/// the same rest chart before scaling tangents to the *actual* portable clock.
+/// Do not apply a position offset to a derivative or normalize control
+/// quaternions individually (either would change the authored motion law).
+fn cubic_key(ch:&Channel,i:usize,slot:usize)->[f64;4]{match &ch.samples{
+    Samples::Rotation(v)=>v[3*i+slot].map(f64::from),
+    Samples::Translation(v)|Samples::Scale(v)=>{let v=v[3*i+slot];[f64::from(v[0]),f64::from(v[1]),f64::from(v[2]),0.]}
+}}
+fn cubic_control(ch:&Channel,from:Local,to:Local,raw:[f64;4])->Result<Option<[f64;4]>>{
+    let v=[raw[0],raw[1],raw[2]];
+    let out=match ch.track.path{
+        "rotation"=>{
+            let rest=qnormalize(from.rotation)?;let relative=rotation::mul([-rest[0],-rest[1],-rest[2],rest[3]],raw);
+            let Some(axis)=ch.axes.vector([relative[0],relative[1],relative[2]])else{return Ok(None)};
+            rotation::mul(qnormalize(to.rotation)?,[axis[0],axis[1],axis[2],relative[3]])
+        },
+        "translation"=>{
+            let (sm,tm)=ch.metric.ok_or("E_BINDING: original cubic translation metric")?;
+            let Some(axis)=ch.axes.vector(scale(sub(v,from.translation),1./sm))else{return Ok(None)};
+            let actual=travel::compose(to.translation,tm,axis)?;[actual[0],actual[1],actual[2],0.]
+        },
+        "scale"=>{
+            let ratio=std::array::from_fn(|k|v[k]/from.scale[k]);let Some(stretch)=ch.axes.stretch(ratio)else{return Ok(None)};
+            [to.scale[0]*stretch[0],to.scale[1]*stretch[1],to.scale[2]*stretch[2],0.]
+        },_=>return Ok(None)
+    };
+    Ok(out.iter().all(|v|v.is_finite()&&v.abs()<=f64::from(f32::MAX)).then_some(out))
+}
+fn regular_cubic_controls(path:&str,points:[[f64;4];4],to:Local)->bool{
+    if points.iter().flatten().any(|v|!v.is_finite()){return false;}
+    if path=="rotation"{
+        // One strict open hemisphere for the four Bernstein controls
+        // certifies a nonzero raw quaternion throughout the interval. This
+        // is sufficient, not necessary; preserve the verified frame result
+        // rather than guess if the curve approaches a singular orientation.
+        let Ok(axis)=qnormalize(points[0])else{return false;};
+        points.iter().all(|p|{let n=p.iter().fold(0f64,|z,v|z.hypot(*v));let along=axis.iter().zip(p).map(|(a,z)|a*z).sum::<f64>();n>0.&&along>AXIS_EPS*n})
+    }else if path=="scale"{points.iter().all(|p|(0..3).all(|k|p[k]!=0.&&p[k].is_sign_positive()==to.scale[k].is_sign_positive()))}else{true}
+}
+fn cubic_portable(ch:&Channel,from:Local,to:Local,lo:f64,hi:f64,duration:f64,b:&mut Numeric,c:&AtomicBool)->Result<Option<Track>>{
+    if ch.times.is_empty()||lo>f64::from(ch.times[0])||hi<f64::from(*ch.times.last().unwrap())||hi<=lo||duration<=0.{return Ok(None);}
+    let sample_count=match &ch.samples{Samples::Rotation(v)=>v.len(),Samples::Translation(v)|Samples::Scale(v)=>v.len()};
+    if ch.times.len().checked_mul(3)!=Some(sample_count)||ch.times.windows(2).any(|p|p[0]>=p[1]){return Ok(None);}
+    let capacity=ch.times.len().checked_add(2).ok_or("E_LIMIT: actual cubic TRS source events")?;
+    b.reserve((capacity as u64).checked_mul(8).ok_or("E_LIMIT: actual cubic TRS source events")?)?;
+    let mut source_times=Vec::new();source_times.try_reserve_exact(capacity)?;source_times.push(lo);source_times.extend(ch.times.iter().map(|&v|f64::from(v)).filter(|&v|v>lo&&v<hi));source_times.push(hi);
+    let width=ch.track.width;let count=source_times.len();
+    if !matches!(width,3|4){return Ok(None);}
+    let extent=count.checked_mul(width).and_then(|n|n.checked_mul(3)).ok_or("E_LIMIT: actual cubic TRS curve extent")?;
+    b.reserve((count as u64).checked_mul(96).and_then(|n|n.checked_add((extent as u64).checked_mul(4)?)).ok_or("E_LIMIT: actual cubic TRS curve residency")?)?;
+    let mut track=Track{node:ch.track.node,path:ch.track.path,times:Vec::new(),values:Vec::new(),width};track.times.try_reserve_exact(count)?;track.values.try_reserve_exact(extent)?;track.values.resize(extent,0.);
+    let mut centers=Vec::<[f64;4]>::new();centers.try_reserve_exact(count)?;
+    let first=f64::from(ch.times[0]);let last=f64::from(*ch.times.last().unwrap());
+    let key=|time:f64|->Option<usize>{if time<=first{Some(0)}else if time>=last{Some(ch.times.len()-1)}else{ch.times.binary_search_by(|v|f64::from(*v).total_cmp(&time)).ok()}};
+    for (row,&time)in source_times.iter().enumerate(){b.charge(128,c)?;
+        let clock=clock_portable((time-lo)/(hi-lo)*duration,false);if !clock.is_finite()||track.times.last().is_some_and(|&v|clock<=v){return Ok(None)}
+        let Some(i)=key(time)else{return Ok(None)};let Some(center)=cubic_control(ch,from,to,cubic_key(ch,i,1))?else{return Ok(None)};
+        if track.path=="rotation"{let magnitude=center.iter().fold(0f64,|z,v|z.hypot(*v));if (magnitude-1.).abs()>AXIS_EPS{return Ok(None)}}
+        track.times.push(clock);for k in 0..width{track.values[(3*row+1)*width+k]=center[k]as f32;}centers.push(center);
+    }
+    for (row,pair)in source_times.windows(2).enumerate(){b.charge(256,c)?;
+        let a=centers[row];let z=centers[row+1];let (p,q)=if pair[1]<=first||pair[0]>=last{(a,z)}else{
+            let (Some(i),Some(j))=(key(pair[0]),key(pair[1]))else{return Ok(None)};if j!=i+1{return Ok(None)};
+            let dt=(pair[1]-pair[0])/3.;let raw_a=cubic_key(ch,i,1);let raw_z=cubic_key(ch,j,1);let out=cubic_key(ch,i,2);let incoming=cubic_key(ch,j,0);
+            let Some(p)=cubic_control(ch,from,to,std::array::from_fn(|k|raw_a[k]+dt*out[k]))?else{return Ok(None)};
+            let Some(q)=cubic_control(ch,from,to,std::array::from_fn(|k|raw_z[k]-dt*incoming[k]))?else{return Ok(None)};(p,q)
+        };
+        if !regular_cubic_controls(track.path,[a,p,q,z],to){return Ok(None);}
+        let dt=(f64::from(track.times[row+1])-f64::from(track.times[row]))/3.;if !dt.is_finite()||dt<=0.{return Ok(None)}
+        for k in 0..width{let out=((p[k]-a[k])/dt)as f32;let incoming=((z[k]-q[k])/dt)as f32;if !out.is_finite()||!incoming.is_finite(){return Ok(None)}
+            track.values[(3*row+2)*width+k]=out;track.values[(3*(row+1))*width+k]=incoming;
+        }
+        // Float32 serialization may perturb a near-singular source. Check
+        // the actual emitted controls, not merely the ideal transformed ones.
+        let v=|r:usize,slot:usize|std::array::from_fn::<_,4,_>(|k|if k<width{f64::from(track.values[(r*3+slot)*width+k])}else{0.});
+        let a=v(row,1);let z=v(row+1,1);let m=v(row,2);let n=v(row+1,0);
+        if !regular_cubic_controls(track.path,[a,std::array::from_fn(|k|a[k]+dt*m[k]),std::array::from_fn(|k|z[k]-dt*n[k]),z],to){return Ok(None);}
+    }
+    Ok(Some(track))
+}
 // Retiming a LINEAR source through fixed actual axes preserves Euclidean
 // linear interpolation or quaternion great-circle interpolation. Retain
 // *all* source breakpoints (including equal-value holds) so motion does
 // not start earlier than the original. STEP keeps its own event boundary.
 fn preserved_curve(ch:&Channel,sampled:&[[f32;4]],a:&Rig,z:&Rig,lo:f64,hi:f64,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<PortableTrack>>{
-    if !matches!(ch.scheme,"LINEAR"|"STEP"){return Ok(None);}
+    if !matches!(ch.scheme,"LINEAR"|"STEP"|"CUBICSPLINE"){return Ok(None);}
     let duration=(frames-1)as f64/fps as f64;
+    let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
+    let track=if ch.scheme=="CUBICSPLINE"{let Some(track)=cubic_portable(ch,from,to,lo,hi,duration,b,c)?else{return Ok(None)};track}else{
     let mut source_times=vec![lo];source_times.extend(ch.times.iter().map(|&v|f64::from(v)).filter(|&v|v>lo&&v<hi));source_times.push(hi);
     b.reserve(source_times.len()as u64*40)?;
     let mut track=Track{node:ch.track.node,path:ch.track.path,times:Vec::new(),values:Vec::new(),width:ch.track.width};
-    let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
     for &source_time in &source_times{
         b.charge(96,c)?;
         let exact=(source_time-lo)/(hi-lo)*duration;
@@ -344,6 +435,7 @@ fn preserved_curve(ch:&Channel,sampled:&[[f32;4]],a:&Rig,z:&Rig,lo:f64,hi:f64,fr
         }
         track.times.push(clock);track.values.extend_from_slice(&value);
     }
+    track};
     // Preserve every exact movie presentation and verify every exported
     // segment interior against its original continuous/discrete law.
     for frame in 0..frames{b.charge(128,c)?;let t=frame as f64/fps as f64;
@@ -351,10 +443,12 @@ fn preserved_curve(ch:&Channel,sampled:&[[f32;4]],a:&Rig,z:&Rig,lo:f64,hi:f64,fr
         if !same_values(ch,&value,&sampled[sample][..track.width]){return Ok(None);}
     }
     for pair in track.times.windows(2){
-        b.charge(128,c)?;let time=(f64::from(pair[0])+f64::from(pair[1]))*0.5;
-        let emitted=portable_sample(&track,ch.scheme,time)?;
-        let Some(expected)=source_at(ch,a,z,lo,hi,duration,time)?else{return Ok(None)};
-        if !same_values(ch,&emitted,&expected){return Ok(None);}
+        let fractions:&[f64]=if ch.scheme=="CUBICSPLINE"{&[0.2,0.5,0.8]}else{&[0.5]};
+        for &u in fractions{b.charge(128,c)?;let time=f64::from(pair[0])+(f64::from(pair[1])-f64::from(pair[0]))*u;
+            let emitted=portable_sample(&track,ch.scheme,time)?;
+            let Some(expected)=source_at(ch,a,z,lo,hi,duration,time)?else{return Ok(None)};
+            if !same_values(ch,&emitted,&expected){return Ok(None);}
+        }
     }
     Ok(Some(PortableTrack{track,scheme:ch.scheme,qualified:true}))
 }
@@ -729,7 +823,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         let output=append_tracks_named_modes(raw,&tdoc,&tjson,target_bin,&z,tracks,&linear,&cubic,b,c,
             |actual,bin,b,c|verify_curve_readback(actual,bin,&chosen,b,c),"Asterion E04 observed motion")?;
         let events=chosen.iter().filter(|v|v.qualified&&v.scheme=="STEP").count();
-        (output,json!({"schema":"asterion.e04-source-curve-continuity/1","linearTracks":linear.len(),"cubicMorphTracks":cubic.len(),"exactDiscreteTracks":events,
+        (output,json!({"schema":"asterion.e04-source-curve-continuity/1","linearTracks":linear.len(),"cubicMorphTracks":cubic.iter().filter(|(_,path)|*path=="weights").count(),"cubicSceneTracks":cubic.len(),"cubicJointTracks":cubic.iter().filter(|(_,path)|*path!="weights").count(),"exactDiscreteTracks":events,
             "actualSubFrameChecks":midpoints,"actualSkinnedVertexChecks":vertices,"actualMorphVertexChecks":morph_vertices,"serializedKeysAndInterpolationVerified":true,
             "sourceCurveAndSkinCompared":true,"sampledFallbackTracks":chosen.iter().filter(|v|!v.qualified).count()}))
     }else{
@@ -756,6 +850,46 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         for(i,&p)in parents.iter().enumerate(){if let Some(p)=p{children[p].push(i)}else{roots.push(i)}}
         for i in (0..n).rev(){let mut signatures=children[i].iter().map(|&j|{end[i]=end[i].max(end[j]);shapes[j].clone()}).collect::<Vec<_>>();signatures.sort();shapes[i]=format!("({})",signatures.join(","));}
         Topology{parents,children,roots,end,shape:shapes,names:names.into_iter().map(|v|v.map(str::to_owned)).collect(),points}
+    }
+    #[test]fn independent_actual_cubic_rotation_and_travel_preserve_unseen_rest_charts()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<32);
+        // Independent, CC0 Khronos InterpolationTest: use actual original
+        // decoded centers/tangents. Its singular authored scale is an honest
+        // negative for cross-skin transfer, not silently replaced.
+        let raw=include_bytes!("../../../../app/src/main/assets/asterion/geometry-neutral-originals-v1/InterpolationTest.glb");
+        let model=gltf::binary::Glb::from_slice(raw)?;let parsed=gltf::Gltf::from_slice(raw)?;let bin=model.bin.as_deref().unwrap();
+        let basis_source=basis([1.,0.,0.],[0.,1.,0.]).unwrap();let mut positives=0;let mut singular=0;let mut probes=0;let mut worst=0f64;let mut baseline_error=0f64;
+        for clip in parsed.animations(){for source in clip.channels(){if source.sampler().interpolation()!=gltf::animation::Interpolation::CubicSpline{continue;}
+            let (t,r,s)=source.target().node().transform().decomposed();let from=Local{translation:t.map(f64::from),rotation:r.map(f64::from),scale:s.map(f64::from)};
+            let reader=source.reader(|_|Some(bin));let times=reader.read_inputs().unwrap().collect::<Vec<_>>();
+            let (path,width,samples)=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Rotations(v)=>("rotation",4,Samples::Rotation(v.into_f32().collect())),
+                gltf::animation::util::ReadOutputs::Translations(v)=>("translation",3,Samples::Translation(v.collect())),gltf::animation::util::ReadOutputs::Scales(v)=>("scale",3,Samples::Scale(v.collect())),_=>continue};
+            let mut ch=Channel{source:0,target:0,axes:Axes::Same,times,scheme:"CUBICSPLINE",samples,metric:(path=="translation").then_some((2.,0.7)),track:Track{node:0,path,width,times:vec![],values:vec![]}};
+            for k in 0..24{let angle=(k as f64+0.173)*0.239;let q=qstep([1.,2.1,3.],angle);let inverse=[-q[0],-q[1],-q[2],q[3]];
+                let rotate=|v:Vec3|{let v=rotation::mul(rotation::mul(q,[v[0],v[1],v[2],0.]),inverse);[v[0],v[1],v[2]]};
+                ch.axes=Axes::Full(basis_source,basis(rotate([1.,0.,0.]),rotate([0.,1.,0.])).unwrap());let to=Local{translation:[0.3,-0.2,0.8],rotation:qstep([1.,2.,3.],angle),scale:[1.1,0.9,1.3]};
+                if path=="scale"{assert!(!ch.stretch_supported_from_original_keys(from,to,&mut b,&c)?);assert!(cubic_portable(&ch,from,to,0.,2.7,1.31,&mut b,&c)?.is_none());singular+=1;continue;}
+                let track=cubic_portable(&ch,from,to,0.,2.7,1.31,&mut b,&c)?.expect("actual non-singular cubic source should survive an independent full chart");
+                assert_eq!(track.times.len(),6);let held=[0.,0.655,1.31].into_iter().map(|t|ch.value(from,to,2.7*t/1.31).map(Option::unwrap)).collect::<Result<Vec<_>>>()?;
+                for i in 0..=1000{let t=1.31*i as f64/1000.;let expected=ch.value(from,to,2.7*t/1.31)?.unwrap();let actual=portable_sample(&track,"CUBICSPLINE",t)?;
+                    assert!(same_values(&ch,&actual,&expected),"actual cubic trajectory {path} at {t}");
+                    let discrepancy=|a:&[f32],z:&[f32]|if path=="rotation"{let a=a.iter().map(|v|f64::from(*v)).collect::<Vec<_>>();let z=z.iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
+                        let plus=a.iter().zip(&z).map(|(x,y)|(x+y).powi(2)).sum::<f64>();let minus=a.iter().zip(&z).map(|(x,y)|(x-y).powi(2)).sum::<f64>();plus.min(minus).sqrt()}
+                        else{a.iter().zip(z).map(|(a,z)|(f64::from(*a)-f64::from(*z)).abs()/f64::from(a.abs().max(z.abs())).max(1.)).fold(0.,f64::max)};
+                    worst=worst.max(discrepancy(&actual,&expected));let held_index=if t>=1.31{2}else if t>=0.655{1}else{0};baseline_error=baseline_error.max(discrepancy(&held[held_index],&expected));probes+=1;
+                }positives+=1;
+            }
+        }}
+        assert_eq!((positives,singular),(48,24));assert!(baseline_error>0.1&&worst<AXIS_EPS*4.);eprintln!("independent authored cubic TRS: {positives} rotation/travel chart transfers, {singular} singular stretch rejections, {probes} held subframe comparisons; baseline {baseline_error:.9}, actual {worst:.9}");Ok(())
+    }
+    #[test]fn cubic_controls_reject_hidden_axis_and_rotation_singularities_and_radial_motion()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<22);
+        let rest=Local{translation:ZERO,rotation:QID,scale:[1.;3]};let mut ch=Channel{source:0,target:0,axes:Axes::Axial([1.,0.,0.],[0.,1.,0.]),times:vec![0.,1.],scheme:"CUBICSPLINE",samples:Samples::Translation(vec![[0.;3],[0.;3],[0.,1.,0.],[0.;3],[1.,0.,0.],[0.;3]]),metric:Some((1.,1.)),track:Track{node:0,path:"translation",times:vec![],values:vec![],width:3}};
+        assert!(cubic_portable(&ch,rest,rest,0.,1.,1.,&mut b,&c)?.is_none());
+        ch.axes=Axes::Same;ch.track.path="rotation";ch.track.width=4;ch.metric=None;ch.samples=Samples::Rotation(vec![[0.;4],[0.,0.,0.,1.],[0.;4],[0.;4],[0.,0.,0.,-1.],[0.;4]]);
+        assert!(cubic_portable(&ch,rest,rest,0.,1.,1.,&mut b,&c)?.is_none());
+        ch.samples=Samples::Rotation(vec![[0.;4],[0.,0.,0.,1.],[0.,0.,0.,2.],[0.,0.,0.,-2.],[0.,0.,0.,1.],[0.;4]]);
+        let track=cubic_portable(&ch,rest,rest,0.,1.,1.,&mut b,&c)?.unwrap();assert!(!qualified_track_moves(&PortableTrack{track,scheme:"CUBICSPLINE",qualified:true},&mut b,&c)?);Ok(())
     }
     #[test]fn different_ordinals_and_labels_map_actual_rest_topology()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<20);

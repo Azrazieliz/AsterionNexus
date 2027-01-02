@@ -184,7 +184,12 @@ internal object NexusArtworkMatchedFullReview {
         var candidate:NexusArtworkPrivateReview.Result?=null
         val coherence=NexusArtworkMatchedComposition.coherence(before)
         // Old private replays retain their original file and work identity.
-        val resultFile=AtomicFile(File(root(c,id),if(coherence==NexusArtworkCoherence.SCHEMA)"full-result-observed-coherence.signed" else "full-result.signed"))
+        val transfer=NexusCanvasProjection.transfer(before)
+        val resultFile=AtomicFile(File(root(c,id),when{
+            transfer==NexusCanvasProjection.LINEAR->"full-result-linear-transfer.signed"
+            coherence==NexusArtworkCoherence.SCHEMA->"full-result-observed-coherence.signed"
+            else->"full-result.signed"
+        }))
         NexusPhoneReview.load(resultFile)?.let{row->
             require(row.getString("candidate")==opening.pin.sha&&row.getString("baseline")==selected.saved.sha)
             candidate=NexusArtworkPrivateReview.result(c,opening,row.getString("work"),signal)
@@ -193,7 +198,7 @@ internal object NexusArtworkMatchedFullReview {
             progress("Replaying one exact retained full-resolution Artwork in private")
             NexusProgressiveCanvas.run(c,opening.pin,before.getString("brief"),variation.width,variation.height,variation.seed,variation.knowledge,
                 null,null,signal,approved=frame,artwork=variation.plan,privateReview=opening,onPrivateSaved={candidate=it},
-                subordinateStylePin=variation.subordinateStylePin,matchedCoherenceProtocol=coherence,progress=progress)
+                subordinateStylePin=variation.subordinateStylePin,matchedCoherenceProtocol=coherence,matchedProjectionTransfer=transfer,progress=progress)
             val actual=checkNotNull(candidate)
             NexusPhoneReview.save(resultFile,JSONObject().put("candidate",opening.pin.sha).put("baseline",selected.saved.sha).put("work",actual.work))
         }

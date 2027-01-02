@@ -42,6 +42,9 @@ internal object NexusArtworkMatchedComposition {
         else->null
     }
     fun exact(before:JSONObject,after:JSONObject):Boolean{
+        val transfer=NexusCanvasProjection.transfer(before)
+        if(transfer !in setOf("encoded/1",NexusCanvasProjection.LINEAR)||transfer!=NexusCanvasProjection.transfer(after)||
+            before.optString(NexusCanvasProjection.FIELD)!=after.optString(NexusCanvasProjection.FIELD))return false
         if(creation(before)!=creation(after)||creation(before) !in setOf(CONTINUOUS,"legacy/1")||
             coherence(before)!=coherence(after)||coherence(before) !in setOf(NexusArtworkCoherence.LEGACY,NexusArtworkCoherence.SCHEMA))return false
         if(creation(before)==CONTINUOUS&&(!continuousChain(before)||!continuousChain(after)))return false

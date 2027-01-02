@@ -74,4 +74,30 @@ class NexusCanvasCoverageTest{
         }
         assertEquals(2,former.length())
     }
+
+    @Test fun linearLightMidpointPreservesEnergyAndHiddenCoverage(){
+        val source=folder.newFile().also{it.writeBytes(bytes(0,0,0,255,255,255,255,255))}
+        RandomAccessFile(source,"r").use{raster->
+            assertArrayEquals(bytes(128,128,128,255),NexusCanvasProjection.project(raster,2,1,1,0,1,1,3,1,true))
+            assertArrayEquals(bytes(188,188,188,255),NexusCanvasProjection.projectLinear(raster,2,1,1,0,1,1,3,1))
+            assertArrayEquals(source.readBytes(),NexusCanvasProjection.projectLinear(raster,2,1,0,0,2,1,2,1))
+        }
+        source.writeBytes(bytes(255,0,0,0,0,30,200,255))
+        RandomAccessFile(source,"r").use{raster->
+            assertArrayEquals(bytes(0,30,200,128),NexusCanvasProjection.projectLinear(raster,2,1,1,0,1,1,3,1))
+            assertArrayEquals(NexusCanvasProjection.projectLinear(raster,2,1,1,0,1,1,3,1),
+                NexusCanvasProjection.projectRegionLinear(raster,2,1,1.0,0.0,1.0,1.0,1,1,3,1))
+        }
+    }
+    @Test fun signedTransferVersionCannotChangeHistoricalOrInterruptedWork(){
+        val old=JSONObject()
+        val new=JSONObject().put(NexusCanvasProjection.TRANSFER_FIELD,NexusCanvasProjection.LINEAR)
+        assertEquals("encoded/1",NexusCanvasProjection.linearTransfer(true,old,null,false))
+        assertEquals("encoded/1",NexusCanvasProjection.linearTransfer(true,null,null,true))
+        assertEquals(NexusCanvasProjection.LINEAR,NexusCanvasProjection.linearTransfer(true,null,null,false))
+        assertEquals(NexusCanvasProjection.LINEAR,NexusCanvasProjection.linearTransfer(true,null,NexusCanvasProjection.LINEAR,true))
+        assertEquals(NexusCanvasProjection.LINEAR,NexusCanvasProjection.linearTransfer(true,new,NexusCanvasProjection.LINEAR,false))
+        assertThrows(IllegalArgumentException::class.java){NexusCanvasProjection.linearTransfer(true,old,NexusCanvasProjection.LINEAR,false)}
+        assertThrows(IllegalArgumentException::class.java){NexusCanvasProjection.linearTransfer(false,new,null,false)}
+    }
 }

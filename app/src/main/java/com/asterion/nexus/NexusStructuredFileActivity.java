@@ -38,7 +38,8 @@ public final class NexusStructuredFileActivity extends Activity {
     private Format format;
     private long currentPage,rawOffset,restoredPage,restoredRaw,lastRows=-1,lastChars=-1;
     private boolean original,restoredOriginal,displayPending,restored=false;
-    private int renderToken,lastRawLength=NexusStructuredStore.RAW;
+    private int renderToken;
+    private long rawLimit=-1,restoredRawLimit=-1,visibleRawStart=-1,visibleRawEnd=-1;
     private LinearLayout panel;
     private ScrollView scroll;
     private TextView status,counter,previous,next,toggle;
@@ -68,7 +69,7 @@ public final class NexusStructuredFileActivity extends Activity {
         format=resolve(mime,title);
         if(source==null||format==null){finish();return;}
         if(saved!=null){
-            restoredIdentity=saved.getString("source_revision");restoredPage=saved.getLong("page");restoredRaw=saved.getLong("offset");restoredOriginal=saved.getBoolean("original");
+            restoredIdentity=saved.getString("source_revision");restoredPage=saved.getLong("page");restoredRaw=saved.getLong("offset");restoredRawLimit=saved.getLong("raw_limit",-1);restoredOriginal=saved.getBoolean("original");
             usageSession=saved.getString("usage_session",usageSession);usageChosen=saved.getBoolean("usage_chosen");
         }
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(NexusViewRoles.CANVAS);
@@ -105,8 +106,8 @@ public final class NexusStructuredFileActivity extends Activity {
         viewing.submit(()->{try{
             List<Fact> rows=s.page(page);
             Fact first=rows.stream().filter(f->f.source().offset()>=0||f.source().line()>0).findFirst().orElse(null);
-            long offset=first==null?0:first.source().offset()>=0?first.source().offset():s.lineOffset(first.source().line());
-            ui.post(()->{if(!closed){original=true;rawOffset=offset;scroll.scrollTo(0,0);render();}});
+            long offset=s.rawAnchor(first==null?0:first.source().offset()>=0?first.source().offset():s.lineOffset(first.source().line()));
+            ui.post(()->{if(!closed){original=true;rawOffset=offset;rawLimit=-1;scroll.scrollTo(0,0);render();}});
         }catch(Exception e){ui.post(()->{if(!closed)status.setText("Original source location unavailable");});}});
     }
     private void updateControls(){
@@ -118,7 +119,12 @@ public final class NexusStructuredFileActivity extends Activity {
         else status.setText((format==Format.SQLITE?"Read-only database projection":"Read-only source projection • original retained")+
             (s!=null&&s.notices()>0?" • source notices present":""));
         boolean raw=original&&format!=Format.SQLITE;
-        if(raw){counter.setText("Character "+(rawOffset+1)+" / "+chars+state);previous.setEnabled(rawOffset>0);next.setEnabled(rawOffset+NexusStructuredStore.RAW<chars||!complete);toggle.setText("Presentation");}
+        if(raw){
+            long start=!displayPending&&visibleRawStart>=0?visibleRawStart:rawOffset;
+            long end=!displayPending&&visibleRawEnd>=0?visibleRawEnd:nominalRawEnd();
+            counter.setText("Character "+(chars==0?0:start+1)+" / "+chars+state);
+            previous.setEnabled(!displayPending&&rawOffset>0);next.setEnabled(!displayPending&&(end<chars||!complete));toggle.setText("Presentation");
+        }
         else{counter.setText("Section "+(currentPage+1)+" / "+Math.max(1,pages)+state);previous.setEnabled(currentPage>0);next.setEnabled(currentPage+1<pages||!complete);toggle.setText(format==Format.SQLITE?(original?"Presentation":"Exact cells"):(original?"Presentation":"Original"));}
         toggle.setEnabled(s!=null);counter.setEnabled(s!=null);
     }
@@ -172,12 +178,20 @@ public final class NexusStructuredFileActivity extends Activity {
             }
         },section->{original=false;currentPage=section;scroll.scrollTo(0,0);render();});
     }
+    private long nominalRawEnd(){return rawLimit>=0?rawLimit:rawOffset>Long.MAX_VALUE-NexusStructuredStore.RAW?Long.MAX_VALUE:rawOffset+NexusStructuredStore.RAW;}
     private void advance(int direction){
         NexusStructuredStore s=store;if(s==null)return;
         if(original&&format!=Format.SQLITE){
-            long requested=rawOffset+(direction>0?Math.max(1,lastRawLength):-NexusStructuredStore.RAW);
-            if(requested>=s.rawCount()&&direction>0)return;
-            rawOffset=Math.max(0,requested);
+            if(displayPending)return; // A tap cannot advance from a stale visible window.
+            if(direction>0){
+                long requested=nominalRawEnd();
+                if(requested>=s.rawCount()||requested==rawOffset)return;
+                rawOffset=requested;rawLimit=-1;
+            }else{
+                long previousEnd=rawOffset;
+                rawOffset=Math.max(0,previousEnd-NexusStructuredStore.RAW);
+                rawLimit=previousEnd;
+            }
         }else{currentPage=Math.max(0,Math.min(Math.max(0,s.pages()-1),currentPage+direction));}
         scroll.scrollTo(0,0);usage();render();
     }
@@ -191,8 +205,11 @@ public final class NexusStructuredFileActivity extends Activity {
                 try{
                     long n=Long.parseLong(input.getText().toString())-1;
                     if(n<0||n>=(raw?s.rawCount():s.pages()))throw new NumberFormatException();
-                    if(raw)rawOffset=n;else currentPage=n;
-                    scroll.scrollTo(0,0);usage();render();
+                    if(raw){viewing.submit(()->{try{
+                        long anchor=s.rawAnchor(n);
+                        ui.post(()->{if(!closed&&original&&s==store){rawOffset=anchor;rawLimit=-1;scroll.scrollTo(0,0);usage();render();}});
+                    }catch(IOException unavailable){ui.post(()->{if(!closed)status.setText("Source location unavailable");});}});return;}
+                    currentPage=n;scroll.scrollTo(0,0);usage();render();
                 }catch(NumberFormatException e){Toast.makeText(this,"That location isn't prepared",Toast.LENGTH_SHORT).show();}
             }).show();
     }
@@ -201,21 +218,22 @@ public final class NexusStructuredFileActivity extends Activity {
         NexusStructuredStore s=store;if(s==null)return;
         long requested=fact.source().offset(),line=fact.source().line();
         viewing.submit(()->{try{
-            long location=requested>=0?requested:line>0?s.lineOffset(line):0;
-            ui.post(()->{if(!closed){original=true;rawOffset=location;scroll.scrollTo(0,0);usage();render();}});
+            long location=s.rawAnchor(requested>=0?requested:line>0?s.lineOffset(line):0);
+            ui.post(()->{if(!closed){original=true;rawOffset=location;rawLimit=-1;scroll.scrollTo(0,0);usage();render();}});
         }catch(Exception e){ui.post(()->{if(!closed)status.setText("Source location unavailable");});}});
     }
     private void render(){
         NexusStructuredStore s=store;if(s==null||closed)return;
         final boolean raw=original&&format!=Format.SQLITE,exact=original;
-        final long page=currentPage,offset=rawOffset;
+        final long page=currentPage,offset=rawOffset,end=nominalRawEnd();
         final int request=++renderToken;
         displayPending=true;
         viewing.submit(()->{
             try{
                 if(raw){
-                    String value=s.rawPage(offset);
-                    ui.post(()->{if(closed||request!=renderToken)return;displayPending=false;showRaw(value);updateControls();});
+                    NexusStructuredStore.RawWindow value=s.rawWindow(offset,end,complete);
+                    ui.post(()->{if(closed||request!=renderToken)return;displayPending=false;
+                        visibleRawStart=value.start();visibleRawEnd=value.end();showRaw(value.text());updateControls();});
                 }else{
                     List<Fact> rows=s.page(page);
                     Interpretation layout=s.interpretation(format);
@@ -225,7 +243,7 @@ public final class NexusStructuredFileActivity extends Activity {
         });
     }
     private void showRaw(String value){
-        lastRawLength=value.length();int y=scroll.getScrollY();panel.removeAllViews();
+        int y=scroll.getScrollY();panel.removeAllViews();
         TextView description=text("Exact decoded source text • whitespace and line endings retained",12,NexusViewRoles.MUTED);panel.addView(description);
         TextView view=text(value,14,NexusViewRoles.TEXT);view.setTypeface(Typeface.MONOSPACE);view.setTextIsSelectable(true);
         HorizontalScrollView horizontal=new HorizontalScrollView(this);horizontal.addView(view);panel.addView(horizontal);
@@ -411,7 +429,7 @@ public final class NexusStructuredFileActivity extends Activity {
             NexusStructuredStore opened=new NexusStructuredStore(scratch.directory);store=opened;
             if(closed)throw new InterruptedIOException();
             if(restoredIdentity!=null){
-                ui.post(()->{if(!closed){restored=true;currentPage=restoredPage;rawOffset=restoredRaw;original=restoredOriginal;}});
+                ui.post(()->{if(!closed){restored=true;currentPage=restoredPage;rawOffset=restoredRaw;rawLimit=restoredRawLimit;original=restoredOriginal;}});
             }
             try(InputStream input=originalStream()){
                 activeInput=input;
@@ -463,7 +481,7 @@ public final class NexusStructuredFileActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
-        if(identity!=null){out.putString("source_revision",identity);out.putLong("page",currentPage);out.putLong("offset",rawOffset);out.putBoolean("original",original);}
+        if(identity!=null){out.putString("source_revision",identity);out.putLong("page",currentPage);out.putLong("offset",rawOffset);out.putLong("raw_limit",rawLimit);out.putBoolean("original",original);}
         out.putString("usage_session",usageSession);out.putBoolean("usage_chosen",usageChosen);
     }
     @Override protected void onDestroy(){

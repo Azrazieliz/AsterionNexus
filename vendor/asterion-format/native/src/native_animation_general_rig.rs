@@ -1901,6 +1901,36 @@ mod tests{
         assert!(gltf::binary::Glb::from_slice(&output)?.bin.as_deref().unwrap().starts_with(bin));
         Ok(())
     }
+    #[test]fn original_cubic_joint_motion_cross_model_reopens_with_subframe_trajectory_and_skin()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<29,1<<34);
+        let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&c)?;let rig=Rig::read(&doc,&j,bin,&mut b,&c)?;
+        let node=doc.nodes().find(|n|n.name()==Some("tip")).unwrap().index();let rest=rig.animated[node].unwrap();
+        // Controlled small-amplitude axial fixture based on independently
+        // authored CC0 InterpolationTest actual source times and TRS fields.
+        // This does not claim semantic correspondence between the cube and
+        // the synthetic rig: chart, amplitude and receiving identity are
+        // explicitly chosen to isolate the complete cross-model execution.
+        let evidence=include_bytes!("../../../../app/src/main/assets/asterion/geometry-neutral-originals-v1/InterpolationTest.glb");
+        let source=gltf::binary::Glb::from_slice(evidence)?;let actual=gltf::Gltf::from_slice(evidence)?;let source_bin=source.bin.as_deref().unwrap();let mut tracks=Vec::new();
+        for clip in actual.animations(){for ch in clip.channels(){if ch.sampler().interpolation()!=gltf::animation::Interpolation::CubicSpline{continue;}
+            let reader=ch.reader(|_|Some(source_bin));let times=reader.read_inputs().unwrap().collect::<Vec<_>>();
+            let (path,width,values)=match reader.read_outputs().unwrap(){
+                gltf::animation::util::ReadOutputs::Translations(v)=>{let v=v.collect::<Vec<_>>();let base=v[1][1];("translation",3,v.into_iter().enumerate().flat_map(|(i,row)|if i%3==1{[rest.translation[0]as f32+(row[1]-base)*0.0125,rest.translation[1]as f32,rest.translation[2]as f32]}else{[row[1]*0.0125,0.,0.]}).collect::<Vec<_>>())},
+                gltf::animation::util::ReadOutputs::Scales(v)=>("scale",3,v.enumerate().flat_map(|(i,row)|if i%3==1{rest.scale.map(|x|(x*(1.+0.02*(f64::from(row[0])-1.)))as f32)}else{rest.scale.map(|x|(x*0.02*f64::from(row[0]))as f32)}).collect()),
+                gltf::animation::util::ReadOutputs::Rotations(v)=>("rotation",4,v.into_f32().enumerate().flat_map(|(i,row)|if i%3==1{qmul(rest.rotation,qstep([1.,0.,0.],0.06*f64::from(row[2]))).map(|v|v as f32)}else{let q=qmul(rest.rotation,[0.02*f64::from(row[2]),0.,0.,0.02*f64::from(row[3])]);q.map(|v|v as f32)}).collect()),_=>continue};
+            tracks.push(Track{node,path,width,times,values});
+        }}assert_eq!(tracks.len(),3);
+        let cubic=tracks.iter().map(|t|(t.node,t.path)).collect::<BTreeSet<_>>();let donor=append_tracks_named_modes(&raw,&doc,&j,bin,&rig,tracks.clone(),&BTreeSet::new(),&cubic,&mut b,&c,|_,_,_,_|Ok(()),"Controlled original cubic laws")?;
+        let (output,proof)=retarget::produce(&raw,&donor,Some(0),3,2,false,&mut b,&c)?;
+        let continuity=&proof["motion"]["editableContinuity"];assert_eq!(continuity["cubicJointTracks"],3);assert_eq!(continuity["cubicMorphTracks"],0);assert!(continuity["actualSubFrameChecks"].as_u64().unwrap()>2);assert!(continuity["actualSkinnedVertexChecks"].as_u64().unwrap()>0);
+        let glb=gltf::binary::Glb::from_slice(&output)?;let output_bin=glb.bin.as_deref().unwrap();let actual=gltf::Gltf::from_slice(&output)?;assert!(output_bin.starts_with(bin));
+        for ch in actual.animations().last().unwrap().channels(){let kind=match ch.target().property(){gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",gltf::animation::Property::Scale=>"scale",_=>panic!("actual cubic joint field")};
+            assert_eq!(ch.sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);let source=tracks.iter().find(|v|v.path==kind).unwrap();let reader=ch.reader(|_|Some(output_bin));let times=reader.read_inputs().unwrap().collect::<Vec<_>>();let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Rotations(v)=>v.into_f32().flatten().collect(),gltf::animation::util::ReadOutputs::Translations(v)|gltf::animation::util::ReadOutputs::Scales(v)=>v.flatten().collect(),_=>panic!("reopened actual cubic keys")};
+            let output=Track{node,path:kind,width:source.width,times,values};
+            for i in 0..=1000{let t=i as f64/1000.;let a=retarget::portable_sample(source,"CUBICSPLINE",2.*t)?;let z=retarget::portable_sample(&output,"CUBICSPLINE",t)?;
+                assert!(a.iter().zip(&z).all(|(a,z)|(a-z).abs()<2e-5),"actual reopened cubic {kind} at {t}");}
+        }Ok(())
+    }
     #[test]fn ordinary_original_optics_and_signed_joint_motion_keep_one_exact_clip_and_raw_ordinals()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<29,1<<34);
         let base=original()?;let glb=gltf::binary::Glb::from_slice(&base)?;

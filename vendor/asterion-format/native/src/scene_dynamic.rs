@@ -875,6 +875,12 @@ pub(super) fn sample_portable_cubic_weights(times:&[f32],values:&[f32],width:usi
     if !span.is_finite()||span<=0.{return Err("E_CLOCK: distinct actual cubic morph keys".into())}
     sample_cubic_components(a,z,out,incoming,span,((time-f64::from(times[lower]))/span).clamp(0.,1.)as f32)
 }
+/// Native cubic TRS readback uses exactly the materialized renderer
+/// interpolation and quaternion normalization, never an approximate slerp.
+pub(super) fn sample_portable_cubic_pose(times:&[f32],values:&[f32],width:usize,rotation:bool,time:f64)->Result<Vec<f32>>{
+    let value=sample_portable_cubic_weights(times,values,width,time)?;
+    if rotation{Ok(quaternion(value.try_into().map_err(|_|"E_SHAPE: actual cubic quaternion width")?)?.to_vec())}else{Ok(value)}
+}
 fn sample_linear_pose(a:&[f32],b:&[f32],phase:f64,rotation:bool)->Result<Vec<f32>>{
     if rotation{
         let arc=linear_rotation_basis(a,b)?;

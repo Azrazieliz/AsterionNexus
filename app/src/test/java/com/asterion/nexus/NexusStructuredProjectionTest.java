@@ -16,6 +16,29 @@ public final class NexusStructuredProjectionTest {
     private Fact get(List<Fact> rows,String path,Kind kind){
         return rows.stream().filter(f->f.path().equals(path)&&f.kind()==kind).findFirst().orElseThrow();
     }
+    @Test public void rawNominalNavigationReconstructsSupplementaryCharactersInBothDirections()throws Exception{
+        int width=NexusStructuredStore.RAW;
+        String raw="x".repeat(width-1)+"😀"+"y".repeat(width-2)+"𐐷"+"tail";
+        File folder=Files.createTempDirectory("raw-window").toFile();
+        try(NexusStructuredStore store=new NexusStructuredStore(folder)){
+            char[] chars=raw.toCharArray();store.raw(chars,0,width); // first high surrogate arrives before low
+            var partial=store.rawWindow(0,width,false);
+            assertEquals(width-1,partial.end());assertEquals("x".repeat(width-1),partial.text());
+            store.raw(chars,width,chars.length-width);
+            assertEquals(width-1,store.rawAnchor(width));
+            var first=store.rawWindow(0,width,true);
+            var second=store.rawWindow(width,2L*width,true);
+            var third=store.rawWindow(2L*width,3L*width,true);
+            assertEquals(first.end(),second.start());assertEquals(second.end(),third.start());
+            assertEquals(raw,first.text()+second.text()+third.text());
+            assertEquals(first,store.rawWindow(0,width,true));
+            assertEquals(second,store.rawWindow(width,2L*width,true));
+            var previousAtCitation=store.rawWindow(0,37,true);
+            var citation=store.rawWindow(37,37L+width,true);
+            assertEquals(previousAtCitation.end(),citation.start());
+            assertEquals(raw.substring(0,(int)citation.end()),previousAtCitation.text()+citation.text());
+        }finally{for(File f:Objects.requireNonNull(folder.listFiles()))f.delete();folder.delete();}
+    }
     @Test public void exactJSONNumbersUnfamiliarFieldsAndDuplicateKeys()throws Exception{
         String raw="{\r\n \"precision\":-123456789012345678901.2300e+12,\"u/~/field\":null,\"u/~/field\":\"\",\"nil\":{},\"empty\":[],\"text\":\"\\u65e5\\u672c\\nA\"}";
         List<Fact> rows=parse(Format.JSON,raw);

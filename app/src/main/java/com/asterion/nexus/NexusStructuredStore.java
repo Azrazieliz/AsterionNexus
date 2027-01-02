@@ -135,6 +135,42 @@ final class NexusStructuredStore implements Closeable {
         if(offset+n<chars&&n>0&&Character.isHighSurrogate(c[n-1]))return new String(c)+raw.readChar();
         return new String(c);
     }
+    /** Nominal boundaries are stable in both directions. Move a boundary
+     * only past a decoded surrogate pair, so adjacent windows share the
+     * same boundary without duplicating or dropping the supplementary
+     * character. A previous window may be shorter at source position zero. */
+    record RawWindow(long start,long end,String text){}
+    private long unicodeBoundary(long offset)throws IOException{
+        if(offset<=0||offset>=chars)return offset;
+        raw.seek((offset-1)*2);
+        char before=raw.readChar(),after=raw.readChar();
+        return Character.isHighSurrogate(before)&&Character.isLowSurrogate(after)?offset+1:offset;
+    }
+    synchronized long rawAnchor(long offset)throws IOException{
+        check(0);
+        if(offset<0||offset>chars)throw new IOException("Invalid source text anchor");
+        // An explicitly selected source code unit inside a supplementary
+        // character opens the complete character rather than skipping it.
+        return unicodeBoundary(offset)>offset?offset-1:offset;
+    }
+    synchronized RawWindow rawWindow(long nominalStart,long nominalEnd,boolean finished)throws IOException{
+        check(0);
+        if(nominalStart<0||nominalEnd<nominalStart||nominalEnd-nominalStart>RAW)
+            throw new IOException("Invalid source text window");
+        long start=unicodeBoundary(Math.min(nominalStart,chars));
+        long end=unicodeBoundary(Math.min(nominalEnd,chars));
+        if(!finished&&end==chars&&end>start){
+            raw.seek((end-1)*2);
+            if(Character.isHighSurrogate(raw.readChar()))end--;
+        }
+        if(end<start)end=start;
+        raw.seek(start*2);
+        int n=(int)(end-start);
+        byte[] bytes=new byte[n*2];raw.readFully(bytes);
+        char[] result=new char[n];
+        for(int i=0;i<n;i++)result[i]=(char)((bytes[i*2]&255)<<8|(bytes[i*2+1]&255));
+        return new RawWindow(start,end,new String(result));
+    }
     /** Capture exactly the characters supplied to the parser, including
      * malformed syntax. Decoder failure is distinct from a parser failure. */
     Reader capture(Reader source){

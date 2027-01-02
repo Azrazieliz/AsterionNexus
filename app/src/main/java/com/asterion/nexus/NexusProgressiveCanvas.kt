@@ -176,9 +176,10 @@ internal object NexusProgressiveCanvas {
         return exact
     }
     /** At most two touched parent scanline spans serve each native row. */
-    private class Layer(val file:File,val w:Int,val h:Int,private val coverage:Boolean=false){
+    private class Layer(val file:File,val w:Int,val h:Int,private val coverage:Boolean=false,val linearTransfer:Boolean=false){
         fun project(data:RandomAccessFile,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,signal:CancellationSignal?=null):ByteArray=
-            NexusCanvasProjection.project(data,w,h,x,y,tw,th,cw,ch,coverage){signal?.throwIfCanceled()}
+            if(linearTransfer)NexusCanvasProjection.projectLinear(data,w,h,x,y,tw,th,cw,ch){signal?.throwIfCanceled()}
+            else NexusCanvasProjection.project(data,w,h,x,y,tw,th,cw,ch,coverage){signal?.throwIfCanceled()}
     }
     private fun repair(parent:Layer,next:Layer,dest:Layer,old:JSONObject,delta:JSONObject,signal:CancellationSignal):Boolean{
         val loss=delta.getJSONArray("losses")
@@ -302,8 +303,10 @@ internal object NexusProgressiveCanvas {
         val left=(x+tw/2.0-spanW/2).coerceIn(0.0,next.w-spanW)
         val top=(y+th/2.0-spanH/2).coerceIn(0.0,next.h-spanH)
         val w=(tw/4).coerceAtLeast(8);val h=(th/4).coerceAtLeast(8)
-        return WiderView(w,h,left,top,spanW,spanH,NexusCanvasProjection.projectRegion(input,parent.w,parent.h,left,top,spanW,spanH,
-            w,h,next.w,next.h,true,signal::throwIfCanceled))
+        val projection=if(parent.linearTransfer)NexusCanvasProjection.projectRegionLinear(input,parent.w,parent.h,left,top,spanW,spanH,
+            w,h,next.w,next.h,signal::throwIfCanceled)else NexusCanvasProjection.projectRegion(input,parent.w,parent.h,left,top,spanW,spanH,
+            w,h,next.w,next.h,true,signal::throwIfCanceled)
+        return WiderView(w,h,left,top,spanW,spanH,projection)
     }
     private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
                        progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,overlap:NexusArtworkOverlapEvidence?=null,packingPhase:Int=1,wholeParent:WiderView?=null,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
@@ -479,7 +482,7 @@ internal object NexusProgressiveCanvas {
             privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
             subjectLocalizerDigest:String?=null,originalInitiative:String?=null,originalSelection:String?=null,
             onTechnicalFailure:((JSONObject)->Unit)?=null,subordinateStylePin:JSONObject?=null,
-            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,matchedCoherenceProtocol:String?=null,progress:(String)->Unit){
+            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,matchedCoherenceProtocol:String?=null,matchedProjectionTransfer:String?=null,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
         require(ownerReferences.isEmpty()||artwork!=null&&uri==null&&rect==null&&retainedEdit==null&&measurement==null&&signedTask==null&&artwork.renderingProtocol=="coverage-native/2")
         require(!ownerReferenceLayout||ownerReferences.isNotEmpty())
@@ -633,6 +636,8 @@ internal object NexusProgressiveCanvas {
             .put("artworkOwnerReferenceCount",ownerReferences.size).put("artworkOwnerReferenceLayoutSelected",ownerReferenceLayout)
             .put("artworkOwnerReferenceProtocol",NexusArtworkOwnerReferences.BANK)
         privateReview?.let{record.put("privateArtworkReviewJob",it.job).put("privateArtworkReviewGrant",it.targetGrantPin)}
+        require(matchedProjectionTransfer==null||privateReview!=null&&matchedProjectionTransfer in setOf(NexusCanvasProjection.LINEAR,"encoded/1"))
+        if(matchedProjectionTransfer==NexusCanvasProjection.LINEAR)record.put("matchedProjectionTransfer",matchedProjectionTransfer)
         if(matchedCoherenceProtocol==NexusArtworkCoherence.SCHEMA)record.put("matchedArtworkCoherenceProtocol",matchedCoherenceProtocol)
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
@@ -678,6 +683,7 @@ internal object NexusProgressiveCanvas {
                     val retained=sealed.getJSONObject("record")
                     require(retained.getString("canvasWork")==workId)
                     if(matchedCoherenceProtocol!=null)require(NexusArtworkMatchedComposition.coherence(retained)==matchedCoherenceProtocol)
+                    if(matchedProjectionTransfer!=null)require(NexusCanvasProjection.transfer(retained)==matchedProjectionTransfer)
                     val extent=sealed.getLong("bytes")
                     val finished=output.isFile&&output.canonicalFile==output&&output.length()==extent
                     val resumable=listOf(windows,legacyWindows).any{
@@ -728,7 +734,7 @@ internal object NexusProgressiveCanvas {
                     route==null&&measurement==null&&(privateReview==null||matchedCoherenceProtocol==NexusArtworkCoherence.SCHEMA)
                 val priorConstruction=previousPublication==null&&dir.listFiles()?.any{
                     it.name !in setOf("lock","canvas-publication.signed","canvas-publication.signed.bak",
-                        "artwork-coherence-route.signed","artwork-coherence-route.signed.bak")
+                        "artwork-coherence-route.signed","artwork-coherence-route.signed.bak","artwork-projection-transfer.signed","artwork-projection-transfer.signed.bak")
                 }==true
                 val coherence=NexusArtworkCoherence.select(ordinaryCoherence,previousPublication?.getJSONObject("record"),retainedCoherence,priorConstruction)
                 if(matchedCoherenceProtocol!=null)require(coherence==matchedCoherenceProtocol)
@@ -737,6 +743,22 @@ internal object NexusProgressiveCanvas {
                         .put("work",workId).put("protocol",coherence))
                 val coherenceEnabled=coherence==NexusArtworkCoherence.SCHEMA
                 if(coherenceEnabled)record.put(NexusArtworkCoherence.FIELD,coherence)
+                val transferFile=AtomicFile(File(dir,"artwork-projection-transfer.signed"))
+                val retainedTransfer=NexusPhoneReview.load(transferFile)?.let{choice->
+                    require(choice.getString("schema")=="nexus.artwork-projection-transfer/1"&&choice.getString("work")==workId)
+                    choice.getString("protocol")
+                }
+                val transferEligible=coherenceEnabled&&coverage&&ordinaryCoherence&&
+                    (privateReview==null||matchedProjectionTransfer==NexusCanvasProjection.LINEAR)
+                // A draft from before this transfer revision is never
+                // reconstructed with changed native window conditioning.
+                val transfer=NexusCanvasProjection.linearTransfer(transferEligible,previousPublication?.getJSONObject("record"),retainedTransfer,
+                    priorConstruction||retainedCoherence!=null&&retainedTransfer==null&&matchedProjectionTransfer!=NexusCanvasProjection.LINEAR)
+                if(matchedProjectionTransfer!=null)require(transfer==matchedProjectionTransfer)
+                if(transferEligible&&previousPublication==null&&retainedTransfer==null)
+                    NexusPhoneReview.save(transferFile,JSONObject().put("schema","nexus.artwork-projection-transfer/1").put("work",workId).put("protocol",transfer))
+                val linearTransfer=transfer==NexusCanvasProjection.LINEAR
+                if(linearTransfer)record.put(NexusCanvasProjection.TRANSFER_FIELD,transfer)
                 if(measurement!=null&&approved!=null){
                     // This private arm has no owner originals, publication
                     // or gallery lease. Only the metered window journal is
@@ -912,7 +934,7 @@ internal object NexusProgressiveCanvas {
                             artworkRouting&&spec.optBoolean("artworkPackedTextureDetail")),width,height,source!=null,artwork)
                     if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     val base=File(dir,"base.rgba")
-                    fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage)
+                    fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage,linearTransfer)
                     val resources=ReviewResources(spec.getJSONObject("reviewResources"))
                     val reference=source?.let{coverLayer(base,width,height)}
                     var referenceSha:String?=null

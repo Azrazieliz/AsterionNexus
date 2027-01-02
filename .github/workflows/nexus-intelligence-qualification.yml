@@ -115,6 +115,8 @@ jobs:
                                   includeTestsMatching '*NexusNeutralVisualAdmissionTest'
                                   includeTestsMatching '*NexusE08TaxonomyReviewScopeTest'
                                   includeTestsMatching '*NexusSpreadsheetCitationTest'
+                                  includeTestsMatching '*NexusSpreadsheetDocumentProjectionTest'
+                                  includeTestsMatching '*NexusCanvasCoverageTest'
                                   includeTestsMatching '*NexusCreatorHoldoutPolicyTest'
                                   includeTestsMatching '*NexusSelfTrainingRetryTest'
                                   includeTestsMatching '*NexusDocumentLiteralRecallTest'
@@ -386,6 +388,9 @@ jobs:
               projection_and_independent_source_fences_preserve_uncertainty
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
               ordinary_original_optics_and_signed_joint_motion_keep_one_exact_clip_and_raw_ordinals
+              independent_actual_cubic_rotation_and_travel_preserve_unseen_rest_charts
+              cubic_controls_reject_hidden_axis_and_rotation_singularities_and_radial_motion
+              original_cubic_joint_motion_cross_model_reopens_with_subframe_trajectory_and_skin
               ordinary_optional_continuous_translation_rejects_actual_hidden_stage_crossing
               semantic_page_exposure_marker_is_exact_paged_custody
               calibration_requires_agreement_and_rejects_bad_cohort_without_losing_old_acceptances
