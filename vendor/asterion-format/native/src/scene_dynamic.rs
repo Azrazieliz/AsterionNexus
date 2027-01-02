@@ -851,12 +851,29 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     if lower==upper||channel.interpolation==Interpolation::Step{return Ok(a.to_vec());}
     if channel.interpolation==Interpolation::Cubic{
         let out=&channel.values[lower*stride+2*components..lower*stride+3*components];let incoming=&channel.values[upper*stride..upper*stride+components];
-        let u2=u*u;let u3=u2*u;
-        let values=(0..components).map(|k|((2.*u3-3.*u2+1.)as f64*a[k]as f64+(u3-2.*u2+u)as f64*span*out[k]as f64+(-2.*u3+3.*u2)as f64*b[k]as f64+(u3-u2)as f64*span*incoming[k]as f64)as f32).collect::<Vec<_>>();
-        if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}return Ok(values);
+        return sample_cubic_components(a,b,out,incoming,span,u);
     }
     let phase=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
     sample_linear_pose(a,b,phase,channel.property==Property::Rotation)
+}
+fn sample_cubic_components(a:&[f32],z:&[f32],out:&[f32],incoming:&[f32],span:f64,u:f32)->Result<Vec<f32>>{
+    let width=a.len();if width==0||[z.len(),out.len(),incoming.len()].iter().any(|&v|v!=width){return Err("E_SHAPE: actual cubic component roster".into());}
+    let u2=u*u;let u3=u2*u;
+    let values=(0..width).map(|k|((2.*u3-3.*u2+1.)as f64*a[k]as f64+(u3-2.*u2+u)as f64*span*out[k]as f64+(-2.*u3+3.*u2)as f64*z[k]as f64+(u3-u2)as f64*span*incoming[k]as f64)as f32).collect::<Vec<_>>();
+    if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}Ok(values)
+}
+/// Use the actual retained GLB cubic morph sampling arithmetic for owned
+/// transfer/qualification, rather than a second idealized polynomial.
+pub(super) fn sample_portable_cubic_weights(times:&[f32],values:&[f32],width:usize,time:f64)->Result<Vec<f32>>{
+    let stride=width.checked_mul(3).ok_or("E_LIMIT: actual cubic component extent")?;
+    if width==0||times.is_empty()||times.len().checked_mul(stride)!=Some(values.len()){return Err("E_SHAPE: actual cubic morph projection".into())}
+    let lower=times.partition_point(|t|f64::from(*t)<=time).saturating_sub(1).min(times.len()-1);let upper=(lower+1).min(times.len()-1);
+    let a=&values[lower*stride+width..lower*stride+2*width];
+    if upper==lower{return Ok(a.to_vec())}
+    let z=&values[upper*stride+width..upper*stride+2*width];let out=&values[lower*stride+2*width..(lower+1)*stride];let incoming=&values[upper*stride..upper*stride+width];
+    let span=f64::from(times[upper])-f64::from(times[lower]);
+    if !span.is_finite()||span<=0.{return Err("E_CLOCK: distinct actual cubic morph keys".into())}
+    sample_cubic_components(a,z,out,incoming,span,((time-f64::from(times[lower]))/span).clamp(0.,1.)as f32)
 }
 fn sample_linear_pose(a:&[f32],b:&[f32],phase:f64,rotation:bool)->Result<Vec<f32>>{
     if rotation{

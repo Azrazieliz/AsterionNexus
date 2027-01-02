@@ -29,6 +29,10 @@ pub(crate) fn sample_portable_pose(times:&[f32],values:&[f32],width:usize,rotati
     dynamic::sample_portable_pose(times,values,width,rotation,linear,time)
 }
 
+pub(crate) fn sample_portable_cubic_weights(times:&[f32],values:&[f32],width:usize,time:f64)->Result<Vec<f32>>{
+    dynamic::sample_portable_cubic_weights(times,values,width,time)
+}
+
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)
 }

@@ -643,6 +643,43 @@ impl Relation{
         let values=motion.values(1.)?;for t in 0..3{let wanted=f64::from(receiver.shapes[0].default[t])+(0..3).map(|s|f64::from(source_final[s])*expected[s][t]).sum::<f64>();assert!((f64::from(values[t])-wanted).abs()<2e-6);}
         assert_eq!(motion.evidence("LINEAR",true)["actualMorphBasisSubspaceFit"]["qualifiedTargetRank"],3);Ok(())
     }
+    #[test]
+    #[ignore="requires authored authorized morph GLB and cubic clock GLB as ASTERION_TEST_TIED_SURFACE_GLB and ASTERION_TEST_CUBIC_CLOCK_GLB"]
+    fn independently_authored_cubic_clocks_retime_actual_mixed_morph_fields()->Result<()>{
+        let c=AtomicBool::new(false);let raw=std::fs::read(std::env::var("ASTERION_TEST_TIED_SURFACE_GLB")?)?;let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();let doc=gltf::Gltf::from_slice(&raw)?.document;
+        let p=doc.meshes().flat_map(|m|m.primitives()).find(|p|p.mode()==gltf::mesh::Mode::Triangles&&p.morph_targets().len()==2).ok_or("E_TEST: actual 2-field geometry")?;
+        let r=p.reader(|_|Some(bin));let points=r.read_positions().unwrap().map(|v|v.map(f64::from)).collect::<Vec<_>>();let codes=r.read_indices().unwrap().into_u32().map(|v|v as usize).collect::<Vec<_>>();let faces=codes.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect();
+        let fields=r.read_morph_targets().map(|(p,_,_)|p.unwrap().map(|v|v.map(f64::from)).collect::<Vec<_>>()).collect::<Vec<_>>();let mut a=shape(points,faces,fields[0].clone(),1.,ZERO);a.default=vec![0.;2];a.parts[0].deltas=fields.into_iter().map(Some).collect();
+        let mut target=mix_two(remeshed(&a,&[1.,1.],[-2.,3.,1.]));target.default=vec![0.03,-0.01];let world=[target.parts[0].world];let donor=Catalog{shapes:vec![a]};let receiver=Catalog{shapes:vec![target]};
+        // Independent source family supplies actual authored cubic data
+        // (raw coefficients of an animated channel, not claimed facial
+        // meaning). Adapt its numeric law to the two observed fields.
+        let raw=std::fs::read(std::env::var("ASTERION_TEST_CUBIC_CLOCK_GLB")?)?;let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();let doc=gltf::Gltf::from_slice(&raw)?.document;
+        let channel=doc.animations().flat_map(|a|a.channels()).find(|ch|ch.sampler().interpolation()==gltf::animation::Interpolation::CubicSpline&&ch.target().property()==gltf::animation::Property::Rotation).ok_or("E_TEST: actual independently authored cubic coefficient clock")?;
+        let r=channel.reader(|_|Some(bin));let original=r.read_inputs().unwrap().collect::<Vec<_>>();let values=match r.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Rotations(v)=>v.into_f32().flat_map(|q|[q[3]*0.1,q[2]*0.1]).collect::<Vec<_>>(),_=>return Err("E_TEST: actual cubic numeric layout".into())};
+        assert_eq!(values.len(),original.len()*6);assert!(values.chunks_exact(6).any(|row|row[0]!=0.||row[4]!=0.));
+        let mut b=Numeric::new(1<<28,1<<31);let times=original.iter().map(|v|v+0.3).collect::<Vec<_>>();
+        let motion=Motion::new(&donor,&receiver,0,times.clone(),values,"CUBICSPLINE",&world,&mut b,&c)?.ok_or("E_TEST: actual authored cubic receiving Motion")?;
+        assert_eq!(motion.evidence("CUBICSPLINE",true)["actualMorphBasisSubspaceFit"]["qualifiedTargetRank"],2);
+        let mut max_error=0f64;let mut baseline_error=0f64;let mut samples=0;let mut key_total=0;
+        // Independently trim inside intervals, and extend beyond the actual
+        // first/last knots (constant sides must not reuse live tangents).
+        for (lo,hi) in [(0.47,2.13),(0.1,2.55)]{
+            let frames=13;let fps=8;let duration=(frames-1)as f64/fps as f64;
+            let(track,scheme)=motion.preserved_curve(lo,hi,frames,fps,false,&mut b,&c)?.ok_or("E_TEST: cubic authored portable transfer")?;
+            assert_eq!(scheme,"CUBICSPLINE");assert_eq!(track.values.len(),track.times.len()*track.width*3);key_total+=track.times.len();
+            // Old sampled frame fallback preserved centers only.
+            let baseline=Track{node:0,path:"weights",width:2,times:(0..frames).map(|i|i as f32/fps as f32).collect(),values:(0..frames).map(|i|motion.values(lo+(hi-lo)*i as f64/(frames-1)as f64)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()};
+            for i in 0..513{let time=duration*(i as f64+0.381966011)/513.;let expected=motion.values(lo+(hi-lo)*time/duration)?;
+                let actual=retarget::portable_sample(&track,scheme,time)?;let old=retarget::portable_sample(&baseline,"STEP",time)?;
+                for ((&want,&actual),&old)in expected.iter().zip(&actual).zip(&old){max_error=max_error.max(f64::from((want-actual).abs()));baseline_error=baseline_error.max(f64::from((want-old).abs()));}samples+=1;
+            }
+            if lo<f64::from(times[0]){let t=retarget::clock_portable((f64::from(times[0])-lo)/(hi-lo)*duration,false);let i=track.times.iter().position(|v|*v==t).unwrap();assert_eq!(&track.values[i*6..i*6+2],&[0.,0.]);}
+            if hi>f64::from(*times.last().unwrap()){let t=retarget::clock_portable((f64::from(*times.last().unwrap())-lo)/(hi-lo)*duration,false);let i=track.times.iter().position(|v|*v==t).unwrap();assert_eq!(&track.values[i*6+4..i*6+6],&[0.,0.]);}
+        }
+        eprintln!("independent authored cubic clocks and actual mixed morph fields: {samples} held-out probes, {key_total} retained cubic knots, sampled-frame max error={baseline_error:.9}, actual cubic max error={max_error:.9}");
+        assert!(baseline_error>1e-3&&max_error<2e-6);Ok(())
+    }
     #[test]fn coincident_surfaces_require_every_displacement_witness()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<24);
         let points=vec![ZERO,[1.,0.,0.],[0.,1.,0.]];

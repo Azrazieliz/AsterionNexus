@@ -285,16 +285,22 @@ impl Channel{
 
 struct PortableTrack{track:Track,scheme:&'static str,qualified:bool}
 pub(super) fn portable_sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
-    if t.times.is_empty()||t.values.len()!=t.width*t.times.len(){return Err("E_SHAPE: actual editable curve keys".into());}
-    let upper=t.times.partition_point(|v|f64::from(*v)<=time);
-    let at=|i:usize|&t.values[i*t.width..(i+1)*t.width];
-    if upper==0{return Ok(at(0).to_vec());}if upper==t.times.len()||scheme=="STEP"{return Ok(at(upper-1).to_vec());}
-    let i=upper-1;let dt=f64::from(t.times[upper])-f64::from(t.times[i]);let u=(time-f64::from(t.times[i]))/dt;
-    let a=at(i);let z=at(upper);
-    if t.path=="rotation"{
-        let q=rotation::slerp(std::array::from_fn(|k|f64::from(a[k])),std::array::from_fn(|k|f64::from(z[k])),u)?;
-        Ok(q.map(|v|v as f32).to_vec())
-    }else{Ok(a.iter().zip(z).map(|(&a,&z)|(f64::from(a)*(1.-u)+f64::from(z)*u)as f32).collect())}
+    if scheme=="CUBICSPLINE"{
+        if t.path!="weights"{return Err("E_TYPE: qualified cubic receiving track is positional weights".into())}
+        return crate::scene_asset::sample_portable_cubic_weights(&t.times,&t.values,t.width,time)
+    }
+    crate::scene_asset::sample_portable_pose(&t.times,&t.values,t.width,t.path=="rotation",scheme=="LINEAR",time)
+}
+fn qualified_track_moves(v:&PortableTrack,b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+    if !v.qualified{return Ok(false)}
+    let t=&v.track;let factor=if v.scheme=="CUBICSPLINE"{3}else{1};let offset=usize::from(factor==3);
+    let first=&t.values[offset*t.width..(offset+1)*t.width];let rows=t.values.len()/t.width;
+    for (i,row)in t.values.chunks_exact(t.width).enumerate(){b.charge(t.width as u64*8,c)?;
+        if factor==3&&i%3!=1{
+            // First incoming and final outgoing tangents are unused by glTF.
+            if i!=0&&i+1!=rows&&row.iter().any(|x|*x!=0.){return Ok(true)}
+        }else if row!=first&&!(t.path=="rotation"&&row.iter().zip(first).all(|(&x,&y)|x==-y)){return Ok(true)}
+    }Ok(false)
 }
 fn same_values(ch:&Channel,a:&[f32],z:&[f32])->bool{
     if a.len()!=z.len()||a.iter().chain(z).any(|v|!v.is_finite()){return false;}
@@ -368,13 +374,14 @@ fn apply_sample(z:&Rig,posed:&mut Rig,pose:&mut [Quat],ch:&Channel,values:&[f32]
 }
 fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],morphs:&[morph_transfer::Motion],catalog:Option<&morph_transfer::Catalog>,chosen:&[PortableTrack],a:&Rig,z:&Rig,bank:Option<&skin_quality::SkinQuality>,lo:f64,hi:f64,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize,usize)>>{
     let duration=(frames-1)as f64/fps as f64;
-    let count=chosen.iter().filter(|v|v.qualified).try_fold(frames-1,|sum,v|sum.checked_add(v.track.times.len().saturating_mul(2)).ok_or("E_LIMIT: actual editable motion comparison clock"))?;
+    let count=chosen.iter().filter(|v|v.qualified).try_fold(frames-1,|sum,v|sum.checked_add(v.track.times.len().saturating_mul(if v.scheme=="CUBICSPLINE"{4}else{2})).ok_or("E_LIMIT: actual editable motion comparison clock"))?;
     b.reserve((count as u64).checked_mul(8).and_then(|v|v.checked_add(z.locals.len()as u64*3072)).ok_or("E_LIMIT: continuous actual rig workset")?)?;
     let mut probes=(0..frames-1).map(|f|(f as f64+0.5)/fps as f64).collect::<Vec<_>>();
     // Also cover sub-frame segments shorter than a movie exposure.
     for v in chosen.iter().filter(|v|v.qualified){
-        if v.scheme=="LINEAR"{probes.extend(v.track.times.iter().map(|&t|f64::from(t)));}
-        for p in v.track.times.windows(2){probes.push((f64::from(p[0])+f64::from(p[1]))*0.5);}
+        if v.scheme!="STEP"{probes.extend(v.track.times.iter().map(|&t|f64::from(t)));}
+        let fractions:&[f64]=if v.scheme=="CUBICSPLINE"{&[0.2,0.5,0.8]}else{&[0.5]};
+        for p in v.track.times.windows(2){for &u in fractions{probes.push(f64::from(p[0])+(f64::from(p[1])-f64::from(p[0]))*u);}}
     }
     probes.sort_by(f64::total_cmp);probes.dedup();
     let mut checked=0usize;let mut vertices=0usize;let mut morph_vertices=0usize;
@@ -402,7 +409,7 @@ fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],morphs:&[morph_transfer::M
                 let emitted_world=skin_quality::portable_world(&emitted,&actual_pose,b,c)?;
                 let mut vertices=0usize;
                 for (m,track)in morphs.iter().zip(&chosen[accepted.len()..]){
-                    b.charge(m.track.width as u64*64,c)?;
+                    b.charge(m.coefficient_work(),c)?;
                     let actual=portable_sample(&track.track,track.scheme,time)?;
                     let expected=if track.qualified{m.values(lo+(hi-lo)*(time/duration).clamp(0.,1.))?}else{actual.clone()};
                     if !m.agrees(&actual,&expected){return Ok(None);}
@@ -631,7 +638,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
                 let world=skin_quality::portable_world(&posed,&pose,b,c)?;
                 let time=lo+(hi-lo)*sample as f64/(frames-1)as f64;
                 for m in &mut morphs{
-                    b.charge(m.track.width as u64*64,c)?;
+                    b.charge(m.coefficient_work(),c)?;
                     let values=m.values(time)?;
                     let first=first_values.entry((m.target_node(),"weights")).or_insert_with(||values.clone());
                     moved|=first!=&values;
@@ -642,7 +649,6 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
             })?;
         }
     }
-    if !moved{return Err("E_EVIDENCE: actual transferred channels contain no changing motion".into());}
     // Continuous editing is optional evidence-driven qualification, never
     // a requirement to disable the already-verified exact frame result.
     let full_work=b.max_work;
@@ -671,6 +677,10 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
             }
         }
         if !chosen.iter().any(|v|v.qualified){return Ok(None);}
+        if !moved{
+            let mut observed=false;for track in &chosen{observed|=qualified_track_moves(track,b,c)?;}
+            if !observed{return Ok(None)}
+        }
         let Some((midpoints,vertices,morph_vertices))=continuous_skin(&accepted,&morphs,catalog,&chosen,&a,&z,bank,lo,hi,frames,fps,b,c)?else{return Ok(None)};
         Ok(Some((chosen,midpoints,vertices,morph_vertices)))
     });
@@ -680,6 +690,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         Err(e) if e.to_string().contains("E_BUDGET:")=>None,
         Err(e)=>return Err(e),
     };
+    if !moved&&alternative.is_none(){return Err("E_EVIDENCE: actual transferred channels contain no qualified changing motion".into());}
     let mut applied=accepted.iter().enumerate().map(|(i,(ch,_))|{
         let qualified=alternative.as_ref().map(|v|&v.0[i]);
         json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
@@ -695,11 +706,12 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         let bytes=chosen.iter().try_fold(0u64,|sum,v|sum.checked_add((v.track.times.len()+v.track.values.len())as u64*4+128).ok_or("E_LIMIT: qualified source curve retention"))?;
         b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: serialized source curve retention")?)?;
         let linear=chosen.iter().filter(|v|v.scheme=="LINEAR").map(|v|(v.track.node,v.track.path)).collect::<BTreeSet<_>>();
+        let cubic=chosen.iter().filter(|v|v.scheme=="CUBICSPLINE").map(|v|(v.track.node,v.track.path)).collect::<BTreeSet<_>>();
         let tracks=chosen.iter().map(|v|v.track.clone()).collect::<Vec<_>>();
-        let output=append_tracks_checked(raw,&tdoc,&tjson,target_bin,&z,tracks,&linear,b,c,
-            |actual,bin,b,c|verify_curve_readback(actual,bin,&chosen,b,c))?;
+        let output=append_tracks_named_modes(raw,&tdoc,&tjson,target_bin,&z,tracks,&linear,&cubic,b,c,
+            |actual,bin,b,c|verify_curve_readback(actual,bin,&chosen,b,c),"Asterion E04 observed motion")?;
         let events=chosen.iter().filter(|v|v.qualified&&v.scheme=="STEP").count();
-        (output,json!({"schema":"asterion.e04-source-curve-continuity/1","linearTracks":linear.len(),"exactDiscreteTracks":events,
+        (output,json!({"schema":"asterion.e04-source-curve-continuity/1","linearTracks":linear.len(),"cubicMorphTracks":cubic.len(),"exactDiscreteTracks":events,
             "actualSubFrameChecks":midpoints,"actualSkinnedVertexChecks":vertices,"actualMorphVertexChecks":morph_vertices,"serializedKeysAndInterpolationVerified":true,
             "sourceCurveAndSkinCompared":true,"sampledFallbackTracks":chosen.iter().filter(|v|!v.qualified).count()}))
     }else{

@@ -3,7 +3,8 @@
 use super::*;
 use gltf::animation::{Property,Interpolation,util::ReadOutputs};
 
-struct Curve{track:Track,linear:bool}
+struct Curve{track:Track,linear:bool,cubic:bool}
+impl Curve{fn continuous(&self)->bool{self.linear||self.cubic}}
 fn property(p:Property)->(&'static str,usize){
     match p{Property::Rotation=>("rotation",4),Property::Translation=>("translation",3),
         Property::Scale=>("scale",3),Property::MorphTargetWeights=>("weights",0)}
@@ -13,8 +14,8 @@ fn read_curve(channel:gltf::animation::Channel<'_>,bin:&[u8],source_nodes:usize,
     let ordinal=if node.index()<source_nodes{node.index()}else if node.index()==source_nodes&&node.name()==Some("E04 observed root travel"){usize::MAX}else{
         return Err("E_BINDING: independent motion changed receiver node identity".into());};
     let(path,mut width)=property(target.property());
-    let linear=match channel.sampler().interpolation(){Interpolation::Linear=>true,Interpolation::Step=>false,
-        _=>return Err("E_BINDING: receiver must emit verified portable linear or sampled step motion".into())};
+    let (linear,cubic)=match channel.sampler().interpolation(){Interpolation::Linear=>(true,false),Interpolation::Step=>(false,false),
+        Interpolation::CubicSpline if path=="weights"=>(false,true),_=>return Err("E_BINDING: receiver must emit verified portable linear, sampled step, or cubic positional weights".into())};
     let sampler=channel.sampler();
     b.reserve((sampler.input().count()as u64).checked_mul(4).and_then(|n|n.checked_add((sampler.output().count()as u64).checked_mul(16)?)).ok_or("E_LIMIT: composite actual curve residency")?)?;
     let reader=channel.reader(|buffer|if buffer.index()==0{Some(bin)}else{None});
@@ -27,10 +28,11 @@ fn read_curve(channel:gltf::animation::Channel<'_>,bin:&[u8],source_nodes:usize,
     if times.is_empty()||times.iter().any(|v|!v.is_finite()||*v<0.)||times.windows(2).any(|p|p[0]>=p[1])||
         values.iter().any(|v|!v.is_finite())||values.len()%times.len()!=0{
         return Err("E_CLOCK: independent actual receiver curve clock".into());}
-    if width==0{width=values.len()/times.len();}
-    if width==0||times.len().checked_mul(width)!=Some(values.len()){return Err("E_SHAPE: independent actual receiver samples".into());}
+    let factor=if cubic{3}else{1};
+    if width==0{width=values.len()/times.len()/factor;}
+    if width==0||times.len().checked_mul(width).and_then(|n|n.checked_mul(factor))!=Some(values.len()){return Err("E_SHAPE: independent actual receiver samples".into());}
     b.charge((values.len()as u64+times.len()as u64).checked_mul(8).ok_or("E_LIMIT: composite curve verification")?,c)?;
-    Ok(Curve{track:Track{node:ordinal,path,times,values,width},linear})
+    Ok(Curve{track:Track{node:ordinal,path,times,values,width},linear,cubic})
 }
 fn read_last(raw:&[u8],source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<BTreeMap<(usize,&'static str),Curve>>{
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_INTEGRITY: complete composite input BIN")?;
@@ -47,8 +49,9 @@ fn sample(curve:&Curve,at:f64)->Result<Vec<f64>>{
     let t=&curve.track;
     // The exact source-to-compound law must use the same normalized
     // shortest-arc and binary32 linear arithmetic as actual GLB rendering.
-    Ok(crate::scene_asset::sample_portable_pose(&t.times,&t.values,t.width,t.path=="rotation",curve.linear,at)?
-        .into_iter().map(f64::from).collect())
+    let values=if curve.cubic{crate::scene_asset::sample_portable_cubic_weights(&t.times,&t.values,t.width,at)?}
+        else{crate::scene_asset::sample_portable_pose(&t.times,&t.values,t.width,t.path=="rotation",curve.linear,at)?};
+    Ok(values.into_iter().map(f64::from).collect())
 }
 fn rest(doc:&gltf::Document,rig:&Rig,node:usize,path:&str,width:usize)->Result<Vec<f64>>{
     if node==usize::MAX&&path=="translation"&&width==3{return Ok(ZERO.to_vec());}
@@ -87,16 +90,16 @@ fn constant_hold(curve:&Curve)->bool{
     t.values.chunks_exact(t.width).all(|row|row==first||t.path=="rotation"&&row.iter().zip(first).all(|(&x,&y)|x==-y))
 }
 fn continuous_pair(a:&Curve,z:&Curve)->bool{
-    (a.linear||z.linear)&&(a.linear||constant_hold(a))&&(z.linear||constant_hold(z))
+    (a.continuous()||z.continuous())&&(a.continuous()||constant_hold(a))&&(z.continuous()||constant_hold(z))
 }
 // A portable GLB cannot encode mixed STEP/LINEAR on one channel.
 // Retain the continuous law except for a single adjacent f32 clock
 // transition immediately before each actual authored STEP event.
 fn jump_events(a:&Curve,z:&Curve,end:f32,b:&mut Numeric,c:&AtomicBool)->Result<BTreeSet<u32>>{
     let mut jumps=BTreeSet::new();
-    if !(a.linear||z.linear)||continuous_pair(a,z){return Ok(jumps)}
+    if !(a.continuous()||z.continuous())||continuous_pair(a,z){return Ok(jumps)}
     for curve in [a,z]{
-        if curve.linear{continue}
+        if curve.continuous(){continue}
         let t=&curve.track;
         for (i,pair) in t.times.windows(2).enumerate(){
             b.charge(t.width as u64+16,c)?;
@@ -108,6 +111,15 @@ fn jump_events(a:&Curve,z:&Curve,end:f32,b:&mut Numeric,c:&AtomicBool)->Result<B
         }
     }
     Ok(jumps)
+}
+fn curve_contributes(curve:&Curve,reference:&[f64])->bool{
+    curve.track.values.chunks_exact(curve.track.width).enumerate().any(|(i,row)|{
+        if curve.cubic&&i%3!=1{
+            let rows=curve.track.values.len()/curve.track.width;
+            return i!=0&&i+1!=rows&&row.iter().any(|v|*v!=0.)
+        }
+        let values=row.iter().map(|v|f64::from(*v)).collect::<Vec<_>>();changed(curve.track.path,reference,&values)
+    })
 }
 fn changed(path:&str,a:&[f64],z:&[f64])->bool{
     if path=="rotation"{
@@ -150,7 +162,7 @@ fn composite_clock<'a>(frames:usize,fps:usize,curves:impl Iterator<Item=&'a Trac
 // subintervals. Refine only nonlinear paths, never replace either source.
 const PATH_TOL:f64=128.*f32::EPSILON as f64;
 #[derive(Default)]struct Continuity{source_events:usize,inserted:usize,qualified_probes:usize,
-    worst_baseline:f64,worst_retained:f64,bridge_keys:usize,jump_bridges:usize,maximum_bridge_seconds:f64}
+    worst_baseline:f64,worst_retained:f64,cubic_retained:bool,bridge_keys:usize,jump_bridges:usize,maximum_bridge_seconds:f64}
 fn composed_at(a:&Curve,z:&Curve,reference:&[f64],t:f64,b:&mut Numeric,c:&AtomicBool)->Result<Vec<f64>>{
     let search=(usize::BITS-a.track.times.len().leading_zeros())as u64+(usize::BITS-z.track.times.len().leading_zeros())as u64;
     b.charge((a.track.width as u64).checked_mul(96).and_then(|v|v.checked_add(search*16)).ok_or("E_LIMIT: compound local motion")?,c)?;
@@ -199,8 +211,8 @@ fn interval_error(a:&Curve,z:&Curve,reference:&[f64],lo:f32,hi:f32,lv:&[f32],hv:
 fn refine_continuous(a:&Curve,z:&Curve,reference:&[f64],base:Track,jumps:&BTreeSet<u32>,bridge_keys:usize,b:&mut Numeric,c:&AtomicBool)->Result<(Track,Continuity)>{
     let mut proof=Continuity{source_events:base.times.len()-bridge_keys,bridge_keys,..Continuity::default()};
     let path=base.path;let width=base.width;
-    if !(a.linear||z.linear)||base.times.len()<2{return Ok((base,proof))}
-    if jumps.is_empty()&&!matches!(path,"rotation"|"scale"){return Ok((base,proof))}
+    if !(a.continuous()||z.continuous())||base.times.len()<2{return Ok((base,proof))}
+    if jumps.is_empty()&&!matches!(path,"rotation"|"scale")&&!a.cubic&&!z.cubic{return Ok((base,proof))}
     let mut out=Track{node:base.node,path,times:Vec::new(),values:Vec::new(),width};
     let mut push=|at:f32,row:&[f32],b:&mut Numeric,c:&AtomicBool|->Result<()>{
         b.charge(width as u64+8,c)?;
@@ -277,6 +289,56 @@ fn refine_continuous(a:&Curve,z:&Curve,reference:&[f64],base:Track,jumps:&BTreeS
     }
     Ok((out,proof))
 }
+fn coefficient_tangent(curve:&Curve,t:f64,outgoing:bool)->Result<Vec<f64>>{
+    let x=&curve.track;let first=f64::from(x.times[0]);let last=f64::from(*x.times.last().unwrap());
+    if !curve.continuous()||t<first||t>last||outgoing&&t==last||!outgoing&&t==first{return Ok(vec![0.;x.width])}
+    if curve.cubic{return morph_transfer::cubic_tangent(&x.times,&x.values,x.width,t,outgoing)}
+    let upper=x.times.partition_point(|v|f64::from(*v)<=t);let mut lower=upper.saturating_sub(1);
+    if !outgoing&&f64::from(x.times[lower])==t{lower=lower.checked_sub(1).ok_or("E_CLOCK: incoming continuous coefficient source")?;}
+    let dt=f64::from(x.times[lower+1])-f64::from(x.times[lower]);
+    if !dt.is_finite()||dt<=0.{return Err("E_CLOCK: continuous coefficient source extent".into())}
+    Ok((0..x.width).map(|k|(f64::from(x.values[(lower+1)*x.width+k])-f64::from(x.values[lower*x.width+k]))/dt).collect())
+}
+/// The sum of continuous scalar Hermite/linear positional laws is another
+/// piecewise cubic law on their exact knot union. Preserve the derivative
+/// on each side of each original event rather than densely sampling when
+/// that actual portable curve independently qualifies. A genuine STEP
+/// bridge remains only the one binary32 clock transition, with no tangent
+/// overshoot inside that transition.
+fn qualified_cubic_overlap(a:&Curve,z:&Curve,reference:&[f64],base:&Track,jumps:&BTreeSet<u32>,bridge_keys:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Track,Continuity)>>{
+    if base.path!="weights"||!a.cubic&&!z.cubic{return Ok(None)}
+    let answer=b.with_live_scope(|b|->Result<Option<(Track,Continuity)>>{
+        let width=base.width;let scalar_count=base.times.len().checked_mul(width).and_then(|v|v.checked_mul(3)).ok_or("E_LIMIT: compound cubic weight extent")?;
+        b.reserve((scalar_count as u64).checked_mul(8).and_then(|n|n.checked_add((base.times.len()as u64).checked_mul(8)?)).ok_or("E_LIMIT: compound cubic weight storage")?)?;
+        let bridge=|lo:f32,hi:f32|jumps.contains(&hi.to_bits())&&hi.to_bits().checked_sub(1)==Some(lo.to_bits());
+        let mut values=Vec::new();values.try_reserve_exact(scalar_count)?;
+        for (i,&tick) in base.times.iter().enumerate(){
+            b.charge((width as u64).checked_mul(192).ok_or("E_LIMIT: actual compound cubic tangents")?,c)?;
+            let merged=|outgoing|->Result<Vec<f32>>{let x=coefficient_tangent(a,f64::from(tick),outgoing)?;let y=coefficient_tangent(z,f64::from(tick),outgoing)?;
+                portable_value("weights",&x.iter().zip(y).map(|(a,z)|a+z).collect::<Vec<_>>())};
+            let incoming=if i>0&&bridge(base.times[i-1],tick){vec![0.;width]}else{merged(false)?};
+            let outgoing=if base.times.get(i+1).is_some_and(|&next|bridge(tick,next)){vec![0.;width]}else{merged(true)?};
+            values.extend(incoming);values.extend_from_slice(&base.values[i*width..(i+1)*width]);values.extend(outgoing);
+        }
+        let actual=Curve{track:Track{node:base.node,path:base.path,times:base.times.clone(),values,width},linear:false,cubic:true};
+        let mut proof=Continuity{source_events:base.times.len()-bridge_keys,bridge_keys,cubic_retained:true,..Continuity::default()};
+        for (i,pair)in base.times.windows(2).enumerate(){
+            if bridge(pair[0],pair[1]){proof.jump_bridges+=1;proof.maximum_bridge_seconds=proof.maximum_bridge_seconds.max(f64::from(pair[1])-f64::from(pair[0]));continue}
+            let lv=&base.values[i*width..(i+1)*width];let hv=&base.values[(i+1)*width..(i+2)*width];
+            let lo=f64::from(pair[0]);let hi=f64::from(pair[1]);
+            for u in [1./7.,3./7.,5./7.,6./7.]{
+                b.charge(width as u64*96,c)?;let t=lo+(hi-lo)*u;let expected=composed_at(a,z,reference,t,b,c)?;
+                let observed=sample(&actual,t)?;let retained=error("weights",&expected,&observed)?;
+                if retained>PATH_TOL{return Ok(None)}
+                proof.worst_retained=proof.worst_retained.max(retained);
+                proof.worst_baseline=proof.worst_baseline.max(error("weights",&expected,&portable_interp("weights",lv,hv,u)?)?);
+                proof.qualified_probes+=1;
+            }
+        }
+        Ok(Some((actual.track,proof)))
+    })?;
+    if let Some((track,proof))=answer{b.reserve((track.times.len()as u64+track.values.len()as u64).checked_mul(8).ok_or("E_LIMIT: retained compound cubic weight curve")?)?;Ok(Some((track,proof)))}else{Ok(None)}
+}
 fn compose_overlap(a:&Curve,z:&Curve,reference:&[f64],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<(Track,bool,Continuity)>{
     let width=a.track.width;let path=a.track.path;
     let mut times=composite_clock(frames,fps,[&a.track,&z.track].into_iter(),b,c)?;
@@ -306,17 +368,28 @@ fn compose_overlap(a:&Curve,z:&Curve,reference:&[f64],frames:usize,fps:usize,b:&
         }
         track.values.extend(row);
     }
+    if !contribution&&z.cubic{
+        // A nonzero Hermite tangent can carry actual motion entirely
+        // between authored/picture keys. Test the independent positional
+        // law, not merely the stored center values or unused end tangents.
+        for pair in track.times.windows(2){let lo=f64::from(pair[0]);let hi=f64::from(pair[1]);
+            for u in [0.2,0.5,0.8]{let t=lo+(hi-lo)*u;let original=sample(a,t)?;let composed=composed_at(a,z,reference,t,b,c)?;
+                contribution|=changed(path,&original,&composed);}
+            if contribution{break}
+        }
+    }
+    if let Some((exact,proof))=qualified_cubic_overlap(a,z,reference,&track,&jumps,bridge_keys,b,c)?{return Ok((exact,contribution,proof))}
     let (track,proof)=refine_continuous(a,z,reference,track,&jumps,bridge_keys,b,c)?;
     Ok((track,contribution,proof))
 }
-fn exact_readback(doc:&gltf::Document,bin:&[u8],expected:&[Track],linear:&BTreeSet<(usize,&'static str)>,source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<()>{
+fn exact_readback(doc:&gltf::Document,bin:&[u8],expected:&[Track],linear:&BTreeSet<(usize,&'static str)>,cubic:&BTreeSet<(usize,&'static str)>,source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<()>{
     let actual=doc.animations().last().ok_or("E_INTEGRITY: missing composed clip")?;
     if actual.channels().count()!=expected.len(){return Err("E_INTEGRITY: actual composed channel roster".into());}
     for (channel,t) in actual.channels().zip(expected){
         let curve=read_curve(channel,bin,source_nodes,b,c)?;
         let same=|a:&[f32],z:&[f32]|a.len()==z.len()&&a.iter().zip(z).all(|(a,z)|a.to_bits()==z.to_bits());
         if curve.track.node!=t.node||curve.track.path!=t.path||curve.track.width!=t.width||
-            curve.linear!=linear.contains(&(t.node,t.path))||!same(&curve.track.times,&t.times)||!same(&curve.track.values,&t.values){
+            curve.linear!=linear.contains(&(t.node,t.path))||curve.cubic!=cubic.contains(&(t.node,t.path))||!same(&curve.track.times,&t.times)||!same(&curve.track.values,&t.values){
             return Err("E_INTEGRITY: composed clip readback differs".into());}
     }
     Ok(())
@@ -334,7 +407,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     let mut original=read_last(donor,nodes,b,c)?;let mut selected=read_last(knowledge,nodes,b,c)?;
     let donor_count=original.len();let knowledge_count=selected.len();
     let keys=original.keys().chain(selected.keys()).copied().collect::<BTreeSet<_>>();
-    let mut tracks=Vec::new();let mut linear=BTreeSet::new();let mut overlap=0usize;let mut distinct=0usize;let mut contribution=false;let mut continuity=Vec::new();
+    let mut tracks=Vec::new();let mut linear=BTreeSet::new();let mut cubic=BTreeSet::new();let mut overlap=0usize;let mut distinct=0usize;let mut contribution=false;let mut continuity=Vec::new();
     for key in keys{
         match (original.remove(&key),selected.remove(&key)){
             (Some(a),Some(z))=>{
@@ -346,29 +419,31 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
                 contribution|=observed;
                 if path_proof.qualified_probes>0||path_proof.jump_bridges>0{continuity.push(json!({"node":key.0,"path":key.1,"sourceEventKnots":path_proof.source_events,
                     "addedSubframeKnots":path_proof.inserted,"independentTrajectoryProbes":path_proof.qualified_probes,
-                    "portableStepBridges":path_proof.jump_bridges,"addedBridgeKnots":path_proof.bridge_keys,"maximumBridgeSeconds":path_proof.maximum_bridge_seconds,
+                    "retainedCubicMorphLaw":path_proof.cubic_retained,"portableStepBridges":path_proof.jump_bridges,"addedBridgeKnots":path_proof.bridge_keys,"maximumBridgeSeconds":path_proof.maximum_bridge_seconds,
                     "maximumBaselineProbeError":path_proof.worst_baseline,"maximumRetainedProbeError":path_proof.worst_retained,
                     "errorMeasure":match key.1{"rotation"=>"unit-quaternion-chord","scale"=>"component-relative",_=>"component-relative-with-unit-floor"},
                     "claimsAllTimeBound":false}));}
                 // Preserve both paths between authored STEP events.
-                if a.linear||z.linear{linear.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
+                let normalized=(if key.0==usize::MAX{nodes}else{key.0},key.1);
+                if path_proof.cubic_retained{cubic.insert(normalized);}else if a.continuous()||z.continuous(){linear.insert(normalized);}
                 if closed{
-                    let a=track.values[..width].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
-                    let z=track.values[track.values.len()-width..].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
+                    let offset=if path_proof.cubic_retained{width}else{0};let last=track.values.len()-width-offset;
+                    let a=track.values[offset..offset+width].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
+                    let z=track.values[last..last+width].iter().map(|v|f64::from(*v)).collect::<Vec<_>>();
                     if changed(key.1,&a,&z){return Err("E_CLOCK: composite loop endpoints differ".into());}
                 }
                 tracks.push(track);
             },
             (Some(a),None)=>{
                 if a.linear{linear.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
+                if a.cubic{cubic.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
                 distinct+=1;tracks.push(a.track);
             },
             (None,Some(a))=>{
                 if a.linear{linear.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
+                if a.cubic{cubic.insert((if key.0==usize::MAX{nodes}else{key.0},key.1));}
                 let reference=rest(&doc,&rig,key.0,key.1,a.track.width)?;
-                contribution|=a.track.values.chunks_exact(a.track.width).any(|row|{
-                    let q=row.iter().map(|v|f64::from(*v)).collect::<Vec<_>>();changed(key.1,&reference,&q)
-                });
+                contribution|=curve_contributes(&a,&reference);
                 distinct+=1;tracks.push(a.track);
             },_=>unreachable!()
         }
@@ -386,7 +461,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
         let copy_bytes=tracks.iter().try_fold(0u64,|sum,t|sum.checked_add((t.times.len()as u64+t.values.len()as u64)*4+128).ok_or("E_LIMIT: composite sample working set"))?;
         b.reserve(copy_bytes)?;
         let composed=tracks.iter().filter(|v|v.path!="weights"&&v.node<nodes).map(|v|{
-            let is_linear=linear.contains(&(v.node,v.path));Curve{track:v.clone(),linear:is_linear}
+            let is_linear=linear.contains(&(v.node,v.path));Curve{track:v.clone(),linear:is_linear,cubic:false}
         }).collect::<Vec<_>>();
         let mut before=rig.clone();let mut after=rig.clone();let pose=vec![QID;rig.joints.len()];
         fn set(rig:&mut Rig,curve:&Curve,t:f64)->Result<()>{
@@ -422,8 +497,9 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     b.reserve(copy_bytes)?;
     let expected=tracks.clone();
     let normalized_linear=linear.iter().map(|&(n,p)|(if n==nodes&&expected.iter().any(|t|t.node==usize::MAX&&t.path==p){usize::MAX}else{n},p)).collect::<BTreeSet<_>>();
-    let result=append_tracks_named(raw,&doc,&j,bin,&rig,tracks,&linear,b,c,
-        |d,z,b,c|exact_readback(d,z,&expected,&normalized_linear,nodes,b,c),"Asterion E04 composed original and K06 motion")?;
+    let normalized_cubic=cubic.iter().map(|&(n,p)|(if n==nodes&&expected.iter().any(|t|t.node==usize::MAX&&t.path==p){usize::MAX}else{n},p)).collect::<BTreeSet<_>>();
+    let result=append_tracks_named_modes(raw,&doc,&j,bin,&rig,tracks,&linear,&cubic,b,c,
+        |d,z,b,c|exact_readback(d,z,&expected,&normalized_linear,&normalized_cubic,nodes,b,c),"Asterion E04 composed original and K06 motion")?;
     let dynamic=if morphs.is_empty(){json!({"status":"not-applicable","sampledOnly":true})}else{
         // This additional independent witness cannot consume an unmetered
         // complete animated model. Preserve existing editable output when
@@ -440,7 +516,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     };
     Ok((result,json!({"schema":"asterion.e04-original-k06-composition/1","frames":frames,"fps":fps,"loop":closed,
         "originalTrackCount":donor_count,"knowledgeTrackCount":knowledge_count,"overlappingTracks":overlap,"distinctTracks":distinct,
-        "finalTracks":expected.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
+        "finalTracks":expected.len(),"retainedCubicMorphTracks":cubic.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
         "actualContinuousCompoundTrajectoryChecks":continuity,"actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"actualDynamicMorphSampledGeometryChecks":dynamic,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
 }
 
@@ -463,13 +539,13 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
             let f=ordinal as f64/97.;
             let rest=qstep([0.,0.,1.],0.2+0.3*f);
             let rotate=|axis:Vec3,angles:[f64;3],times:Vec<f32>|Curve{track:Track{node:3,path:"rotation",width:4,times,
-                values:angles.into_iter().flat_map(|angle|qmul(qstep(axis,angle),rest).map(|v|v as f32)).collect()},linear:true};
+                values:angles.into_iter().flat_map(|angle|qmul(qstep(axis,angle),rest).map(|v|v as f32)).collect()},linear:true,cubic:false};
             // Arbitrary orientations and unequal independently authored
             // key clocks; noncommuting fields, not a particular named rig.
             let a=rotate([1.,0.,0.],[0.12,0.8+0.4*f,-0.25],vec![0.,0.21+f as f32*0.13,1.]);
             let z=rotate([0.,1.,0.],[-0.24,0.9-0.2*f,0.15],vec![0.,0.62-f as f32*0.11,1.]);
             let linear=|axis:f32,times:Vec<f32>,values:[f32;3]|{
-                Curve{track:Track{node:3,path:"scale",width:3,times,values:values.into_iter().flat_map(|v|[v,axis+0.3*v,1.]).collect()},linear:true}
+                Curve{track:Track{node:3,path:"scale",width:3,times,values:values.into_iter().flat_map(|v|[v,axis+0.3*v,1.]).collect()},linear:true,cubic:false}
             };
             let x=linear(0.7,vec![0.,0.34+f as f32*0.2,1.],[0.5+f as f32*0.2,1.5,0.8]);
             let y=linear(0.8,vec![0.,0.76-f as f32*0.2,1.],[1.3,0.61,1.1]);
@@ -478,12 +554,12 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
                 let width=a.track.width;let path=a.track.path;
                 let values=times.iter().map(|t|composed_at(a,z,&r,f64::from(*t),&mut b,&cancel)
                     .and_then(|v|portable_value(path,&v))).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
-                let baseline=Curve{track:Track{node:3,path,times:times.clone(),values,width},linear:true};
+                let baseline=Curve{track:Track{node:3,path,times:times.clone(),values,width},linear:true,cubic:false};
                 let (refined,observed,proof)=compose_overlap(a,z,&r,3,2,&mut b,&cancel)?;
                 assert!(observed&&proof.inserted>0&&proof.qualified_probes>0);
                 assert!(times.iter().all(|t|refined.times.contains(t)));
                 keys+=proof.inserted;
-                let audited=Curve{track:refined,linear:true};
+                let audited=Curve{track:refined,linear:true,cubic:false};
                 for k in 0..257{
                     // Held-out irrationally offset clock probes independent
                     // of both the adaptive selection and local validation.
@@ -504,13 +580,13 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     #[test]fn constant_discrete_pose_preserves_independent_continuous_motion()->Result<()>{
         let signal=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<25);
         let curve=|times:Vec<f32>,x:Vec<f32>,linear|Curve{track:Track{node:0,path:"translation",width:3,
-            times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear};
+            times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear,cubic:false};
         let moving=curve(vec![0.,0.27,1.],vec![0.,1.1,0.2],true);
         let held=curve(vec![0.,0.51,1.],vec![0.4,0.4,0.4],false);
         assert!(continuous_pair(&moving,&held));assert!(continuous_pair(&held,&moving));
         let(merged,observed,_)=compose_overlap(&moving,&held,&[0.;3],3,2,&mut b,&signal)?;
         assert!(observed&&merged.times.contains(&0.51));
-        let actual=Curve{track:merged,linear:true};
+        let actual=Curve{track:merged,linear:true,cubic:false};
         for i in 0..103{
             let time=(i as f64+0.382)/103.;
             assert!((sample(&actual,time)?[0]-sample(&moving,time)?[0]-0.4).abs()<2e-6);
@@ -523,7 +599,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
         let c=AtomicBool::new(false);let mut max_baseline=0f64;let mut max_error=0f64;let mut calls=0usize;
         for trial in 0..32{
             let mut b=Numeric::new(1<<24,1<<30);let f=trial as f32/32.;
-            let joint=|path,width,linear,times,values|Curve{track:Track{node:3,path,width,times,values},linear};
+            let joint=|path,width,linear,times,values|Curve{track:Track{node:3,path,width,times,values},linear,cubic:false};
             let rotate=|angles:[f64;3],axis:Vec3|angles.into_iter().flat_map(|angle|qstep(axis,angle).map(|v|v as f32)).collect();
             let clocks=vec![0.,0.26+0.14*f,1.];let event=0.63-0.09*f;let holds=vec![0.,event,1.];
             let a=joint("rotation",4,true,clocks.clone(),rotate([0.11,0.87,-0.23],[1.,0.2,0.1]));
@@ -538,8 +614,8 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
                 assert!(proof.maximum_bridge_seconds<=f64::from(f32::EPSILON));
                 let old_times=composite_clock(3,2,[&a.track,&z.track].into_iter(),&mut b,&c)?;
                 let old_values=old_times.iter().map(|t|composed_at(a,z,&r,f64::from(*t),&mut b,&c).and_then(|v|portable_value(a.track.path,&v))).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
-                let old=Curve{track:Track{node:3,path:a.track.path,width:a.track.width,times:old_times,values:old_values},linear:false};
-                let updated=Curve{track,linear:true};
+                let old=Curve{track:Track{node:3,path:a.track.path,width:a.track.width,times:old_times,values:old_values},linear:false,cubic:false};
+                let updated=Curve{track,linear:true,cubic:false};
                 for t in (0..199).map(|k|(k as f64+0.6180339887498949)/199.).chain([f64::from(event),f64::from(f32::from_bits(event.to_bits()-1))]){
                     let expected=composed_at(a,z,&r,t,&mut b,&c)?;
                     max_baseline=max_baseline.max(error(a.track.path,&expected,&sample(&old,t)?)?);
@@ -552,10 +628,31 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
         eprintln!("mixed independent laws: 96 trajectories, {calls} held-out/event probes, baseline max error={max_baseline:.9}, portable max error={max_error:.9}");
         Ok(())
     }
+    #[test]fn overlapping_cubic_positional_weights_retain_authored_tangents_and_step_events()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<30);
+        let a=Curve{track:Track{node:0,path:"weights",width:2,times:vec![0.,0.37,1.],
+            values:vec![0.0,0.0,0.1,0.,0.8,-0.1,0.3,0.4,0.3,0.05,-0.6,0.5,0.1,-0.2,0.2,0.1,0.,0.]},linear:false,cubic:true};
+        let linear=Curve{track:Track{node:0,path:"weights",width:2,times:vec![0.,0.63,1.],values:vec![0.,0.,0.2,0.08,0.,0.1]},linear:true,cubic:false};
+        let step=Curve{track:Track{node:0,path:"weights",width:2,times:vec![0.,0.413,0.86,1.],values:vec![0.,0.,0.05,0.13,0.,0.,0.,0.]},linear:false,cubic:false};
+        let mut maximum=0f64;let mut count=0;
+        for z in [&linear,&step]{let(track,contribution,proof)=compose_overlap(&a,z,&[0.;2],3,2,&mut b,&c)?;
+            assert!(contribution&&proof.cubic_retained&&proof.qualified_probes>0);assert_eq!(track.values.len(),track.times.len()*6);
+            let retained=Curve{track,linear:false,cubic:true};
+            for k in 0..397{let t=(k as f64+0.381966011)/397.;let want=composed_at(&a,z,&[0.;2],t,&mut b,&c)?;let actual=error("weights",&want,&sample(&retained,t)?)?;maximum=maximum.max(actual);assert!(actual<=PATH_TOL);count+=1;}
+        }
+        eprintln!("actual mixed cubic coefficient overlaps: {count} held-out probes, maximum error={maximum:.9}");
+        // K06 contribution whose source centers are all rest but real used
+        // tangents create a short sub-frame motion must not be discarded.
+        let zero=Curve{track:Track{node:0,path:"weights",width:1,times:vec![0.,1.],values:vec![0.,0.]},linear:true,cubic:false};
+        let tangent=Curve{track:Track{node:0,path:"weights",width:1,times:vec![0.,1.],values:vec![0.,0.,0.6,-0.6,0.,0.]},linear:false,cubic:true};
+        let (_,observed,proof)=compose_overlap(&zero,&tangent,&[0.],2,1,&mut b,&c)?;assert!(observed&&proof.cubic_retained);
+        let unused=Curve{track:Track{node:0,path:"weights",width:1,times:vec![0.,1.],values:vec![0.6,0.,0.,0.,0.,0.6]},linear:false,cubic:true};
+        assert!(!curve_contributes(&unused,&[0.]));Ok(())
+    }
     #[test]fn compound_scale_rejects_an_unobserved_singular_crossing()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<24);
         let source=|x:Vec<f32>|Curve{track:Track{node:0,path:"scale",width:3,times:vec![0.,1.],
-            values:x.into_iter().flat_map(|v|[v,1.,1.]).collect()},linear:true};
+            values:x.into_iter().flat_map(|v|[v,1.,1.]).collect()},linear:true,cubic:false};
         let a=source(vec![-0.8,1.2]);let z=source(vec![1.,1.]);
         assert!(compose_overlap(&a,&z,&[1.;3],3,2,&mut b,&c).is_err());
         Ok(())
@@ -563,7 +660,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     #[test]fn overlapping_motion_retains_subframe_authored_and_knowledge_events()->Result<()>{
         let signal=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<28);
         let curve=|times:Vec<f32>,x:Vec<f32>,linear|Curve{track:Track{node:0,path:"translation",width:3,
-            times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear};
+            times,values:x.into_iter().flat_map(|x|[x,0.,0.]).collect()},linear,cubic:false};
         let original=curve(vec![0.,0.125,0.25,1.],vec![0.,2.,0.,0.],true);
         let knowledge=curve(vec![0.,0.375,0.5,1.],vec![0.,3.,0.,0.],false);
         let (track,contribution,_)=compose_overlap(&original,&knowledge,&[0.;3],3,2,&mut b,&signal)?;
@@ -571,7 +668,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
         for (clock,value) in [(0.,0.),(0.125,2.),(0.25,0.),(0.375,3.),(0.5,0.),(1.,0.)]{
             let i=track.times.iter().position(|&t|t==clock).unwrap();assert_eq!(track.values[i*3],value);
         }
-        let actual=Curve{track,linear:true};
+        let actual=Curve{track,linear:true,cubic:false};
         for i in 0..103{
             let time=(i as f64+0.382)/103.;
             assert!((sample(&actual,time)?[0]-sample(&original,time)?[0]-sample(&knowledge,time)?[0]).abs()<2e-6);

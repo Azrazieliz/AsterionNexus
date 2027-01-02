@@ -1,0 +1,38 @@
+name: Reuse the exact qualified host FFI diagnostic library
+on:
+  push:
+    branches: [dot/nexus-final-consolidation-20270101]
+permissions:
+  contents: read
+jobs:
+  exact-cached-host-library:
+    if: contains(github.event.head_commit.message, '[intelligence-host-reuse-62f0ff4]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      QUALIFIED_NATIVE_TREE: 799a9c15302624dbcb59870b1e505581fb39a26d
+    steps:
+      # No source checkout, compiler, Android tasks or APK. Reuse exactly
+      # the previously compiled, locally qualified host-only ELF.
+      - uses: actions/cache/restore@v4
+        id: restore
+        with:
+          path: ${{ runner.temp }}/nexus-native-ffi
+          key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ env.QUALIFIED_NATIVE_TREE }}
+      - name: Confirm cached exact tree and native library bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.restore.outputs.cache-hit }}" = true
+          cd "$RUNNER_TEMP/nexus-native-ffi"
+          test "$(cat native-tree.txt)" = "$QUALIFIED_NATIVE_TREE"
+          sha256sum --check library.sha256
+          test -s libasterion_store.so
+          file libasterion_store.so
+          printf 'Exact 62f0ff4 host diagnostic library only. No Android execution, installation, or APK.\n' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-host-ffi-62f0ff4-exact
+          path: ${{ runner.temp }}/nexus-native-ffi/
+          if-no-files-found: error
+          retention-days: 7

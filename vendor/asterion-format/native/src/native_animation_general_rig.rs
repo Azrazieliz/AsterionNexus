@@ -2117,6 +2117,40 @@ mod tests{
         assert!(error.to_string().contains("newly collapses actual morph/skin surface face"),"{error}");
         Ok(())
     }
+    #[test]fn cubic_original_morph_retargets_and_composes_with_exact_portable_readback()->Result<()>{
+        let c=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        let offset=bin.len();for v in [0f32,0.,0.,0.,0.,0.,0.,0.,0.2]{bin.extend(v.to_le_bytes());}
+        let view=j["bufferViews"].as_array().unwrap().len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+        let accessor=j["accessors"].as_array().unwrap().len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0.2]}));
+        for p in j["meshes"][0]["primitives"].as_array_mut().unwrap(){p["targets"]=json!([{"POSITION":accessor}]);}
+        j["meshes"][0]["weights"]=json!([0.1]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let mut b=Numeric::new(1<<28,1<<34);let receiver=crate::owned_codec::pack_glb(&j,&bin,&mut b,&c)?;
+        let glb=gltf::binary::Glb::from_slice(&receiver)?;let bin=glb.bin.as_deref().unwrap();let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&receiver,&glb.json,bin,None,&mut b,&c)?;let rig=Rig::read(&doc,&meta,bin,&mut b,&c)?;
+        let authored=Track{node:0,path:"weights",width:1,times:vec![0.,0.4,1.],values:vec![0.05,0.1,0.5,0.15,0.25,-0.2,0.2,0.1,0.07]};let cubic=BTreeSet::from([(0,"weights")]);
+        let source=append_tracks_named_modes(&receiver,&doc,&meta,bin,&rig,vec![authored.clone()],&BTreeSet::new(),&cubic,&mut b,&c,|_,_,_,_|Ok(()),"authored cubic morph")?;
+        let(retargeted,report)=retarget::produce(&receiver,&source,Some(0),3,2,false,&mut b,&c)?;
+        assert_eq!(report["motion"]["editableContinuity"]["cubicMorphTracks"],1);
+        let g=gltf::binary::Glb::from_slice(&retargeted)?;let bytes=g.bin.as_deref().unwrap();let d=gltf::Gltf::from_slice(&retargeted)?.document;let ch=d.animations().last().unwrap().channels().next().unwrap();assert_eq!(ch.sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
+        let read=ch.reader(|_|Some(bytes));let keys=read.read_inputs().unwrap().collect::<Vec<_>>();let vals=match read.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::MorphTargetWeights(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("actual cubic weight accessor")};
+        assert_eq!(keys,authored.times);assert_eq!(vals,authored.values);
+        let node=doc.nodes().find(|n|n.name()==Some("root")).unwrap().index();let rest=rig.animated[node].unwrap().translation.map(|v|v as f32);let mut peak=rest;peak[0]+=0.043;
+        let travel=Track{node,path:"translation",width:3,times:vec![0.,0.5,1.],values:rest.into_iter().chain(peak).chain(rest).collect()};
+        let selected=append_tracks_checked(&receiver,&doc,&meta,bin,&rig,vec![travel],&BTreeSet::from([(node,"translation")]),&mut b,&c,|_,_,_,_|Ok(()))?;
+        let(distinct,proof)=motion_composition::compose(&receiver,&retargeted,&selected,3,2,false,&mut b,&c)?;assert_eq!(proof["retainedCubicMorphTracks"],1);
+        let g=gltf::binary::Glb::from_slice(&distinct)?;assert!(g.bin.as_deref().unwrap().starts_with(bin));let actual=gltf::Gltf::from_slice(&distinct)?.document;
+        let ch=actual.animations().last().unwrap().channels().find(|ch|ch.target().property()==gltf::animation::Property::MorphTargetWeights).unwrap();assert_eq!(ch.sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
+        let read=ch.reader(|_|g.bin.as_deref());assert_eq!(read.read_inputs().unwrap().collect::<Vec<_>>(),keys);
+        let values=match read.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::MorphTargetWeights(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("actual cubic morph accessor")};assert_eq!(values,vals);
+        let added=Track{node:0,path:"weights",width:1,times:vec![0.,0.413,0.86,1.],values:vec![0.1,0.18,0.1,0.1]};
+        let selected=append_tracks_checked(&receiver,&doc,&meta,bin,&rig,vec![added.clone()],&BTreeSet::new(),&mut b,&c,|_,_,_,_|Ok(()))?;
+        let(compound,proof)=motion_composition::compose(&receiver,&retargeted,&selected,3,2,false,&mut b,&c)?;
+        assert_eq!(proof["retainedCubicMorphTracks"],1);assert_eq!(proof["actualContinuousCompoundTrajectoryChecks"][0]["retainedCubicMorphLaw"],true);
+        let g=gltf::binary::Glb::from_slice(&compound)?;let data=g.bin.as_deref().unwrap();let (d,actual_meta,_)=crate::scene_asset::reopen_editable_glb_document(&compound,&g.json,data,None,&mut b,&c)?;assert_eq!(actual_meta["meshes"],meta["meshes"]);assert_eq!(actual_meta["skins"],meta["skins"]);
+        let channel=d.animations().last().unwrap().channels().next().unwrap();let r=channel.reader(|_|Some(data));let times=r.read_inputs().unwrap().collect::<Vec<_>>();let output=match r.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::MorphTargetWeights(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("actual compound cubic weights")};assert_eq!(channel.sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
+        for k in 0..127{let t=(k as f64+0.381966)/127.;let a=crate::scene_asset::sample_portable_cubic_weights(&keys,&vals,1,t)?[0];let z=crate::scene_asset::sample_portable_pose(&added.times,&added.values,1,false,false,t)?[0];let actual=crate::scene_asset::sample_portable_cubic_weights(&times,&output,1,t)?[0];assert!((actual-(a+z-0.1)).abs()<2e-6);}
+        Ok(())
+    }
     #[test]fn mixed_original_morph_and_skeletal_curves_verify_combined_actual_deformation()->Result<()>{
         let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
         let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();

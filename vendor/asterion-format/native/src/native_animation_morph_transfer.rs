@@ -135,19 +135,32 @@ fn correspond_bases(a:&Shape,z:&Shape,active:&BTreeSet<usize>,relation:Option<&c
     }
     Ok(Some(rows))
 }
-fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->Vec<f64>{
-    let factor=if scheme=="CUBICSPLINE"{3}else{1};let at=|i:usize,k:usize|f64::from(values[(i*factor+usize::from(factor==3))*width+k]);
+fn sample_vector(times:&[f32],values:&[f32],width:usize,scheme:&str,time:f64)->Result<Vec<f64>>{
+    let actual=if scheme=="CUBICSPLINE"{crate::scene_asset::sample_portable_cubic_weights(times,values,width,time)?}
+        else{crate::scene_asset::sample_portable_pose(times,values,width,false,scheme=="LINEAR",time)?};
+    Ok(actual.into_iter().map(f64::from).collect())
+}
+/// Exact Hermite derivative of the independently authored physical weight
+/// law. Interior trims retain their derivative; outside the authored range
+/// the source is constant. At a genuine key, preserve each authored side.
+pub(super) fn cubic_tangent(times:&[f32],values:&[f32],width:usize,time:f64,outgoing:bool)->Result<Vec<f64>>{
+    let stride=width.checked_mul(3).ok_or("E_LIMIT: actual cubic weight stride")?;
+    if width==0||times.is_empty()||times.len().checked_mul(stride)!=Some(values.len()){return Err("E_SHAPE: actual cubic tangent roster".into())}
     let upper=times.partition_point(|v|f64::from(*v)<=time);
-    if upper==0{return (0..width).map(|k|at(0,k)).collect();}
-    if upper==times.len()||scheme=="STEP"{return (0..width).map(|k|at(upper-1,k)).collect();}
-    let i=upper-1;let dt=f64::from(times[upper])-f64::from(times[i]);let u=(time-f64::from(times[i]))/dt;
-    (0..width).map(|k|{
-        let a=at(i,k);let z=at(upper,k);
-        if scheme=="LINEAR"{a*(1.-u)+z*u}else{
-            let m=f64::from(values[(i*3+2)*width+k]);let n=f64::from(values[upper*3*width+k]);let u2=u*u;let u3=u2*u;
-            a*(2.*u3-3.*u2+1.)+m*dt*(u3-2.*u2+u)+z*(-2.*u3+3.*u2)+n*dt*(u3-u2)
-        }
-    }).collect()
+    if upper==0{return Ok(vec![0.;width])}
+    let lower=upper-1;
+    if f64::from(times[lower])==time{
+        let start=lower*stride+if outgoing{2*width}else{0};return Ok(values[start..start+width].iter().copied().map(f64::from).collect());
+    }
+    if upper==times.len(){return Ok(vec![0.;width])}
+    let dt=f64::from(times[upper])-f64::from(times[lower]);if !dt.is_finite()||dt<=0.{return Err("E_CLOCK: distinct source cubic tangent keys".into())}
+    let u=(time-f64::from(times[lower]))/dt;let u2=u*u;
+    let result=(0..width).map(|i|{
+        let a=f64::from(values[lower*stride+width+i]);let z=f64::from(values[upper*stride+width+i]);
+        let m=f64::from(values[lower*stride+2*width+i]);let n=f64::from(values[upper*stride+i]);
+        (6.*u2-6.*u)*(a-z)/dt+(3.*u2-4.*u+1.)*m+(3.*u2-2.*u)*n
+    }).collect::<Vec<_>>();
+    if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original cubic morph tangent".into())}Ok(result)
 }
 pub(super) struct Motion{
     source:usize,target:usize,source_default:Vec<f32>,target_default:Vec<f32>,mapping:Vec<(usize,usize,f64)>,
@@ -240,40 +253,57 @@ impl Motion{
             mapping,surface_witnesses,surface_alignment,basis_fit,times,values,scheme,baseline,track:Track{node:z.node,path:"weights",times:vec![],values:vec![],width:z.default.len()}}))
     }
     pub(super) fn target_node(&self)->usize{self.track.node}
+    pub(super) fn coefficient_work(&self)->u64{(self.track.width as u64).saturating_mul(64).saturating_add((self.mapping.len()as u64).saturating_mul(32))}
     pub(super) fn agrees(&self,a:&[f32],z:&[f32])->bool{
         a.len()==z.len()&&a.iter().zip(z).all(|(&x,&y)|x.is_finite()&&y.is_finite()&&
             (f64::from(x)-f64::from(y)).abs()<=EPS*(1.+f64::from(x.abs().max(y.abs()))))
     }
     pub(super) fn preserved_curve(&self,lo:f64,hi:f64,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Track,&'static str)>>{
-        if !matches!(self.scheme,"LINEAR"|"STEP"){return Ok(None);}
+        if !matches!(self.scheme,"LINEAR"|"STEP"|"CUBICSPLINE"){return Ok(None);}
         let duration=(frames-1)as f64/fps as f64;
         let mut keys=vec![lo];keys.extend(self.times.iter().map(|&v|f64::from(v)).filter(|&v|v>lo&&v<hi));keys.push(hi);
-        b.reserve((keys.len()as u64).checked_mul((self.track.width as u64+1)*8).ok_or("E_LIMIT: actual editable morph key retention")?)?;
+        let factor=if self.scheme=="CUBICSPLINE"{3}else{1};
+        b.reserve((keys.len()as u64).checked_mul((self.track.width as u64).checked_mul(factor).and_then(|n|n.checked_add(1)).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: actual editable morph key width")?).ok_or("E_LIMIT: actual editable morph key retention")?)?;
         let mut track=Track{node:self.track.node,path:"weights",times:vec![],values:vec![],width:self.track.width};
         for &t in &keys{
-            b.charge(self.track.width as u64*64,c)?;
+            b.charge(self.coefficient_work().saturating_mul(if self.scheme=="CUBICSPLINE"{3}else{1}),c)?;
             let clock=retarget::clock_portable((t-lo)/(hi-lo)*duration,self.scheme=="STEP"&&t<hi);
             if !clock.is_finite()||track.times.last().is_some_and(|&v|clock<=v){return Ok(None);}
             let mut values=self.values(t)?;
             if closed&&t==hi{
                 let first=self.values(lo)?;if !self.agrees(&values,&first){return Ok(None);}values=first;
             }
-            track.times.push(clock);track.values.extend(values);
+            track.times.push(clock);
+            if self.scheme=="CUBICSPLINE"{
+                let first=f64::from(self.times[0]);let last=f64::from(*self.times.last().unwrap());
+                let incoming=if t==first&&lo<first{vec![0.;self.track.width]}else{self.tangent(t,false,(hi-lo)/duration)?};
+                let outgoing=if t==last&&hi>last{vec![0.;self.track.width]}else{self.tangent(t,true,(hi-lo)/duration)?};
+                track.values.extend(incoming);track.values.extend(values);track.values.extend(outgoing);
+            }else{track.values.extend(values);}
         }
         let source=|time:f64|self.values(lo+(hi-lo)*(time/duration).clamp(0.,1.));
         for frame in 0..frames{
-            b.charge(self.track.width as u64*64,c)?;let time=frame as f64/fps as f64;
+            b.charge(self.coefficient_work().saturating_mul(if self.scheme=="CUBICSPLINE"{3}else{1}),c)?;let time=frame as f64/fps as f64;
             let expected=if closed&&frame==frames-1{self.values(lo)?}else{source(time)?};
             if !self.agrees(&retarget::portable_sample(&track,self.scheme,time)?,&expected){return Ok(None);}
         }
         for pair in track.times.windows(2){
-            b.charge(self.track.width as u64*64,c)?;let time=(f64::from(pair[0])+f64::from(pair[1]))*0.5;
-            if !self.agrees(&retarget::portable_sample(&track,self.scheme,time)?,&source(time)?){return Ok(None);}
+            let fractions:&[f64]=if self.scheme=="CUBICSPLINE"{&[0.2,0.5,0.8]}else{&[0.5]};
+            for &u in fractions{b.charge(self.coefficient_work().saturating_mul(if self.scheme=="CUBICSPLINE"{3}else{1}),c)?;let time=f64::from(pair[0])+(f64::from(pair[1])-f64::from(pair[0]))*u;
+                if !self.agrees(&retarget::portable_sample(&track,self.scheme,time)?,&source(time)?){return Ok(None);}
+            }
         }
         Ok(Some((track,self.scheme)))
     }
+    fn tangent(&self,time:f64,outgoing:bool,clock_ratio:f64)->Result<Vec<f32>>{
+        let source=cubic_tangent(&self.times,&self.values,self.source_default.len(),time,outgoing)?;
+        let mut result=vec![0f64;self.target_default.len()];
+        for &(s,t,r)in &self.mapping{result[t]+=r*source[s]*clock_ratio;}
+        let result=result.into_iter().map(|x|x as f32).collect::<Vec<_>>();
+        if result.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: transformed portable cubic morph tangent".into())}Ok(result)
+    }
     pub(super) fn values(&self,time:f64)->Result<Vec<f32>>{
-        let source=sample_vector(&self.times,&self.values,self.source_default.len(),self.scheme,time);
+        let source=sample_vector(&self.times,&self.values,self.source_default.len(),self.scheme,time)?;
         let mut out=self.target_default.iter().copied().map(f64::from).collect::<Vec<_>>();
         // Independent source directions can contribute to one receiving
         // physical basis. Sum all deltas relative to the original target
