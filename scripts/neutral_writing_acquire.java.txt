@@ -44,8 +44,8 @@ class NeutralWritingAcquire {
             step(dir,spans,key,request,requestProof,1,maximum);
             return;
         }
-        boolean reopen=args[1].equals("reopen");
-        need(args[1].equals("resume")||reopen,"Unknown isolated test phase");
+        boolean reopen=args[1].equals("reopen"),verify=args[1].equals("verify"),continuing=args[1].equals("continue");
+        need(args[1].equals("resume")||reopen||verify||continuing,"Unknown isolated test phase");
         KeyFactory f=KeyFactory.getInstance("EC");
         KeyPair key=new KeyPair(f.generatePublic(new X509EncodedKeySpec(read(dir,"test-only-key.spki"))),
             f.generatePrivate(new PKCS8EncodedKeySpec(read(dir,"test-only-key.pkcs8"))));
@@ -70,10 +70,23 @@ class NeutralWritingAcquire {
             System.out.println("Existing signed numerical terminal verified and independently re-lowered; no optimizer replay or publication");
             return;
         }
-        // Fresh process independently verifies the actual persisted cursor.
-        InitialAcquisition.verifyStored(request,requestProof,read(dir,"progress-1.json"),
-            read(dir,"progress-1.sig"),key.getPublic(),spans,maximum);
-        for(int i=2;i<=slices;i++)step(dir,spans,key,request,requestProof,i,maximum);
+        // A stopped process may have a later *fully signed* cursor. Verify
+        // that exact persisted checkpoint in the fresh native runtime, never
+        // create a new key, rewind to slice one, or overwrite an orphan.
+        int retained=1;
+        if(verify||continuing){
+            need(args.length==5,"Exact retained signed cursor index required");
+            retained=Integer.parseInt(args[4]);need(retained>=1&&retained<=slices,"Invalid retained cursor index");
+        }
+        InitialAcquisition.verifyStored(request,requestProof,read(dir,"progress-"+retained+".json"),
+            read(dir,"progress-"+retained+".sig"),key.getPublic(),spans,maximum);
+        System.out.println("Existing signed numerical checkpoint "+retained+" independently verified");
+        if(verify)return;
+        // Every subsequent slot must be free before any optimizer step: a
+        // later persisted cursor or orphan must not be repaired by replay.
+        for(int i=retained+1;i<=slices;i++)need(!new File(dir,"progress-"+i+".json").exists()&&!new File(dir,"progress-"+i+".sig").exists(),
+                "A later or partially recorded cursor must be reconciled before resuming; no optimizer replay");
+        for(int i=retained+1;i<=slices;i++)step(dir,spans,key,request,requestProof,i,maximum);
         byte[] progress=read(dir,"progress-"+slices+".json"),proof=read(dir,"progress-"+slices+".sig");
         InitialAcquisition.verifyStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum);
         // Optional E09 source method holdout is separately signed and enters

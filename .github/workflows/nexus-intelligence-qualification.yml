@@ -367,7 +367,6 @@ jobs:
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
               ordinary_optional_continuous_translation_rejects_actual_hidden_stage_crossing
-              original_nonjoint_cubic_scene_pose_reaches_actual_skinned_hierarchy_at_subframe_times
               semantic_page_exposure_marker_is_exact_paged_custody
               calibration_requires_agreement_and_rejects_bad_cohort_without_losing_old_acceptances
               native_dispatch_composes_signed_observed_japanese_fragments_without_numerical_score
@@ -467,6 +466,25 @@ jobs:
             fi
             rm -f "$log"
           done
+          # This existing ignored regression requires two actual independently
+          # authored neutral sources, not a synthetic substitute. Both are
+          # already retained, licensed and SHA-pinned in the source inventory.
+          if [[ "$GITHUB_REF_NAME" == 'dot/nexus-final-consolidation-20270101' ]]; then
+            export ASTERION_TEST_SIMPLE_SKIN_GLB="$GITHUB_WORKSPACE/app/src/main/assets/asterion/animation-neutral-originals-v1/SimpleSkin-derived.glb"
+            export ASTERION_TEST_INTERPOLATION_GLB="$GITHUB_WORKSPACE/app/src/main/assets/asterion/geometry-neutral-originals-v1/InterpolationTest.glb"
+            printf '%s  %s\n' 7d803097376581e57a933164283232e608a3aa33a15963f116ea17237d022b46 "$ASTERION_TEST_SIMPLE_SKIN_GLB" a86eb331b4a083715e75fe19a1f747eac5692d5b9ff120f1eaa457c23ba72bca "$ASTERION_TEST_INTERPOLATION_GLB" | sha256sum --check --strict
+            log="$(mktemp)"
+            test=original_nonjoint_cubic_scene_pose_reaches_actual_skinned_hierarchy_at_subframe_times
+            if "$NEXUS_NATIVE_TEST_BINARY" "$test" --ignored --test-threads=1 2>&1 | tee "$log" &&
+              grep -Eq '^running 1 test$' "$log" &&
+              grep -Eq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"; then
+              echo "PASS with exact authored GLB sources: $test" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "FAIL with exact authored GLB sources: $test" >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+            rm -f "$log"
+          fi
           exit "$status"
       - name: Pin the precise native FFI build tree
         if: ${{ !cancelled() && steps.native_typecheck.outcome == 'success' }}
