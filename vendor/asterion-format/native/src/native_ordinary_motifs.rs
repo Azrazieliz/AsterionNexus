@@ -1748,8 +1748,14 @@ fn joint_qualification_refs(concept:&str,study:&[&SemanticBag],held:&[&SemanticB
     let mut union_study=std::collections::BTreeMap::<String,GroupScore>::new();
     let mut union_held=std::collections::BTreeMap::<String,GroupScore>::new();
     // The full serving union is an additional statistical comparison, not
-    // merely a collection of individually acceptable decisions.
-    for model in proposals{
+    // merely a collection of individually acceptable decisions. Measure
+    // the fixed incumbent on exactly these fresh source rows BEFORE any
+    // proposed mode contributes. A later appended ordinary mode must meet
+    // the same nonregression rule as the dedicated relative challenger.
+    let counts=|rows:&BTreeMap<String,GroupScore>|rows.values().fold((0u64,0u64,0u64,0u64),|mut r,row|{
+        if row.1{r.0+=1;r.1+=u64::from(row.2>=0.5)}else{r.2+=1;r.3+=u64::from(row.2>=0.5)}r});
+    let mut incumbent=None;
+    for (ordinal,model) in proposals.into_iter().enumerate(){
         let(direction,bits,dimension,scope)=key(model)?;let cutoff=f64::from_bits(bits);
         let center=decode(&json!(direction),dimension,b,c)?;
         if study.iter().chain(fresh_held.iter()).any(|v|scope.rows(v).is_none_or(|rows|rows.d!=dimension)){return Ok(None)}
@@ -1759,6 +1765,10 @@ fn joint_qualification_refs(concept:&str,study:&[&SemanticBag],held:&[&SemanticB
         let study_confounds=confounders(&ss,concept,cutoff,b,c)?;let held_confounds=confounders(&hs,concept,cutoff,b,c)?;
         let coverage=ss.iter().filter(|row|row.1&&row.2>=cutoff).map(|row|row.0.clone()).collect::<Vec<_>>();
         accumulate_union(&mut union_study,&ss,cutoff,b,c)?;accumulate_union(&mut union_held,&hs,cutoff,b,c)?;
+        if ordinal+1==prior_count{
+            b.charge((union_study.len()as u64).checked_add(union_held.len()as u64).ok_or("E_LIMIT: incumbent comparison roster")?,c)?;
+            incumbent=Some((counts(&union_study),counts(&union_held)));
+        }
         if sr.0<2||sr.2<2||hr.0<2||hr.2<2{return Ok(None)}
         let logarithm=(40.*(multiplicity+1)as f64).ln();
         let adjusted=lift(hr)-(logarithm/(2.*hr.0 as f64)).sqrt()-(logarithm/(2.*hr.2 as f64)).sqrt();
@@ -1796,11 +1806,29 @@ fn joint_qualification_refs(concept:&str,study:&[&SemanticBag],held:&[&SemanticB
     let union_adjusted=lift(hr)-(logarithm/(2.*hr.0 as f64)).sqrt()-(logarithm/(2.*hr.2 as f64)).sqrt();
     if conservative_lift(sr)<=0.||union_adjusted<=0.||!confounders(&us,concept,0.5,b,c)?.is_empty()||
         !confounders(&uh,concept,0.5,b,c)?.is_empty(){return Ok(None)}
+    let expansion=if require_expansion&&prior_count>0{
+        let Some((a,z))=incumbent else{return Err("E_INVARIANT: retained semantic incumbent comparison".into())};
+        let comparable=|old:(u64,u64,u64,u64),new:(u64,u64,u64,u64)|
+            old.0==new.0&&old.2==new.2&&new.1>=old.1&&new.3<=old.3;
+        // Missing target tags remain unknown, not semantic negatives.
+        // Nevertheless an optional extension must NOT add new matched
+        // target-unlabelled groups on the identical fresh roster, or claim
+        // progress when it only repackages the existing decisions.
+        // No additional target-unlabelled detection can be hidden by a
+        // prolific artist's aggregate because the fixed union only adds hits.
+        if !comparable(a,sr)||!comparable(z,hr)||hr.1<=z.1{return Ok(None)}
+        true
+    }else{false};
     for model in &mut combined{
         model["qualification"]["jointPriorIds"]=json!(prior_ids.iter().collect::<Vec<_>>());
         model["qualification"]["jointUnionStudy"]=contrast_wire(sr);
         model["qualification"]["jointUnionHeld"]=contrast_wire(hr);
         model["qualification"]["jointUnionAdjustedConservativeLift"]=json!(union_adjusted);
+        if expansion{let (a,z)=incumbent.unwrap();
+            model["qualification"]["jointExpansionNonregressing"]=json!(true);
+            model["qualification"]["jointIncumbentStudy"]=contrast_wire(a);
+            model["qualification"]["jointIncumbentHeld"]=contrast_wire(z);
+        }
     }
     Ok(Some((json!(combined),prior_ids.into_iter().collect())))
 }
@@ -2558,6 +2586,9 @@ mod tests{
             assert_eq!(model["qualification"]["admitted"],true);
             assert_eq!(model["qualification"]["studySelectedModeCount"],2);
             assert_eq!(model["qualification"]["freshJointHeldOnly"],true);
+            assert_eq!(model["qualification"]["jointExpansionNonregressing"],true);
+            assert!(model["qualification"]["jointUnionHeld"]["positiveMatches"].as_u64().unwrap()>model["qualification"]["jointIncumbentHeld"]["positiveMatches"].as_u64().unwrap());
+            assert_eq!(model["qualification"]["jointUnionHeld"]["unlabeledMatches"],model["qualification"]["jointIncumbentHeld"]["unlabeledMatches"]);
             assert!(model["qualification"]["jointUnionAdjustedConservativeLift"].as_f64().unwrap()>0.);
             assert!(model["heldSources"].as_array().unwrap().iter().any(|pin|pin==&old["heldSources"][0]));
         }
@@ -2598,6 +2629,16 @@ mod tests{
         assert!(joint_qualification("concept-local",&study,&reused,&prior,&next,&mut b,&c)?.is_none());
         let impossible=vec![json!({"direction":"00007f","cutoff":0.8,"dimension":3})];
         assert!(joint_qualification("concept-local",&study,&held,&prior,&impossible,&mut b,&c)?.is_none());
+        // One newly matched target-unlabelled group in a genuinely fresh
+        // held cohort is enough to withhold an OPTIONAL extension even
+        // though it still adds many actual recorded positives. Preserve
+        // the incumbent and let another independent contrast cohort decide.
+        let mut confounded=current.clone();let extra=confounded.iter_mut().find(|row|row["partition"]=="held"&&row["topics"]==json!(["different-known"])&&row["projection"]["regions"][0]["direction"].as_str().is_some_and(|s|s.starts_with("0081"))).expect("held control with negative second direction");
+        let projection=rows(vec![0.,1.,0.,-0.123,-0.233,1.,0.,0.,1.],&mut b,&c)?;
+        *extra=semantic_original(70000,"held",projection,&["different-known"],"fresh-held");
+        let bags=semantic_bags(&json!({"concept":"concept-local","sources":confounded}),&mut b,&c)?;
+        let study=bags.iter().filter(|v|!v.held()).collect::<Vec<_>>();let held=bags.iter().filter(|v|v.held()).collect::<Vec<_>>();
+        assert!(joint_qualification("concept-local",&study,&held,&prior,&next,&mut b,&c)?.is_none());
         Ok(())
     }
     #[test]fn weak_semantic_does_not_invent_identifiability_or_use_held_to_fit()->Result<()>{

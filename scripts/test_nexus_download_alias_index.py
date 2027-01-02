@@ -61,4 +61,18 @@ class AliasIndex(unittest.TestCase):
         self.assertEqual(self.matches('Corrected'),[9000])
         self.assertEqual(self.matches('Newest'),[10001])
         self.assertEqual(self.matches('"actual-handle"'),[])
+    def test_million_row_high_frontier_uses_rowid_range_not_catalogue_rescan(self):
+        # Actual SQLite rowid keyset at far end. Bulk insert before adding
+        # FTS triggers simulates an existing catalogue migration.
+        for t in ("works_media_alias_insert","works_media_alias_update","works_media_alias_delete"):
+            self.db.execute("DROP TRIGGER "+t)
+        self.db.execute("""WITH RECURSIVE n(i) AS (SELECT 10001 UNION ALL SELECT i+1 FROM n WHERE i<1000000)
+            INSERT INTO works SELECT CAST(i AS TEXT),CASE WHEN i=999998 THEN '{"artistName":"FarCreator"}' ELSE '{}' END FROM n""")
+        self.db.execute(literal("ADVANCE"),(999900,0))
+        plan=self.db.execute("EXPLAIN QUERY PLAN "+literal("PAGE"),(999900,128)).fetchall()
+        self.assertTrue(any("INTEGER PRIMARY KEY" in p[3] and "rowid>?" in p[3] for p in plan),plan)
+        self.assertTrue(self.page(128))
+        self.assertEqual(self.matches("FarCreator"),[999998])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM works").fetchone()[0],1000000)
+        self.assertEqual(self.db.execute(literal("CURSOR")).fetchone(),(1000000,1))
 if __name__=='__main__':unittest.main()

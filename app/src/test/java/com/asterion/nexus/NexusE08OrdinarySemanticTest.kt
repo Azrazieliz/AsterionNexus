@@ -108,7 +108,8 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.79,0.9))))
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.8,0.9,4))))
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),listOf(model("7f0000",0.8,0.1))))
-        assertTrue(NexusE08OrdinarySemantic.replacesBank(listOf(common,rare),listOf(stronger,rare,distinct)))
+        assertTrue(NexusE08OrdinarySemantic.replacesBank(listOf(common,rare),listOf(stronger,rare)))
+        assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common,rare),listOf(stronger,rare,distinct)))
         assertFalse(NexusE08OrdinarySemantic.replacesBank(listOf(common),emptyList()))
         assertTrue(NexusE08OrdinarySemantic.replacesBank(emptyList(),listOf(distinct)))
     }
@@ -118,13 +119,23 @@ class NexusE08OrdinarySemanticTest {
         val novel=model("00007f",0.9,0.3)
         val prior=listOf(common,rare)
         val ids=prior.map(NexusCorpusProtocol::digest).toSet()
+        fun counts(matches:Int,unlabelled:Int)=JSONObject().put("positiveGroups",8).put("positiveMatches",matches)
+            .put("unlabeledGroups",8).put("unlabeledMatches",unlabelled)
         fun joint(m:JSONObject)=JSONObject(m.toString()).apply{
             getJSONObject("qualification").put("jointFixedModeRequalification",true).put("freshJointHeldOnly",true)
                 .put("heldAdjustedConservativeLift",0.05).put("jointUnionAdjustedConservativeLift",0.02)
-                .put("jointPriorIds",org.json.JSONArray(ids.toList()))
+                .put("jointPriorIds",org.json.JSONArray(ids.toList())).put("jointExpansionNonregressing",true)
+                .put("jointIncumbentStudy",counts(5,1)).put("jointUnionStudy",counts(7,1))
+                .put("jointIncumbentHeld",counts(5,1)).put("jointUnionHeld",counts(7,1))
         }
         val combined=listOf(joint(common),joint(rare),joint(novel))
         assertTrue(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,ids))
+        val extraControl=combined.map{JSONObject(it.toString()).apply{getJSONObject("qualification").put("jointUnionHeld",counts(7,2))}}
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,extraControl,ids))
+        val noGain=combined.map{JSONObject(it.toString()).apply{getJSONObject("qualification").put("jointUnionHeld",counts(5,1))}}
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,noGain,ids))
+        val missing=combined.map{JSONObject(it.toString()).apply{getJSONObject("qualification").remove("jointIncumbentHeld")}}
+        assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,missing,ids))
         assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined.drop(1),ids))
         assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,setOf(sha(999))))
         assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,listOf(common,rare,novel),ids))

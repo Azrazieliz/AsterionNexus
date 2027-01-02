@@ -649,14 +649,37 @@ internal object NexusE08OrdinarySemantic {
         return false
     }
     internal fun replacesBank(prior:List<JSONObject>,next:List<JSONObject>):Boolean=
-        next.isNotEmpty()&&(prior.isEmpty()||prior.all{old->next.any{comparableMode(old,it)}})
-    internal fun jointlyReplacesBank(prior:List<JSONObject>,next:List<JSONObject>,ids:Set<String>):Boolean=
-        prior.isNotEmpty()&&ids==prior.map(p::digest).toSet()&&next.isNotEmpty()&&
-            next.all{model->model.optJSONObject("qualification")?.let{q->
-                q.optBoolean("admitted")&&q.optBoolean("jointFixedModeRequalification")&&q.optBoolean("freshJointHeldOnly")&&
-                    q.optDouble("heldAdjustedConservativeLift",-1.0)>0.0&&q.optDouble("jointUnionAdjustedConservativeLift",-1.0)>0.0&&
-                    q.optJSONArray("jointPriorIds")?.let{a->a.length()==ids.size&&(0 until a.length()).map(a::getString).toSet()==ids}==true
-            }==true}&&prior.all{old->next.any{sameServingMode(old,it)}}
+        next.isNotEmpty()&&(prior.isEmpty()||prior.all{old->next.any{comparableMode(old,it)}}&&
+            next.all{fresh->prior.any{sameServingMode(it,fresh)}})
+    private fun expansionReceipt(q:JSONObject):Boolean{
+        if(q.opt("jointExpansionNonregressing")!=true)return false
+        data class Counts(val positive:Long,val matched:Long,val unlabelled:Long,val unlabelledMatched:Long)
+        fun counts(key:String):Counts?=runCatching{
+            val row=q.getJSONObject(key)
+            fun number(name:String):Long=when(val value=row.get(name)){is Int->value.toLong();is Long->value;else->error("Non-integral semantic source count")}
+            Counts(number("positiveGroups"),number("positiveMatches"),number("unlabeledGroups"),number("unlabeledMatches"))
+                .also{require(it.positive>0&&it.unlabelled>0&&it.matched in 0..it.positive&&it.unlabelledMatched in 0..it.unlabelled)}
+        }.getOrNull()
+        fun nonregression(partition:String,gain:Boolean):Boolean{
+            val before=counts("jointIncumbent$partition")?:return false
+            val after=counts("jointUnion$partition")?:return false
+            return before.positive==after.positive&&before.unlabelled==after.unlabelled&&
+                after.matched>=before.matched&&after.unlabelledMatched<=before.unlabelledMatched&&(!gain||after.matched>before.matched)
+        }
+        return nonregression("Study",false)&&nonregression("Held",true)
+    }
+    internal fun jointlyReplacesBank(prior:List<JSONObject>,next:List<JSONObject>,ids:Set<String>):Boolean{
+        if(prior.isEmpty()||ids!=prior.map(p::digest).toSet()||next.isEmpty()||!prior.all{old->next.any{sameServingMode(old,it)}})return false
+        val expansion=next.any{fresh->prior.none{sameServingMode(it,fresh)}}
+        val first=next.first().optJSONObject("qualification")?:return false
+        return next.all{model->model.optJSONObject("qualification")?.let{q->
+            q.optBoolean("admitted")&&q.optBoolean("jointFixedModeRequalification")&&q.optBoolean("freshJointHeldOnly")&&
+                q.optDouble("heldAdjustedConservativeLift",-1.0)>0.0&&q.optDouble("jointUnionAdjustedConservativeLift",-1.0)>0.0&&
+                q.optJSONArray("jointPriorIds")?.let{a->a.length()==ids.size&&(0 until a.length()).map(a::getString).toSet()==ids}==true&&
+                (!expansion||expansionReceipt(q)&&listOf("jointIncumbentStudy","jointIncumbentHeld","jointUnionStudy","jointUnionHeld").all{key->
+                    val a=q.optJSONObject(key);val b=first.optJSONObject(key);a!=null&&b!=null&&p.same(a,b)})
+        }==true}
+    }
     private data class PriorBank(val models:List<JSONObject>,val sources:List<Pair<Int,String>>){
         fun wire()=models.map{JSONObject().put("id",p.digest(it)).put("model",it)}
     }
