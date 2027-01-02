@@ -35,5 +35,5 @@ with tempfile.TemporaryDirectory(prefix='nexus-real-transition-') as scratch:
     scratch = Path(scratch)
     harness = scratch / 'TransitionActualProbe.java'
     harness.write_text(program)
-    subprocess.run([os.environ.get('JAVAC', 'javac'), '-d', str(scratch), str(source), str(harness)], check=True)
+    subprocess.run([os.environ.get('JAVAC', 'javac'), '-d', str(scratch), str(source), str(source.with_name('NexusDocumentDialogue.java')), str(source.with_name('NexusDocumentMeasureLedger.java')), str(harness)], check=True)
     subprocess.run([os.environ.get('JAVA','java'),'-cp',str(scratch),'com.asterion.nexus.TransitionActualProbe',str(report)],check=True)

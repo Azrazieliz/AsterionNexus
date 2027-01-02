@@ -122,7 +122,7 @@ def probe_output(provider,work,identities,registry,maximum,memory,section_role,p
     (work/"held-production.json").write_text(json.dumps(report,ensure_ascii=False,sort_keys=True))
     print(json.dumps(report,ensure_ascii=False,sort_keys=True),flush=True)
 
-def run(export,library,probe_role=None,workspace=None):
+def run(export,library,probe_role=None,workspace=None,jvm_loader=None,jvm_library_path=None,jvm_binary=None):
     identities=load(export/"source-identities.json")
     request_raw=(export/"request.json").read_bytes();request=json.loads(request_raw)
     hold_raw=(export/"held-creator.json").read_bytes();hold=json.loads(hold_raw)
@@ -199,6 +199,16 @@ def run(export,library,probe_role=None,workspace=None):
             need(json.loads(raw)["evidence"]==row["evidence"] and json.loads(raw)["stage"]==row["stage"],"Sample authority changed")
             (work/"spans"/f.name).write_bytes(raw)
         javac,java=shutil.which("javac"),shutil.which("java");need(javac and java,"Host JDK required")
+        # Optional genuine alternate distribution loader is invoked directly,
+        # not through a shell: the test grant's LD_PRELOAD must be loaded by
+        # that compatible runtime, not by an incompatible system shell first.
+        java_command=[java]
+        if any(v is not None for v in (jvm_loader,jvm_library_path,jvm_binary)):
+            need(all(v is not None for v in (jvm_loader,jvm_library_path,jvm_binary)),"Exact isolated JVM loader, library path and binary required together")
+            loader=jvm_loader.resolve(strict=True);binary=jvm_binary.resolve(strict=True)
+            need(loader.is_file() and binary.is_file() and os.access(loader,os.X_OK) and os.access(binary,os.X_OK),"Invalid isolated JVM runtime")
+            need(all(Path(v).is_absolute() and Path(v).is_dir() for v in jvm_library_path.split(os.pathsep)),"Expected explicit absolute isolated runtime library directories")
+            java_command=[str(loader),"--library-path",jvm_library_path,str(binary)]
         classes=work/"classes";classes.mkdir();source=work/"NeutralWritingAcquire.java"
         source.write_bytes((ROOT/"scripts/neutral_writing_acquire.java.txt").read_bytes())
         subprocess.run([javac,"-d",str(classes),str(FILES/"native/android/src/org/asterion/runtime/InitialAcquisition.java"),str(source)],check=True)
@@ -225,7 +235,7 @@ def run(export,library,probe_role=None,workspace=None):
         elapsed=[]
         for phase in ("first","resume"):
             started=time.monotonic()
-            subprocess.run([java,"-Xmx512m",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(steps//stride),str(maximum)],env=env,check=True)
+            subprocess.run(java_command+["-Xmx512m",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(steps//stride),str(maximum)],env=env,check=True)
             elapsed.append(time.monotonic()-started)
         previous=None;total_work=0
         for index in range(1,steps//stride+1):
@@ -252,4 +262,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--export",required=True,type=Path);parser.add_argument("--native-library",default=os.environ.get("ASTERION_NATIVE_LIBRARY"))
     parser.add_argument("--probe-output",choices=("controls","selectionPolicy","integration"),help="Optional actual held source decoder probe after the same acquired course, no new optimizer replay")
     parser.add_argument("--workspace",type=Path,help="New private local directory outside the repository; retain test-only keys and signed research checkpoint for exact recovery, never publish or upload")
-    args=parser.parse_args();need(args.native_library,"Fresh exact native host library required");run(args.export.resolve(strict=True),args.native_library,args.probe_output,args.workspace)
+    parser.add_argument("--jvm-loader",type=Path,help="Optional genuine compatible ELF loader for the private host JVM subprocess")
+    parser.add_argument("--jvm-library-path",help="Absolute isolated runtime library directories for that genuine loader")
+    parser.add_argument("--jvm-binary",type=Path,help="Exact actual JVM binary, not a shell wrapper")
+    args=parser.parse_args();need(args.native_library,"Fresh exact native host library required");run(args.export.resolve(strict=True),args.native_library,args.probe_output,args.workspace,args.jvm_loader,args.jvm_library_path,args.jvm_binary)

@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='nexus-real-ledger-probe-') as scratch:
     scratch = Path(scratch)
     java = scratch / 'LedgerProbe.java'
     java.write_text(probe)
-    subprocess.run([os.environ.get('JAVAC', 'javac'), '-d', str(scratch), str(source/'NexusStructuredProjection.java'), str(source/'NexusStructuredStore.java'), str(source/'NexusDocumentComprehensionCore.java'), str(source/'NexusStructuredTableEvidence.java'), str(source/'NexusStructuredFieldEvidence.java'), str(java)], check=True)
+    subprocess.run([os.environ.get('JAVAC', 'javac'), '-d', str(scratch), str(source/'NexusStructuredProjection.java'), str(source/'NexusStructuredStore.java'), str(source/'NexusDocumentComprehensionCore.java'), str(source/'NexusDocumentDialogue.java'), str(source/'NexusDocumentMeasureLedger.java'), str(source/'NexusStructuredTableEvidence.java'), str(source/'NexusStructuredFieldEvidence.java'), str(java)], check=True)
     original=json.loads(ledger.read_text())
     values=[]
     for key in ('release_ready','owner_accepted'):

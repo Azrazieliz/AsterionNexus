@@ -41,5 +41,5 @@ with tempfile.TemporaryDirectory(prefix='nexus-real-report-') as scratch:
     scratch = Path(scratch)
     harness = scratch / 'ReportContextProbe.java'
     harness.write_text(program)
-    subprocess.run([os.environ.get('JAVAC', 'javac'), '-d', str(scratch), str(source), str(harness)], check=True)
+    subprocess.run([os.environ.get('JAVAC', 'javac'), '-d', str(scratch), str(source), str(source.with_name('NexusDocumentDialogue.java')), str(source.with_name('NexusDocumentMeasureLedger.java')), str(harness)], check=True)
     subprocess.run(['java','-cp',str(scratch),'com.asterion.nexus.ReportContextProbe',str(report)],check=True)
