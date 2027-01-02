@@ -1772,10 +1772,10 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
         if mode=="general-rig-inspect"{
             let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
             let (doc,j,view)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
-            let all_clips=original_scene::roster(&doc,&j,&view,&mut numeric,c)?;
+            let all_clips=original_scene::roster(&doc,&j,&view,&mut numeric,c)?;let core_ordinals=original_scene::core_ordinals(&doc,&j,&view)?;
             let rig=match Rig::read(&doc,&j,bin,&mut numeric,c){Ok(r)=>r,Err(e)if e.to_string().starts_with("E_EVIDENCE: selected E03 model has no active editable skin")&&all_clips.as_array().is_some_and(|r|!r.is_empty())&&q.get("observedPeriodicCurve").is_none()&&q["includeSpatialTranslation"]!=true=>{
-                return Ok(json!({"schema":"asterion.e04-general-rig/1","joints":[],"authoredClips":[],"originalSceneClips":all_clips,"directJointContexts":[],"sourceGeometryUnmodified":true,"rigAvailable":false}));
-            },Err(e)=>return Err(e)};let mut description=rig.description();description["originalSceneClips"]=all_clips;
+                return Ok(json!({"schema":"asterion.e04-general-rig/1","joints":[],"authoredClips":[],"originalSceneClips":all_clips,"originalCoreClipOrdinals":core_ordinals,"directJointContexts":[],"sourceGeometryUnmodified":true,"rigAvailable":false}));
+            },Err(e)=>return Err(e)};let mut description=rig.description();description["originalSceneClips"]=all_clips;description["originalCoreClipOrdinals"]=core_ordinals;
             description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
             description["authoredClips"]=json!(doc.animations().filter(|clip|clip.channels().any(|ch|rig.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&rig,&ch))).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
             description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);
@@ -1900,6 +1900,46 @@ mod tests{
         assert_eq!(targets,BTreeSet::from([index(&root["node"])?,index(&tip["node"])?]));
         assert!(gltf::binary::Glb::from_slice(&output)?.bin.as_deref().unwrap().starts_with(bin));
         Ok(())
+    }
+    #[test]fn ordinary_original_optics_and_signed_joint_motion_keep_one_exact_clip_and_raw_ordinals()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<29,1<<34);
+        let base=original()?;let glb=gltf::binary::Glb::from_slice(&base)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        // Independent, CC0 Ed Mackey source-only optical example. Explicitly
+        // construct a controlled material lane on the existing editable rig;
+        // no color or model correspondence is inferred across these sources.
+        let optical=include_bytes!("../../../../scripts/qualification_assets/AnimatedColorsCube.glb");
+        let source=gltf::binary::Glb::from_slice(optical)?;let(_,_,view)=crate::scene_asset::reopen_editable_glb_document(optical,&source.json,source.bin.as_deref().unwrap(),None,&mut b,&c)?;
+        let field=&view["materialPointerClips"][0]["materialTracks"][0];assert_eq!(field["path"],"/materials/0/pbrMetallicRoughness/baseColorFactor");
+        let original_times:Vec<f32>=serde_json::from_value(field["times"].clone())?;
+        let original_rgba=rows(&field["samples"])?.iter().map(|r|serde_json::from_value::<Vec<f32>>(r.clone()).map_err(Into::into)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect::<Vec<_>>();
+        fn add(j:&mut Value,bin:&mut Vec<u8>,v:&[f32],width:usize,kind:&str,time:bool)->usize{
+            let start=bin.len();for &v in v{bin.extend(v.to_le_bytes());}let view=j["bufferViews"].as_array().unwrap().len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":start,"byteLength":bin.len()-start}));
+            let i=j["accessors"].as_array().unwrap().len();let mut a=json!({"bufferView":view,"componentType":5126,"count":v.len()/width,"type":kind});if time{a["min"]=json!([v[0]]);a["max"]=json!([v[v.len()-1]]);}j["accessors"].as_array_mut().unwrap().push(a);i
+        }
+        let t=add(&mut j,&mut bin,&original_times,1,"SCALAR",true);let rgba=add(&mut j,&mut bin,&original_rgba,4,"VEC4",false);
+        let clock=add(&mut j,&mut bin,&[0.,3.],1,"SCALAR",true);let rotation=QID.into_iter().chain(qstep([1.,0.,0.],0.04)).map(|v|v as f32).collect::<Vec<_>>();let q=add(&mut j,&mut bin,&rotation,4,"VEC4",false);
+        let pointer=json!({"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":field["path"]}}}});
+        j["extensionsUsed"]=json!(["KHR_animation_pointer"]);j["animations"]=json!([{"name":"Original appearance only","samplers":[{"input":t,"output":rgba,"interpolation":"LINEAR"}],"channels":[pointer.clone()]},
+            {"name":"Exact source appearance and tip","samplers":[{"input":t,"output":rgba,"interpolation":"LINEAR"},{"input":clock,"output":q,"interpolation":"LINEAR"}],"channels":[pointer,{"sampler":1,"target":{"node":1,"path":"rotation"}}]}]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let raw=crate::owned_codec::pack_glb(&j,&bin,&mut b,&c)?;let glb=gltf::binary::Glb::from_slice(&raw)?;let source_bin=glb.bin.as_deref().unwrap();let(doc,meta,view)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,source_bin,None,&mut b,&c)?;
+        assert_eq!(doc.animations().len(),1);assert_eq!(original_scene::core_ordinals(&doc,&meta,&view)?,json!([{"ordinal":1,"coreOrdinal":0}]));
+        let rig=Rig::read(&doc,&meta,source_bin,&mut b,&c)?;let contexts=direct_joint_contexts(&rig,&doc);let tip=rows(&contexts)?.iter().find(|r|r["joint"]["joint"]=="tip").unwrap();
+        let source_sha=format!("{:x}",Sha256::digest(&raw));let digest=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?;
+        let pin=json!({"profile":"K06","namespace":"signed-motion","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64)});
+        let k06=json!({"schema":SIGNED_K06_MOTION,"sourceSha256":source_sha,"rigDigest":digest,"frames":7,"fps":2,"loop":false,"pins":[pin],
+            "tracks":[{"kind":"rotation","node":tip["node"],"joint":tip["joint"],"domain":{"quantity":"joint-local-quaternion","joint":"tip","parent":"root","restQuaternion":QID},
+                "source":pin,"system":"observed-turn","frame":"body","units":"unit-quaternion-xyzw","samples":[QID,QID,qstep([0.,1.,0.],0.02),qstep([0.,1.,0.],0.03),QID,QID,QID]}]});
+        let (knowledge,_)=produce_signed_k06(&raw,&k06,7,2,false,&mut b,&c)?;
+        for ordinal in [0,1]{let (donor,_)=original_scene::produce(&raw,Some(ordinal),7,2,false,&mut b,&c)?;let donor_glb=gltf::binary::Glb::from_slice(&donor)?;let(_,_,source_view)=crate::scene_asset::reopen_editable_glb_document(&donor,&donor_glb.json,donor_glb.bin.as_deref().unwrap(),None,&mut b,&c)?;
+            let (combined,proof)=motion_composition::compose(&raw,&donor,&knowledge,7,2,false,&mut b,&c)?;
+            let result=gltf::binary::Glb::from_slice(&combined)?;let final_bin=result.bin.as_deref().unwrap();let(_,actual,final_view)=crate::scene_asset::reopen_editable_glb_document(&combined,&result.json,final_bin,None,&mut b,&c)?;
+            assert_eq!(proof["retainedIndependentOpticalTracks"],1);assert_eq!(proof["actualKnowledgeContribution"],true);assert_eq!(proof["finalTracks"],2);assert_eq!(actual["animations"][0],meta["animations"][0]);assert_eq!(actual["animations"][1],meta["animations"][1]);assert!(final_bin.starts_with(source_bin));
+            assert_eq!(final_view["materialPointerClips"][2]["materialTracks"],source_view["materialPointerClips"][2]["materialTracks"]);
+        }
+        let(_,retargeted)=retarget::produce(&base,&raw,Some(1),7,2,false,&mut b,&c)?;
+        assert_eq!(retargeted["motion"]["originalClipOrdinal"],1);assert!(rows(&retargeted["motion"]["unresolvedOriginalChannels"])?.iter().any(|row|row["pointer"]==field["path"]));
+        assert!(retarget::produce(&base,&raw,Some(0),7,2,false,&mut b,&c).is_err());Ok(())
     }
     #[test]fn ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<29,1<<34);let base=original()?;let glb=gltf::binary::Glb::from_slice(&base)?;let bin=glb.bin.as_deref().unwrap();let mut j:Value=serde_json::from_slice(&glb.json)?;

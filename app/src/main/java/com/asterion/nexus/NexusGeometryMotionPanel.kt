@@ -70,6 +70,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         a.getJSONObject(i).let{it.getInt("ordinal") to it.getString("name")}
     }})}
     var donorClip by remember(project){mutableStateOf(draft.text("clip").toIntOrNull())}
+    var donorOrdinalKind by remember(project){mutableStateOf(draft.text("clipOrdinalKind"))}
     var motions by remember(project){mutableStateOf<List<JSONObject>>(emptyList())}
     var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
     var missingMotions by remember(project){mutableStateOf<List<Pair<JSONObject,String>>>(emptyList())}
@@ -122,7 +123,17 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             actual
         }
         val originalMotion=request.optJSONObject("motionSource")?.let(E04OriginalModel::read)
-        val ordinal=request.optInt("motionClip",-1).takeIf{it>=0}
+        val retainedOrdinal=request.optInt("motionClip",-1).takeIf{it>=0}
+        // Pre-existing E03 drafts stored filtered core ordinals. Resolve them
+        // against the same immutable donor instead of treating them as a raw
+        // file index, which could select an unrelated animation after a
+        // pointer-only clip. Newly selected originals store raw ordinals.
+        val ordinal=if(originalMotion!=null&&retainedOrdinal!=null&&request.optString("motionClipOrdinalKind")!="raw"){
+            val exact=NexusAnimationGeneralRig.inspectOriginal(app,pin,originalMotion,signal).getJSONArray("originalCoreClipOrdinals")
+            val matches=List(exact.length()){exact.getJSONObject(it)}.filter{it.getInt("coreOrdinal")==retainedOrdinal}
+            require(matches.size==1){"The retained authored clip cannot be mapped to its exact original animation"}
+            matches.single().getInt("ordinal")
+        }else retainedOrdinal
         target.use{
             val result=NexusAnimationGeneralRig.prepare(app,pin,target,projectKey,rules,null,request.getInt("frames"),
                 request.getInt("fps"),request.getBoolean("loop"),signal,donor=originalMotion,donorClip=ordinal,
@@ -188,13 +199,13 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             val (actual,clips)=withContext(Dispatchers.IO){
                 val original=E04OriginalModel.capture(app,uri,signal)
                 val pin=NexusOrdinaryVisualEdition.open(app,"E03",signal)
-                val rows=NexusAnimationGeneralRig.inspectOriginal(app,pin,original,signal).getJSONArray("authoredClips")
+                val rows=NexusAnimationGeneralRig.inspectOriginal(app,pin,original,signal).getJSONArray("originalSceneClips")
                 original to List(rows.length()){i->val row=rows.getJSONObject(i);row.getInt("ordinal") to
                     row.optString("name").ifBlank{"Clip "+(i+1)}}
             }
             require(clips.isNotEmpty()){"The supplied GLB contains no authored motion"}
-            donor=actual;donorClips=clips;donorClip=clips.singleOrNull()?.first
-            draft.putAll("donor" to actual.json(),"clips" to org.json.JSONArray(clips.map{(id,name)->JSONObject().put("ordinal",id).put("name",name)}),
+            donor=actual;donorClips=clips;donorClip=clips.singleOrNull()?.first;donorOrdinalKind="raw"
+            draft.putAll("donor" to actual.json(),"clipOrdinalKind" to "raw","clips" to org.json.JSONArray(clips.map{(id,name)->JSONObject().put("ordinal",id).put("name",name)}),
                 "clip" to donorClip?.toString())
             status="Choose an authored clip"
         }
@@ -289,7 +300,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
         OutlinedButton(enabled=idle,onClick={motionFile.launch(arrayOf(NexusGeometryRetained.MIME,"application/octet-stream"))}){Text("Choose authored GLB motion")}
         donor?.let{
             for((ordinal,name) in donorClips)FilterChip(donorClip==ordinal,{donorClip=ordinal;draft.put("clip",ordinal.toString())},enabled=idle,label={Text(name)})
-            TextButton(enabled=idle,onClick={donor=null;donorClips=emptyList();donorClip=null;draft.putAll("donor" to null,"clips" to null,"clip" to null)}){Text("Remove authored motion")}
+            TextButton(enabled=idle,onClick={donor=null;donorClips=emptyList();donorClip=null;donorOrdinalKind="";draft.putAll("donor" to null,"clips" to null,"clip" to null,"clipOrdinalKind" to null)}){Text("Remove authored motion")}
         }
         for(row in (motions+selected.values).distinctBy{it.getString("sha256")}){
             val id=row.getString("namespace")
@@ -316,7 +327,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
             val rate=clock.fps
             val target=checkNotNull(source)
             val rules=if(authoredMode)emptyList()else selected.values.toList()
-            val original=donor.takeUnless{authoredMode};val ordinal=donorClip.takeUnless{authoredMode};val repeat=loop
+            val original=donor.takeUnless{authoredMode};val ordinal=donorClip.takeUnless{authoredMode};val ordinalKind=donorOrdinalKind;val repeat=loop
             val authored=if(authoredMode)try{
                 val rig=checkNotNull(rigInspection)
                 NexusGeometryAuthoredKeys.plan(target.sha,rig.getString("directRigDigest"),clock.frames,rate,authoredKeys)
@@ -335,7 +346,7 @@ internal fun NexusGeometryMotionPanel(activity:Activity,project:String?,hostIdle
                                 is E04ModelSource.Original->put("originalModel",target.item.json())
                                 is E04ModelSource.Retained->put("modelUri",NexusIntegratedResults.uri(app,target.item).toString())
                             }
-                            original?.let{put("motionSource",it.json()).put("motionClip",checkNotNull(ordinal))}
+                            original?.let{put("motionSource",it.json()).put("motionClip",checkNotNull(ordinal)).put("motionClipOrdinalKind",ordinalKind)}
                             authored?.let{put("authoredGeometryMotion",it)}
                         }
                     check(prefs.edit().putString(pendingSlot,row.toString()).commit())

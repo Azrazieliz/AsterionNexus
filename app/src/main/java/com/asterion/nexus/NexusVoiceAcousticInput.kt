@@ -108,13 +108,16 @@ internal object NexusVoiceAcousticInput {
                 val input:(Long)->Float={index->project(index,layout.frames,layout.rate,::observed)}
                 course.voiceObserved(sha,frames,projection,count,signal::throwIfCanceled,input,emit)
                 val observer=if(observeIdentity)NexusVoiceObservations.retainedWindow(c,signal) else null
-                if(observer!=null){
-                    val valid=minOf(48000L,frames).toInt()
-                    val begin=if(frames<=valid)0L else{
-                        val choice=NexusVoiceWindowSelection.choose(258L,frames-514L,256,1,0,signal::throwIfCanceled,input)
-                        (choice.split-valid/2).coerceIn(0L,frames-valid)
-                    }
-                    NexusVoiceObservations.observeWindow(c,observer,projection,begin,valid,input,signal,current)
+                // Each retained lesson now advances the exact whole-source
+                // observation clock. Previously the same strongest window
+                // was chosen on every visit, even after its receipt existed.
+                if(observer!=null)try{
+                    NexusVoiceObservations.advanceWindowCoverage(c,observer,projection,count,input,signal,current)
+                }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){
+                    // A missing observation receipt or unavailable observer
+                    // is not a failure of the independent acoustic lesson.
+                    // Recheck the actual original/authority; never hide its loss.
+                    signal.throwIfCanceled();current()
                 }
             }
             current();require(NexusOriginalStore.matches(original,bytes,sha){signal.throwIfCanceled()})

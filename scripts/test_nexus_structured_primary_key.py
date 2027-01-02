@@ -45,8 +45,13 @@ class PrimaryKey(unittest.TestCase):
             if start==768:self.assertEqual(cells[-3:],('blob',0,b''))
         self.assertEqual(hashlib.sha256(b''.join(db.execute('SELECT substr(c512,?,?) FROM wide WHERE k=?',(i+1,32768,b'\x00\xff')).fetchone()[0] for i in range(0,len(raw),32768))).digest(),hashlib.sha256(raw).digest())
         db.close()
+    def test_schema_only_virtual_generated_values_not_executed(self):
+        db=sqlite3.connect(':memory:');db.execute('CREATE TABLE generated(raw INT, virtual INT AS (raw*2) VIRTUAL, stored INT AS (raw*3) STORED)');db.execute('INSERT INTO generated(raw) VALUES(7)')
+        cols=db.execute('PRAGMA table_xinfo(generated)').fetchall();stored=[r[1] for r in cols if r[6] in (0,3)];virtual=[r[1] for r in cols if r[6] not in (0,3)]
+        self.assertEqual(stored,['raw','stored']);self.assertEqual(virtual,['virtual']);self.assertEqual(db.execute('SELECT '+','.join(quote(n) for n in stored)+' FROM generated').fetchone(),(7,21))
+        schema=db.execute("SELECT sql FROM sqlite_master WHERE name='generated'").fetchone()[0];self.assertIn('raw*2',schema);self.assertIn('if(type==0||type==3)stored.add(column);else virtual.add(column)',SRC);db.close()
     def test_source_has_read_only_typed_binds_and_ordinal_fallback(self):
-        for field in ('query.bindBlob(index,bytes)','query.bindLong(index,n)','query.bindDouble(index,n)','query.bindString(index,literal)','PRAGMA index_xinfo',' LIMIT 1 OFFSET ?','inspectWithoutRowid(db,table,root,encoding,out,stop)'):
+        for field in ('query.bindBlob(index,bytes)','query.bindLong(index,n)','query.bindDouble(index,n)','query.bindString(index,literal)','PRAGMA index_xinfo',' LIMIT 1 OFFSET ?','inspectWithoutRowid(db,table,root,encoding,out,stop,columns)'):
             self.assertIn(field,SRC)
         self.assertIn('SQLiteDatabase.OPEN_READONLY',SRC)
 if __name__=='__main__':unittest.main()

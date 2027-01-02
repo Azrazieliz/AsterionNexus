@@ -6,6 +6,8 @@ import android.os.OperationCanceledException
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.OverlappingFileLockException
 
 /** Use an actual signed native blind Voice recognizer, when a retained
  * general edition contains one. These are fit-side observations, not
@@ -139,6 +141,46 @@ internal object NexusVoiceObservations {
             val out=journal.startWrite();try{out.write(wire);out.fd.sync();current();journal.finishWrite(out)}catch(e:Exception){journal.failWrite(out);throw e}
             State.OBSERVED
         }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();State.UNAVAILABLE}catch(_:LinkageError){State.UNAVAILABLE}
+    }
+    /** Advance an exact source/revision-local continuation only after each
+     * actual observation is committed. A failed/unavailable window remains
+     * eligible next time; a saved window followed by process death is reused
+     * rather than inferred again. Each visit follows the real lesson's work
+     * population, not a fixed lifetime cap. The window receipts remain the
+     * evidence; the cursor never promotes their content to transcript truth.
+     */
+    fun advanceWindowCoverage(c:Context,observer:Observer?,projection:JSONObject,lessonVisits:Int,
+                              read:(Long)->Float,signal:CancellationSignal,current:()->Unit):NexusVoiceWindowCoverage.Cursor?{
+        if(observer==null)return null
+        require(lessonVisits>0&&projection.getInt("observedRate")==48000)
+        val total=projection.getLong("observedFrames");require(total>0)
+        val pin=observer.pin
+        val identity=JSONObject().put("schema",NexusVoiceWindowCoverage.POLICY).put("source",p.copy(projection))
+            .put("producer",pin.sha).put("revision",pin.revision).put("operation",observer.operation)
+        val key=p.digest(identity);val dest=File(root(c),"coverage-$key.json");val guard=File(root(c),"coverage-$key.lock")
+        require(dest.canonicalFile==dest&&guard.canonicalFile==guard)
+        val journal=AtomicFile(dest)
+        // A per-source OS lock avoids duplicate work without serialising
+        // independent sources. A concurrent holder is not a failure.
+        RandomAccessFile(guard,"rw").use{file->
+            val lock=try{file.channel.tryLock()}catch(_:OverlappingFileLockException){null}?:return null
+            lock.use{
+                signal.throwIfCanceled();current()
+                val cursor=if(dest.exists()||File(dest.path+".bak").exists()){
+                    val saved=journal.openRead().use{stream->require(stream.channel.size() in 1..8L*1024*1024);JSONObject(stream.readBytes().toString(Charsets.UTF_8))}
+                    val body=saved.getJSONObject("coverage");require(p.same(saved.getJSONObject("identity"),identity)&&saved.getString("digest")==p.digest(body))
+                    NexusVoiceWindowCoverage.reopen(body,total)
+                }else NexusVoiceWindowCoverage.Cursor(total)
+                return NexusVoiceWindowCoverage.advance(cursor,lessonVisits,{signal.throwIfCanceled();current()},observe={span->
+                    val result=observeWindow(c,observer,projection,span.start,span.frames,read,signal,current)
+                    result==State.OBSERVED||result==State.RETAINED
+                },checkpoint={next->
+                    val body=next.body()
+                    val wire=p.utf8(JSONObject().put("identity",identity).put("coverage",body).put("digest",p.digest(body)).toString())
+                    val out=journal.startWrite();try{out.write(wire);out.fd.sync();current();journal.finishWrite(out)}catch(e:Exception){journal.failWrite(out);throw e}
+                })
+            }
+        }
     }
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-observations").also{
         require(it.canonicalFile==it.absoluteFile&&(it.isDirectory||it.mkdirs()||it.isDirectory))

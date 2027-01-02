@@ -37,6 +37,22 @@ class NexusDocumentLiteralRecallTest {
         assertTrue(answer.method().contains("source-local distributional retrieval"))
         assertFalse(answer.method().contains("acquired E07"))
     }
+    @Test fun pervasiveAlternativeCannotOutrankMoreDistinctContextualWitness(){
+        val literal=listOf("The warden signed the register at dawn. The warden inspected the harbor near midnight.",
+            "The steward signed the register at sunrise. The steward inspected the harbor before noon.",
+            "Steward promised to return before winter.")+
+            List(70){"The keeper signed the register at dusk. The keeper inspected the harbor after midnight. Keeper promised to return in autumn."}
+        val all=literal.mapIndexed{i,text->anchor(i,text)}
+        val study=NexusDocumentLiteralRecall("warden",2_000_000L)
+        all.forEach{study.accept(NexusDocumentComprehensionCore.Evidence(it,null))}
+        val result=study.finish()
+        val rare=result.ranks.getValue(all[2]);val pervasive=result.ranks[all.last()]?:0.0
+        assertTrue("Distinct $rare versus pervasive $pervasive",rare>pervasive)
+        // Historical manuscript distribution, which does not request the
+        // document-specific policy, still retrieves the frequent alternative.
+        val previous=NexusWritingContextualRecall.evidence("warden",all.asSequence().mapIndexed{i,a->NexusWritingContextualRecall.Source(i,a.source())},2_000_000L)
+        assertTrue(previous.getValue(all.lastIndex).getValue("warden")>0)
+    }
     @Test fun sourceBeyondGrantIsScannedButNotMisrepresentedAsCompleteLocalLearning(){
         val recall=NexusDocumentLiteralRecall("warden",4096L)
         val originals=(1..128).map{anchor(it,"The warden signed the register at dawn.")}

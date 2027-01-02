@@ -1,6 +1,7 @@
 package com.ailm.android.runtime
 
 import android.database.sqlite.SQLiteDatabase
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Weak, source-disjoint pixel evidence is usable as a whole-image
@@ -196,6 +197,14 @@ internal object CoreE08InferredImageObservations {
             subject_index INTEGER NOT NULL,group_id TEXT NOT NULL,term TEXT NOT NULL,name TEXT NOT NULL,model TEXT NOT NULL,
             bank TEXT NOT NULL,basis TEXT NOT NULL,confidence REAL NOT NULL,margin REAL NOT NULL,evidence TEXT NOT NULL,taxonomy TEXT NOT NULL,
             PRIMARY KEY(image_id,subject_index,term,model))""")
+        // A bounded semantic window may contain subject-scoped observations
+        // that are not publishable until the exact signed interpretation is
+        // saved. Keep them separately from currently visible subject rows.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_inferred_subject_stage_head(image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+            source TEXT NOT NULL,bank TEXT NOT NULL,basis TEXT NOT NULL,generation INTEGER NOT NULL,query_digest TEXT NOT NULL,binding TEXT NOT NULL)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_inferred_subject_stage(image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            subject_index INTEGER NOT NULL,term TEXT NOT NULL,model TEXT NOT NULL,evidence TEXT NOT NULL,
+            PRIMARY KEY(image_id,subject_index,term,model)) WITHOUT ROWID""")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_inferred_subject_model ON nexus_e08_inferred_subject_observation(bank,basis,model)")
         for(event in listOf("INSERT","UPDATE","DELETE"))db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_e08_inferred_subject_change_$event AFTER $event ON nexus_e08_inferred_subject_observation
             BEGIN UPDATE nx_e08_inferred_epoch SET epoch=epoch+1 WHERE slot=1; END""")
@@ -288,16 +297,98 @@ internal object CoreE08InferredImageObservations {
                 arrayOf(image,source,proof,row.subjectIndex,row.group,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
         }
     }
-    /** Subject inference is bound to the exact accepted signed aperture
-     * receipt. A new interpretation must independently reassign it. */
-    fun replaceSubjects(db:SQLiteDatabase,image:Int,source:String,proof:String,receipt:JSONObject){
-        if(receipt.optBoolean("ordinaryWeakSemanticOnly"))return
-        db.delete("nexus_e08_inferred_subject_observation","image_id=?",arrayOf(image.toString()))
+    /** The native submission is durable for the exact original/roster. A
+     * later semantic page must retain its very same signed subject result;
+     * neither source equality nor a reused subject index is enough. */
+    internal fun subjectBinding(receipt:JSONObject,source:String):String?{
+        if(receipt.optBoolean("ordinaryWeakSemanticOnly")||receipt.optString("interpretation")!="grounded-interpretation"||
+            receipt.optJSONObject("original")?.optString("sha256")!=source||receipt.optString("task").isBlank()||receipt.optString("object").isBlank())return null
+        val checkpoint=receipt.optJSONObject("checkpoint")?:return null
+        val subjects=receipt.optJSONArray("subjects")?:return null
+        val slots=receipt.optJSONArray("nativeSubjectSlots")?:return null
+        if(subjects.length()!=slots.length())return null
+        val pin=JSONObject().put("source",source).put("task",receipt.getString("task")).put("object",receipt.getString("object"))
+            .put("checkpoint",checkpoint).put("subjects",subjects).put("slots",slots)
+            .put("taxonomy",receipt.opt("taxonomy")?:JSONObject.NULL).put("recognitionRosterDigest",receipt.optString("recognitionRosterDigest"))
+            .put("recognitionReviewDigest",receipt.optString("recognitionReviewDigest"))
+        return java.security.MessageDigest.getInstance("SHA-256").digest(NexusCorpusFusion.canonical(pin).toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(java.util.Locale.ROOT,it.toInt()and 255)}
+    }
+    private fun stageMatches(db:SQLiteDatabase,image:Int,source:String,body:JSONObject,page:RetrievalPage,binding:String):Boolean=
+        db.rawQuery("""SELECT 1 FROM nx_e08_inferred_subject_stage_head WHERE image_id=? AND source=? AND bank=? AND basis=? AND generation=? AND query_digest=? AND binding=?""",
+            arrayOf(image.toString(),source,body.getString("bankScope"),body.getString("basis"),page.generation.toString(),page.pin,binding)).use{it.moveToFirst()}
+    private fun clearSubjectStage(db:SQLiteDatabase,image:Int){
+        db.delete("nx_e08_inferred_subject_stage","image_id=?",arrayOf(image.toString()))
+        db.delete("nx_e08_inferred_subject_stage_head","image_id=?",arrayOf(image.toString()))
+    }
+    /** A pre-upgrade or changed signed result cannot inherit another
+     * subject's staged attributes. Restart the exact semantic cursor; do
+     * not erase already visible signed or image observations. */
+    fun requiresSubjectRestart(db:SQLiteDatabase,image:Int,source:String,proof:String,receipt:JSONObject):Boolean{
+        val body=receipt.optJSONObject("ordinarySemanticCandidates")?:return false
+        val page=retrievalPage(body)?:return false
+        if(page.after.isEmpty())return false
+        val binding=subjectBinding(receipt,source)?:return false
+        // The same exact final receipt may be saved again after a verified
+        // move. Its completed cursor is not an interrupted subject window.
+        if(page.finished&&db.rawQuery("""SELECT 1 FROM nx_e08_semantic_inference_cursor WHERE image_id=? AND scope=? AND basis=? AND source=?
+            AND query_digest=? AND generation=? AND after_model=? AND finished=1 AND last_after=? AND proof=?""",arrayOf(image.toString(),body.getString("bankScope"),body.getString("basis"),source,
+                page.pin,page.generation.toString(),page.through,page.after,proof)).use{it.moveToFirst()})return false
+        return !stageMatches(db,image,source,body,page,binding)
+    }
+    fun restartSubjectWindow(db:SQLiteDatabase,image:Int){
+        check(db.inTransaction());clearSubjectStage(db,image)
+        db.delete("nx_e08_semantic_inference_cursor","image_id=?",arrayOf(image.toString()))
+    }
+    fun stageSubjects(db:SQLiteDatabase,image:Int,source:String,receipt:JSONObject){
+        check(db.inTransaction())
         val body=receipt.optJSONObject("ordinarySemanticCandidates")?:return
+        val page=retrievalPage(body)?:return
+        require(!page.finished&&page.image==image)
+        val binding=subjectBinding(receipt,source)
+        if(page.after.isEmpty()||binding==null){clearSubjectStage(db,image)}
+        if(binding==null)return
+        if(page.after.isEmpty())db.execSQL("INSERT OR REPLACE INTO nx_e08_inferred_subject_stage_head VALUES(?,?,?,?,?,?,?)",
+            arrayOf(image,source,body.getString("bankScope"),body.getString("basis"),page.generation,page.pin,binding))
+        else require(stageMatches(db,image,source,body,page,binding)){"The signed subject result changed before partial acknowledgement"}
         for(row in parse(body,source,receipt)){
+            require(row.model>page.after&&row.model<=page.through)
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_inferred_subject_stage VALUES(?,?,?,?,?)",
+                arrayOf(image,row.subjectIndex,row.term,row.model,row.evidence))
+        }
+    }
+    /** Subject inference is bound to the exact accepted signed aperture
+     * receipt. Revalidate each durable earlier page against that same
+     * signed receipt before assigning the final projection proof. */
+    fun replaceSubjects(db:SQLiteDatabase,image:Int,source:String,proof:String,receipt:JSONObject){
+        if(receipt.optBoolean("ordinaryWeakSemanticOnly")){clearSubjectStage(db,image);return}
+        val body=receipt.optJSONObject("ordinarySemanticCandidates")
+        if(body==null){db.delete("nexus_e08_inferred_subject_observation","image_id=?",arrayOf(image.toString()));clearSubjectStage(db,image);return}
+        val page=retrievalPage(body)
+        val binding=subjectBinding(receipt,source)
+        val staged=page!=null&&binding!=null&&stageMatches(db,image,source,body,page,binding)
+        if(page?.finished==true&&page.after.isNotEmpty()&&!staged&&db.rawQuery("SELECT 1 FROM nexus_e08_inferred_subject_observation WHERE image_id=? AND source_sha=? AND proof=? LIMIT 1",
+                arrayOf(image.toString(),source,proof)).use{it.moveToFirst()})return
+        db.delete("nexus_e08_inferred_subject_observation","image_id=?",arrayOf(image.toString()))
+        fun insert(row:Observation){
             db.execSQL("""INSERT OR REPLACE INTO nexus_e08_inferred_subject_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 arrayOf(image,source,proof,row.subjectIndex,row.group,row.term,row.name,row.model,row.bank,row.basis,row.confidence,row.margin,row.evidence,row.taxonomy))
         }
+        if(page!=null&&page.finished&&page.after.isNotEmpty()&&staged){
+            // Retain a single small envelope, not every prior page's pixels
+            // or JSON. All old subject evidence is parsed afresh.
+            val one=JSONObject().put("schema",body.getString("schema")).put("source",source).put("bankScope",body.getString("bankScope"))
+                .put("basis",body.getString("basis")).put("sourceExtent",body.getJSONArray("sourceExtent"))
+                .put("canonicalWrite",false).put("semanticLabelEstablished",false).put("coordinateFrame",body.optString("coordinateFrame"))
+                .put("coordinateFrameVerified",body.opt("coordinateFrameVerified"))
+            db.rawQuery("SELECT evidence FROM nx_e08_inferred_subject_stage WHERE image_id=? AND model<=? ORDER BY model,subject_index,term",
+                arrayOf(image.toString(),page.after)).use{r->while(r.moveToNext()){
+                one.put("observations",JSONArray().put(JSONObject(r.getString(0))))
+                parse(one,source,receipt).forEach(::insert)
+            }}
+        }
+        parse(body,source,receipt).forEach(::insert)
+        clearSubjectStage(db,image)
     }
     fun retainedSubjects(db:SQLiteDatabase,image:Int,source:String,projection:CoreOwnerArtworkEvidence.GalleryProjection?):List<Observation>{
         if(projection==null||projection.sha!=source||!sha.matches(source)||!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_semantic_model'",null).use{it.moveToFirst()})return emptyList()

@@ -5083,6 +5083,21 @@ object StandaloneRuntime {
             val output = priorOutput ?: port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,
                 reviewedConceptSnapshot=concepts,analysisImageId=imageId),signal,::current)
             current()
+            val semanticReceipt=output.nativeRecognition?.let(::JSONObject)
+            if(semanticReceipt!=null&&CoreE08InferredImageObservations.requiresSubjectRestart(database.readableDatabase,imageId,sha,output.receiptSha,semanticReceipt)){
+                val retained=withOwnerArtworkAnalysis(ref,generation){
+                    database.writableDatabase.transaction(exclusive=false){
+                        current()
+                        if(input!=nexusRatingSource(imageId)||output.edition!=ref.edition||output.sourceSha!=sha||
+                            nexusArtworkCatalogStore().hasSourceConflict(imageId))return@transaction false
+                        CoreE08InferredImageObservations.restartSubjectWindow(this,imageId)
+                        true
+                    }
+                }==true
+                if(!retained)return interruptedAutomationResult()
+                return mapOf("ok" to true,"status" to "semantic_retrieval_pending","automation_state" to "observation_saved",
+                    "automation_skipped" to 1,"message" to "Signed subject correspondence changed; resuming the exact semantic roster from its first window.")
+            }
             if(CoreE08InferredImageObservations.hasPendingPage(output.nativeRecognition)){
                 // Partial semantic evidence is durable without replacing a
                 // previous exact signed identity, dispatching a move, or
@@ -5094,6 +5109,7 @@ object StandaloneRuntime {
                         if(input!=nexusRatingSource(imageId)||output.edition!=ref.edition||output.sourceSha!=sha||
                             nexusArtworkCatalogStore().hasSourceConflict(imageId))return@transaction false
                         CoreE08InferredImageObservations.replace(this,imageId,sha,output.receiptSha,body)
+                        CoreE08InferredImageObservations.stageSubjects(this,imageId,sha,checkNotNull(semanticReceipt))
                         true
                     }
                 }==true

@@ -4,6 +4,7 @@ import java.text.BreakIterator
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.sqrt
+import kotlin.math.ln
 
 /**
  * Manuscript-local distributional retrieval from literal, unannotated prose.
@@ -23,13 +24,14 @@ internal object NexusWritingContextualRecall {
     }
 
     fun evidence(query: String, sources: Sequence<Source>, memoryBytes: Long,
-                 checkCancellation: () -> Unit = {}): Map<Int, Map<String, Double>> {
+                 documentSpecificity:Boolean=false,checkCancellation: () -> Unit = {}): Map<Int, Map<String, Double>> {
         if (memoryBytes <= 0) return emptyMap()
         val queryWords = tokens(query).toSet()
         if (queryWords.isEmpty()) return emptyMap()
         val terms = HashMap<String, Term>()
         val clauses = HashMap<List<String>, Int>()
         val contextFrequency = HashMap<Context, Int>()
+        val observedSections=HashSet<Int>()
         var remaining = memoryBytes
         fun charge(bytes: Long): Boolean {
             if (bytes > remaining) return false
@@ -44,6 +46,7 @@ internal object NexusWritingContextualRecall {
             while (end != BreakIterator.DONE) {
                 val words = tokens(source.literal.substring(start, end))
                 if (words.isNotEmpty()) {
+                    if(documentSpecificity&&observedSections.add(source.section)&&!charge(48))return emptyMap()
                     // Duplicate source clauses are not additional witnesses,
                     // while their retained sections can still be retrieved.
                     val clause = clauses[words] ?: run {
@@ -121,13 +124,45 @@ internal object NexusWritingContextualRecall {
                 if (!independentSupport(original, other) || !independentSupport(other, original)) continue
                 val mass = overlap.sumOf(::weight)
                 val denominator = sqrt(originalMass * other.contexts.keys.sumOf(::weight))
-                val score = (mass / denominator).coerceIn(0.0, 1.0)
+                val resemblance = (mass / denominator).coerceIn(0.0, 1.0)
+                // Every occurrence of a frequent alternative is not equal
+                // evidence for a particular query. Document-specific IDF is
+                // learned from the observed source units; a pervasive term
+                // has no distinguishing power. Keep frozen manuscript v1
+                // contextual retrieval numerically unchanged.
+                val score=if(documentSpecificity){
+                    val population=observedSections.size.toDouble()+1.0
+                    resemblance*ln(population/(other.sections.size.toDouble()+1.0))/ln(population)
+                }else resemblance
+                if(score<=0.0)continue
                 for (section in other.sections) if (section !in original.sections) {
                     val evidence = scores.getOrPut(section) { HashMap() }
                     if (word !in evidence && !charge(128)) return emptyMap()
                     evidence[word] = maxOf(evidence[word] ?: 0.0, score)
                 }
             }
+        }
+        if(!documentSpecificity)return scores
+        // Contrast against the actual entire source-unit population, including
+        // units having zero evidence. This prevents a ubiquitous weak match
+        // being reported as a generally informative relative retrieval hit.
+        val totals=HashMap<String,Double>()
+        for(observations in scores.values)for((word,score) in observations){
+            if(word !in totals&&!charge(128))return emptyMap()
+            totals[word]=(totals[word]?:0.0)+score
+        }
+        val population=observedSections.size.toDouble()
+        if(population<=0)return emptyMap()
+        val rows=scores.entries.iterator()
+        while(rows.hasNext()){
+            checkCancellation();val observations=rows.next().value
+            val values=observations.entries.iterator()
+            while(values.hasNext()){
+                val entry=values.next();val baseline=(totals[entry.key]?:0.0)/population
+                if(entry.value<=baseline||baseline>=1.0)values.remove()
+                else entry.setValue(((entry.value-baseline)/(1.0-baseline)).coerceIn(0.0,1.0))
+            }
+            if(observations.isEmpty())rows.remove()
         }
         return scores
     }

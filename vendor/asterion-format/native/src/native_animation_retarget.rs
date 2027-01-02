@@ -486,7 +486,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     let target_bin=tg.bin.as_deref().ok_or("E_TYPE: actual target embedded GLB")?;
     let donor_bin=sg.bin.as_deref().ok_or("E_TYPE: actual motion source embedded GLB")?;
     let (tdoc,tjson,_)=crate::scene_asset::reopen_editable_glb_document(raw,&tg.json,target_bin,None,b,c)?;
-    let (sdoc,sjson,_)=crate::scene_asset::reopen_editable_glb_document(donor,&sg.json,donor_bin,None,b,c)?;
+    let (sdoc,sjson,sview)=crate::scene_asset::reopen_editable_glb_document(donor,&sg.json,donor_bin,None,b,c)?;
     let a=Rig::read(&sdoc,&sjson,donor_bin,b,c)?;
     let target_has_morph=tdoc.nodes().any(|n|n.mesh().is_some_and(|m|m.primitives().any(|p|p.morph_targets().any(|t|t.positions().is_some()))));
     // A standalone morph-only target has its own editable basis. Keep
@@ -496,8 +496,26 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     // keys; the later mixed retarget path qualifies both separately.
     let eligible_motion=sdoc.animations().filter(|clip|clip.channels().any(|ch|
         a.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&a,&ch))).collect::<Vec<_>>();
-    let clip=if let Some(i)=requested_clip{eligible_motion.iter().find(|r|r.index()==i).ok_or("E_SCOPE: selected original motion clip ordinal")?}
-        else if eligible_motion.len()==1{&eligible_motion[0]}else{return Err("E_SCOPE: choose one actual motion source clip".into());};
+    let ordinal_map=super::original_scene::core_ordinals(&sdoc,&sjson,&sview)?;
+    let (clip,source_ordinal)=if let Some(i)=requested_clip{
+        let row=rows(&ordinal_map)?.iter().find(|row|row["ordinal"].as_u64()==Some(i as u64)).ok_or("E_SCOPE: selected original scene has no transferable core motion")?;
+        let core=index(&row["coreOrdinal"])?;(eligible_motion.iter().find(|r|r.index()==core).ok_or("E_SCOPE: selected original motion clip ordinal")?,i)
+    }else if eligible_motion.len()==1{let clip=&eligible_motion[0];let row=rows(&ordinal_map)?.iter().find(|row|row["coreOrdinal"].as_u64()==Some(clip.index()as u64)).ok_or("E_BINDING: selected core clip has no exact original ordinal")?;(clip,index(&row["ordinal"])?)
+    }else{return Err("E_SCOPE: choose one actual motion source clip".into());};
+    let source_clip=&sjson["animations"][source_ordinal];
+    let original_pointers=rows(&source_clip["channels"])?.iter().filter(|ch|ch["target"]["path"]=="pointer").collect::<Vec<_>>();
+    // A material/camera/light slot describes the original scene, not an
+    // unrelated receiving model. Keep its unresolved correspondence explicit.
+    let mut optical_omissions=Vec::new();let mut optical_lo=f64::INFINITY;let mut optical_hi=f64::NEG_INFINITY;
+    if !original_pointers.is_empty(){let admitted=sview["materialPointerClips"].as_array().and_then(|v|v.get(source_ordinal)).ok_or("E_CAPABILITY: original optical source has no independent clock admission")?;
+        for channel in original_pointers{let path=channel["target"]["extensions"]["KHR_animation_pointer"]["pointer"].as_str().ok_or("E_BINDING: actual original pointer target")?;
+            let records=["materialTracks","cameraTracks","punctualLightTracks"].into_iter().flat_map(|k|admitted[k].as_array().into_iter().flatten());
+            let mut matching=records.filter(|r|r["path"]==path);let record=matching.next().ok_or("E_CAPABILITY: calibrated or inactive original optics has no transferable ordinary clock")?;
+            if matching.next().is_some(){return Err("E_BINDING: ambiguous original optical clock".into());}let clock=rows(&record["times"])?;
+            optical_lo=optical_lo.min(finite(clock.first().ok_or("E_CLOCK: original optical clock")?)?);optical_hi=optical_hi.max(finite(clock.last().ok_or("E_CLOCK: original optical clock")?)?);
+            optical_omissions.push(json!({"sourceNode":null,"path":"pointer","pointer":path,"reason":"original-scene optical field has no independently established correspondence to the selected receiving model"}));
+        }
+    }
     let selected_skeletal=clip.channels().any(|ch|
         a.joint_index[ch.target().node().index()].is_some()&&ch.target().property()!=gltf::animation::Property::MorphTargetWeights);
     if tdoc.nodes().all(|n|n.skin().is_none())&&(!target_has_morph||selected_skeletal){
@@ -509,7 +527,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     let z=Rig::read(&tdoc,&tjson,target_bin,b,c)?;
     let source=Topology::build(&a,&sdoc,b,c)?;let target=Topology::build(&z,&tdoc,b,c)?;
     let map=correspondence(&source,&target,same,b,c)?;
-    let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;let mut channels=Vec::new();let mut omitted=Vec::new();
+    let mut lo=optical_lo;let mut hi=optical_hi;let mut channels=Vec::new();let mut omitted=optical_omissions;
     let catalogs=if clip.channels().any(|v|morph_transfer::actual_channel(&a,&v)){
         Some((morph_transfer::Catalog::read(&a,&sdoc,donor_bin,b,c)?,morph_transfer::Catalog::read(&z,&tdoc,target_bin,b,c)?))
     }else{None};
@@ -722,7 +740,7 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
             "serializedKeysAndInterpolationVerified":false,"sourceCurveAndSkinCompared":false,"exactSampledFrameFallback":true}))
     };
     let pairs=map.slots.iter().map(|(&s,&t)|json!({"sourceNode":a.joints[s],"targetNode":z.joints[t],"evidence":map.evidence[&s]})).collect::<Vec<_>>();
-    Ok(Stage::Complete(output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),
+    Ok(Stage::Complete(output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":source_ordinal,
         "originalClipName":clip.name(),"originalSeconds":[lo,hi],"sourceJointCount":source.parents.len(),"targetJointCount":target.parents.len(),
         "jointCorrespondences":pairs,"transferredChannels":applied,"unresolvedOriginalChannels":omitted,"actualCheckedSkinSamples":checked,
         "editableContinuity":continuous,"actualMorphPresentationChecks":morph_checks,"actualMorphFaceChecks":morph_faces,

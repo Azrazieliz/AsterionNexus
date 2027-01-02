@@ -934,16 +934,30 @@ internal object NexusKnowledgeFiles {
     internal fun ownerMethodologySource(c:Context,namespace:String,sourceSha:String):JSONObject?{
         require(p.sha.matches(sourceSha))
         val directory=folder(c,namespace)
-        return directory.listFiles().orEmpty().asSequence().filter{
-            it.isFile&&p.sha.matches(it.name.removeSuffix(".json"))&&it.name.endsWith(".json")
-        }.mapNotNull{file->
-            runCatching{
-                val row=JSONObject(file.readText())
-                if(row.optString("bundledSourceSha256")!=sourceSha||row.optString("namespace")!=namespace)null
-                else metadata(c,NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),namespace,"K02",
-                    row.getString("revision"),row.getString("sha256"),row.getLong("bytes")))
-            }.getOrNull()
-        }.firstOrNull()
+        val current=selected(c,directory)
+        if(current!=null&&current.optString("bundledSourceSha256")==sourceSha){
+            require(current.getString("profile")=="K02");return current
+        }
+        val files=checkNotNull(directory.listFiles()){"Cannot inspect retained owner Methodology receipts"}
+        var retained:JSONObject?=null
+        for(name in NexusOwnerMethodologyRecovery.committedReceiptNames(files.filter{it.isFile}.map{it.name})){
+            val file=File(directory,name);require(file.canonicalFile==file&&listOf(".bak",".new").all{suffix->
+                val sibling=File(file.path+suffix);sibling.canonicalFile==sibling})
+            // AtomicFile itself owns backup recovery. The bounded read and
+            // exact immutable receipt are required, not a second unsigned
+            // raw read or a swallowed pressure/integrity failure.
+            val row=AtomicFile(file).openRead().use{input->
+                if(!NexusJournalWire.admitLocal(input.channel.size()))throw NexusResidentBudget.MemoryPressure()
+                JSONObject(input.readBytes().toString(Charsets.UTF_8))
+            }
+            require(row.getString("namespace")==namespace&&row.getString("sha256")==name.removeSuffix(".json"))
+            if(row.optString("bundledSourceSha256")!=sourceSha)continue
+            val exact=metadata(c,NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),namespace,"K02",
+                row.getString("revision"),row.getString("sha256"),row.getLong("bytes")))
+            check(retained==null){"Multiple retained signed carriers for the exact Methodology source; preserve their identities without choosing a historical head."}
+            retained=exact
+        }
+        return retained
     }
 
     /** Recover the exact predecessor-to-bundle head swap after a crash.

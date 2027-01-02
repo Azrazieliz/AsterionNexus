@@ -83,6 +83,24 @@ class CoreE08InferredImageObservationsTest {
             JSONObject().put("family","BG").put("observation",JSONObject().put("status","inapplicable")))))))))
         assertTrue(CoreE08InferredImageObservations.parse(candidate,source,receipt).isEmpty())
     }
+    @Test fun partialSubjectBindingIgnoresPageButNotSignedCorrectionOrSource(){
+        val actual=JSONObject().put("subject","subject-one").put("members",JSONArray())
+        val receipt=JSONObject().put("interpretation","grounded-interpretation").put("task","task").put("object","object")
+            .put("checkpoint",JSONObject().put("proof","native")).put("original",JSONObject().put("sha256",source))
+            .put("subjects",JSONArray(listOf(actual))).put("nativeSubjectSlots",JSONArray(listOf(JSONObject().put("subjectIndex",0).put("group","subject-one"))))
+        val old=CoreE08InferredImageObservations.subjectBinding(receipt,source)
+        assertNotNull(old)
+        receipt.put("ordinarySemanticCandidates",body(model()))
+        assertEquals(old,CoreE08InferredImageObservations.subjectBinding(receipt,source))
+        receipt.put("recognitionReviewDigest","new correction")
+        assertNotEquals(old,CoreE08InferredImageObservations.subjectBinding(receipt,source))
+        receipt.remove("recognitionReviewDigest")
+        actual.put("members",JSONArray().put(JSONObject().put("observation","corrected")))
+        assertNotEquals(old,CoreE08InferredImageObservations.subjectBinding(receipt,source))
+        assertNull(CoreE08InferredImageObservations.subjectBinding(receipt,"f".repeat(64)))
+        receipt.put("ordinaryWeakSemanticOnly",true)
+        assertNull(CoreE08InferredImageObservations.subjectBinding(receipt,source))
+    }
     @Test fun fragmentedSubjectProofRequiresExactRosterAndUnionReceipt(){
         val term=model("BG001","subject")
         term.getJSONObject("taxonomyPin").put("schema","nexus.signed-k07-subject-term/1").put("scope","subject")

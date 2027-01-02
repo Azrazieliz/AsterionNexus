@@ -262,7 +262,10 @@ internal object NexusAnimationGeneralRig {
                     val before=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
                     val after=invoke(c,pin,signal,stage,body.getString("sha256"),body.getLong("bytes"),JSONObject().put("mode","general-rig-inspect"))
                     fun clips(row:JSONObject):Map<Int,JSONObject>{
-                        val list=row.getJSONArray("authoredClips")
+                        // Exact original scene playback may contain only
+                        // appearance or unskinned object tracks, so verify
+                        // its complete raw roster rather than rig-only clips.
+                        val list=row.getJSONArray(if(donor?.sha==source.sha)"originalSceneClips" else "authoredClips")
                         return (0 until list.length()).map(list::getJSONObject).associateBy{it.getInt("ordinal")}.also{require(it.size==list.length())}
                     }
                     val prior=clips(before);val next=clips(after)

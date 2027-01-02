@@ -159,7 +159,7 @@ internal object NexusArtworkMatchedFullReview {
                     val signed=checkNotNull(NexusPhoneReview.load(AtomicFile(File(dir,"artwork-physical-$sha.signed"))))
                     require(signed.getString("work")==work&&signed.getString("revision")==incumbent.revision&&signed.getString("head")==head&&p.same(signed.getJSONObject("authority"),authority))
                     val view=p.copy(NexusArtworkPhysicalReference.verify(JSONObject().put("authority",authority),signed.getJSONObject("projection"),incumbent.revision,head,w,h))
-                        .put("parentRasterSha256",baseline.getJSONObject("artworkRawWinner").getString("rasterSha256"))
+                        .put("parentRasterSha256",checkNotNull(NexusArtworkMatchedComposition.physicalParent(baseline)){"The exact source-bound physical parent is unavailable"})
                     require(view.getString("physicalReceiptSha256")==oldPhysical.getString("physicalReceiptSha256"))
                     val projection=NexusArtworkGlobalField.project(raw,w,h,view.getInt("width"),view.getInt("height"),z,signal::throwIfCanceled)
                     val q=request("artworkPhysicalAppearanceObservation").put("canvas",JSONArray(listOf(w,h))).put("physicalReference",view).put("candidateProjection",projection)
@@ -182,7 +182,9 @@ internal object NexusArtworkMatchedFullReview {
             variation.plan.sharedFoundationLattice&&!lattice||variation.plan.analyticFoundation&&!analytic)return unavailable("Candidate cannot reopen the exact previous native five-phase conditions.")
         val frame=NexusCanvasCapacity.Plan(grid,variation.width,variation.height,false,variation.plan)
         var candidate:NexusArtworkPrivateReview.Result?=null
-        val resultFile=AtomicFile(File(root(c,id),"full-result.signed"))
+        val coherence=NexusArtworkMatchedComposition.coherence(before)
+        // Old private replays retain their original file and work identity.
+        val resultFile=AtomicFile(File(root(c,id),if(coherence==NexusArtworkCoherence.SCHEMA)"full-result-observed-coherence.signed" else "full-result.signed"))
         NexusPhoneReview.load(resultFile)?.let{row->
             require(row.getString("candidate")==opening.pin.sha&&row.getString("baseline")==selected.saved.sha)
             candidate=NexusArtworkPrivateReview.result(c,opening,row.getString("work"),signal)
@@ -191,7 +193,7 @@ internal object NexusArtworkMatchedFullReview {
             progress("Replaying one exact retained full-resolution Artwork in private")
             NexusProgressiveCanvas.run(c,opening.pin,before.getString("brief"),variation.width,variation.height,variation.seed,variation.knowledge,
                 null,null,signal,approved=frame,artwork=variation.plan,privateReview=opening,onPrivateSaved={candidate=it},
-                subordinateStylePin=variation.subordinateStylePin,progress=progress)
+                subordinateStylePin=variation.subordinateStylePin,matchedCoherenceProtocol=coherence,progress=progress)
             val actual=checkNotNull(candidate)
             NexusPhoneReview.save(resultFile,JSONObject().put("candidate",opening.pin.sha).put("baseline",selected.saved.sha).put("work",actual.work))
         }

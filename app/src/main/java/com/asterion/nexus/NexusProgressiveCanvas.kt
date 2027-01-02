@@ -479,7 +479,7 @@ internal object NexusProgressiveCanvas {
             privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
             subjectLocalizerDigest:String?=null,originalInitiative:String?=null,originalSelection:String?=null,
             onTechnicalFailure:((JSONObject)->Unit)?=null,subordinateStylePin:JSONObject?=null,
-            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,progress:(String)->Unit){
+            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,matchedCoherenceProtocol:String?=null,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
         require(ownerReferences.isEmpty()||artwork!=null&&uri==null&&rect==null&&retainedEdit==null&&measurement==null&&signedTask==null&&artwork.renderingProtocol=="coverage-native/2")
         require(!ownerReferenceLayout||ownerReferences.isNotEmpty())
@@ -488,6 +488,7 @@ internal object NexusProgressiveCanvas {
         require(originalSelection==null||originalInitiative!=null&&originalSelection==NexusArtworkOriginalSelection.PROTOCOL)
         val originalParentAdmission=originalSelection==NexusArtworkOriginalSelection.PROTOCOL
         require((privateReview==null)==(onPrivateSaved==null))
+        require(matchedCoherenceProtocol==null||privateReview!=null&&matchedCoherenceProtocol in setOf(NexusArtworkCoherence.SCHEMA,NexusArtworkCoherence.LEGACY))
         if(privateReview!=null){
             // Same complete five-pass generator, separate exact private
             // destination. Never obtain a general-edition or Library lease.
@@ -632,6 +633,7 @@ internal object NexusProgressiveCanvas {
             .put("artworkOwnerReferenceCount",ownerReferences.size).put("artworkOwnerReferenceLayoutSelected",ownerReferenceLayout)
             .put("artworkOwnerReferenceProtocol",NexusArtworkOwnerReferences.BANK)
         privateReview?.let{record.put("privateArtworkReviewJob",it.job).put("privateArtworkReviewGrant",it.targetGrantPin)}
+        if(matchedCoherenceProtocol==NexusArtworkCoherence.SCHEMA)record.put("matchedArtworkCoherenceProtocol",matchedCoherenceProtocol)
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
@@ -675,6 +677,7 @@ internal object NexusProgressiveCanvas {
                     require(sealed.getString("schema")=="nexus.canvas-publication/1"&&sealed.getString("work")==workId)
                     val retained=sealed.getJSONObject("record")
                     require(retained.getString("canvasWork")==workId)
+                    if(matchedCoherenceProtocol!=null)require(NexusArtworkMatchedComposition.coherence(retained)==matchedCoherenceProtocol)
                     val extent=sealed.getLong("bytes")
                     val finished=output.isFile&&output.canonicalFile==output&&output.length()==extent
                     val resumable=listOf(windows,legacyWindows).any{
@@ -722,12 +725,13 @@ internal object NexusProgressiveCanvas {
                     choice.getString("protocol")
                 }
                 val ordinaryCoherence=artwork!=null&&artwork.renderingProtocol=="coverage-native/2"&&
-                    route==null&&measurement==null&&privateReview==null
+                    route==null&&measurement==null&&(privateReview==null||matchedCoherenceProtocol==NexusArtworkCoherence.SCHEMA)
                 val priorConstruction=previousPublication==null&&dir.listFiles()?.any{
                     it.name !in setOf("lock","canvas-publication.signed","canvas-publication.signed.bak",
                         "artwork-coherence-route.signed","artwork-coherence-route.signed.bak")
                 }==true
                 val coherence=NexusArtworkCoherence.select(ordinaryCoherence,previousPublication?.getJSONObject("record"),retainedCoherence,priorConstruction)
+                if(matchedCoherenceProtocol!=null)require(coherence==matchedCoherenceProtocol)
                 if(ordinaryCoherence&&previousPublication==null&&retainedCoherence==null)
                     NexusPhoneReview.save(coherenceRouteFile,JSONObject().put("schema","nexus.artwork-coherence-route/1")
                         .put("work",workId).put("protocol",coherence))

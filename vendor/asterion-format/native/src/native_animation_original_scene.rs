@@ -61,6 +61,15 @@ fn read_clip(doc:&gltf::Document,j:&Value,view:&Value,bin:&[u8],ordinal:usize,b:
     }
     if typed.next().is_some(){return Err("E_BINDING: unaccounted original scene core channel".into());}Ok(curves)
 }
+/// Keep the original file's animation ordinals distinct from the filtered
+/// typed scene that omits conventional pointer-only tracks.
+pub(super) fn core_ordinals(doc:&gltf::Document,j:&Value,view:&Value)->Result<Value>{
+    let Some(raw)=j["animations"].as_array()else{return Ok(json!([]));};let mut map=Vec::new();let mut seen=BTreeSet::new();
+    for ordinal in 0..raw.len(){let appearance=view["materialPointerClips"].as_array().and_then(|r|r.get(ordinal));
+        let core=if let Some(row)=appearance{if row["index"].as_u64()!=Some(ordinal as u64){return Err("E_BINDING: original core clip incidence".into());}row["coreIndex"].as_u64().map(usize::try_from).transpose()?}else{Some(ordinal)};
+        if let Some(core)=core{if doc.animations().nth(core).is_none()||!seen.insert(core){return Err("E_BINDING: ambiguous filtered original clip".into());}map.push(json!({"ordinal":ordinal,"coreOrdinal":core}));}
+    }if seen.len()!=doc.animations().len(){return Err("E_BINDING: unaccounted original core animation".into());}Ok(json!(map))
+}
 pub(super) fn roster(doc:&gltf::Document,j:&Value,view:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
     let Some(raw)=j["animations"].as_array()else{return Ok(json!([]));};let mut clips=Vec::new();
     for (ordinal,animation) in raw.iter().enumerate(){
@@ -168,6 +177,44 @@ fn verify_encoded(doc:&gltf::Document,j:&Value,view:&Value,bin:&[u8],expected:&[
     for (actual,want)in actual.iter().zip(expected){let same=|a:&[f32],z:&[f32]|a.len()==z.len()&&a.iter().zip(z).all(|(&a,&z)|a.to_bits()==z.to_bits());
         if actual.node!=want.node||actual.path!=want.path||actual.pointer!=want.pointer||actual.gain.to_bits()!=want.gain.to_bits()||actual.scheme!=want.scheme||actual.width!=want.width||!same(&actual.times,&want.times)||!same(&actual.values,&want.values){return Err("E_INTEGRITY: reopened original scene motion changed".into());}}
     Ok(expected.len())
+}
+
+/// Preserve a separately admitted conventional appearance roster while K06
+/// changes only node-local motion. Copy the actual authored fields onto the
+/// final composite clip, not onto a separate animation that would run on a
+/// different clock. The previous core composite and its source stay intact.
+pub(super) fn preserve_appearance_lanes(donor:&[u8],composite:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,usize)>{
+    let source=gltf::binary::Glb::from_slice(donor)?;let source_bin=source.bin.as_deref().ok_or("E_TYPE: actual optical donor BIN")?;
+    let (source_doc,source_json,source_view)=crate::scene_asset::reopen_editable_glb_document(donor,&source.json,source_bin,None,b,c)?;
+    let original_ordinal=rows(&source_json["animations"])?.len().checked_sub(1).ok_or("E_SCOPE: actual optical donor clip")?;
+    let source_curves=read_clip(&source_doc,&source_json,&source_view,source_bin,original_ordinal,b,c)?;
+    let optical_count=source_curves.iter().filter(|v|v.pointer.is_some()).count();if optical_count==0{return Err("E_BINDING: absent original independent optical lanes".into());}
+    let original=&source_json["animations"][original_ordinal];
+    let composite_glb=gltf::binary::Glb::from_slice(composite)?;let before_bin=composite_glb.bin.as_deref().ok_or("E_TYPE: actual editable composite BIN")?;
+    let (before_doc,before_json,before_view)=crate::scene_asset::reopen_editable_glb_document(composite,&composite_glb.json,before_bin,None,b,c)?;
+    for key in ["materials","cameras","extensions","extensionsUsed","extensionsRequired","meshes","textures","images","samplers"]{
+        if source_json[key]!=before_json[key]{return Err("E_BINDING: independent optical lane requires the exact original editable appearance authority".into());}
+    }
+    let ordinal=rows(&before_json["animations"])?.len().checked_sub(1).ok_or("E_SCOPE: actual K06 composite clip")?;
+    let mut expected=read_clip(&before_doc,&before_json,&before_view,before_bin,ordinal,b,c)?;
+    if expected.iter().any(|v|v.pointer.is_some()){return Err("E_BINDING: an optical composite cannot overwrite an existing appearance lane".into());}
+    b.reserve(crate::native_program::value_bytes(&before_json,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;b.reserve(before_bin.len()as u64)?;
+    let mut output=before_json.clone();let mut bytes=before_bin.to_vec();b.reserve(crate::native_program::value_bytes(&output["animations"][ordinal],b.max_bytes.saturating_sub(b.live_bytes),0)?)?;let mut final_clip=output["animations"][ordinal].clone();
+    for (curve,raw_channel) in source_curves.iter().zip(rows(&original["channels"])?){
+        if curve.pointer.is_none(){continue;}
+        let kind=match curve.width{1=>"SCALAR",2=>"VEC2",3=>"VEC3",4=>"VEC4",_=>return Err("E_SHAPE: actual optical sampler width".into())};
+        let mut sampler=original["samplers"][index(&raw_channel["sampler"])?].clone();
+        sampler["input"]=json!(append(&curve.times,1,"SCALAR",true,&mut output,&mut bytes,b,c)?);
+        sampler["output"]=json!(append(&curve.values,curve.width,kind,false,&mut output,&mut bytes,b,c)?);
+        let mut channel=raw_channel.clone();channel["sampler"]=json!(rows(&final_clip["samplers"])?.len());
+        final_clip["samplers"].as_array_mut().ok_or("E_BINDING: actual composite sampler roster")?.push(sampler);
+        final_clip["channels"].as_array_mut().ok_or("E_BINDING: actual composite channel roster")?.push(channel);b.reserve((curve.times.len()as u64+curve.values.len()as u64).checked_mul(4).and_then(|n|n.checked_add(512+curve.pointer.as_ref().map_or(0,|p|p.len()as u64))).ok_or("E_LIMIT: actual optical readback copy")?)?;expected.push(curve.clone());
+    }
+    output["animations"][ordinal]=final_clip;output["buffers"][0]["byteLength"]=json!(bytes.len());
+    let result=crate::owned_codec::pack_glb(&output,&bytes,b,c)?;let glb=gltf::binary::Glb::from_slice(&result)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual final optical composite BIN")?;
+    let(doc,j,view)=crate::scene_asset::reopen_editable_glb_document(&result,&glb.json,bin,None,b,c)?;
+    if j!=output||bin.get(..before_bin.len())!=Some(before_bin){return Err("E_INTEGRITY: final optical composition changed original core derivative".into());}
+    verify_encoded(&doc,&j,&view,bin,&expected,b,c)?;Ok((result,optical_count))
 }
 
 #[cfg(test)]mod tests{

@@ -32,7 +32,7 @@ internal class NexusDocumentLiteralRecall(private val question:String, private v
         if(anchors.isEmpty())return Result(emptyMap(),selected,retained,"")
         val local=NexusWritingContextualRecall.evidence(question,anchors.asSequence().mapIndexed{i,a->
             NexusWritingContextualRecall.Source(i,a.source())
-        },(memory-bytes).coerceAtLeast(0L),checkCancellation)
+        },(memory-bytes).coerceAtLeast(0L),documentSpecificity=true,checkCancellation=checkCancellation)
         val ranks=linkedMapOf<NexusDocumentComprehensionCore.Anchor,Double>()
         for((i,terms) in local){checkCancellation();val score=terms.values.maxOrNull()?:continue
             if(score.isFinite()&&score>0.0)ranks[anchors[i]]=score.coerceAtMost(1.0)}

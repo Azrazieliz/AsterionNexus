@@ -62,21 +62,23 @@ internal object NexusBundledMethodologies {
             val digest=source.getString("sha256")
             val bytes=source.getLong("bytes")
             require(p.uuid.matches(namespace)&&p.sha.matches(digest)&&bytes>0L&&namespaces.add(namespace))
-            // A successful installation or explicit deletion is not an
-            // instruction to recreate this file at every subsequent launch.
-            val existing=NexusKnowledgeFiles.ownerMethodologyHead(c,namespace)
-            val retained=NexusKnowledgeFiles.ownerMethodologySource(c,namespace,digest)
-            if(existing!=null&&retained!=null){
-                val previousSource=source.optString("previousSourceSha256").takeIf(p.sha::matches)
-                rows.add(NexusKnowledgeFiles.recoverOwnerMethodologyPromotion(c,namespace,digest,previousSource)?:existing)
-                require(prefs.edit().putBoolean(namespace,true).commit())
-                continue
-            }
-            // Only a missing head after prior installation means deliberate
-            // removal; a newly supplied signed revision can be retained
-            // beside an evolved head without replacing that head.
-            if(existing==null&&prefs.getBoolean(namespace,false))continue
             try{
+                // A successful installation or explicit deletion is not an
+                // instruction to recreate this file at every subsequent launch.
+                val existing=NexusKnowledgeFiles.ownerMethodologyHead(c,namespace)
+                // An intentionally removed selection does not need historical
+                // source reconciliation and must never be revived by it.
+                if(existing==null&&prefs.getBoolean(namespace,false))continue
+                val retained=NexusKnowledgeFiles.ownerMethodologySource(c,namespace,digest)
+                if(existing!=null&&retained!=null){
+                    val previousSource=source.optString("previousSourceSha256").takeIf(p.sha::matches)
+                    rows.add(NexusKnowledgeFiles.recoverOwnerMethodologyPromotion(c,namespace,digest,previousSource)?:existing)
+                    require(prefs.edit().putBoolean(namespace,true).commit())
+                    continue
+                }
+                // A newly supplied signed revision can be retained beside an
+                // evolved head without replacing that head. A retained read
+                // failure is likewise local to this independent package.
                 val installed=NexusPhoneBudget.exclusive(c,signal){install(c,source,signal)}
                 rows.add(installed)
                 require(prefs.edit().putBoolean(namespace,true).commit())

@@ -34,18 +34,22 @@ fn read_curve(channel:gltf::animation::Channel<'_>,bin:&[u8],source_nodes:usize,
     b.charge((values.len()as u64+times.len()as u64).checked_mul(8).ok_or("E_LIMIT: composite curve verification")?,c)?;
     Ok(Curve{track:Track{node:ordinal,path,times,values,width},linear,cubic})
 }
-fn read_last(raw:&[u8],source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<BTreeMap<(usize,&'static str),Curve>>{
+fn read_last(raw:&[u8],source_nodes:usize,allow_optics:bool,b:&mut Numeric,c:&AtomicBool)->Result<(BTreeMap<(usize,&'static str),Curve>,usize)>{
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_INTEGRITY: complete composite input BIN")?;
-    let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
-    if j["animations"].as_array().and_then(|a|a.last()).and_then(|a|a["channels"].as_array()).is_some_and(|a|a.iter().any(|ch|ch["target"]["path"]=="pointer")){
-        return Err("E_CAPABILITY: composite optical channels require independent exact preservation; retain original appearance clip".into());
-    }
-    let animation=doc.animations().last().ok_or("E_EVIDENCE: actual independently derived clip")?;
+    let(doc,j,view)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    let ordinal=rows(&j["animations"])?.len().checked_sub(1).ok_or("E_EVIDENCE: actual independently derived clip")?;
+    let raw_channels=rows(&j["animations"][ordinal]["channels"])?;let optical_count=raw_channels.iter().filter(|ch|ch["target"]["path"]=="pointer").count();
+    if optical_count>0&&!allow_optics{return Err("E_CAPABILITY: K06 cannot silently override an independently authored optical lane".into());}
+    let appearance=view["materialPointerClips"].as_array().and_then(|r|r.get(ordinal));
+    let core=if let Some(row)=appearance{if row["index"].as_u64()!=Some(ordinal as u64){return Err("E_BINDING: actual composite source raw ordinal".into());}row["coreIndex"].as_u64().map(usize::try_from).transpose()?}else{Some(ordinal)};
     let mut result=BTreeMap::new();
-    for channel in animation.channels(){let curve=read_curve(channel,bin,source_nodes,b,c)?;let key=(curve.track.node,curve.track.path);
-        if result.insert(key,curve).is_some(){return Err("E_BINDING: ambiguous duplicate receiver channel".into());}}
-    if result.is_empty(){return Err("E_EVIDENCE: no actual independent receiver channels".into());}
-    Ok(result)
+    if let Some(core)=core{
+        let animation=doc.animations().nth(core).ok_or("E_EVIDENCE: actual independently derived core clip")?;
+        for channel in animation.channels(){let curve=read_curve(channel,bin,source_nodes,b,c)?;let key=(curve.track.node,curve.track.path);
+            if result.insert(key,curve).is_some(){return Err("E_BINDING: ambiguous duplicate receiver channel".into());}}
+    }
+    if result.len().checked_add(optical_count)!=Some(raw_channels.len())||result.is_empty()&&optical_count==0{return Err("E_EVIDENCE: incomplete actual independent receiver channels".into());}
+    Ok((result,optical_count))
 }
 fn inverse_quat(q:Quat)->Quat{[-q[0],-q[1],-q[2],q[3]]}
 fn sample(curve:&Curve,at:f64)->Result<Vec<f64>>{
@@ -438,7 +442,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
     let rig=Rig::read(&doc,&j,bin,b,c)?;
     let nodes=doc.nodes().len();
-    let mut original=read_last(donor,nodes,b,c)?;let mut selected=read_last(knowledge,nodes,b,c)?;
+    let (mut original,donor_optics)=read_last(donor,nodes,true,b,c)?;let (mut selected,_)=read_last(knowledge,nodes,false,b,c)?;
     let donor_count=original.len();let knowledge_count=selected.len();
     let keys=original.keys().chain(selected.keys()).copied().collect::<BTreeSet<_>>();
     let mut tracks=Vec::new();let mut linear=BTreeSet::new();let mut cubic=BTreeSet::new();let mut overlap=0usize;let mut distinct=0usize;let mut contribution=false;let mut continuity=Vec::new();
@@ -491,7 +495,7 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     let skin=skin_quality::SkinQuality::read_with_static_morphs(&rig,&doc,bin,&morphs,b,c)?;
     let mut skin_checked=0usize;let mut skin_event_checks=0usize;
     if let Some(skin)=skin.as_ref(){
-        let base=read_last(donor,nodes,b,c)?;
+        let (base,_)=read_last(donor,nodes,true,b,c)?;
         let copy_bytes=tracks.iter().try_fold(0u64,|sum,t|sum.checked_add((t.times.len()as u64+t.values.len()as u64)*4+128).ok_or("E_LIMIT: composite sample working set"))?;
         b.reserve(copy_bytes)?;
         let composed=tracks.iter().filter(|v|v.path!="weights"&&v.node<nodes).map(|v|{
@@ -544,9 +548,14 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
             Err(e)=>return Err(e),
         }
     };
+    let (result,optical_count)=if donor_optics>0{
+        let (bytes,count)=b.with_live_scope(|b|original_scene::preserve_appearance_lanes(donor,&result,b,c))?;
+        if count!=donor_optics{return Err("E_INTEGRITY: final composite lost original optical lanes".into());}
+        let old=result.len();drop(result);b.release(old as u64);b.reserve(bytes.len()as u64)?;(bytes,count)
+    }else{(result,0)};
     Ok((result,json!({"schema":"asterion.e04-original-k06-composition/1","frames":frames,"fps":fps,"loop":closed,
-        "originalTrackCount":donor_count,"knowledgeTrackCount":knowledge_count,"overlappingTracks":overlap,"distinctTracks":distinct,
-        "finalTracks":expected.len(),"retainedCubicMorphTracks":cubic.iter().filter(|(_,path)|*path=="weights").count(),"retainedCubicSceneTracks":cubic.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
+        "originalTrackCount":donor_count+optical_count,"knowledgeTrackCount":knowledge_count,"overlappingTracks":overlap,"distinctTracks":distinct+optical_count,
+        "finalTracks":expected.len()+optical_count,"retainedIndependentOpticalTracks":optical_count,"retainedCubicMorphTracks":cubic.iter().filter(|(_,path)|*path=="weights").count(),"retainedCubicSceneTracks":cubic.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
         "actualContinuousCompoundTrajectoryChecks":continuity,"actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"actualDynamicMorphSampledGeometryChecks":dynamic,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
 }
 

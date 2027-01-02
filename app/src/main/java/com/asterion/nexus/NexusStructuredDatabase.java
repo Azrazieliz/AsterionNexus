@@ -60,8 +60,18 @@ final class NexusStructuredDatabase {
                     if(!"table".equals(type)||sql==null||sql.stripLeading().toUpperCase(Locale.ROOT).startsWith("CREATE VIRTUAL")){
                         emit(out,root,"Schema only",Kind.NOTICE,"No view, trigger, index or virtual table is executed.",LOGICAL);continue;
                     }
+                    final TableColumns columns;
+                    try{columns=tableColumns(db,table);}
+                    catch(android.database.sqlite.SQLiteException unavailable){emit(out,root,"Unreadable rows",Kind.NOTICE,"Exact stored-column inventory is unavailable; the original schema remains accessible.",LOGICAL);continue;}
+                    // A virtual generated column is an expression in the
+                    // selected untrusted schema, not a stored source value.
+                    // Its exact definition remains in /schema/sql; never run
+                    // it merely to display the database. Stored generated
+                    // columns retain their actual persisted bytes.
+                    for(String name:columns.virtual())emit(out,root+"/schema/virtual/"+path(name).substring(1),name,Kind.NOTICE,"Computed expression, not a stored cell; see exact schema definition.",LOGICAL);
+                    if(columns.stored().isEmpty())continue;
                     try{
-                        if(inspectRowid(db,table,root,encoding,out,stop)||inspectWithoutRowid(db,table,root,encoding,out,stop))continue;
+                        if(inspectRowid(db,table,root,encoding,out,stop,columns)||inspectWithoutRowid(db,table,root,encoding,out,stop,columns))continue;
                     }catch(android.database.sqlite.SQLiteException failure){
                         emit(out,root,"Unreadable rows",Kind.NOTICE,"Some rows could not be inspected with the selected SQLite reader: "+failure.getClass().getSimpleName(),LOGICAL);
                         continue;
@@ -71,7 +81,7 @@ final class NexusStructuredDatabase {
                     // explicit unreadable row reporting rather than hidden
                     // data removal. Ordinary WITHOUT ROWID tables use the
                     // exact primary-key projection above.
-                    try(Cursor rows=db.rawQuery("SELECT * FROM "+quote(table),null)){
+                    try(Cursor rows=db.rawQuery("SELECT "+String.join(",",columns.stored().stream().map(NexusStructuredDatabase::quote).collect(java.util.stream.Collectors.toList()))+" FROM "+quote(table),null)){
                         long row=0;
                         String[] cols=rows.getColumnNames();
                         while(rows.moveToNext()){
@@ -115,18 +125,29 @@ final class NexusStructuredDatabase {
         // Keep only the projection, not a local database original.
         if(!original.delete()&&original.exists())throw new IOException("Could not release temporary database snapshot");
     }
+    private record TableColumns(List<String> stored,List<String> virtual,List<String> all){}
+    private static TableColumns tableColumns(SQLiteDatabase db,String table){
+        List<String> stored=new ArrayList<>(),virtual=new ArrayList<>(),all=new ArrayList<>();
+        try(Cursor c=db.rawQuery("PRAGMA table_xinfo("+quote(table)+")",null)){
+            int name=c.getColumnIndex("name"),hidden=c.getColumnIndex("hidden");
+            if(name<0||hidden<0)throw new android.database.sqlite.SQLiteException("Exact stored-column inventory unavailable");
+            while(c.moveToNext()){
+                String column=c.getString(name);if(column==null)throw new android.database.sqlite.SQLiteException("Unnamed database column");
+                all.add(column);int type=c.getInt(hidden);
+                if(type==0||type==3)stored.add(column);else virtual.add(column);
+            }
+        }
+        return new TableColumns(List.copyOf(stored),List.copyOf(virtual),List.copyOf(all));
+    }
     /** Typical SQLite tables expose a stable rowid. Retrieve storage
      * classes and byte lengths first; large cells are incrementally read by
      * exact rowid and offset rather than overflowing a CursorWindow. */
-    private static boolean inspectRowid(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop)throws IOException{
-        ArrayList<String> names=new ArrayList<>();
-        try(Cursor c=db.rawQuery("SELECT * FROM "+quote(table)+" LIMIT 0",null)){
-            Collections.addAll(names,c.getColumnNames());
-        }
+    private static boolean inspectRowid(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop,TableColumns columns)throws IOException{
+        List<String> names=columns.stored();
         if(names.isEmpty())return false;
         String id=null;
         for(String candidate:List.of("rowid","_rowid_","oid")){
-            if(names.stream().anyMatch(x->x.equalsIgnoreCase(candidate)))continue;
+            if(columns.all().stream().anyMatch(x->x.equalsIgnoreCase(candidate)))continue;
             try(Cursor probe=db.rawQuery("SELECT "+candidate+" FROM "+quote(table)+" LIMIT 0",null)){
                 probe.getColumnNames();id=candidate;break;
             }catch(android.database.sqlite.SQLiteException unavailable){}
@@ -191,7 +212,7 @@ final class NexusStructuredDatabase {
      * itself exceeds the current cursor window still has an exact ordinal
      * in this immutable selected snapshot; only that exceptional large cell
      * needs a key-ordered ordinal replay. No table is copied or modified. */
-    private static boolean inspectWithoutRowid(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop)throws IOException {
+    private static boolean inspectWithoutRowid(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop,TableColumns columns)throws IOException {
         boolean exact=false;
         try(Cursor c=db.rawQuery("PRAGMA table_list",null)){
             int schema=c.getColumnIndex("schema"),name=c.getColumnIndex("name"),wr=c.getColumnIndex("wr");
@@ -206,8 +227,7 @@ final class NexusStructuredDatabase {
             while(c.moveToNext()){int n=c.getInt(order);if(n>0)keys.put(n,c.getString(name));}
         }
         if(keys.isEmpty())return false;
-        ArrayList<String> names=new ArrayList<>();
-        try(Cursor c=db.rawQuery("SELECT * FROM "+quote(table)+" LIMIT 0",null)){Collections.addAll(names,c.getColumnNames());}
+        List<String> names=columns.stored();
         if(names.isEmpty()||!names.containsAll(keys.values()))return false;
         int cellWindow=Math.max(128,524288/names.size());
         // A PRIMARY KEY term may override its column's default collation
