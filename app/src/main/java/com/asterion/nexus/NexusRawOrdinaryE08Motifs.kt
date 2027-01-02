@@ -915,6 +915,10 @@ internal object NexusRawOrdinaryE08Motifs {
             .put("frameOrdinal",ordinal).put("sampledRasterSha256",pixel).put("wholeVideoClassification",false)
             .put("coordinateFrame","decoded-display-frame-top-left-y-down").put("coordinateFrameVerified",true)
             .put("producer",semanticRef(scope,b).edition)
+            // Ephemeral handoff to the verified video clock owner. It will
+            // keep at most its current previous projection, not repeat the
+            // numerical field inside every semantic evidence receipt.
+            .put("temporalApertureProjection",projection)
     }
     /** Reuse already staged exact original bytes, including when a legacy
      * inline-aperture transport cannot carry the whole compressed image. */

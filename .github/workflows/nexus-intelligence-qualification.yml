@@ -120,6 +120,7 @@ jobs:
                                   includeTestsMatching '*NexusDownloadSearchExpansionTest'
                                   includeTestsMatching '*NexusE08OrdinarySemanticTest'
                                   includeTestsMatching '*NexusE08HeldExposureTest'
+                                  includeTestsMatching '*NexusE08TemporalAperturesTest'
                                   includeTestsMatching '*NexusE08SubjectAssociationTest'
                                   includeTestsMatching '*NexusRawVideoCheckpointTest'
                                   includeTestsMatching '*NexusWritingImpactTest'
@@ -252,6 +253,7 @@ jobs:
           python3 scripts/test_nexus_document_numeric_transitions.py
           python3 scripts/test_nexus_e08_hard_control_nomination.py
           python3 scripts/test_nexus_e08_held_exposure_recovery.py
+          python3 scripts/test_nexus_temporal_aperture_recovery.py
           python3 scripts/test_nexus_download_alias_index.py
           python3 scripts/test_nexus_structured_actual_ledger.py
           python3 scripts/test_nexus_offline_archive_dynamic_alias.py
@@ -348,6 +350,8 @@ jobs:
               independently_sourced_assertion_polarity_reconstructs_and_rejects_forged_truth
               direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
+              ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
+              original_nonjoint_cubic_scene_pose_reaches_actual_skinned_hierarchy_at_subframe_times
               semantic_page_exposure_marker_is_exact_paged_custody
               calibration_requires_agreement_and_rejects_bad_cohort_without_losing_old_acceptances
               native_dispatch_composes_signed_observed_japanese_fragments_without_numerical_score
