@@ -101,7 +101,10 @@ internal object NexusSelfTraining {
             save(c,profile,prior)
             // User Train can continue an exact idle-scheduled course now;
             // cancel only its own WorkManager activation, never its journal.
-            schedule(c,prior,replace=foreground);return prior.getString("id")
+            // A child re-enrollment failure leaves its exact retained state
+            // for the parent's next activation, not an unscheduled parent.
+            try{if(foreground)promoteChildren(c,prior)}finally{schedule(c,prior,replace=foreground)}
+            return prior.getString("id")
         }
         if(prior!=null&&prior.optString("phase") in setOf("paused","blocked")){
             // Re-entry after a temporary failure must not create another
@@ -110,7 +113,11 @@ internal object NexusSelfTraining {
             prior.put("phase","queued").put("message","Resuming the exact retained laboratory.").put("ownerForegroundResume",true)
             if(profile=="E09")prior.put("creatorFutureEnabled",future)
             if(profile in futureProfiles)prior.put("localFutureEnabled",future)
-            save(c,profile,prior);schedule(c,prior,replace=true);return prior.getString("id")
+            save(c,profile,prior)
+            // Explicit owner resume may retry one genuinely blocked child
+            // on its exact source/checkpoint. Background polls never do.
+            try{promoteChildren(c,prior,retryBlocked=true)}finally{schedule(c,prior,replace=true)}
+            return prior.getString("id")
         }
         if(prior?.optString("phase")=="complete"&&(profile in setOf("E01","E02")&&prior.has("neutralVisualObservation")||
             profile=="E05"&&prior.has("neutralSoundCandidate"))){
@@ -227,6 +234,45 @@ internal object NexusSelfTraining {
         if(!NexusPersistentIntent.learningEnrollmentAllowed(c,objective,generation,profile,root))return null
         save(c,profile,row);schedule(c,row);return root
     }
+    /** Native child jobs may be created immediately before their parent
+     * records the child ID. The signed course identity, not that callback,
+     * owns each activation. This read never acquires the SelfTraining
+     * monitor, so a child's worker may recheck while Pause holds it. */
+    internal fun localChildAllowed(c:Context,profile:String,lab:String):Boolean{
+        if(profile !in profiles||!p.uuid.matches(lab))return false
+        val opening=workerOpening(c,profile,lab)?:return false
+        return opening.owner?.permits(c)?:true
+    }
+    private fun preparationChildren(row:JSONObject)=listOf("preparation","neutralVisualPreparation","neutralSoundPreparation").mapNotNull{row.optString(it).takeIf(p.uuid::matches)}.toSet()
+    private fun acquisitionChildren(c:Context,row:JSONObject):Set<String>{
+        val profile=row.getString("profile");val lab=row.getString("id")
+        return NexusNativeAcquisitionJobs.records(c).filter{it.optString("localLab")==lab&&it.optString("targetDerivative")==profile}.map{it.getString("id")}.toSet()+
+            listOfNotNull(row.optString("nativeJob").takeIf{it.isNotBlank()})
+    }
+    private fun pauseChildren(c:Context,row:JSONObject){
+        NexusNativePreparation.pauseLocalCourse(c,row.getString("profile"),row.getString("id"),preparationChildren(row))
+        for(id in acquisitionChildren(c,row)){
+            val job=NexusNativeAcquisitionJobs.read(c,id)?:continue
+            if(job.optString("mode")!="cancel")NexusNativeAcquisitionJobs.pause(c,id)
+            if(row.getString("profile")=="E03"&&job.optString("state")=="boundary")NexusGeometryHeldoutTrial.pauseLocal(c,id,row.getString("id"))
+        }
+    }
+    private fun promoteChildren(c:Context,row:JSONObject,retryBlocked:Boolean=false){
+        // The signed row already records foreground authority. Re-enroll
+        // only its existing workers under a new activation generation and
+        // the same retained source/checkpoint, never another study.
+        NexusNativePreparation.promoteLocalCourse(c,row.getString("profile"),row.getString("id"),preparationChildren(row),retryBlocked)
+        for(id in acquisitionChildren(c,row)){
+            val job=NexusNativeAcquisitionJobs.read(c,id)?:continue
+            if(job.optString("mode")!="cancel"&&job.optString("state") in setOf("queued","running","waiting")){
+                NexusNativeAcquisitionJobs.pause(c,id)
+                if(NexusNativeAcquisitionJobs.read(c,id)?.optString("state")=="paused")NexusNativeAcquisitionJobs.resume(c,id)
+            }else if(retryBlocked&&job.optString("mode")!="cancel"&&job.optString("state") in setOf("paused","blocked"))NexusNativeAcquisitionJobs.resume(c,id)
+            // Numerical boundary may have committed between our read and
+            // pause. Recheck instead of resuming a terminal acquisition.
+            if(row.getString("profile")=="E03"&&NexusNativeAcquisitionJobs.read(c,id)?.optString("state")=="boundary")NexusGeometryHeldoutTrial.enqueue(c,id,retryBlocked=retryBlocked,foreground=true)
+        }
+    }
     /** Scoped controls do not manufacture a standing future Train consent.
      * The signed current numerical checkpoint and future preference survive. */
     @Synchronized fun pauseCourse(c:Context,profile:String,root:String):Boolean{
@@ -234,16 +280,21 @@ internal object NexusSelfTraining {
         if(row.optString("phase") !in active&&row.optString("phase")!="blocked")return true
         row.put("phase","paused").put("message","Exact retained course paused")
         save(c,profile,row);WorkManager.getInstance(c).cancelUniqueWork(name(row.getString("id")))
-        row.optString("nativeJob").takeIf{it.isNotBlank()}?.let{NexusNativeAcquisitionJobs.pause(c,it)}
+        pauseChildren(c,row)
         return true
     }
     @Synchronized fun resumeCourse(c:Context,profile:String,root:String,manual:Boolean=false):Boolean{
         val row=status(c,profile)?.takeIf{courseRoot(it)==root}?:return false
         if(row.optString("phase")=="complete")return true
+        if(manual&&row.optString("phase") in active&&automatic(row)){
+            row.put("ownerForegroundResume",true);save(c,profile,row)
+            try{promoteChildren(c,row)}finally{schedule(c,row,replace=true)};return true
+        }
         if(row.optString("phase") in setOf("paused","blocked")){
             row.put("phase","queued").put("message","Resuming exact retained study")
             if(manual)row.put("ownerForegroundResume",true)
             save(c,profile,row)
+            if(manual){try{promoteChildren(c,row,retryBlocked=true)}finally{schedule(c,row,replace=true)};return true}
         }
         if(row.optString("phase") in active){schedule(c,row);return true}
         return false
@@ -437,6 +488,7 @@ internal object NexusSelfTraining {
         if(profile=="E09")row.put("creatorFutureEnabled",false)
         if(profile in futureProfiles)row.put("localFutureEnabled",false)
         if(row.optString("phase") !in active){
+            if(row.optString("phase") in setOf("paused","blocked"))pauseChildren(c,row)
             if(profile in futureProfiles)save(c,profile,row)
             if(profile=="E09"){
                 if(row.optString("phase")=="complete")row.put("message","Future Creator learning paused. The retained edition remains available.")
@@ -446,7 +498,7 @@ internal object NexusSelfTraining {
         }
         row.put("phase","paused").put("message","Paused. Exact source population and checkpoints retained.")
         save(c,profile,row);WorkManager.getInstance(c).cancelUniqueWork(name(row.getString("id")))
-        row.optString("nativeJob").takeIf{it.isNotBlank()}?.let{NexusNativeAcquisitionJobs.pause(c,it)}
+        pauseChildren(c,row)
     }
     private fun current(c:Context,row:JSONObject,s:CancellationSignal):JSONObject{
         s.throwIfCanceled();val live=status(c,row.getString("profile"))
@@ -584,7 +636,7 @@ internal object NexusSelfTraining {
                     incumbent?.optString("attemptedSourceRevision")==NexusIndependentAnimationSeed.currentSourceRevision(c))){
             record(c,row,"complete","No new independent Animation original or source curriculum; retained the previously tested Animation bank.",s);return false
         }
-        val preparation=row.optString("preparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startAnimationLab(c,population).also{
+        val preparation=row.optString("preparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startAnimationLab(c,population,id).also{
             row.put("preparation",it);record(c,row,"preparing","Admitting independent local animation work groups",s)
         }
         val job=checkNotNull(NexusNativePreparation.read(c,preparation))
@@ -714,7 +766,7 @@ internal object NexusSelfTraining {
                 else "No new source geometry or independently observed local defect; retained previous usable Geometry without retraining.",s)
             return false
         }
-        val preparation=row.optString("preparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startGeometryLab(c,population).also{
+        val preparation=row.optString("preparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startGeometryLab(c,population,id).also{
             row.put("preparation",it);record(c,row,"preparing","Preparing the actual full native Geometry curriculum",s)
         }
         val job=checkNotNull(NexusNativePreparation.read(c,preparation))

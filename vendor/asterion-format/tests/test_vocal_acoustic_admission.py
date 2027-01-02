@@ -31,5 +31,22 @@ class VocalAcousticAdmission(unittest.TestCase):
             else:model["mayAuthorizeNewSignedModel"]=False
             with self.assertRaises(OwnedFault):fitted_acoustic_policy(broken,evidence,{1})
 
+    def test_learned_metric_cannot_use_held_validation_as_calibration(self):
+        value,evidence=self.fixture();model=value["model"]
+        model["roots"]["calibration"].append("9"*64);evidence.add("9"*64)
+        model["annotationRoots"]["calibration"].append("0"*64);evidence.add("0"*64)
+        model["acousticMetric"]={"policy":"asterion.voice-within-class-acoustic-covariance/1"}
+        model["metricSelection"]={"policy":"matched-independent-calibration-coverage/1","usesValidationForSelection":False}
+        metric={"accepted":100,"precisionLower95":0.91}
+        model["calibrationCohorts"]={"d"*64:{"roots":["2"*64],"metrics":copy.copy(metric)},"e"*64:{"roots":["9"*64],"metrics":copy.copy(metric)}}
+        model["matchedBaselineValidation"]={"policy":"matched-held-cohort-acoustic-metric-comparison/1","baseline":"scaled-euclidean",
+            "replacesPreviouslySignedObserver":False,"claimsUniversalImprovement":False,"cohorts":copy.deepcopy(model["validationCohorts"])}
+        self.assertIs(fitted_acoustic_policy(value,evidence,{1}),value)
+        model["metricSelection"]["usesValidationForSelection"]=True
+        with self.assertRaises(OwnedFault):fitted_acoustic_policy(value,evidence,{1})
+        model["metricSelection"]["usesValidationForSelection"]=False
+        model["calibrationCohorts"]["d"*64]["roots"]=["3"*64]
+        with self.assertRaises(OwnedFault):fitted_acoustic_policy(value,evidence,{1})
+
 
 if __name__=="__main__":unittest.main()

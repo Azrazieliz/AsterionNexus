@@ -65,6 +65,36 @@ def fitted_acoustic_policy(value,evidence,phones):
         members.extend(roster)
     if len(set(members))!=len(members) or set(members)!=set(roots["validation"]):
         raise OwnedFault("unavailable_alignment_calibration","Acoustic validation cohort roots must cover the exact held population")
+    if model.get("acousticMetric") is not None:
+        metric=model["acousticMetric"]
+        calibration=model.get("calibrationCohorts")
+        selection=model.get("metricSelection")
+        if (not isinstance(metric,dict) or metric.get("policy")!="asterion.voice-within-class-acoustic-covariance/1" or
+                not isinstance(selection,dict) or selection.get("policy")!="matched-independent-calibration-coverage/1" or
+                selection.get("usesValidationForSelection") is not False or not isinstance(calibration,dict) or len(calibration)<2):
+            raise OwnedFault("unavailable_alignment_calibration","Learned acoustic geometry needs separate calibration, never held-derived metric selection")
+        comparison=model.get("matchedBaselineValidation")
+        if (not isinstance(comparison,dict) or comparison.get("policy")!="matched-held-cohort-acoustic-metric-comparison/1" or
+                comparison.get("baseline")!="scaled-euclidean" or comparison.get("replacesPreviouslySignedObserver") is not False or
+                comparison.get("claimsUniversalImprovement") is not False or not isinstance(comparison.get("cohorts"),dict) or
+                set(comparison["cohorts"])!=set(cohorts)):
+            raise OwnedFault("unavailable_alignment_calibration","Learned acoustic geometry needs the unchanged metric comparison on the same held originals")
+        for cohort,proof in comparison["cohorts"].items():
+            if not isinstance(proof,dict) or proof.get("roots")!=cohorts[cohort].get("roots") or not isinstance(proof.get("metrics"),dict):
+                raise OwnedFault("unavailable_alignment_calibration","Mismatched acoustic metric baseline held roster")
+        members=[]
+        for cohort,proof in calibration.items():
+            if not isinstance(cohort,str) or len(cohort)!=64 or any(c not in "0123456789abcdef" for c in cohort) or not isinstance(proof,dict):
+                raise OwnedFault("unavailable_alignment_calibration","Invalid acoustic calibration cohort")
+            observed=proof.get("metrics");roster=proof.get("roots")
+            if (not isinstance(roster,list) or not roster or not isinstance(observed,dict) or
+                    type(observed.get("accepted")) is not int or observed["accepted"]<=0 or
+                    type(observed.get("precisionLower95")) not in (int,float) or not isfinite(observed["precisionLower95"]) or
+                    observed["precisionLower95"]<model["minimumPrecision"]):
+                raise OwnedFault("unavailable_alignment_calibration","A failing learned-metric calibration cohort cannot authorize phonetic observations")
+            members.extend(roster)
+        if len(set(members))!=len(members) or set(members)!=set(roots["calibration"]):
+            raise OwnedFault("unavailable_alignment_calibration","Exact calibration cohort roster required for learned acoustic geometry")
     examples=model.get("examples")
     if not isinstance(examples,list) or not examples or any(not isinstance(row,dict) or type(row.get("phone")) is not int or row["phone"] not in phones for row in examples):
         raise OwnedFault("unavailable_alignment_calibration","Acoustic observer phone identities must match the signed owner inventory")

@@ -85,6 +85,10 @@ internal object NexusNativePreparation {
     private fun schedule(c:Context,id:String,generation:Long){
         val conditions=Constraints.Builder().setRequiresStorageNotLow(true)
         val job=read(c,id)
+        if(job!=null&&NexusLocalCourseFence.profile(job)!=null){
+            val opening=localPreparationOpening(c,job)?:run{pause(c,id);return}
+            conditions.setRequiresBatteryNotLow(true).setRequiresCharging(opening.automatic).setRequiresDeviceIdle(opening.automatic)
+        }
         if(job?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")||it.optBoolean("writingOriginalPreparation")}==true){
             conditions.setRequiresBatteryNotLow(true)
             if(job?.has("animationLabPopulation")!=true&&job?.has("neutralVisualPopulation")!=true&&job?.has("neutralSoundPopulation")!=true)conditions.setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
@@ -187,19 +191,58 @@ internal object NexusNativePreparation {
     }
     /** Public original population carries exact independent source families.
      * It never authorizes or selects the owner's Library for training. */
-    @Synchronized fun startNeutralVisualLab(c:Context,population:JSONObject):String{
+    /** Every new local source preparation is bound to the exact current
+     * signed course before WorkManager enrollment. Legacy source jobs can
+     * be rejoined only from the same retained lab population. */
+    internal fun localPreparationOpening(c:Context,job:JSONObject):NexusSelfTraining.WorkerOpening?{
+        val profile=NexusLocalCourseFence.profile(job)?:return null
+        val lab=NexusLocalCourseFence.owningLab(job,NexusSelfTraining.status(c,profile))?:return null
+        val opening=NexusSelfTraining.workerOpening(c,profile,lab)?:return null
+        return opening.takeIf{it.owner?.permits(c)!=false}
+    }
+    internal fun localPreparationAllowed(c:Context,job:JSONObject):Boolean=
+        NexusLocalCourseFence.profile(job)==null||localPreparationOpening(c,job)!=null
+    private fun bindLocal(c:Context,job:JSONObject,profile:String,lab:String):String{
+        require(NexusLocalCourseFence.profile(job)==profile&&NexusSelfTraining.localChildAllowed(c,profile,lab))
+        if(job.has("localStudyLab"))require(job.getString("localStudyLab")==lab&&job.getString("localStudyProfile")==profile)
+        job.put("localStudyLab",lab).put("localStudyProfile",profile)
+        write(c,job);val id=job.getString("id")
+        // If a concurrent Pause arrived after the first check, keep its
+        // exact preparation but do not start an unowned activation.
+        if(!localPreparationAllowed(c,job))pause(c,id)
+        return id
+    }
+    private fun startLocal(c:Context,job:JSONObject,profile:String,lab:String):String{
+        val id=bindLocal(c,job,profile,lab)
+        if(localPreparationAllowed(c,job)){
+            if(job.getString("state") in setOf("queued","running"))schedule(c,id,job.getLong("generation"))
+        }else pause(c,id)
+        return id
+    }
+    @Synchronized fun pauseLocalCourse(c:Context,profile:String,lab:String,known:Set<String>){
+        for(job in records(c))if(job.getString("id") in known||job.optString("localStudyLab")==lab&&job.optString("localStudyProfile")==profile)
+            pause(c,job.getString("id"))
+    }
+    @Synchronized fun promoteLocalCourse(c:Context,profile:String,lab:String,known:Set<String>,retryBlocked:Boolean=false){
+        val eligible=if(retryBlocked)setOf("queued","running","paused","blocked")else setOf("queued","running")
+        for(job in records(c))if((job.getString("id") in known||job.optString("localStudyLab")==lab&&job.optString("localStudyProfile")==profile)&&
+            job.optString("state") in eligible){
+            val id=job.getString("id");pause(c,id);resume(c,id,true)
+        }
+    }
+    @Synchronized fun startNeutralVisualLab(c:Context,population:JSONObject,lab:String):String{
         require(NexusNeutralVisualDataset.matches(c,population)&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
         val digest=NexusCorpusProtocol.digest(population)
         records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("neutralVisualDigest")==digest&&
-            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return startLocal(c,it,population.getString("profile"),lab)}
         val id=UUID.randomUUID().toString()
         val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("image/*"))
             .put("inventoryKey","neutral-visual:$id").put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("neutralVisualDigest",digest).put("neutralVisualPopulation",population)
-        write(c,job);schedule(c,id,1);return id
+        return startLocal(c,job,population.getString("profile"),lab)
     }
 
     /** The inventory provider must never enumerate or verify unrelated
@@ -214,19 +257,19 @@ internal object NexusNativePreparation {
         return population
     }
 
-    @Synchronized fun startNeutralSoundLab(c:Context,population:JSONObject):String{
+    @Synchronized fun startNeutralSoundLab(c:Context,population:JSONObject,lab:String):String{
         require(NexusNeutralSoundDataset.matches(c,population)&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
         val digest=NexusCorpusProtocol.digest(population)
         records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("neutralSoundDigest")==digest&&
-            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return startLocal(c,it,"E05",lab)}
         val id=UUID.randomUUID().toString()
         val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray(soundMimes))
             .put("inventoryKey","neutral-sound:$id").put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("soundOriginalPreparation",true).put("neutralSoundDigest",digest).put("neutralSoundPopulation",population)
-        write(c,job);schedule(c,id,1);return id
+        return startLocal(c,job,"E05",lab)
     }
 
     /** The inventory provider must never enumerate or verify unrelated
@@ -252,7 +295,7 @@ internal object NexusNativePreparation {
         require(job.getString("geometryLabDigest")==NexusCorpusProtocol.digest(population)&&NexusGeometryLabDataset.matchesExact(c,population))
         return population
     }
-    @Synchronized fun startGeometryLab(c:Context,population:JSONObject):String{
+    @Synchronized fun startGeometryLab(c:Context,population:JSONObject,lab:String):String{
         require(population.getString("schema")=="nexus.geometry-lab-population/1"&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
         val exact=population.optInt("curriculumVersion")==NexusGeometryLabDataset.POPULATION_VERSION
         if(exact)require(NexusGeometryLabDataset.matchesExact(c,population))
@@ -261,13 +304,13 @@ internal object NexusNativePreparation {
         val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
         val digest=NexusCorpusProtocol.digest(population)
         records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("geometryLabDigest")==digest&&
-            it.optString("state") in setOf("queued","running","prepared","paused","blocked") }?.let{return it.getString("id")}
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked") }?.let{return startLocal(c,it,"E03",lab)}
         val id=UUID.randomUUID().toString()
         val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("model/gltf-binary"))
             .put("inventoryKey",if(exact)"neutral-geometry:$id" else UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("geometryOriginalPreparation",true).put("geometryLabDigest",digest).put("geometryLabPopulation",population)
-        write(c,job);schedule(c,id,1);return id
+        return startLocal(c,job,"E03",lab)
     }
     internal fun neutralAnimationInventory(c:Context,key:String,collection:String):JSONObject?{
         if(!key.startsWith("neutral-animation:"))return null
@@ -277,7 +320,7 @@ internal object NexusNativePreparation {
         require(job.getString("animationLabDigest")==NexusCorpusProtocol.digest(population)&&NexusAnimationLabDataset.matchesExact(c,population))
         return population
     }
-    @Synchronized fun startAnimationLab(c:Context,population:JSONObject):String{
+    @Synchronized fun startAnimationLab(c:Context,population:JSONObject,lab:String):String{
         require(population.getString("schema")=="nexus.animation-lab-population/1"&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
         val exact=population.optInt("curriculumVersion")==NexusAnimationLabDataset.VERSION
         if(exact)require(NexusAnimationLabDataset.matchesExact(c,population))
@@ -285,13 +328,13 @@ internal object NexusNativePreparation {
         val owner=NexusPartnerBridge.embeddedOwner(c);val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
         val digest=NexusCorpusProtocol.digest(population)
         records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("animationLabDigest")==digest&&
-            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return startLocal(c,it,"E04",lab)}
         val id=UUID.randomUUID().toString()
         val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("model/gltf-binary"))
             .put("inventoryKey",if(exact)"neutral-animation:$id" else UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("animationOriginalPreparation",true).put("animationLabDigest",digest).put("animationLabPopulation",population)
-        write(c,job);schedule(c,id,1);return id
+        return startLocal(c,job,"E04",lab)
     }
     /** Geometry uses the same retained incremental Library inventory, but
      * admits a separate original-GLB population rather than reusing the
@@ -384,6 +427,7 @@ internal object NexusNativePreparation {
     @Synchronized fun resume(c:Context,id:String,manual:Boolean=true){
         val job=read(c,id)?:throw IOException("Preparation request unavailable")
         require(job.getString("state") in setOf("queued","running","paused","blocked"))
+        if(!localPreparationAllowed(c,job)){pause(c,id);return}
         val liveScope=requireLiveConnection(c,job)
         if(!job.has("connectionEpoch")){job.put("connectionEpoch",liveScope.connectionEpoch);write(c,job)}
         val state=job.getString("state")
@@ -462,6 +506,9 @@ internal object NexusNativePreparation {
         signal.throwIfCanceled()
         if(!active(c,job.getString("id"),job.optLong("generation",0L)))
             throw java.io.InterruptedIOException("Native preparation generation is no longer active")
+        if(!localPreparationAllowed(c,job)){
+            pause(c,job.getString("id"));throw java.io.InterruptedIOException("Owning local preparation course paused or superseded")
+        }
         requireLiveConnection(c,job)
         NexusNativeHost.initialize(c)
         // The metadata-only native journal is bounded and does not contain
@@ -529,6 +576,13 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
         val generation=inputData.getLong("generation",0L)
         val job=NexusNativePreparation.read(c,id)?:return Result.failure()
         if(!NexusNativePreparation.update(c,id,generation,"running"))return Result.success()
+        val local=NexusLocalCourseFence.profile(job)!=null
+        val opening=if(local)NexusNativePreparation.localPreparationOpening(c,job)else null
+        if(local&&opening==null){NexusNativePreparation.pause(c,id);return Result.success()}
+        if(opening?.automatic==true&&!NexusInitiativePower.intensiveReady(c)){
+            NexusNativePreparation.update(c,id,generation,"queued",error="Waiting for charging and device idle.");return Result.retry()
+        }
+        val power=if(opening?.automatic==true)NexusInitiativePower.watch(c,signal)else null
         val deadline=SystemClock.elapsedRealtime()+7*60*1000L
         try{
             while(!isStopped&&SystemClock.elapsedRealtime()<deadline){
@@ -536,10 +590,13 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
                 if(!NexusNativePreparation.active(c,id,generation))return Result.success()
                 val current=NexusNativePreparation.read(c,id)?:return Result.success()
                 if(current.optLong("generation",0L)!=generation)return Result.success()
+                if(!NexusNativePreparation.localPreparationAllowed(c,current)){NexusNativePreparation.pause(c,id);return Result.success()}
                 if(current.optBoolean("automaticArtwork")&&!NexusArtworkLearning.anyEnabled(c)){
                     NexusNativePreparation.pauseArtwork(c,id);return Result.success()
                 }
                 val receipt=NexusNativePreparation.advance(c,current,signal)
+                signal.throwIfCanceled()
+                if(!NexusNativePreparation.localPreparationAllowed(c,current)){NexusNativePreparation.pause(c,id);return Result.success()}
                 val stage=receipt.getString("stage")
                 when{
                     receipt.getBoolean("complete")->{
@@ -556,7 +613,11 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
             }
             return if(isStopped)Result.success() else Result.retry()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled||!NexusNativePreparation.active(c,id,generation))return Result.success()
+            if(isStopped||!NexusNativePreparation.active(c,id,generation))return Result.success()
+            if(signal.isCanceled){
+                if(opening?.automatic==true){NexusNativePreparation.update(c,id,generation,"queued",error="Waiting for charging and device idle.");return Result.retry()}
+                return Result.success()
+            }
             val message=e.message?:"Native preparation interrupted"
             if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")||
                 message.contains("Verification queue is full")){
@@ -565,6 +626,6 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
             }
             NexusNativePreparation.update(c,id,generation,"blocked",error=message)
             return Result.success()
-        }
+        }finally{power?.close()}
     }
 }

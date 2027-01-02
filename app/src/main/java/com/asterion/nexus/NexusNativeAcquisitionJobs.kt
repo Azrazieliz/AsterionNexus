@@ -143,7 +143,10 @@ internal object NexusNativeAcquisitionJobs {
     internal fun workerName(id:String,generation:Long)="nexus-native-continuation:$id:$generation"
     private fun schedule(c:Context,j:JSONObject,replaceWaiting:Boolean=false){
         val constraints=Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true)
-        if(j.has("localLab")&&j.optString("targetDerivative") in setOf("E01","E02","E05"))constraints.setRequiresCharging(true).setRequiresDeviceIdle(true)
+        if(j.has("localLab")&&j.optString("mode")!="cancel"){
+            val opening=NexusSelfTraining.workerOpening(c,j.getString("targetDerivative"),j.getString("localLab"))?:run{pause(c,j.getString("id"));return}
+            constraints.setRequiresCharging(opening.automatic).setRequiresDeviceIdle(opening.automatic)
+        }
         val request=OneTimeWorkRequestBuilder<NexusNativeAcquisitionWorker>()
             .setInputData(workDataOf("id" to j.getString("id"),"generation" to j.getLong("generation")))
             .setConstraints(constraints.build())
@@ -176,7 +179,9 @@ internal object NexusNativeAcquisitionJobs {
      * bypass the worker's live authority and signed-journal inspection. */
     @Synchronized fun recover(c:Context):List<String>{
         val retained=records(c)
-        val active=retained.filter(::recoverable)
+        val active=retained.filter(::recoverable).filter{j->
+            if(j.has("localLab")&&j.optString("mode")!="cancel"&&!NexusSelfTraining.localChildAllowed(c,j.getString("targetDerivative"),j.getString("localLab"))){pause(c,j.getString("id"));false}else true
+        }
         val failures=ArrayList<String>()
         for(j in active){
             val id=j.getString("id")
@@ -207,7 +212,8 @@ internal object NexusNativeAcquisitionJobs {
         require((creatorGrantUri==null)==(creator==null))
         require((localMaterialization==null)==(localLab==null))
         if(localLab!=null){
-            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile in setOf("E01","E02","E03","E04","E05"))
+            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile in setOf("E01","E02","E03","E04","E05")&&
+                NexusSelfTraining.localChildAllowed(c,g.sourceProfile,localLab))
             require(grantUri.authority==c.packageName+".artwork-training"&&grantUri.pathSegments.size==2)
             val setup=NexusArtworkTrainingSetup.stored(c,grantUri.pathSegments.first())
             val identity=setup.getJSONObject("identity")
@@ -771,6 +777,7 @@ internal object NexusNativeAcquisitionJobs {
 
     @Synchronized fun resume(c:Context,id:String){
         val j=read(c,id)?:error("Retained native continuation unavailable")
+        if(j.has("localLab")&&j.optString("mode")!="cancel"&&!NexusSelfTraining.localChildAllowed(c,j.getString("targetDerivative"),j.getString("localLab"))){pause(c,id);return}
         require(j.getString("state") in setOf("paused","blocked","waiting"))
         require(records(c).none{it.getString("family")==j.getString("family")&&it.getString("id")!=id&&
             it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
@@ -983,18 +990,31 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         fun current():Boolean{
             val row=NexusNativeAcquisitionJobs.read(c,id)?:return false
             if(!NexusNativeAcquisitionJobs.active(row,generation)||isStopped)return false
-            if(row.has("localLab")&&row.optString("targetDerivative") in setOf("E01","E02")&&!NexusInitialVisualCourse.live(c,row.getString("targetDerivative"),row.getString("localLab"))){
+            if(row.has("localLab")&&row.optString("mode")!="cancel"&&!NexusSelfTraining.localChildAllowed(c,row.getString("targetDerivative"),row.getString("localLab"))){
                 NexusNativeAcquisitionJobs.pause(c,id);return false
             }
-            if(row.has("localLab")&&row.optString("targetDerivative")=="E05"&&!NexusInitialSoundCourse.live(c,row.getString("localLab"))){
+            if(row.has("localLab")&&row.optString("mode")!="cancel"&&row.optString("targetDerivative") in setOf("E01","E02")&&!NexusInitialVisualCourse.live(c,row.getString("targetDerivative"),row.getString("localLab"))){
+                NexusNativeAcquisitionJobs.pause(c,id);return false
+            }
+            if(row.has("localLab")&&row.optString("mode")!="cancel"&&row.optString("targetDerivative")=="E05"&&!NexusInitialSoundCourse.live(c,row.getString("localLab"))){
                 NexusNativeAcquisitionJobs.pause(c,id);return false
             }
             return true
         }
         var learning:NexusBackgroundLearningDemand.Watch?=null
+        var localPower:java.io.Closeable?=null
         try{
-            if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running"))return Result.success()
+            if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running")||!current())return Result.success()
             val job=checkNotNull(NexusNativeAcquisitionJobs.read(c,id))
+            if(job.has("localLab")&&job.optString("mode")!="cancel"){
+                val parent=NexusSelfTraining.workerOpening(c,job.getString("targetDerivative"),job.getString("localLab"))?:return Result.success()
+                if(parent.automatic){
+                    if(!NexusInitiativePower.intensiveReady(c)){
+                        NexusNativeAcquisitionJobs.update(c,id,generation,"waiting",error="Waiting for charging and device idle.");return Result.retry()
+                    }
+                    localPower=NexusInitiativePower.watch(c,signal)
+                }
+            }
             val numericLearning=job.optString("kind")=="acquisition"&&job.optString("targetDerivative") in NexusIntegratedExecutables.profiles&&job.optString("mode")!="cancel"
             // Retain the scheduling boundary between durable updates, but
             // never hard-cancel a large numeric update solely because an
@@ -1087,7 +1107,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             NexusNativeAcquisitionJobs.update(c,id,generation,"blocked",error=message)
             return Result.success()
         }finally{
-            val yielded=learning?.reason();learning?.close();timer.shutdownNow()
+            val yielded=learning?.reason();learning?.close();localPower?.close();timer.shutdownNow()
             NexusNativeAcquisitionJobs.detach(id,generation,signal)
             NexusBackgroundLearningDemand.afterDetached(c,yielded)
         }
@@ -1104,7 +1124,8 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     if(incomplete)outcome.receipt.optString("lastNativeReason","Native Character construction remains incomplete") else null)
                 if(saved&&outcome.receipt.optString("protocol")=="asterion.native-research/1")
                     runCatching{NexusResearchReviewNotice.changed(c)}
-                if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E05")
+                if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E05"&&
+                    NexusNativeAcquisitionJobs.read(c,id)?.has("localLab")!=true)
                     runCatching{NexusSoundEnsembleHeldoutTrial.enqueue(c,id)}
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E03")
                     runCatching{NexusGeometryHeldoutTrial.enqueue(c,id)}

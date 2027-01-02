@@ -21,6 +21,9 @@ import java.security.MessageDigest
  * readback observation, never geometry inputs, gradients or new training data. */
 internal object NexusGeometryHeldoutTrial {
     private val p=NexusCorpusProtocol
+    private val running=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal fun enter(id:String)=running.add(id)
+    internal fun leave(id:String){running.remove(id)}
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-geometry-heldout-trial").also{check(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,id:String)=AtomicFile(File(root(c),"$id.signed")).also{require(p.sha.matches(id))}
     private fun referenceFile(c:Context,id:String)=AtomicFile(File(root(c),"$id-reference.signed")).also{require(p.sha.matches(id))}
@@ -34,7 +37,12 @@ internal object NexusGeometryHeldoutTrial {
         val row=JSONObject().put("schema","nexus.geometry-heldout-trial/1").put("job",id).put("state",state).put("message",message.take(500)).put("updated",System.currentTimeMillis())
         trial?.let{row.put("trial",it)};NexusPhoneReview.save(file(c,id),row)
     }
-    fun enqueue(c:Context,id:String,retryBlocked:Boolean=false){
+    fun pauseLocal(c:Context,id:String,lab:String){
+        val row=NexusNativeAcquisitionJobs.read(c,id)?:return
+        if(row.optString("targetDerivative")=="E03"&&row.optString("localLab")==lab&&status(c,id)?.optString("state")!="complete")
+            WorkManager.getInstance(c).cancelUniqueWork("nexus-e03-heldout-$id")
+    }
+    fun enqueue(c:Context,id:String,retryBlocked:Boolean=false,foreground:Boolean=false){
         val row=NexusNativeAcquisitionJobs.read(c,id)?:return
         if(row.optString("targetDerivative")!="E03"||row.optString("state")!="boundary"||row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")!=true)return
         val prior=status(c,id)?.optString("state")
@@ -42,9 +50,16 @@ internal object NexusGeometryHeldoutTrial {
         if(prior=="blocked")save(c,id,"waiting","Continuing the same independent Geometry trial")
         val conditions=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
         if(!row.has("localLab"))conditions.setRequiredNetworkType(NetworkType.CONNECTED)
+        else{
+            val lab=row.getString("localLab")
+            if(!NexusSelfTraining.localChildAllowed(c,"E03",lab))return
+            val opening=NexusSelfTraining.workerOpening(c,"E03",lab)?:return
+            if(foreground&&opening.automatic)return
+            conditions.setRequiresCharging(opening.automatic).setRequiresDeviceIdle(opening.automatic)
+        }
         val work=OneTimeWorkRequestBuilder<NexusGeometryHeldoutTrialWorker>().setInputData(workDataOf("job" to id))
             .setConstraints(conditions.build()).build()
-        WorkManager.getInstance(c).enqueueUniqueWork("nexus-e03-heldout-$id",ExistingWorkPolicy.KEEP,work)
+        WorkManager.getInstance(c).enqueueUniqueWork("nexus-e03-heldout-$id",if(foreground&&row.has("localLab"))ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,work)
     }
     internal data class Reference(val proof:JSONObject,val direction:String)
     private fun reference(c:Context,g:NexusNativeAcquisition.Grant,cached:JSONObject?,signal:CancellationSignal,partition:String="sealed"):Reference{
@@ -166,12 +181,22 @@ class NexusGeometryHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun onStopped(){signal.cancel();super.onStopped()}
     override fun doWork():Result{
         val c=applicationContext;val id=inputData.getString("job")?:return Result.failure()
+        val row=NexusNativeAcquisitionJobs.read(c,id)?:return Result.failure()
+        val local=row.has("localLab")
+        val opening=if(local)NexusSelfTraining.workerOpening(c,"E03",row.getString("localLab"))else null
+        if(local&&(opening==null||opening.owner?.permits(c)==false))return Result.success()
+        if(opening?.automatic==true&&!NexusInitiativePower.intensiveReady(c))return Result.retry()
+        if(!NexusGeometryHeldoutTrial.enter(id))return Result.retry()
+        val power=if(opening?.automatic==true)NexusInitiativePower.watch(c,signal)else null
         return try{
             val channel="nexus-geometry-qualification";val manager=c.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(channel,"Geometry review",NotificationManager.IMPORTANCE_LOW))
             val note=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_gallery).setContentTitle("Asterion 3D").setContentText("Testing the learned model").setOngoing(true).build()
             setForegroundAsync(ForegroundInfo(maxOf(1,id.take(7).toInt(16)),note,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get()
             NexusGeometryHeldoutTrial.run(c,id,signal);Result.success()
-        }catch(e:android.os.OperationCanceledException){Result.retry()}catch(e:NexusGeometryHeldoutTrial.Waiting){Result.retry()}catch(e:Exception){Result.failure()}
+        }catch(e:android.os.OperationCanceledException){
+            if(local&&!NexusSelfTraining.localChildAllowed(c,"E03",row.getString("localLab")))Result.success()else Result.retry()
+        }catch(e:NexusGeometryHeldoutTrial.Waiting){Result.retry()}catch(e:Exception){Result.failure()}
+        finally{power?.close();NexusGeometryHeldoutTrial.leave(id)}
     }
 }

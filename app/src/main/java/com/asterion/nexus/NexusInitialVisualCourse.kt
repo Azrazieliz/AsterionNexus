@@ -58,7 +58,7 @@ internal object NexusInitialVisualCourse {
         }
         require(NexusNeutralVisualDataset.matches(c,population))
         if(existing==null){
-            val preparation=row.optString("neutralVisualPreparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startNeutralVisualLab(c,population).also{
+            val preparation=row.optString("neutralVisualPreparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startNeutralVisualLab(c,population,id).also{
                 current();row.put("neutralVisualPreparation",it);record("preparing","Preparing independent public visual populations.")
             }
             val job=checkNotNull(NexusNativePreparation.read(c,preparation));val state=job.optString("state")

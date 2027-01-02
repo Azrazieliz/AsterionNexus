@@ -22,6 +22,9 @@ internal object NexusInitialSoundCourse {
         val existing=native()
         if(sourceScheduled(c)){
             existing?.let{NexusNativeAcquisitionJobs.pause(c,it.getString("id"))}
+            row.optString("neutralSoundPreparation").takeIf{it.isNotBlank()}?.let{preparation->
+                if(NexusNativePreparation.read(c,preparation)?.optString("state") in setOf("queued","running"))NexusNativePreparation.pause(c,preparation)
+            }
             record("complete","An approved Library Sound course takes precedence; the public source checkpoint is retained.");return false
         }
         if(existing==null){
@@ -36,7 +39,7 @@ internal object NexusInitialSoundCourse {
             current();row.put("neutralSoundPopulation",it);record("preparing","Verified public recordings with independent composer, performer and work provenance.")}
         require(NexusNeutralSoundDataset.matches(c,population))
         if(existing==null){
-            val preparation=row.optString("neutralSoundPreparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startNeutralSoundLab(c,population).also{
+            val preparation=row.optString("neutralSoundPreparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startNeutralSoundLab(c,population,id).also{
                 current();row.put("neutralSoundPreparation",it);record("preparing","Preparing independent original sound populations.")}
             val job=checkNotNull(NexusNativePreparation.read(c,preparation));val state=job.optString("state")
             if(state=="paused"){current();NexusNativePreparation.resume(c,preparation);return true}
