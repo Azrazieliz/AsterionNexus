@@ -121,27 +121,12 @@ internal object NexusProseContext {
         val source=text.substring(first,positions[accepted])
         return Following(container,first,source).takeIf{it.original.isNotBlank()}
     }
-    /** A recurrent short literal aligned phrase learned from genuine
-     * prior distinct source occurrences. It is a soft candidate preference,
-     * never an owner-approved glossary term or semantic name inference. */
-    fun learned(db:SQLiteDatabase,run:String,source:String):List<Learned> = db.rawQuery("""
-        SELECT a.source,a.target,a.observations FROM prose_recurrent_phrases a
-        WHERE a.run=? AND a.observations>=2 AND instr(?,a.source)>0 AND NOT EXISTS(
-          SELECT 1 FROM prose_recurrent_phrases b WHERE b.run=a.run AND b.source=a.source AND b.target<>a.target)
-        ORDER BY length(a.source) DESC,a.observations DESC,a.source LIMIT 16""",arrayOf(run,source)).use{r->
-        buildList{while(r.moveToNext())add(Learned(r.getString(0),r.getString(1),r.getInt(2)))}
-    }
-    /** Preserve old whole-occurrence recurrence and add newly derived
-     * cross-context evidence only inside the same actual work/language.
-     * Conflicting literal targets are kept ambiguous, never forced. */
-    fun learned(db:SQLiteDatabase,run:String,source:String,language:String,stop:()->Boolean):List<Learned>{
-        val previous=learned(db,run,source)
-        val inferred=NexusProseTermEvidence.learned(db,run,language,source,stop)
-        return (previous+inferred).groupBy{it.source}.values.mapNotNull{rows->
-            if(rows.map{it.english}.distinct().size!=1)null
-            else rows.firstOrNull{it.evidenceDigest!=null}?:rows.first()
-        }.sortedWith(compareByDescending<Learned>{it.source.length}.thenByDescending{it.observations}.thenBy{it.source})
-    }
+    /** New soft terminology evidence uses the entire independently decoded
+     * source-context roster. The historical repetition aggregate is retained
+     * for compatibility but cannot prove independent recurrence (it includes
+     * translations selected using previous suggestions). */
+    fun learned(db:SQLiteDatabase,run:String,source:String,language:String,stop:()->Boolean):List<Learned> =
+        NexusProseTermEvidence.learned(db,run,language,source,stop)
     fun observe(db:SQLiteDatabase,run:String,original:String,english:String,language:String,origin:String,stop:()->Boolean){
         observe(db,run,original,english)
         NexusProseTermEvidence.observe(db,run,language,original,english,origin,stop)

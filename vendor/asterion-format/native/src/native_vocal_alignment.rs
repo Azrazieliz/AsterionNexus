@@ -51,7 +51,10 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
     }
     if let Some(phone)=active{result.push(phone);}
-    let sample=|frame:usize|->usize{((frame as u128*pcm as u128)/frames as u128)as usize};
+    // The encoder has a fixed source feature stride. A partial final
+    // frame must only shorten that last interval; distributing it over all
+    // prior frames drifts every phoneme and dependent utterance clock.
+    let sample=|frame:usize|->usize{(frame as u128*factor as u128).min(pcm as u128)as usize};
     Ok(json!({"state":if ambiguous>0{"ambiguous-frame-evidence"}else if result.is_empty(){"no-observed-phone"}else{"observed"},
         "uncertainFrames":ambiguous,"observedFrames":frames,"samples":pcm,"sampleRate":rate,
         "sequence":result.iter().map(|phone|phone.id).collect::<Vec<_>>(),
@@ -123,7 +126,10 @@ pub(super) fn align(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         state=state.checked_sub(step as usize).ok_or("E_INTEGRITY: vocal path predecessor")?;
     }
     if state!=0{return Err("E_INTEGRITY: vocal path crossed its first state".into());}
-    let sample=|frame:usize|->usize{((frame as u128*pcm as u128)/frames as u128)as usize};
+    // The encoder has a fixed source feature stride. A partial final
+    // frame must only shorten that last interval; distributing it over all
+    // prior frames drifts every phoneme and dependent utterance clock.
+    let sample=|frame:usize|->usize{(frame as u128*factor as u128).min(pcm as u128)as usize};
     let mut aligned=Vec::with_capacity(phones.len());
     for (index,(start,end,sum,n)) in support.into_iter().enumerate(){
         b.charge(12,c)?;
@@ -143,6 +149,25 @@ pub(super) fn align(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
 #[cfg(test)]
 mod deferred{
     use super::*;
+    #[test]
+    fn final_partial_encoder_frame_does_not_shift_earlier_phonetic_clock()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let raw=json!({"logits":{"shape":[1,5,3],"values":[
+            4.,0.,0.,0.,5.,1.,4.,0.,1.,0.,1.,6.,0.,1.,6.]},
+            "phones":[1,2],"samples":437,"sourceFeatureFactor":100,"sampleRate":16000,
+            "minimumMargin":0.2,"maximumUnits":5});
+        let aligned=align(&raw,&mut Budget::new(1<<20,100_000),&cancel)?;
+        let blind=observe(&raw,&mut Budget::new(1<<20,100_000),&cancel)?;
+        assert_eq!(aligned["units"][0]["start_sample"],100);
+        assert_eq!(aligned["units"][0]["end_sample"],200);
+        assert_eq!(aligned["units"][1]["start_sample"],300);
+        assert_eq!(aligned["units"][1]["end_sample"],437);
+        assert_eq!(blind["units"][0]["startSample"],100);
+        assert_eq!(blind["units"][0]["endSample"],200);
+        assert_eq!(blind["units"][1]["startSample"],300);
+        assert_eq!(blind["units"][1]["endSample"],437);
+        Ok(())
+    }
     #[test]
     fn vocal_path_respects_repeated_phone_blank_and_reports_actual_margin()->Result<()>{
         let cancel=AtomicBool::new(false);

@@ -210,7 +210,8 @@ internal object NexusProseReview {
                     // Only a new exact source occurrence contributes.
                     // Retry reads of retained paragraphs do not count twice.
                     NexusProseContext.observe(db,run,original,english,language,
-                        if(edit!=null)"owner-wording" else if(memory.terms.containsKey(original))"approved-exact-term" else "native-complete",stop)
+                        NexusProseTermEvidence.directOrigin(chosen?.contextMode,chosen?.learnedApplied?:0,
+                            edit!=null,memory.terms.containsKey(original)),stop)
                 }
                 check(retained(db,run,part,member,sequence,key,original)==english) {
                     "Passage changed while saving. No mixed edition was created."

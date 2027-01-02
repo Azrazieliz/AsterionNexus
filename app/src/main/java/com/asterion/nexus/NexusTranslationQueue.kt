@@ -19,7 +19,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,23){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,24){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -70,7 +70,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(new in 16..23 && old in 1 until new){"Unsupported translation schema migration"}
+            require(new in 16..24 && old in 1 until new){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -96,6 +96,7 @@ class NexusTranslationQueue(context:Context){
             if(old<21&&new>=21)NexusProseContext.installHistory(db)
             if(old<22&&new>=22)NexusProseReview.installEpubAttributes(db)
             if(old<23&&new>=23)NexusMixedComicAuthority.install(db)
+            if(old<24&&new>=24)NexusProseTermEvidence.migrateIndependentEvidence(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)

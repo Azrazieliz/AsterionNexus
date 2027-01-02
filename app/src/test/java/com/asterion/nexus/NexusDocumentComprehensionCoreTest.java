@@ -147,6 +147,15 @@ public class NexusDocumentComprehensionCoreTest {
         if(sameScope)assertTrue(answer.text().contains("identity not independently established"));
         }
     }
+    @Test public void relatedParagraphPreservesSourceAndQualificationWithoutInventingAnswer()throws Exception{
+        String passage="The coastal survey reports tidal pressure. Three gauges were calibrated. No winter reading has been verified.";
+        var answer=read(List.of(passage,"A different survey has unknown staffing."),"What remains unverified for the coastal survey?",null,"detailed",1<<20);
+        assertTrue(answer.text(),answer.citations().stream().anyMatch(a->a.source().equals(passage)));
+        assertTrue(answer.text(),answer.text().contains("Related source passages (not an inferred answer)"));
+        for(var citation:answer.citations())if(citation.section()==0){
+            assertEquals(citation.source(),passage.substring((int)citation.startCodePoint(),(int)citation.endCodePoint()));
+        }
+    }
     @Test public void actualProgressiveWindowAssemblerCrossesFormerCandidateCeilingsExactly(){
         var emitted=new ArrayList<NexusDocumentComprehensionCore.SourceWindow>();var sizes=new ArrayList<Integer>();
         var windows=new NexusDocumentComprehensionCore.ProgressiveWindows(17,2048,batch->{sizes.add(batch.size());emitted.addAll(batch);});

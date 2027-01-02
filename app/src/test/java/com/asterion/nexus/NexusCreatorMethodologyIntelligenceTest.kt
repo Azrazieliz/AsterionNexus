@@ -37,7 +37,7 @@ class NexusCreatorMethodologyIntelligenceTest {
             File(root,chunks.getJSONObject(j).getString("asset")).inputStream() as java.io.InputStream
         }))).use{it.readBytes()}
         val digest=sha(raw);assertEquals(row.getString("sha256"),digest)
-        val compiled=JSONObject(raw)
+        val compiled=JSONObject(raw.toString(Charsets.UTF_8))
         val id=compiled.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
         val source=compiled.getJSONObject("records").getJSONObject("objects").getJSONObject(id)
             .getJSONObject("payload").getJSONObject("data").getJSONObject("methodology")

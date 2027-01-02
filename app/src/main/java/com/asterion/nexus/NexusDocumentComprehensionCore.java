@@ -357,8 +357,10 @@ final class NexusDocumentComprehensionCore {
     private static final class Reading {
         final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;
         long points,units,uncertain;int sections,previousSection=-1;Fact champion;boolean sectionUncertain;
+        final long contextGrant;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
         Reading(String query,String prior,long grant){question=query==null?"":query.strip();mode=qmode(question);
             currentWanted=terms(question);String lowered=folded(question);
+            contextGrant=Math.max(1024L,grant/16);uncertaintyQuestion=lowered.matches("(?s).*\\b(unqualified|unverified|untested|uncertain|unknown|limitations?|missing|unavailable|not established|not proven|not tested|not verified)\\b.*");
             followup=!question.isBlank()&&prior!=null&&!prior.isBlank()&&(currentWanted.isEmpty()||lowered.matches("(?s).*\\b(it|they|them|that|those|this|these|their|its|then|also|instead|same|other|what about|how about)\\b.*"));
             priorWanted=followup?terms(prior):Set.of();wanted=new LinkedHashSet<>(currentWanted);wanted.addAll(priorWanted);
             // Native encoding may use the previous *question* as explicitly
@@ -369,10 +371,32 @@ final class NexusDocumentComprehensionCore {
         boolean covers(Set<String> words){if(!followup||currentWanted.isEmpty()||priorWanted.isEmpty())return relevance(wanted,words)>=.6;
             return relevance(currentWanted,words)>=.6&&relevance(priorWanted,words)>0;}
         void closeSection(){if(previousSection>=0){sections++;if(sectionUncertain)uncertain++;if(champion!=null)bestBySection.add(champion,importance(champion));}champion=null;sectionUncertain=false;}
+        private void clearContext(){contextStart=null;contextEnd=null;contextLiteral.setLength(0);contextWords.clear();}
+        private void context(Fact f,boolean cell){
+            Anchor a=f.anchor();if(question.isBlank()||cell||!Set.of("native_text","certified_rendered_text").contains(a.coverage())){clearContext();return;}
+            // Consecutive exact source units in a paragraph may distribute
+            // the subject, qualification and measured outcome over different
+            // sentences. Retain the actual contiguous text as RELATED evidence,
+            // never copy heading words into an asserted individual claim.
+            boolean adjacent=contextEnd!=null&&contextEnd.section()==a.section()&&contextEnd.title().equals(a.title())&&contextEnd.coverage().equals(a.coverage())&&
+                contextEnd.endCodePoint()==a.startCodePoint()&&!contextEnd.source().matches("(?s).*\\n\\s*\\n\\s*$")&&!a.source().matches("(?s)^\\s*\\n\\s*\\n.*");
+            if(!adjacent||(long)(contextLiteral.length()+a.source().length())*2L>contextGrant)clearContext();
+            if(a.source().length()*2L>contextGrant)return;
+            if(contextStart==null)contextStart=a;
+            double previous=score(contextWords),individual=score(f.words());contextLiteral.append(a.source());contextWords.addAll(f.words());contextEnd=a;
+            double joint=score(contextWords);
+            boolean explicitUncertainty=uncertaintyQuestion&&(!f.qualification().isEmpty()||folded(a.source()).matches("(?s).*\\b(no|not|never|unverified|unqualified|unavailable|uncertain|unknown|untested|unsupported|unresolved)\\b.*"));
+            if(contextStart!=a&&previous>0&&(joint>Math.max(previous,individual)||explicitUncertainty)){
+                String exact=contextLiteral.toString();Anchor bound=new Anchor(a.section(),a.title(),exact,contextStart.startCodePoint(),a.endCodePoint(),a.coverage());
+                Fact related=new Fact(bound,"","",exact,f.qualification(),Kind.TEXT,new LinkedHashSet<>(contextWords));
+                relevant.add(related,joint*15+(explicitUncertainty?2.5:0.25));
+            }
+        }
         void consume(Evidence row){Anchor a=row.anchor();if(a.section()!=previousSection){closeSection();previousSection=a.section();}
             points=Math.addExact(points,a.endCodePoint()-a.startCodePoint());
             if(!Set.of("native_text","certified_rendered_text","empty").contains(a.coverage()))sectionUncertain=true;
             if(a.source().isBlank())return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
+            context(fact,row.cell()!=null);
             if(champion==null||w>importance(champion))champion=fact;
             if(fact.kind()!=Kind.TEXT&&!fact.subject().isBlank())relations.add(fact,w+evidence);
             if(question.isBlank())relevant.add(fact,w);
