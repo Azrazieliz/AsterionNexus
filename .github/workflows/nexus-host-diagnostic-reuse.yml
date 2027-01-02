@@ -6,11 +6,12 @@ permissions:
   contents: read
 jobs:
   exact-cached-host-library:
-    if: contains(github.event.head_commit.message, '[intelligence-host-reuse-62f0ff4]')
+    if: contains(github.event.head_commit.message, '[intelligence-host-reuse-62f0ff4]') || contains(github.event.head_commit.message, '[intelligence-host-reuse-cf71d432]')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      QUALIFIED_NATIVE_TREE: 799a9c15302624dbcb59870b1e505581fb39a26d
+      QUALIFIED_NATIVE_TREE: ${{ contains(github.event.head_commit.message, '[intelligence-host-reuse-cf71d432]') && 'ba085f149acf398ab7ef6ceb9d89672384399d16' || '799a9c15302624dbcb59870b1e505581fb39a26d' }}
+      QUALIFIED_REVISION_LABEL: ${{ contains(github.event.head_commit.message, '[intelligence-host-reuse-cf71d432]') && 'cf71d432' || '62f0ff4' }}
     steps:
       # No source checkout, compiler, Android tasks or APK. Reuse exactly
       # the previously compiled, locally qualified host-only ELF.
@@ -29,7 +30,7 @@ jobs:
           sha256sum --check library.sha256
           test -s libasterion_store.so
           file libasterion_store.so
-          printf 'Exact 62f0ff4 host diagnostic library only. No Android execution, installation, or APK.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Exact %s host diagnostic library only. No Android execution, installation, or APK.\n' "$QUALIFIED_REVISION_LABEL" >> "$GITHUB_STEP_SUMMARY"
       - name: Materialize independently verified bounded transport shards
         id: split
         shell: bash
@@ -51,7 +52,7 @@ jobs:
           echo "count=$count" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: nexus-host-ffi-62f0ff4-manifest
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-manifest
           path: |
             ${{ runner.temp }}/nexus-host-transport/*.sha256
             ${{ runner.temp }}/nexus-host-transport/native-tree.txt
@@ -60,84 +61,84 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 0 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-00
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-00
           path: ${{ runner.temp }}/nexus-host-transport/part-00
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 1 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-01
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-01
           path: ${{ runner.temp }}/nexus-host-transport/part-01
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 2 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-02
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-02
           path: ${{ runner.temp }}/nexus-host-transport/part-02
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 3 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-03
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-03
           path: ${{ runner.temp }}/nexus-host-transport/part-03
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 4 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-04
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-04
           path: ${{ runner.temp }}/nexus-host-transport/part-04
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 5 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-05
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-05
           path: ${{ runner.temp }}/nexus-host-transport/part-05
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 6 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-06
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-06
           path: ${{ runner.temp }}/nexus-host-transport/part-06
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 7 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-07
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-07
           path: ${{ runner.temp }}/nexus-host-transport/part-07
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 8 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-08
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-08
           path: ${{ runner.temp }}/nexus-host-transport/part-08
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 9 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-09
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-09
           path: ${{ runner.temp }}/nexus-host-transport/part-09
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 10 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-10
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-10
           path: ${{ runner.temp }}/nexus-host-transport/part-10
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ fromJSON(steps.split.outputs.count) > 11 }}
         with:
-          name: nexus-host-ffi-62f0ff4-part-11
+          name: nexus-host-ffi-${{ env.QUALIFIED_REVISION_LABEL }}-part-11
           path: ${{ runner.temp }}/nexus-host-transport/part-11
           if-no-files-found: error
           retention-days: 7
