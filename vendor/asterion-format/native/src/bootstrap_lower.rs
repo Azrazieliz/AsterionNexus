@@ -1102,6 +1102,20 @@ pub(super) fn compile(
     }
     let mut document_program=decode.clone();
     document_program["observedAssociations"]=json!(true);
+    // New explicitly frozen source proofs carry a separate unqualified
+    // distributional representation. Keep historical packages byte-stable
+    // and ordinary learned language paths independent if admission defers.
+    let lexical_proof=&arch["source"]["libraryDerivedWriting"];
+    if lexical_proof["lexicalContextStudy"]=="source-directional-context/1"{
+        let remaining=(b.limits.memory_bytes/2).saturating_sub(emitter.projection);
+        let study=crate::writing_lexical_foundation::retain_verified_study(lexical_proof,remaining/8,b)?;
+        // This is an optional unqualified study, not a prerequisite for
+        // preparing the Writer. A record that cannot fit simply stays
+        // deferred; no lexical capability is falsely established.
+        if value_bytes(&study,remaining/2,0).is_ok(){document_program["writingLexicalFoundation"]=study;}
+        else{document_program["writingLexicalFoundation"]=json!({"schema":"asterion.writing-lexical-source-study/1","state":"deferred",
+            "reason":"available signed native record workspace","canonicalWrite":false,"independentSemanticQualification":false});}
+    }
     // The acquired parser has its own semantic_parser.* weights and reads
     // the actual completed literal. Keep that real graph; neither a copy
     // of the author's desired meanings nor the writing decoder is an

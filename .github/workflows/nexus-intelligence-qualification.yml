@@ -194,18 +194,23 @@ jobs:
             -Pkotlin.compiler.execution.strategy=in-process \
             -PnexusSourceVerification=true --init-script "$filter" \
             "${jvm_tasks[@]}" --stacktrace
-          python3 - <<'PYTHON'
+          NEXUS_JVM_FILTER="$filter" python3 - <<'PYTHON'
           from pathlib import Path
+          import os, re
           import xml.etree.ElementTree as ET
           names = {'NexusArtworkOriginalSelectionTest', 'NexusComicHistoricalCorrespondenceTest',
                    'NexusConditionalPreferenceTest', 'NexusMixedReadablePassagesTest',
                    'NexusVoiceOriginalRelationMemoryTest', 'NexusWritingContextualRecallTest',
                    'NexusWritingSemanticRecallTest', 'NexusMethodologyDerivativeTest',
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
-          import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkPackedHeldoutMetricsTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusRawVideoCheckpointTest', 'NexusWritingImpactTest', 'NexusWritingContinuityTest', 'NexusWritingProposalTest', 'NexusNeutralAnimationDatasetTest', 'NexusNeutralVoiceDatasetTest', 'NexusDownloadV11AgentHttpTest', 'NexusDownloadV11AdaptiveBookTest', 'NexusDownloadV11BookCoverageTest', 'NexusDownloadV11BookLanguageTest', 'NexusVideoEditionPolicyTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusWritingInitialPlanningTest', 'NexusDownloadReviewRowsTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusLocalCourseFenceTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
-              names.update({'CoreE08InferredImageObservationsTest','CoreE08OriginalAdmissionTest','FgDownloadNetworkTest','FgMediaByteWindowTest','FgSeekRequestsTest'})
+              # The emitted Gradle filter is the exact authoritative roster.
+              # Keep the no-extra/no-missing/unexecuted assertion; do not
+              # maintain an independently drifting duplicate test-name list.
+              declared = re.findall(r"includeTestsMatching '\*([A-Za-z0-9_]+)'", Path(os.environ['NEXUS_JVM_FILTER']).read_text())
+              if not names.issubset(declared) or len(declared) != len(set(declared)):
+                  raise SystemExit('Missing base or duplicated qualification filter')
+              names = set(declared)
           ran = set()
           executed = 0
           skipped = 0
@@ -355,6 +360,7 @@ jobs:
               document_literal_readback_is_opt_in_and_bound_to_exact_acquired_observation
               balanced_source_pair_reconstructs_all_claims_without_plan_leakage
               independently_sourced_assertion_polarity_reconstructs_and_rejects_forged_truth
+              writing_lexical_foundation::tests
               direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review
               structured_sections_preserve_types_scope_and_complete_actual_roster
               actual_tokenizer_reduces_same_original_structured_context_without_losing_observations

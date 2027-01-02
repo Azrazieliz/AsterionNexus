@@ -373,7 +373,7 @@ internal object NexusRawOrdinaryE08Motifs {
         // autonomous fitting, not a separate user-labelled curriculum.
         // Retain the old appearance-only productive path when the additional
         // representation exceeds an actual current device grant.
-        fun fit(context:Boolean,discriminative:Boolean,relative:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context).put("allowDiscriminativeFit",discriminative).put("allowRegionalContrast",relative),signal,pages=pages,preparePage=prepare).also{
+        fun fit(context:Boolean,discriminative:Boolean,relative:Boolean)=NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload.put("allowContextScope",context).put("allowDiscriminativeFit",discriminative).put("allowRegionalContrast",relative).put("allowDensityStudy",discriminative&&NexusInitiativePower.intensiveReady(c)),signal,pages=pages,preparePage=prepare).also{
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
         }.getJSONObject("ordinarySemantic")
         // The newest fit adds measured region-relative features and

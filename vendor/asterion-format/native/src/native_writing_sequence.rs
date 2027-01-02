@@ -1282,6 +1282,41 @@ Complete draft:
     /// literal. This reads the actual retained encoder, independently of
     /// parser availability, without retaining its entire context tensor.
     /// No text generation, inferred proposition or owner rating is returned.
+    /// Read only the acquired Writer's explicitly retained source-native
+    /// lexical research component. Its observations can be inspected and
+    /// independently assessed; they never replace the ordinary semantic
+    /// encoder, manuscript or Knowledge until separate qualification.
+    pub(crate) fn writing_lexical_observation(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||manifest.profile!=Some(Profile::Executable(7)){
+            return Err("E_PERMISSION: current self-contained Writer lexical study required".into())
+        }
+        let literal=q["literal"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: exact lexical study literal")?;
+        if q["literalSha256"]!=sha_text(literal){return Err("E_INTEGRITY: exact lexical observation source".into())}
+        let export=manifest.exports.get("produce/document").ok_or("E_INCOMPLETE: signed Writer lexical study")?;
+        let mechanism=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: signed Writer lexical mechanism")?;
+        let source=self.source.record("objects",operative::field(&mechanism["payload"],"program")?,b)?.ok_or("E_INCOMPLETE: signed Writer lexical program")?;
+        let study=&source["payload"]["writingLexicalFoundation"];
+        if study["schema"]!="asterion.writing-lexical-source-study/1"{return Err("E_INCOMPLETE: signed Writer lexical study not retained".into())}
+        let mut result=if study["state"]=="candidate"{
+            let model=crate::writing_lexical_foundation::Foundation::from_value(&study["model"],b)?;
+            let assessment=match q.get("evaluateContextPairs"){None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: explicit lexical assessment flag")?};
+            let mut observed=if assessment{model.assess_context(literal,b)?}else{model.observation(literal,b)?};
+            // A complete exact plaintext original can establish source-root
+            // non-overlap; a projected passage or unauthenticated assertion
+            // about an original cannot independently certify work-family
+            // separation. Both remain diagnostic observations only.
+            if assessment{
+                let root=q["heldOriginalSha256"].as_str().unwrap_or("");
+                let nonoverlap=root==sha_text(literal)&&study["sourceOriginalRoots"].as_array().is_some_and(|roots|roots.iter().all(|value|value.as_str()!=Some(root)));
+                observed["exactOriginalRootNonoverlap"]=json!(nonoverlap);observed["independentWorkFamilyQualification"]=json!(false);
+            }
+            observed["modelSha256"]=study["model"]["sha256"].clone();observed["state"]=json!("candidate");observed
+        }else{json!({"schema":"asterion.writing-lexical-observation/1","literalSha256":q["literalSha256"],"state":study["state"],"reason":study["reason"],"canonicalWrite":false,"semanticCompetenceQualified":false})};
+        result["namespace"]=json!(self.source.namespace());result["revision"]=json!(self.source.revision());result["candidateOnly"]=json!(true);
+        result["independentSemanticQualification"]=json!(false);b.output(&result)?;Ok(result)
+    }
     pub(crate) fn writing_representation(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||

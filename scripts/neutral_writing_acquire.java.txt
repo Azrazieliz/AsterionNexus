@@ -44,11 +44,32 @@ class NeutralWritingAcquire {
             step(dir,spans,key,request,requestProof,1,maximum);
             return;
         }
-        need(args[1].equals("resume"),"Unknown isolated test phase");
+        boolean reopen=args[1].equals("reopen");
+        need(args[1].equals("resume")||reopen,"Unknown isolated test phase");
         KeyFactory f=KeyFactory.getInstance("EC");
         KeyPair key=new KeyPair(f.generatePublic(new X509EncodedKeySpec(read(dir,"test-only-key.spki"))),
             f.generatePrivate(new PKCS8EncodedKeySpec(read(dir,"test-only-key.pkcs8"))));
         byte[] requestProof=read(dir,"request.sig");
+        // A fresh exact native runtime may re-lower an already completed,
+        // authenticated numerical journal. This is not an acquisition replay,
+        // a portable parameter bypass, or promotion. Do not overwrite any
+        // previous plan, candidate, or observation.
+        if(reopen){
+            need(args.length==5,"Separate empty re-lowering output directory required");
+            File destination=new File(args[4]).getCanonicalFile();
+            need(!destination.equals(dir)&&destination.isDirectory()&&destination.list()!=null&&destination.list().length==0,
+                "Fresh isolated exact re-lowering directory required");
+            byte[] progress=read(dir,"progress-"+slices+".json"),proof=read(dir,"progress-"+slices+".sig");
+            InitialAcquisition.verifyStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum);
+            write(destination,"registry.json",InitialAcquisition.inspectFirstStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum));
+            byte[] plan;try(OutputStream out=Files.newOutputStream(new File(destination,"chunks.bin").toPath(),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)){
+                plan=InitialAcquisition.lowerFirstStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum,
+                    java.util.UUID.randomUUID().toString(),System.currentTimeMillis(),maximum,null,out);
+            }
+            write(destination,"plan.json",plan);
+            System.out.println("Existing signed numerical terminal verified and independently re-lowered; no optimizer replay or publication");
+            return;
+        }
         // Fresh process independently verifies the actual persisted cursor.
         InitialAcquisition.verifyStored(request,requestProof,read(dir,"progress-1.json"),
             read(dir,"progress-1.sig"),key.getPublic(),spans,maximum);

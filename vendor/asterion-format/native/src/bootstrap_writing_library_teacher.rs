@@ -156,6 +156,9 @@ pub(crate) fn selected(request:&Value)->bool{
     request["profile"]=="E07"&&matches!(request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["schema"].as_str(),Some(NARRATIVE|SCENE|EXPANDED|EXPANDED_SCENE|CONTRAST|CONTRAST_SCENE|ASSERTION|ASSERTION_SCENE))
 }
 pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if proof.get("lexicalContextStudy").is_some()&&proof["lexicalContextStudy"]!="source-directional-context/1"{
+        return Err("E_EVIDENCE: exact lexical context research marker".into())
+    }
     let balance=contrasted(proof["schema"].as_str());let full=expanded(proof["schema"].as_str());let cross=proof["schema"]==SCENE||proof["schema"]==EXPANDED_SCENE||proof["schema"]==CONTRAST_SCENE||proof["schema"]==ASSERTION_SCENE;
     let narrative=proof["schema"]==NARRATIVE||proof["schema"]==EXPANDED||balance||cross;
     if !(narrative||proof["schema"]==LEGACY)||operative::field(proof,"account")?.parse::<crate::neutral::identity::NamespaceId>().is_err(){

@@ -266,6 +266,7 @@ internal object NexusWritingLibraryTeacher {
     }
     internal fun verify(proof:JSONObject):List<String>{
         val schema=proof.getString("schema")
+        require(!proof.has("lexicalContextStudy")||proof.getString("lexicalContextStudy")=="source-directional-context/1")
         require((schema==SCHEMA||NexusWritingNarrativeLesson.masked(schema))&&p.uuid.matches(proof.getString("account"))&&
             p.sha.matches(proof.getString("approval"))&&p.sha.matches(proof.getJSONObject("foundation").getString("checkpointSha256")))
         val raw=proof.getJSONArray("rows");val rows=(0 until raw.length()).map(raw::getJSONObject)
@@ -336,6 +337,10 @@ internal object NexusWritingLibraryTeacher {
                 else if(cross)NexusWritingNarrativeLesson.CONTRAST_SCENE else NexusWritingNarrativeLesson.CONTRAST_SCHEMA
             val proof=JSONObject().put("schema",schema).put("account",account).put("approval",p.digest(consent))
                 .put("foundation",foundation).put("rows",JSONArray(rows))
+                // New signed source courses may retain an independently
+                // inspectable learned lexical research representation. Old
+                // frozen proofs do not acquire this field during recovery.
+                .put("lexicalContextStudy","source-directional-context/1")
             val texts=verify(proof)
             val refs=NexusPrivateWritingOriginals.saveDerivedLesson(c,texts,signal).map{it.uri}
             val physical=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)

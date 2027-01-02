@@ -64,6 +64,15 @@ internal object NexusE08HeldExposure {
         check(db.inTransaction())
         val models=result.getJSONArray("models")
         for(i in 0 until models.length()){signal.throwIfCanceled();rememberModel(db,scope,concept,models.getJSONObject(i),signal)}
+        // Probabilistic studies are archival-only, never active models; their
+        // consulted source families still spend the exact same holdout.
+        result.optJSONObject("densityStudy")?.let{study->
+            require(study.opt("candidateOnly")==true&&study.opt("admitted")==false&&study.opt("canonicalWrite")==false)
+            rememberModel(db,scope,concept,study,signal)
+        }
+        result.optJSONArray("densityHeldExposed")?.let{pins->
+            for(i in 0 until pins.length()){signal.throwIfCanceled();rememberPin(db,scope,concept,pins.getJSONObject(i))}
+        }
     }
     /** Historical qualified banks and latest diagnostics are the only
      * recoverable old exposures; previous overwritten rejected receipts

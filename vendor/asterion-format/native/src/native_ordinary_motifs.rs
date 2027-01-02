@@ -9,6 +9,7 @@ use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 #[path="native_ordinary_spatial.rs"] mod spatial;
+#[path="native_semantic_density.rs"] mod density;
 
 const PROJECTION: &str = "asterion.e08-ordinary-region-projection/1";
 const MODEL: &str = "asterion.e08-ordinary-motif/1";
@@ -1231,7 +1232,7 @@ fn confounders(rows:&[(String,bool,f64,BTreeSet<String>)],concept:&str,cutoff:f6
 pub(crate) fn semantic_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let concept=semantic_concept(q)?;
     let bags=semantic_bags(q,b,c)?;
-    semantic_fit_bags(concept,bags,&q["priorModels"],q["allowImageScope"]==true,q["allowDiscriminativeFit"]==true,b,c)
+    semantic_fit_bags(concept,bags,&q["priorModels"],q["allowImageScope"]==true,q["allowDiscriminativeFit"]==true,q["allowDensityStudy"]==true,b,c)
 }
 fn semantic_concept(q:&Value)->Result<&str>{
     Ok(q["concept"].as_str().filter(|s|!s.trim().is_empty()&&!s.chars().any(char::is_control)).ok_or("E_TYPE: semantic target")?)
@@ -1250,9 +1251,9 @@ pub(crate) fn semantic_fit_paged(q:&Value,b:&mut Budget,c:&AtomicBool,
         b.release(bytes);
         bag
     })?;
-    semantic_fit_bags(concept,bags,&q["priorModels"],q["allowImageScope"]==true,q["allowDiscriminativeFit"]==true,b,c)
+    semantic_fit_bags(concept,bags,&q["priorModels"],q["allowImageScope"]==true,q["allowDiscriminativeFit"]==true,q["allowDensityStudy"]==true,b,c)
 }
-fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image:bool,allow_discriminative:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image:bool,allow_discriminative:bool,allow_density:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let study=bags.iter().filter(|v|!v.held()&&!v.quarantined&&!v.previously_consulted).collect::<Vec<_>>();
     let prior_exposure=bags.iter().filter(|v|v.previously_consulted).count();
     let quarantined_families=bags.iter().filter(|v|v.quarantined).map(|v|v.custody().collect::<Vec<_>>()).collect::<Vec<_>>();
@@ -1688,6 +1689,33 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
             result["jointPriorIds"]=json!(ids);
         }
     }
+    // A predeclared research mode is never a recognition model. It has its
+    // own fit/calibration state and identical source-custody held roster.
+    // Ordinary qualification remains usable if optional resources decline.
+    if allow_density&&allow_discriminative{
+        let mut held_consulted=false;
+        let study_result=b.with_live_scope(|b|->Result<Option<Value>>{
+            let mut incumbent=BTreeMap::<String,GroupScore>::new();
+            // Compare against the actual ordinary bank proposal on exactly
+            // the same fresh held roster, not the public drawing benchmark.
+            for model in result["models"].as_array().into_iter().flatten().filter(|v|v["qualification"]["admitted"]==true){
+                let scope=AssociationScope::parse(model)?;
+                let direction=decode(&model["direction"],n(&model["dimension"])?,b,c)?;
+                let cutoff=model["cutoff"].as_f64().ok_or("E_NUMERIC: density incumbent cutoff")?;
+                let scores=group_scores(held.iter().copied(),&direction,concept,scope,b,c)?;
+                accumulate_union(&mut incumbent,&scores,cutoff,b,c)?;
+            }
+            density::study(concept,&study,&held,allow_image,&study_pins,&held_pins,&incumbent,&mut held_consulted,b,c)
+        });
+        match study_result{
+            Ok(Some(receipt))=>{let amount=crate::operative::canonical(&receipt)?.len()as u64;
+                if amount<=b.max_bytes.saturating_sub(b.live_bytes){b.reserve(amount)?;result["densityStudy"]=receipt;}
+            },Ok(None)=>{},Err(error)=>{let reason=error.to_string();if !reason.contains("E_BUDGET")&&!reason.contains("E_RESOURCE")&&!reason.contains("E_LIMIT: density")&&!reason.contains("E_LIMIT: retained density"){return Err(error)}}
+        }
+        // Even when a grant prevents retaining the optional parameters, a
+        // consulted held family is spent, not silently recycled next time.
+        if held_consulted&&result["densityStudy"].is_null(){result["densityHeldExposed"]=Value::Array(held_pins);}
+    }
     Ok(result)
 }
 /// Prior modes are fixed before the new cohort's held population is
@@ -2044,6 +2072,32 @@ mod tests{
         json!({"source":id,"group":group,"raster":id,"location":id,"projectionDigest":projection,
             "partition":partition,"projection":v,"topics":topics,"artistGroup":fingerprint})
     }
+    #[test]fn ordinary_density_study_is_archival_and_uses_only_study_parameters()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(192_000_000,300_000_000);
+        let mut sources=Vec::new();
+        for (partition,offset) in [("study",0u64),("held",1000u64)]{for i in 0..96u64{
+            let positive=i%2==0;let variation=(i+1)as f64*0.006+if offset==0{0.0}else{0.003};let extra=0.03+((i*7)%17)as f64*0.005+if offset==0{0.0}else{0.002};
+            let v=if positive{vec![1.,variation,extra,0.4,0.1+variation,0.,1.,0.2+variation,0.1]}
+                else{vec![variation,extra,1.,0.1+variation,0.2,0.4,0.1,variation,1.]};
+            sources.push(semantic_original(offset+i,partition,rows(v,&mut b,&c)?,if positive{&["one"]}else{&["other"]},&format!("density-{}",offset+i)));
+        }}
+        let q=json!({"concept":"one","sources":sources,"allowImageScope":true,"allowDiscriminativeFit":true,"allowDensityStudy":true});
+        let result=semantic_fit(&q,&mut b,&c)?;let study=&result["densityStudy"];
+        assert_eq!(study["candidateOnly"],true);assert_eq!(study["admitted"],false);assert_eq!(study["heldUsedByFit"],false);
+        assert_eq!(study["canonicalWrite"],false);assert_eq!(study["localizedRegionGroundTruth"],false);
+        assert!(study["held"]["positiveMatches"].as_u64().unwrap()>0);
+        assert_eq!(study["held"]["unlabeledMatches"],0);
+        assert!(result["models"].as_array().unwrap().iter().all(|m|m["schema"]==SEMANTIC_MODEL));
+        let mut changed=q.clone();for row in changed["sources"].as_array_mut().unwrap().iter_mut().filter(|v|v["partition"]=="held"){
+            // Contradict the independent held labels; candidate parameters
+            // and study cutoff cannot change even though held rates do.
+            row["topics"]=if row["topics"][0]=="one"{json!(["other"])}else{json!(["one"])};
+        }
+        let mut again=Budget::new(192_000_000,300_000_000);
+        let alternate=semantic_fit(&changed,&mut again,&c)?;
+        for key in ["recordedPositiveMixture","targetUnlabelledMixture","studyOnlyCutoff","studyOnlyPositiveSupportFloor"]{assert_eq!(study[key],alternate["densityStudy"][key]);}
+        Ok(())
+    }
     /// Exactly the same isolated feature vocabulary and feature-frequency
     /// distribution occurs under both weak labels. Only the arrangement of
     /// the actual source apertures distinguishes the classes. The held
@@ -2121,7 +2175,7 @@ mod tests{
         assert_eq!(conflicted.len(),2);
         assert!(conflicted[0].quarantined&&conflicted[0].custody().count()==3);
         assert!(!conflicted[1].quarantined);
-        let fit=semantic_fit_bags("one",conflicted,&prior,false,false,&mut b,&c)?;
+        let fit=semantic_fit_bags("one",conflicted,&prior,false,false,false,&mut b,&c)?;
         assert_eq!(fit["quarantinedCrossPartitionSources"].as_array().unwrap().len(),3);
         assert_eq!(fit["contaminatedPriorIds"],json!(["f".repeat(64)]));
         assert!(fit["jointPriorIds"].is_null());

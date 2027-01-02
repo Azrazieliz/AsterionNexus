@@ -271,7 +271,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                     return Err("E_EVIDENCE: prior semantic mode belongs to another raw encoder edition".into());
                 }
             }}
-            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"],"allowImageScope":payload["allowImageScope"],"allowContextScope":payload["allowContextScope"],"allowDiscriminativeFit":payload["allowDiscriminativeFit"],"allowRegionalContrast":payload["allowRegionalContrast"]});
+            let fit=json!({"concept":payload["concept"],"sources":originals,"priorModels":payload["priorModels"],"allowImageScope":payload["allowImageScope"],"allowContextScope":payload["allowContextScope"],"allowDiscriminativeFit":payload["allowDiscriminativeFit"],"allowRegionalContrast":payload["allowRegionalContrast"],"allowDensityStudy":payload["allowDensityStudy"]});
             let mut result=if paged{
                 concepts::ordinary_motifs::semantic_fit_paged(&fit,&mut numeric,c,|descriptor,numeric|{
                     let cap=numeric.max_bytes.saturating_sub(numeric.live_bytes);
@@ -289,6 +289,11 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                 model["rawRequestSha256"]=json!(hash(raw_request));
                 model["rawCheckpointSha256"]=json!(hash(previous));
                 model["rawEncoderEdition"]=json!(edition);
+            }
+            if let Some(study)=result.get_mut("densityStudy"){
+                study["rawRequestSha256"]=json!(hash(raw_request));
+                study["rawCheckpointSha256"]=json!(hash(previous));
+                study["rawEncoderEdition"]=json!(edition);
             }
             result
         }else{

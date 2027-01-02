@@ -1930,6 +1930,7 @@ impl NativeSession {
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
             "nativeWritingRepresentation"=>self.writing_representation(&q,&mut b),
+            "nativeWritingLexicalObservation"=>self.writing_lexical_observation(&q,&mut b),
             "nativeLiteraryObservation"=>self.literary_observation(&q,&mut b,cancel.clone()),
             "nativeMethodologyTask"=>{
                 let manifest=&self.source.reader.manifest().manifest;

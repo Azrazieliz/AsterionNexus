@@ -49,6 +49,7 @@ pub mod owned_training;
 pub(crate) mod owned_contextual_growth;
 pub(crate) mod owned_graph;
 pub mod owned_decode;
+pub(crate) mod writing_lexical_foundation;
 pub mod owned_codec;
 mod owned_gif;
 mod owned_ugoira_clock;
