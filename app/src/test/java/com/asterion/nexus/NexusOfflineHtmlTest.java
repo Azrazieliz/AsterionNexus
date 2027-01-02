@@ -146,8 +146,8 @@ public class NexusOfflineHtmlTest {
             URI primary=URI.create(a.entryUrl(HOST)),child=primary.resolve("details/charts/index.html");
             assertEquals("https://project.invalid/saved/report.html",primary.toString());
             assertEquals(a.resolve(child,HOST).file(),a.resolve(URI.create("cid:child@report"),HOST).file());
-            assertEquals("p{color:navy}",Files.readString(a.resolve(child.resolve("style.css"),HOST).file().toPath()));
-            assertEquals("p{color:green}",Files.readString(a.resolve(primary.resolve("style.css"),HOST).file().toPath()));
+            assertEquals("p{color:navy}",new String(Files.readAllBytes(a.resolve(child.resolve("style.css"),HOST).file().toPath()),StandardCharsets.UTF_8));
+            assertEquals("p{color:green}",new String(Files.readAllBytes(a.resolve(primary.resolve("style.css"),HOST).file().toPath()),StandardCharsets.UTF_8));
             assertNull(a.resolve(primary.resolve("details/style.css"),HOST));
             assertNull(a.resolve(primary.resolve("details/charts/charts/style.css"),HOST));
         }
@@ -162,7 +162,7 @@ public class NexusOfflineHtmlTest {
             var a=NexusOfflineHtmlMimeArchive.parse(new ByteArrayInputStream(selected.getBytes(StandardCharsets.UTF_8)),s::store);
             URI primary=URI.create(a.entryUrl(HOST));
             assertEquals("https://project.invalid/saved/details/charts/index.html",primary.toString());
-            assertEquals("p{color:navy}",Files.readString(a.resolve(primary.resolve("style.css"),HOST).file().toPath()));
+            assertEquals("p{color:navy}",new String(Files.readAllBytes(a.resolve(primary.resolve("style.css"),HOST).file().toPath()),StandardCharsets.UTF_8));
             assertNull(a.resolve(primary.resolve("charts/style.css"),HOST));
         }
     }
