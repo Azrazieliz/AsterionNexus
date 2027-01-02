@@ -5,7 +5,7 @@
 //! independence and semantic calibration are deliberately not asserted.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 const D:usize=3;
@@ -119,16 +119,41 @@ fn solve(mut a:[[f64;D+1];D])->Result<[f64;D]>{
     let beta:[f64;D]=std::array::from_fn(|i|a[i][D]);
     if beta.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: temporal residual coefficients".into());}Ok(beta)
 }
-/// Fit on whole exact source SHA groups, then evaluate on disjoint source
-/// SHA groups never used in coefficient fitting. Each source contributes
-/// equal population weight so high-frame-count videos do not dominate.
+/// Family pins are retained verified publication/source provenance, not
+/// model features. Connect transitive overlaps before assigning study or
+/// held roles, and keep only a deterministic independently observed source
+/// per family. Unknown re-encodings are still explicitly unqualified.
+fn family_pins(v:&Value,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<BTreeSet<String>>{
+    let mut pins=BTreeSet::from([sha.to_owned()]);b.reserve(128)?;
+    if !v.is_null(){
+        let rows=v.as_array().ok_or("E_BINDING: known temporal source family pins")?;
+        for row in rows{
+            b.charge(1,c)?;let pin=digest(row)?;
+            if pins.insert(pin.to_owned()){b.reserve(128)?;}
+        }
+    }
+    Ok(pins)
+}
+fn root(parent:&mut [usize],mut i:usize)->usize{
+    while parent[i]!=i{let next=parent[i];parent[i]=parent[next];i=next;}i
+}
+fn connect(parent:&mut [usize],a:usize,z:usize){
+    let(a,z)=(root(parent,a),root(parent,z));if a!=z{parent[a.max(z)]=a.min(z);}
+}
+/// Fit on distinct known publication/source families, including exact SHA
+/// groups where the authenticated catalogue provides no further relation.
 pub(crate) fn fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let producer=digest(&q["edition"])?;
     let target=digest(&q["targetOriginalSha256"])?;
     let rows=q["sources"].as_array().ok_or("E_TYPE: actual temporal source moments")?;
     b.reserve((rows.len()as u64).checked_mul(512).ok_or("E_LIMIT: temporal source cohort")?)?;
-    let mut seen=BTreeSet::new();let mut fitted=Vec::new();let mut held=Vec::new();let mut width=None;
-    for row in rows{
+    let family_pins_provided=q["targetSourceFamilyPins"].is_array()&&rows.iter().all(|row|row["sourceFamilyPins"].is_array());
+    let target_pins=family_pins(&q["targetSourceFamilyPins"],target,b,c)?;
+    let mut seen=BTreeSet::new();let mut width=None;
+    let mut records=Vec::new();let mut parent=(0..=rows.len()).collect::<Vec<_>>();
+    let mut incidence=BTreeMap::<String,usize>::new();
+    for pin in &target_pins{incidence.insert(pin.clone(),rows.len());}
+    for (i,row) in rows.iter().enumerate(){
         b.charge(96,c)?;
         let sha=digest(&row["originalSha256"])?;
         if sha==target||!seen.insert(sha)||row["edition"]!=producer||row["semanticCalibration"]!=false||row["canonicalWrite"]!=false{
@@ -137,13 +162,36 @@ pub(crate) fn fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let d=row["dimension"].as_u64().filter(|d|*d>0).ok_or("E_SHAPE: actual temporal feature width")?;
         if width.replace(d).is_some_and(|old|old!=d){return Err("E_SHAPE: same temporal feature topology".into());}
         let m=Moments::read(row)?;
-        // Exact SHA group partition independent of fitted observations.
-        let slot=u8::from_str_radix(&sha[..2],16)?%4;
+        let pins=family_pins(&row["sourceFamilyPins"],sha,b,c)?;
+        for pin in &pins{
+            b.charge(8,c)?;
+            if let Some(old)=incidence.get(pin){connect(&mut parent,i,*old);}
+            else{b.reserve(128)?;incidence.insert(pin.clone(),i);}
+        }
+        records.push((sha,m,pins));
+    }
+    let target_root=root(&mut parent,rows.len());
+    let mut families=BTreeMap::<usize,(String,usize)>::new();let mut excluded=0usize;
+    for (i,(sha,_,pins)) in records.iter().enumerate(){
+        b.charge(pins.len()as u64+4,c)?;let group=root(&mut parent,i);
+        if group==target_root{excluded+=1;continue;}
+        let key=pins.first().ok_or("E_EVIDENCE: temporal group without exact source")?;
+        if let Some((group_key,rep))=families.get_mut(&group){
+            if key.as_str()<group_key.as_str(){group_key.clone_from(key);}
+            if *sha<records[*rep].0{*rep=i;}
+        }else{b.reserve(192)?;families.insert(group,(key.clone(),i));}
+    }
+    let alias_excluded=records.len().saturating_sub(excluded).saturating_sub(families.len());
+    let mut fitted=Vec::new();let mut held=Vec::new();
+    for (key,i) in families.into_values(){
+        let m=&records[i].1;
+        let slot=u8::from_str_radix(&key[..2],16)?%4;
         if slot==0{held.push(m);}else{fitted.push(m);}
     }
     // A real held population, not a single lucky in-sample observation.
     if fitted.len()<2||held.len()<2{return Ok(json!({"schema":"asterion.e08-temporal-residual-fit/1","edition":producer,
         "state":"insufficient-distinct-source-cohorts","fitSources":fitted.len(),"heldSources":held.len(),"acceptedForSampling":false,
+        "knownPublicationFamilySeparate":family_pins_provided,"knownAliasSourcesExcluded":alias_excluded,"targetFamilySourcesExcluded":excluded,
         "semanticCalibration":false,"nearAliasIndependenceEstablished":false,"canonicalWrite":false}));}
     let mut a=[[0.;D+1];D];
     for m in &fitted{b.charge(32,c)?;let w=1./(m.n as f64*fitted.len()as f64);
@@ -151,14 +199,16 @@ pub(crate) fn fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     // Stabilize nearly collinear duration/change axes, preserving intercept.
     for i in 1..D{a[i][i]+=1e-4;}
     let beta=solve(a)?;
-    let(mut error,mut baseline,mut improved)=(0.,0.,0usize);
-    for m in &held{b.charge(32,c)?;let e=m.mse(beta)?;let old=m.baseline/m.n as f64;error+=e;baseline+=old;if e<old{improved+=1;}}
+    let(mut error,mut baseline,mut improved,mut regressed)=(0.,0.,0usize,0usize);
+    for m in &held{b.charge(32,c)?;let e=m.mse(beta)?;let old=m.baseline/m.n as f64;error+=e;baseline+=old;
+        if e+1e-9<old{improved+=1;}else if e>old+1e-9{regressed+=1;}}
     error/=held.len()as f64;baseline/=held.len()as f64;
-    let accepted=error+1e-9<baseline&&improved*2>held.len();
+    let accepted=error+1e-9<baseline&&improved>0&&regressed==0;
     Ok(json!({"schema":"asterion.e08-temporal-residual-fit/1","edition":producer,"targetOriginalSha256":target,
         "state":if accepted{"held-exact-source-residual-improvement"}else{"held-exact-source-no-improvement"},
         "coefficients":if accepted{json!(beta)}else{Value::Null},"fitSources":fitted.len(),"heldSources":held.len(),
-        "heldImprovedSources":improved,"heldResidualMse":error,"heldEndpointBaselineMse":baseline,
+        "heldImprovedSources":improved,"heldRegressedSources":regressed,"heldResidualMse":error,"heldEndpointBaselineMse":baseline,
+        "knownPublicationFamilySeparate":family_pins_provided,"knownAliasSourcesExcluded":alias_excluded,"targetFamilySourcesExcluded":excluded,
         "acceptedForSampling":accepted,"semanticCalibration":false,"nearAliasIndependenceEstablished":false,"canonicalWrite":false}))
 }
 
@@ -450,4 +500,41 @@ fn junk_suggest_profile<const N:usize>(q:&Value,model:&Value,b:&mut Budget,c:&At
         result["observedTemporalChangeUsed"]=json!(junk_motion::<N>());result["nearAliasIndependenceEstablished"]=json!(false);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod temporal_family_tests {
+    use super::*;
+    fn sha(byte:u8)->String{format!("{byte:02x}").repeat(32)}
+    fn row(id:u8,pins:&[u8],endpoint:f64,residual:f64)->Value{
+        let mut moments=Moments::default();
+        for duration in [0.2,0.5,0.8]{moments.add([1.,duration,endpoint],residual).unwrap();}
+        json!({"schema":SCHEMA,"originalSha256":sha(id),"edition":sha(0xaa),"dimension":4,"semanticCalibration":false,
+            "canonicalWrite":false,"n":moments.n,"gram":moments.gram,"cross":moments.cross,"yy":moments.yy,
+            "baselineSquared":moments.baseline,"sourceFamilyPins":pins.iter().map(|p|sha(*p)).collect::<Vec<_>>()})
+    }
+    fn fit_rows(rows:Vec<Value>,target_pins:&[u8])->Value{
+        let mut b=Budget::new(1<<20,100_000);
+        fit(&json!({"edition":sha(0xaa),"targetOriginalSha256":sha(0xff),
+            "targetSourceFamilyPins":target_pins.iter().map(|p|sha(*p)).collect::<Vec<_>>(),"sources":rows}),
+            &mut b,&AtomicBool::new(false)).unwrap()
+    }
+    #[test]fn known_publication_aliases_never_split_study_and_held_or_leak_target_family(){
+        let result=fit_rows(vec![row(0x00,&[0xe1],0.8,0.1),row(0x01,&[0xe1,0xe2],0.8,0.1),
+            row(0x06,&[0xe2],0.8,0.1),row(0x02,&[],0.8,0.1),row(0x03,&[],0.8,0.1),
+            row(0x04,&[],0.8,0.1),row(0x08,&[],0.8,0.1),
+            row(0x0c,&[0xf1,0xf2],0.8,0.1),row(0x0d,&[0xf2],0.8,0.1)],&[0xf1]);
+        assert_eq!(result["fitSources"],2);assert_eq!(result["heldSources"],3);
+        assert_eq!(result["knownAliasSourcesExcluded"],2);assert_eq!(result["targetFamilySourcesExcluded"],2);
+        assert_eq!(result["knownPublicationFamilySeparate"],true);
+        assert_eq!(result["nearAliasIndependenceEstablished"],false);
+        assert_eq!(result["acceptedForSampling"],true);
+    }
+    #[test]fn aggregate_gain_cannot_hide_held_family_regression(){
+        let result=fit_rows(vec![row(0x01,&[],0.8,0.1),row(0x02,&[],0.8,0.1),
+            row(0x00,&[],0.9,0.1),row(0x04,&[],0.8,0.7)],&[]);
+        assert!(result["heldResidualMse"].as_f64().unwrap()<result["heldEndpointBaselineMse"].as_f64().unwrap());
+        assert_eq!(result["heldImprovedSources"],1);assert_eq!(result["heldRegressedSources"],1);
+        assert_eq!(result["acceptedForSampling"],false);assert!(result["coefficients"].is_null());
+    }
 }

@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,30) {
+    context.applicationContext,"nexus-download-revision11.db",null,31) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -133,6 +133,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeGalleryGamePathIndex(db)
         upgradeTorrentChoices(db)
         NexusDownloadAliasIndex.install(db,fresh=true)
+        db.execSQL(NexusDownloadReviewRows.INDEX)
     }
     /** A local contextual override is not a removal tombstone. Retain the
      * exact immutable descriptor witness independently of its receiving
@@ -288,7 +289,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..29&&newVersion==30){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..30&&newVersion==31){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -333,6 +334,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeGalleryGamePathIndex(db)
         upgradeTorrentChoices(db)
         NexusDownloadAliasIndex.install(db)
+        db.execSQL(NexusDownloadReviewRows.INDEX)
     }
     /** Historic observations are preserved as discovery history, but only a
      * current adapter proof may admit them as results. */
@@ -822,6 +824,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             (if(includeRemoved)""else " AND NOT ($retiredWebsiteSql)")+" ORDER BY title,id",
         listOfNotNull(module),::source)
     internal data class RatedProvenance(val source:Source,val workIdentity:String,val title:String,val metadata:String)
+    internal data class ReviewOriginal(val sha:String,val current:Boolean)
+    internal fun reviewOriginals(account:String,after:String,limit:Int):List<ReviewOriginal>{
+        require(account.isNotBlank()&&limit>0)
+        return query(readableDatabase,NexusDownloadReviewRows.PAGE,listOf(account,after,limit.toString())){
+            ReviewOriginal(it.s("sha"),it.b("current_valid"))
+        }
+    }
     /** A historical binding proves provenance even if a low-rated original
      * was subsequently removed. Disappearance itself supplies no rating. */
     internal fun ratedProvenance(sha:String,account:String):List<RatedProvenance>{

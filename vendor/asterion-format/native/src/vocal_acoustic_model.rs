@@ -80,7 +80,7 @@ fn signal<'a>(input:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<(&'a Vec<Valu
     for (channel,values) in raw.chunks_exact(count).enumerate(){let mut energy=0.;for value in values{let x=finite(value)?;if x.abs()>1.{return Err("E_EVIDENCE: normalized original phone samples".into())}digest.update((if x==0.{0.}else{x}).to_le_bytes());energy+=x*x;b.charge(16,c)?;}if energy>power{strongest=channel;power=energy;}}
     Ok((raw,count,rate,strongest,format!("{:x}",digest.finalize())))
 }
-fn source(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<(String,String,String,Vec<(u64,Feature)>)>{
+fn source(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<(String,String,String,Vec<(u64,Feature)>,usize)>{
     let root=sha(&input["sourceRoot"])?.to_owned();let family=sha(&input["familyRoot"])?.to_owned();
     let annotation=sha(&input["annotationRoot"])?.to_owned();
     if input["annotationKind"]!="independent-source-alignment"||annotation==root||
@@ -90,7 +90,8 @@ fn source(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<(String,String,Strin
     let (raw,count,rate,strongest,pcm)=signal(input,b,c)?;
     let at=strongest*count;let raw=&raw[at..at+count];
     let mut data=Vec::new();let mut end=0;
-    for span in rows(&input["intervals"])?{
+    let intervals=rows(&input["intervals"])?;
+    for span in intervals{
         if span.as_object().is_none_or(|v|v.len()!=3){return Err("E_EVIDENCE: exact source phone labels".into())}
         let a=uint(&span["startSample"])?;let z=uint(&span["endSample"])?;
         let phone=span["phone"].as_u64().filter(|x|*x>0).ok_or("E_EVIDENCE: independently observed phone ID")?;
@@ -102,7 +103,7 @@ fn source(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<(String,String,Strin
         })?;
         if let Some(features)=features{b.reserve(512)?;data.push((phone,features));}
     }
-    Ok((format!("{root}:{pcm}"),family,annotation,data))
+    Ok((format!("{root}:{pcm}"),family,annotation,data,intervals.len()))
 }
 fn parse_feature(v:&Value)->Result<Feature>{let a=rows(v)?;if a.len()!=D{return Err("E_SHAPE: fitted acoustic cepstral width".into())}let mut x=[0.;D];for(i,v)in a.iter().enumerate(){x[i]=finite(v)?;}Ok(x)}
 fn model_examples(v:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Example>>{
@@ -151,7 +152,12 @@ fn precision_lower(correct:usize,accepted:usize)->f64{
     let n=accepted as f64;let p=correct as f64/n;let z=1.6448536269514722f64;let zz=z*z;
     ((p+zz/(2.*n)-z*libm::sqrt((p*(1.-p)+zz/(4.*n))/n))/(1.+zz/n)).clamp(0.,1.)
 }
-fn metrics(rows:&[(f64,bool)],threshold:f64)->Value{let mut accepted=0;let mut correct=0;for(m,ok)in rows{if *m>=threshold{accepted+=1;correct+=usize::from(*ok);}}json!({"eligible":rows.len(),"accepted":accepted,"correct":correct,"precision":if accepted>0{json!(correct as f64/accepted as f64)}else{Value::Null},"precisionLower95":precision_lower(correct,accepted),"recall":if rows.is_empty(){Value::Null}else{json!(correct as f64/rows.len()as f64)}})}
+fn metrics(rows:&[(f64,bool)],total:usize,threshold:f64)->Value{
+    let mut accepted=0;let mut correct=0;for(m,ok)in rows{if *m>=threshold{accepted+=1;correct+=usize::from(*ok);}}
+    json!({"annotatedRegions":total,"eligible":rows.len(),"unresolvedBeforeClassification":total.saturating_sub(rows.len()),"accepted":accepted,"correct":correct,
+        "precision":if accepted>0{json!(correct as f64/accepted as f64)}else{Value::Null},"precisionLower95":precision_lower(correct,accepted),
+        "recall":if total==0{Value::Null}else{json!(correct as f64/total as f64)},"eligibleRecall":if rows.is_empty(){Value::Null}else{json!(correct as f64/rows.len()as f64)}})
+}
 /// Genuine three-way source-family separation: fit, tune on calibration,
 /// then qualify once against unseen labeled original intervals. An
 /// unqualified candidate can be saved but cannot authorize observations.
@@ -159,13 +165,27 @@ pub(super) fn fit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let precision=finite(&input["minimumPrecision"])?;
     if !(0.5..=1.).contains(&precision){return Err("E_RANGE: desired independent acoustic precision".into())}
     let mut groups=BTreeMap::<String,String>::new();let mut hashes=BTreeSet::new();let mut train=Vec::new();let mut calibration=Vec::new();let mut validation=Vec::new();let mut roots=BTreeMap::<String,BTreeSet<String>>::new();let mut pcm_roots=BTreeMap::<String,BTreeSet<String>>::new();let mut annotation_roots=BTreeMap::<String,BTreeSet<String>>::new();
-    for row in rows(&input["sources"])?{
+    let mut totals=BTreeMap::<String,usize>::new();let mut validation_cohorts=BTreeMap::<String,Vec<Example>>::new();let mut cohort_totals=BTreeMap::<String,usize>::new();let mut cohort_families=BTreeMap::<String,String>::new();let mut cohort_roots=BTreeMap::<String,BTreeSet<String>>::new();
+    let source_rows=rows(&input["sources"])?;let cohort_mode=source_rows.iter().any(|r|r.get("validationCohort").is_some());
+    for row in source_rows{
         let partition=row["partition"].as_str().filter(|r|matches!(*r,"fit"|"calibration"|"validation")).ok_or("E_EVIDENCE: independent phone partitions")?;
-        let (source,family,annotation,data)=source(row,b,c)?;
+        let (source,family,annotation,data,observed)=source(row,b,c)?;
+        let total=totals.entry(partition.to_owned()).or_default();*total=total.checked_add(observed).ok_or("E_LIMIT: exact annotated acoustic regions")?;
+        let cohort=if cohort_mode&&partition=="validation"{Some(sha(&row["validationCohort"])?.to_owned())}else{
+            if row.get("validationCohort").is_some(){return Err("E_EVIDENCE: validation cohort cannot enter fit or calibration".into());}None};
         let (root,pcm)=source.split_once(':').ok_or("E_INTEGRITY: exact decoded source")?;
         if !hashes.insert(root.to_owned())||!hashes.insert(pcm.to_owned())||!hashes.insert(annotation.clone())||groups.get(&family).is_some_and(|p|p!=partition){return Err("E_EVIDENCE: repeated acoustic original or crossed source family".into())}
         groups.insert(family.clone(),partition.to_owned());roots.entry(partition.to_owned()).or_default().insert(root.to_owned());pcm_roots.entry(partition.to_owned()).or_default().insert(pcm.to_owned());annotation_roots.entry(partition.to_owned()).or_default().insert(annotation.clone());
-        let out=match partition{"fit"=>&mut train,"calibration"=>&mut calibration,_=>&mut validation};for(phone,features)in data{out.push(Example{source:source.clone(),family:family.clone(),annotation:annotation.clone(),phone,features});}
+        let out=match partition{"fit"=>&mut train,"calibration"=>&mut calibration,_=>&mut validation};
+        if let Some(cohort)=cohort.as_ref(){
+            if cohort_families.get(&family).is_some_and(|old|old!=cohort){return Err("E_EVIDENCE: crossed independent voice evaluation cohort family".into());}
+            cohort_families.insert(family.clone(),cohort.clone());cohort_roots.entry(cohort.clone()).or_default().insert(root.to_owned());
+            let n=cohort_totals.entry(cohort.clone()).or_default();*n=n.checked_add(observed).ok_or("E_LIMIT: acoustic cohort observations")?;
+        }
+        for(phone,features)in data{let example=Example{source:source.clone(),family:family.clone(),annotation:annotation.clone(),phone,features};
+            if let Some(cohort)=cohort.as_ref(){b.reserve(512)?;validation_cohorts.entry(cohort.clone()).or_default().push(example.clone());}
+            out.push(example);}
+
     }
     if train.is_empty()||calibration.is_empty()||validation.is_empty()||["fit","calibration","validation"].iter().any(|p|!roots.contains_key(*p)){return Err("E_EVIDENCE: actual distinct fit, calibration and validation sources".into())}
     let (_,scale)=statistics(&train);let mut scores=evaluate(&calibration,&train,&scale,b,c)?;
@@ -175,12 +195,29 @@ pub(super) fn fit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     scores.sort_by(|a,z|z.0.total_cmp(&a.0));let mut count=0;let mut correct=0;let mut threshold=None;
     while count<scores.len(){let margin=scores[count].0;while count<scores.len()&&scores[count].0==margin{correct+=usize::from(scores[count].1);count+=1;}
         if margin>0.&&precision_lower(correct,count)>=precision{threshold=Some(margin);}}
-    let tested=evaluate(&validation,&train,&scale,b,c)?;let fit_metrics=threshold.map(|t|metrics(&scores,t)).unwrap_or_else(||metrics(&scores,f64::INFINITY));let held=threshold.map(|t|metrics(&tested,t)).unwrap_or_else(||metrics(&tested,f64::INFINITY));
-    let qualified=held["precisionLower95"].as_f64().is_some_and(|p|p>=precision)&&held["accepted"].as_u64().unwrap_or(0)>0;
+    let applied=threshold.unwrap_or(f64::INFINITY);let tested=evaluate(&validation,&train,&scale,b,c)?;
+    let fit_metrics=metrics(&scores,totals["calibration"],applied);let held=metrics(&tested,totals["validation"],applied);
+    // One large or easy validation cohort must not hide a regression in a
+    // separately registered unseen recording population. Threshold selection
+    // sees only calibration, never any of these evaluation cohorts.
+    let mut cohort_metrics=BTreeMap::<String,Value>::new();let mut cohorts_qualified=true;
+    if cohort_mode{
+        if cohort_roots.len()<2{return Err("E_EVIDENCE: declared multi-cohort acoustic evaluation needs independent cohorts".into());}
+        for (id,roster) in &cohort_roots{
+            let measured=validation_cohorts.get(id).map(|v|v.as_slice()).unwrap_or(&[]);
+            let evaluated=evaluate(measured,&train,&scale,b,c)?;let metric=metrics(&evaluated,cohort_totals[id],applied);
+            cohorts_qualified&=metric["precisionLower95"].as_f64().is_some_and(|p|p>=precision)&&metric["accepted"].as_u64().unwrap_or(0)>0;
+            cohort_metrics.insert(id.clone(),json!({"roots":roster,"metrics":metric}));
+        }
+    }
+    let qualified=cohorts_qualified&&held["precisionLower95"].as_f64().is_some_and(|p|p>=precision)&&held["accepted"].as_u64().unwrap_or(0)>0;
     let examples=train.iter().map(|e|json!({"source":e.source,"family":e.family,"annotation":e.annotation,"phone":e.phone,"features":e.features.as_slice()})).collect::<Vec<_>>();
     b.reserve(examples.len()as u64*4096)?;
-    let model=json!({"policy":POLICY,"scale":scale.as_slice(),"examples":examples,"roots":roots,"pcmRoots":pcm_roots,"annotationRoots":annotation_roots,"minimumPrecision":precision,"threshold":threshold,
+    let mut model=json!({"policy":POLICY,"scale":scale.as_slice(),"examples":examples,"roots":roots,"pcmRoots":pcm_roots,"annotationRoots":annotation_roots,"minimumPrecision":precision,"threshold":threshold,
        "calibration":fit_metrics,"validation":held,"confidenceScope":"nominal-per-interval-with-source-family-separated-partitions","qualified":qualified,"claimsSpeakerIdentity":false,"claimsCanonicalPronunciation":false});
+    model["mayAuthorizeNewSignedModel"]=json!(cohort_mode&&qualified);
+    if cohort_mode{model["validationCohorts"]=json!(cohort_metrics);model["qualificationScope"]=json!("every-predeclared-independent-source-cohort");}
+    else{model["qualificationScope"]=json!("single-cohort-limited-diagnostic");}
     let digest=crate::operative::digest("voice-source-fitted-acoustic-observer",&model)?;
     Ok(json!({"model":model,"modelDigest":digest,"state":if qualified{"qualified-region-observer"}else{"unqualified-region-observer"},"claimsIntelligibility":false}))
 }
@@ -197,6 +234,17 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let mut all=BTreeSet::new();for p in ["fit","calibration","validation"]{let list=rows(groups.get(p).ok_or("E_EVIDENCE: acoustic partition")?)?;if list.is_empty(){return Err("E_EVIDENCE: empty acoustic partition".into())}for root in list{if !all.insert(sha(root)?.to_owned()){return Err("E_EVIDENCE: crossed acoustic original partitions".into())}}}Ok(all)
     };
     let enrolled=validate_roots("roots")?;let enrolled_pcm=validate_roots("pcmRoots")?;validate_roots("annotationRoots")?;
+    if let Some(cohorts)=model.get("validationCohorts"){
+        if model["qualificationScope"]!="every-predeclared-independent-source-cohort"||model["mayAuthorizeNewSignedModel"]!=true{return Err("E_EVIDENCE: exact multi-cohort Voice qualification authority".into());}
+        let values=cohorts.as_object().filter(|v|v.len()>=2).ok_or("E_EVIDENCE: declared acoustic validation cohorts")?;
+        let expected=rows(&model["roots"]["validation"])?.iter().map(sha).collect::<Result<BTreeSet<_>>>()?;
+        let mut actual=BTreeSet::new();for(id,cohort)in values{
+            sha(&json!(id))?;let metric=&cohort["metrics"];
+            if metric["precisionLower95"].as_f64().is_none_or(|p|p<precision)||metric["accepted"].as_u64().unwrap_or(0)==0{return Err("E_EVIDENCE: independent Voice cohort regression".into());}
+            for root in rows(&cohort["roots"])?{if !actual.insert(sha(root)?){return Err("E_EVIDENCE: overlapping Voice cohort roots".into());}}
+        }
+        if actual!=expected{return Err("E_EVIDENCE: full qualified Voice cohort roster required".into());}
+    }
     let train=model_examples(&model["examples"],b,c)?;let scale=parse_feature(&model["scale"])?;
     let fit_roots=rows(&model["roots"]["fit"])?.iter().map(sha).collect::<Result<BTreeSet<_>>>()?;
     let fit_pcm=rows(&model["pcmRoots"]["fit"])?.iter().map(sha).collect::<Result<BTreeSet<_>>>()?;
@@ -238,9 +286,22 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let input=json!({"policy":"asterion.voice-acoustic-phone-observer/1","mode":"fit","minimumPrecision":0.9,"sources":sources});
     let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=crate::owned_inference::Budget::new(1<<28,20_000_000_000);
     let r=super::super::observe(&input,&mut b,&cancel)?;println!("native real JSUT model state {} fit examples {} calibration {} validation {} work {} peak {}",r["state"],r["model"]["examples"].as_array().unwrap().len(),r["model"]["calibration"],r["model"]["validation"],b.work,b.peak_bytes);
-    assert_eq!(r["model"]["qualified"],true);let mut accepted=0;let mut correct=0;for source in &input["sources"].as_array().unwrap()[36..]{let intervals=source["intervals"].as_array().unwrap().iter().map(|r|json!({"startSample":r["startSample"],"endSample":r["endSample"]})).collect::<Vec<_>>();let q=json!({"policy":"asterion.voice-acoustic-phone-observer/1","mode":"observe","sourceRoot":source["sourceRoot"],"sampleRate":source["sampleRate"],"audio":source["audio"],"intervals":intervals,"model":r["model"],"modelDigest":r["modelDigest"]});let o=super::super::observe(&q,&mut crate::owned_inference::Budget::new(1<<24,1_000_000_000),&cancel)?;assert_eq!(o["usesLiteralText"],false);assert_eq!(o["sourceIndependent"],false);for(a,z)in o["units"].as_array().unwrap().iter().zip(source["intervals"].as_array().unwrap()){if a["accepted"]==true{accepted+=1;correct+=usize::from(a["phone"]==z["phone"]);}}}
+    assert_eq!(r["model"]["qualified"],true);assert_eq!(r["model"]["mayAuthorizeNewSignedModel"],false);let mut accepted=0;let mut correct=0;for source in &input["sources"].as_array().unwrap()[36..]{let intervals=source["intervals"].as_array().unwrap().iter().map(|r|json!({"startSample":r["startSample"],"endSample":r["endSample"]})).collect::<Vec<_>>();let q=json!({"policy":"asterion.voice-acoustic-phone-observer/1","mode":"observe","sourceRoot":source["sourceRoot"],"sampleRate":source["sampleRate"],"audio":source["audio"],"intervals":intervals,"model":r["model"],"modelDigest":r["modelDigest"]});let o=super::super::observe(&q,&mut crate::owned_inference::Budget::new(1<<24,1_000_000_000),&cancel)?;assert_eq!(o["usesLiteralText"],false);assert_eq!(o["sourceIndependent"],false);for(a,z)in o["units"].as_array().unwrap().iter().zip(source["intervals"].as_array().unwrap()){if a["accepted"]==true{accepted+=1;correct+=usize::from(a["phone"]==z["phone"]);}}}
     println!("Actual blind held-out regions, accepted {accepted}; correct {correct}");assert!(accepted>0&&correct as f64/accepted as f64>=0.9);Ok(())
  }
+ #[test]#[ignore = "requires independently licensed local JSUT originals and labels; no corpus redistribution"]
+ fn independent_new_voice_cohort_cannot_be_hidden_by_pooled_validation()->Result<()>{
+    let Some(path)=std::env::var_os("NEXUS_JSUT_LOCAL")else{return Err("local corpus path required".into())};let path=path.to_string_lossy();let mut inventory=BTreeMap::new();let mut sources=Vec::new();
+    for i in 1..=60{let partition=if i<=24{"fit"}else if i<=36{"calibration"}else{"validation"};let mut row=source(&format!("{path}/BASIC5000_{i:04}"),partition,&mut inventory)?;
+       if partition=="validation"{row["validationCohort"]=json!(if i<=48{"a".repeat(64)}else{"b".repeat(64)});}sources.push(row);}
+    let cancel=AtomicBool::new(false);let mut b=crate::owned_inference::Budget::new(1<<28,20_000_000_000);
+    let r=fit(&json!({"policy":POLICY,"mode":"fit","minimumPrecision":0.9,"sources":sources}),&mut b,&cancel)?;
+    let cohorts=&r["model"]["validationCohorts"];println!("Independent actual speech cohorts A {}; B {}; state {}; work {}; peak {}",cohorts["a".repeat(64)]["metrics"],cohorts["b".repeat(64)]["metrics"],r["state"],b.work,b.peak_bytes);
+    assert!(cohorts["a".repeat(64)]["metrics"]["precisionLower95"].as_f64().unwrap()>=0.9);
+    assert!(cohorts["b".repeat(64)]["metrics"]["precisionLower95"].as_f64().unwrap()<0.9);
+    assert_eq!(r["model"]["qualified"],false);assert_eq!(r["model"]["mayAuthorizeNewSignedModel"],false);Ok(())
+ }
+
 }
 
 #[cfg(test)]mod tests{

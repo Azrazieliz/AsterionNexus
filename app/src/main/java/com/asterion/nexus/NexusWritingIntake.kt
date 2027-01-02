@@ -16,7 +16,7 @@ internal object NexusWritingIntake {
     const val ASSET = "asterion/writing-graphs-v1.json"
     private const val TEMPLATE = "120e63bf467416d753f183e6a82e13186396c00f5b4bf358a3bbaa372275cf1d"
     private const val STEPS = 28
-    private const val SLICE = 4
+    internal const val SLICE = 4
     private const val EXTENT = 256
     // Actual retained request and working-set admission, not an example-
     // count or document-size cap. A complete source is never truncated.

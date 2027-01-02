@@ -50,6 +50,7 @@ internal object NexusLearningExperiment {
     }
 
     private fun workLimit(maximum: Long) = minOf(NexusCreatorSpans.STORAGE_LIMIT, BASE + 64L * maximum)
+    internal fun initialSliceWork(profile:String,maximum:Long)=minOf(workLimit(maximum),settings(profile).optLong(WORK,workLimit(maximum)))
 
     @Composable fun choices(profile:String) {
         val checks by matrices.collectAsState()

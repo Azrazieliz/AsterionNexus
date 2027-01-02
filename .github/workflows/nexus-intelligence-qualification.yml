@@ -132,6 +132,8 @@ jobs:
                                   includeTestsMatching '*NexusCreatorLargeProfileTest'
                                   includeTestsMatching '*NexusNeutralWritingSourceTest'
                                   includeTestsMatching '*NexusWritingBalancedLessonTest'
+                                  includeTestsMatching '*NexusWritingInitialPlanningTest'
+                                  includeTestsMatching '*NexusDownloadReviewRowsTest'
                                   includeTestsMatching '*NexusNeutralVisualDatasetTest'
                                   includeTestsMatching '*NexusNeutralGeometryDatasetTest'
                                   includeTestsMatching '*NexusNeutralSoundDatasetTest'
@@ -189,7 +191,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkPackedHeldoutMetricsTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusRawVideoCheckpointTest', 'NexusWritingImpactTest', 'NexusWritingContinuityTest', 'NexusWritingProposalTest', 'NexusNeutralAnimationDatasetTest', 'NexusNeutralVoiceDatasetTest', 'NexusDownloadV11AgentHttpTest', 'NexusDownloadV11AdaptiveBookTest', 'NexusDownloadV11BookCoverageTest', 'NexusDownloadV11BookLanguageTest', 'NexusVideoEditionPolicyTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkPackedHeldoutMetricsTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusRawVideoCheckpointTest', 'NexusWritingImpactTest', 'NexusWritingContinuityTest', 'NexusWritingProposalTest', 'NexusNeutralAnimationDatasetTest', 'NexusNeutralVoiceDatasetTest', 'NexusDownloadV11AgentHttpTest', 'NexusDownloadV11AdaptiveBookTest', 'NexusDownloadV11BookCoverageTest', 'NexusDownloadV11BookLanguageTest', 'NexusVideoEditionPolicyTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusWritingInitialPlanningTest', 'NexusDownloadReviewRowsTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
               names.update({'CoreE08InferredImageObservationsTest','CoreE08OriginalAdmissionTest','FgDownloadNetworkTest','FgMediaByteWindowTest','FgSeekRequestsTest'})
           ran = set()
           executed = 0
@@ -245,6 +247,8 @@ jobs:
           python3 scripts/test_nexus_offline_archive_dynamic_alias.py
           python3 scripts/test_nexus_neutral_source_inventory.py
           python3 scripts/test_nexus_raw_video_checkpoint.py
+          python3 scripts/test_nexus_download_review_rows.py
+          PYTHONPATH=vendor/asterion-format python3 -m unittest discover -s vendor/asterion-format/tests -p test_vocal_acoustic_admission.py
           python3 scripts/test_nexus_release_inventory.py
           python3 scripts/test_admit_asterion_runtime.py NativeHandoffTests.test_only_exact_nexus_graphs_and_admitted_aar_assets_can_ship
       - name: Verify all exact owner methodology source inventories
@@ -378,6 +382,9 @@ jobs:
               uv_aliases_inside_one_component_subdivide_both_original_chart_sides
               independently_supported_child_pivot_tracks_actual_fitted_skin_without_moving_other_branches
               repeated_chart_rows_cannot_qualify_their_own_pivot
+              connected_hidden_patch_uses_original_boundary_not_recursive_predictions
+              known_publication_aliases_never_split_study_and_held_or_leak_target_family
+              aggregate_gain_cannot_hide_held_family_regression
               cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
               fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
               nonconsecutive_actual_pulse_survives_offbeats_missing_attack_and_exact_recovery

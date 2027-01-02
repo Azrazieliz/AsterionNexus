@@ -42,6 +42,29 @@ def fitted_acoustic_policy(value,evidence,phones):
         authorized.update(row.get("sha256") for row in evidence.values() if isinstance(row,dict) and isinstance(row.get("sha256"),str))
     if len(set(flattened))!=len(flattened) or not set(flattened)<=authorized:
         raise OwnedFault("unavailable_alignment_calibration","Acoustic observation cannot invent or reuse independent source authority")
+    cohorts=model.get("validationCohorts")
+    # This function admits newly signed observers. Previously signed files
+    # reopen directly through the native reader; their exact legacy laws
+    # remain usable for historical diagnostic observation. A new compilation
+    # cannot promote a single-population probe as robust acoustic competence.
+    if (not isinstance(cohorts,dict) or len(cohorts)<2 or model.get("qualificationScope")!="every-predeclared-independent-source-cohort" or
+            model.get("mayAuthorizeNewSignedModel") is not True):
+        raise OwnedFault("unavailable_alignment_calibration","New acoustic validation needs each independent declared cohort")
+    members=[]
+    for cohort,cohort_value in cohorts.items():
+        if not isinstance(cohort,str) or len(cohort)!=64 or any(c not in "0123456789abcdef" for c in cohort) or not isinstance(cohort_value,dict):
+            raise OwnedFault("unavailable_alignment_calibration","Invalid acoustic validation cohort")
+        metric=cohort_value.get("metrics")
+        roster=cohort_value.get("roots")
+        if (not isinstance(roster,list) or not roster or not isinstance(metric,dict) or
+                type(metric.get("accepted")) is not int or metric["accepted"]<=0 or
+                type(metric.get("precisionLower95")) not in (int,float) or not isfinite(metric["precisionLower95"]) or
+                type(model.get("minimumPrecision")) not in (int,float) or not isfinite(model["minimumPrecision"]) or
+                metric["precisionLower95"]<model["minimumPrecision"]):
+            raise OwnedFault("unavailable_alignment_calibration","A failing independent acoustic cohort cannot authorize phonetic observations")
+        members.extend(roster)
+    if len(set(members))!=len(members) or set(members)!=set(roots["validation"]):
+        raise OwnedFault("unavailable_alignment_calibration","Acoustic validation cohort roots must cover the exact held population")
     examples=model.get("examples")
     if not isinstance(examples,list) or not examples or any(not isinstance(row,dict) or type(row.get("phone")) is not int or row["phone"] not in phones for row in examples):
         raise OwnedFault("unavailable_alignment_calibration","Acoustic observer phone identities must match the signed owner inventory")

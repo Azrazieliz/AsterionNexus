@@ -250,7 +250,10 @@ fn solve_seed(mut a:[[f64;4];3],rank:f64)->Option<V3>{
 // Infer a local rigid frame from only existing neighboring metric support.
 // No K01 anatomy is fabricated: the source topology determines which points
 // can share this transform. Reject collinear or inconsistent anchor groups.
-fn rigid_neighbour_prediction(point:V3,anchors:&[(V3,V3)],b:&mut Budget,c:&AtomicBool)->Result<Option<(V3,f64)>>{
+#[derive(Clone,Copy)]
+struct RigidNeighbourFrame{source:SurfaceFrame,target:SurfaceFrame,source_center:V3,target_center:V3,span:f64}
+impl RigidNeighbourFrame{fn transform(self,x:V3)->V3{add(self.target_center,self.source.rotate(self.target,sub(x,self.source_center)))}}
+fn rigid_neighbour_frame(anchors:&[(V3,V3)],b:&mut Budget,c:&AtomicBool)->Result<Option<RigidNeighbourFrame>>{
     if anchors.len()<3{return Ok(None);}
     let farthest=|from:usize,b:&mut Budget|->Result<usize>{
         let mut best=from;let mut distance=0.;
@@ -277,16 +280,20 @@ fn rigid_neighbour_prediction(point:V3,anchors:&[(V3,V3)],b:&mut Budget,c:&Atomi
     let mut source_center=[0.;3];let mut target_center=[0.;3];
     for &(x,y) in anchors{b.charge(6,c)?;source_center=add(source_center,mul(x,1./anchors.len()as f64));
         target_center=add(target_center,mul(y,1./anchors.len()as f64));}
-    let transform=|x:V3|add(target_center,source.rotate(target,sub(x,source_center)));
+    let frame=RigidNeighbourFrame{source,target,source_center,target_center,span};
     for &(x,y) in anchors{
         b.charge(48,c)?;
-        let error=length(sub(transform(x),y));
+        let error=length(sub(frame.transform(x),y));
         // A flexible, contradictory or incorrectly associated region has
         // no local rigid authority. Leave it to the existing coupled fit.
         if !error.is_finite()||error>0.08*span{return Ok(None);}
     }
-    let prediction=transform(point);
-    Ok(prediction.iter().all(|n|n.is_finite()).then_some((sub(prediction,point),span)))
+    Ok(Some(frame))
+}
+fn rigid_neighbour_prediction(point:V3,anchors:&[(V3,V3)],b:&mut Budget,c:&AtomicBool)->Result<Option<(V3,f64)>>{
+    let Some(frame)=rigid_neighbour_frame(anchors,b,c)?else{return Ok(None)};
+    let prediction=frame.transform(point);
+    Ok(prediction.iter().all(|n|n.is_finite()).then_some((sub(prediction,point),frame.span)))
 }
 
 fn propagate_rigid_neighbours(original:&[V3],edges:&[[usize;2]],group:&[Option<usize>],protected:&[bool],
@@ -332,6 +339,73 @@ fn propagate_rigid_neighbours(original:&[V3],edges:&[[usize;2]],group:&[Option<u
             }
         }
         Ok((out,inferred))
+    })
+}
+
+// A connected concealed patch can be more than one edge away from measured
+// source points. Recover a rigid transport only from its *original measured
+// boundary*, not from recursively promoted inferred vertices. The boundary
+// itself needs two disjoint physical noncollinear support groups that agree
+// over the patch. A flexible or independently moving boundary abstains.
+fn propagate_hidden_patches(original:&[V3],edges:&[[usize;2]],group:&[Option<usize>],protected:&[bool],
+    direct:&[V3],supported:&[bool],neighbour:&[V3],policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<V3>,usize)>{
+    let mut output=neighbour.to_vec();let mut inferred=0usize;
+    if supported.iter().all(|v|*v)||edges.is_empty(){return Ok((output,0));}
+    let workspace=(original.len() as u64).checked_mul(192).and_then(|n|n.checked_add((edges.len() as u64).checked_mul(64)?)).ok_or("E_LIMIT: hidden-patch incidence")?;
+    if workspace>b.max_bytes.saturating_sub(b.live_bytes){return Ok((output,0));}
+    b.with_live_scope(|b|{
+        b.reserve(workspace)?;
+        let mut adjacency=vec![Vec::<usize>::new();original.len()];let mut members=vec![Vec::<usize>::new();direct.len()];
+        for (i,&g) in group.iter().enumerate(){b.charge(4,c)?;if let Some(g)=g{members[g].push(i);}}
+        for &[a,z] in edges{b.charge(8,c)?;adjacency[a].push(z);adjacency[z].push(a);}
+        let mut visited=vec![false;direct.len()];
+        for start in 0..direct.len(){
+            b.charge(4,c)?;if visited[start]||supported[start]{continue;}
+            let mut queue=vec![start];visited[start]=true;let mut index=0;
+            let mut boundary=BTreeMap::<[u64;3],(V3,V3)>::new();let mut contradiction=false;
+            while index<queue.len(){
+                let g=queue[index];index+=1;
+                for &v in &members[g]{for &j in &adjacency[v]{
+                    b.charge(16,c)?;
+                    let observed=if protected[j]{Some([0.;3])}else if let Some(k)=group[j]{if supported[k]{Some(direct[k])}else{if !visited[k]{visited[k]=true;queue.push(k);}None}}else{None};
+                    if let Some(delta)=observed{let point=original[j];let key=point.map(|x|if x==0.{0}else{x.to_bits()});let target=add(point,delta);
+                        if let Some(old)=boundary.get(&key){if old.1!=target{contradiction=true;}}else{boundary.insert(key,(point,target));}
+                    }
+                }}
+            }
+            // Single local neighborhoods retain the established method; this
+            // extension concerns genuinely concealed, previously unmoved groups.
+            if contradiction||boundary.len()<6||!queue.iter().any(|&g|neighbour[g]==[0.;3]){continue;}
+            let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
+            for &(p,_) in boundary.values(){b.charge(16,c)?;for i in 0..3{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
+            let span=sub(hi,lo);let axis=(0..3).max_by(|&a,&z|span[a].total_cmp(&span[z]).then_with(||z.cmp(&a))).unwrap();
+            let mut anchors=boundary.into_values().collect::<Vec<_>>();b.charge((anchors.len() as u64).saturating_mul(1+anchors.len().ilog2() as u64),c)?;
+            anchors.sort_unstable_by(|a,z|a.0[axis].total_cmp(&z.0[axis]).then_with(||a.0[(axis+1)%3].total_cmp(&z.0[(axis+1)%3])).then_with(||a.0[(axis+2)%3].total_cmp(&z.0[(axis+2)%3])));
+            let (train,check)=anchors.split_at(anchors.len()/2);
+            // Cross-predict the independent physical boundary before any new
+            // geometry is proposed. No hidden or later held-out view data.
+            let (Some(a),Some(z),Some(full))=(rigid_neighbour_frame(train,b,c)?,rigid_neighbour_frame(check,b,c)?,rigid_neighbour_frame(&anchors,b,c)?)else{continue;};
+            let mut consistent=true;
+            for (frame,held) in [(a,check),(z,train)]{for &(p,target) in held{
+                b.charge(48,c)?;let error=length(sub(frame.transform(p),target));
+                if !error.is_finite()||error>0.08*frame.span{consistent=false;break;}
+            }if !consistent{break;}}
+            if !consistent{continue;}
+            let mut proposals=Vec::new();
+            for &g in &queue{let mut first=None::<(V3,f64)>;let mut sum=[0.;3];let mut n=0usize;
+                for &v in &members[g]{let point=original[v];
+                    b.charge(144,c)?;let (x,y,delta)=(a.transform(point),z.transform(point),sub(full.transform(point),point));
+                    if !x.iter().chain(&y).chain(&delta).all(|x|x.is_finite())||length(sub(x,y))>0.08*a.span.min(z.span)||length(delta)>policy.step.min(policy.displacement){consistent=false;break;}
+                    if let Some((old,s))=first{if length(sub(old,delta))>0.08*s.min(full.span){consistent=false;break;}}else{first=Some((delta,full.span));}
+                    sum=add(sum,delta);n+=1;
+                }
+                if !consistent||n==0{consistent=false;break;}
+                proposals.push((g,mul(sum,1./n as f64)));
+            }
+            if !consistent{continue;}
+            for (g,delta) in proposals{if neighbour[g]==[0.;3]&&delta!=[0.;3]{inferred+=1;}output[g]=delta;}
+        }
+        Ok((output,inferred))
     })
 }
 
@@ -405,28 +479,34 @@ fn triangulated_seed(original:&[V3],fit:&[Observation],cameras:&[Camera],edges:&
         let (propagated,inferred)=propagate_rigid_neighbours(original,edges,&group,protected,&directions,&rank_supported,policy,b,c)?;
         summary["proposedTopologyNeighbourGroups"]=json!(inferred);
         summary["acceptedTopologyNeighbourGroups"]=json!(0);
+        // Bound optional inference by the actual remaining work authority,
+        // preserving enough for normal coupled fitting and recovery.
+        let work_limit=b.max_work;b.max_work=b.work.saturating_add(work_limit.saturating_sub(b.work)/4);
+        let hidden=propagate_hidden_patches(original,edges,&group,protected,&directions,&rank_supported,&propagated,policy,b,c);b.max_work=work_limit;
+        let (hidden,patch_groups)=match hidden{Ok(v)=>v,Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>(propagated.clone(),0),Err(e)=>return Err(e)};
+        summary["proposedConcealedPatchGroups"]=json!(patch_groups);summary["acceptedConcealedPatchGroups"]=json!(0);
         let mut fraction=1.;
         for _ in 0..policy.backtracking{
             b.charge((original.len()as u64).saturating_mul(8),c)?;
-            let mut best=None::<(Vec<V3>,(f64,f64,f64),usize)>;
+            let mut best=None::<(Vec<V3>,(f64,f64,f64),usize,usize)>;
             // Always retain the direct triangulated alternative. The
             // inferred topology-supported candidate wins only on the same
             // actual fit and regularization objective, not its own claim.
-            let alternatives=[(&directions,0),(&propagated,inferred)];
-            for (field,neighbours) in alternatives.into_iter().take(if inferred>0{2}else{1}){
+            let alternatives=[(&directions,0,0),(&propagated,inferred,0),(&hidden,inferred,patch_groups)];
+            for (field,neighbours,patches) in alternatives.into_iter().enumerate().filter(|(i,(_,neighbours,patches))|*i==0||(*i==1&&*neighbours>0)||(*i==2&&*patches>0)).map(|(_,v)|v){
                 let trial=original.iter().enumerate().map(|(i,&point)|{
                     group[i].map_or(point,|j|add(point,mul(field[j],fraction)))
                 }).collect::<Vec<_>>();
                 if !valid(&trial,original,faces,policy,b,c)?{continue;}
                 if let Some(next)=evaluation(&trial,original,fit,cameras,edges,policy,None,b,c)?{
                     if initial.is_none_or(|old|next.0<old.0)&&best.as_ref().is_none_or(|row|next.0<row.1.0){
-                        best=Some((trial,next,neighbours));
+                        best=Some((trial,next,neighbours,patches));
                     }
                 }
             }
-            if let Some((trial,next,neighbours))=best{
+            if let Some((trial,next,neighbours,patches))=best{
                 *p=trial;summary["accepted"]=json!(true);summary["acceptedFraction"]=json!(fraction);
-                summary["seededFitRmsSigma"]=json!(next.1);summary["acceptedTopologyNeighbourGroups"]=json!(neighbours);
+                summary["seededFitRmsSigma"]=json!(next.1);summary["acceptedTopologyNeighbourGroups"]=json!(neighbours);summary["acceptedConcealedPatchGroups"]=json!(patches);
                 break;
             }
             fraction*=0.5;
@@ -943,6 +1023,89 @@ mod coupled_fit_regression{
         let mut inconsistency=(1..5).map(|i|(base[i],truth[i])).collect::<Vec<_>>();
         inconsistency[3].1[1]+=1.;
         assert!(rigid_neighbour_prediction(base[0],&inconsistency,&mut b,&cancel).unwrap().is_none());
+    }
+    #[test]
+    fn connected_hidden_patch_uses_original_boundary_not_recursive_predictions()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);let mut vertices=Vec::new();let mut edges=BTreeSet::new();
+        for y in 0..7{for x in 0..7{vertices.push([x as f64,y as f64,0.]);let i=y*7+x;if x>0{edges.insert([i-1,i]);}if y>0{edges.insert([i-7,i]);}if x>0&&y>0{edges.insert([i-8,i]);}}}
+        // Unconnected hidden vertex cannot borrow another component's boundary.
+        vertices.push([3.,3.,1.]);let edges=edges.into_iter().collect::<Vec<_>>();let n=vertices.len();let groups=(0..n).map(Some).collect::<Vec<_>>();let protected=vec![false;n];
+        let supported=(0..n).map(|i|i<49&&(i/7==0||i/7==6||i%7==0||i%7==6)).collect::<Vec<_>>();let delta=[0.1,0.15,0.2];
+        let direct=supported.iter().map(|&yes|if yes{delta}else{[0.;3]}).collect::<Vec<_>>();
+        let policy=Policy{iterations:1,backtracking:2,regularization:0.1,prior:0.1,huber:2.,depth:0.01,area:1e-12,step:1.,displacement:1.,gradient:1e-8,fit_rms:1.,held_rms:1.};
+        let (ring,_)=propagate_rigid_neighbours(&vertices,&edges,&groups,&protected,&direct,&supported,&policy,&mut b,&c)?;assert_eq!(ring[24],[0.;3]);
+        let (out,added)=propagate_hidden_patches(&vertices,&edges,&groups,&protected,&direct,&supported,&ring,&policy,&mut b,&c)?;assert!(added>0);
+        for i in 0..49{assert!(length(sub(out[i],delta))<1e-12);}assert_eq!(out[49],[0.;3]);
+        let mut bad=direct.clone();for i in 0..49{if supported[i]{bad[i]=mul(vertices[i],0.5);}}
+        let (_,added)=propagate_hidden_patches(&vertices,&edges,&groups,&protected,&bad,&supported,&direct,&policy,&mut b,&c)?;assert_eq!(added,0);
+        Ok(())
+    }
+    #[test]#[ignore = "requires independent CC0 RobotExpressive and Fox source GLB files"]
+    fn real_model_occluded_patches_transport_from_disjoint_visible_boundary()->Result<()>{
+        let c=AtomicBool::new(false);
+        let paths=[std::env::var("ASTERION_TEST_COMPLEX_MORPH_GLB")?,std::env::var("ASTERION_TEST_FOX_GLB")?];
+        // Two separate oblique orthographic source cameras. Actual occlusion
+        // comes from the decoded triangle depth, not a predetermined label.
+        fn visible(p:V3,face:&[[usize;3]],points:&[V3],angle:f64)->bool{
+            let (s,c)=angle.sin_cos();let projected=|[x,y,z]:V3|[x,c*y-s*z,s*y+c*z];let p=projected(p);
+            for &[a,b,d] in face{let a=projected(points[a]);let b=projected(points[b]);let d=projected(points[d]);
+                let det=(b[0]-a[0])*(d[1]-a[1])-(b[1]-a[1])*(d[0]-a[0]);if det.abs()<1e-12{continue;}
+                let u=((p[0]-a[0])*(d[1]-a[1])-(p[1]-a[1])*(d[0]-a[0]))/det;
+                let v=((b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]))/det;
+                if u>=-1e-8&&v>=-1e-8&&u+v<=1.+1e-8&&a[2]+u*(b[2]-a[2])+v*(d[2]-a[2])>p[2]+1e-7{return false;}
+            }true
+        }
+        let mut family_results=Vec::new();
+        for path in paths{let bytes=std::fs::read(path)?;let parsed=gltf::Gltf::from_slice(&bytes)?;let bin=parsed.blob.as_ref().ok_or("source BIN")?;
+            let mut omitted=0usize;let mut recovered=0usize;let mut old_error=0.;let mut new_error=0.;let mut negative=0usize;let mut actual_accepted=0usize;let mut actual_old=0.;let mut actual_new=0.;let mut b=Budget::new(1<<28,1<<31);
+            for mesh in parsed.meshes(){for primitive in mesh.primitives(){if primitive.mode()!=gltf::mesh::Mode::Triangles{continue;}
+                let reader=primitive.reader(|_|Some(bin));let Some(positions)=reader.read_positions()else{continue;};let indices=reader.read_indices();
+                let mut unique=BTreeMap::new();let mut vertices=Vec::new();let mut remap=Vec::new();
+                for position in positions{let p=position.map(f64::from);let key=p.map(|x|if x==0.{0}else{x.to_bits()});let i=*unique.entry(key).or_insert_with(||{vertices.push(p);vertices.len()-1});remap.push(i);}
+                let indices=if let Some(indices)=indices{indices.into_u32().map(|x|remap[x as usize]).collect::<Vec<_>>()}else{remap};let mut faces=Vec::new();let mut edge_set=BTreeSet::new();
+                for tri in indices.chunks_exact(3){let [a,b,d]=[tri[0],tri[1],tri[2]];if a==b||b==d||a==d{continue;}faces.push([a,b,d]);for (a,z) in [(a,b),(b,d),(d,a)]{edge_set.insert([a.min(z),a.max(z)]);}}
+                if faces.is_empty(){continue;}let edges=edge_set.into_iter().collect::<Vec<_>>();let n=vertices.len();let groups=(0..n).map(Some).collect::<Vec<_>>();let protected=vec![false;n];
+                let supported=vertices.iter().map(|&p|visible(p,&faces,&vertices,0.0)&&visible(p,&faces,&vertices,0.3)).collect::<Vec<_>>();
+                // A controlled unknown rigid motion provides geometric truth
+                // for the original hidden points, never supplied to the fit.
+                let (s,cx)=0.11f64.sin_cos();let transform=|[x,y,z]:V3|[cx*x-s*y+0.12,s*x+cx*y+0.08,z+0.06];
+                let truth=vertices.iter().map(|&p|sub(transform(p),p)).collect::<Vec<_>>();let direct=truth.iter().zip(&supported).map(|(&delta,&support)|if support{delta}else{[0.;3]}).collect::<Vec<_>>();
+                let policy=Policy{iterations:1,backtracking:2,regularization:0.1,prior:0.1,huber:2.,depth:0.01,area:1e-12,step:100.,displacement:100.,gradient:1e-8,fit_rms:1.,held_rms:1.};
+                let (ring,_)=propagate_rigid_neighbours(&vertices,&edges,&groups,&protected,&direct,&supported,&policy,&mut b,&c)?;
+                let (patch,more)=propagate_hidden_patches(&vertices,&edges,&groups,&protected,&direct,&supported,&ring,&policy,&mut b,&c)?;
+                recovered+=more;
+                for i in 0..n{if supported[i]{assert_eq!(patch[i],direct[i]);continue;}omitted+=1;old_error+=length(sub(ring[i],truth[i])).powi(2);new_error+=length(sub(patch[i],truth[i])).powi(2);}
+                // Boundary contradiction from actual distinct visible points
+                // invalidates extended proposals; no recursive self-evidence.
+                if more>0{let mut bad=direct.clone();for i in 0..n{if supported[i]{bad[i]=mul(vertices[i],0.75);}}
+                    let (baseline,_)=propagate_rigid_neighbours(&vertices,&edges,&groups,&protected,&bad,&supported,&policy,&mut b,&c)?;
+                    let (_,added)=propagate_hidden_patches(&vertices,&edges,&groups,&protected,&bad,&supported,&baseline,&policy,&mut b,&c)?;
+                    assert_eq!(added,0);negative+=1;
+                    // Independently exercise the actual production seed and
+                    // normal selector, with ordinary scale-relative policy.
+                    let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];for p in &vertices{for i in 0..3{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
+                    let span=length(sub(hi,lo));let center=mul(add(hi,lo),0.5);if span<=0.{continue;}
+                    let policy=Policy{iterations:32,backtracking:12,regularization:0.01/(span*span),prior:0.001/(span*span),huber:2.,depth:1e-8,area:1e-14*span*span,step:0.04*span,displacement:0.15*span,gradient:1e-8/span,fit_rms:3.,held_rms:3.};
+                    let face_rows=faces.iter().map(|&vertices_in_face|Face{vertices:vertices_in_face,normal:normal(&vertices,vertices_in_face)}).collect::<Vec<_>>();
+                    if face_rows.iter().any(|f|length(f.normal)<=policy.area){continue;}
+                    let (sn,cs)=0.01f64.sin_cos();let controlled=|p:V3|{let [x,y,z]=sub(p,center);add(add(center,[cs*x-sn*y,sn*x+cs*y,z]),mul([0.012,0.008,0.006],span))};
+                    let target=vertices.iter().copied().map(controlled).collect::<Vec<_>>();
+                    let (sn,cs)=0.3f64.sin_cos();let cameras=[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,0.,1.]],[[1.,0.,0.,0.],[0.,cs,-sn,0.],[0.,0.,0.,1.]]];
+                    let mut fit=Vec::new();for i in 0..n{if supported[i]{for(view,camera)in cameras.iter().enumerate(){fit.push(Observation{vertex:i,view,image:project(target[i],camera,policy.depth).unwrap().0,sigma:[0.002*span;2],normal:None});}}}
+                    let direct=vertices.iter().zip(&target).zip(&supported).map(|((&a,&z),&yes)|if yes{sub(z,a)}else{[0.;3]}).collect::<Vec<_>>();
+                    let (ring,_)=propagate_rigid_neighbours(&vertices,&edges,&groups,&protected,&direct,&supported,&policy,&mut b,&c)?;
+                    let mut out=vertices.clone();let result=triangulated_seed(&vertices,&fit,&cameras,&edges,&face_rows,&protected,&[],&mut out,&policy,1e-9,&mut b,&c)?;
+                    if result["acceptedConcealedPatchGroups"].as_u64().unwrap_or(0)>0{
+                        actual_accepted+=result["acceptedConcealedPatchGroups"].as_u64().unwrap() as usize;
+                        for i in 0..n{if !supported[i]{actual_old+=length(sub(add(vertices[i],ring[i]),target[i])).powi(2);actual_new+=length(sub(out[i],target[i])).powi(2);}}
+                    }
+                }
+            }}
+            eprintln!("independent source held concealed points: {omitted}, new recovered groups {recovered}, prior RMS {:.9}, extended RMS {:.9}, nonrigid boundary rejected meshes {negative}, work {}",(old_error/omitted.max(1) as f64).sqrt(),(new_error/omitted.max(1) as f64).sqrt(),b.work);
+            eprintln!("actual seed selected {actual_accepted} new groups; old hidden SSE {actual_old:.10}, selected {actual_new:.10}");
+            family_results.push((recovered,old_error,new_error,negative,actual_accepted,actual_old,actual_new));
+        }
+        assert!(family_results.iter().all(|&(n,a,z,bad,accepted,old,new)|n>0&&z<a&&bad>0&&accepted>0&&new<old),"independent model families must both improve and reject conflicting boundaries: {family_results:?}");Ok(())
     }
     #[test]
     fn fitting_only_metric_seed_reconstructs_actual_vertices_and_preserves_a_split_chart(){

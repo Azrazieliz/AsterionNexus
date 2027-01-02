@@ -1207,6 +1207,30 @@ internal object NexusVideoFrameAutomation {
                     fun fitPopulation():Pair<JSONObject?,List<Member>>{
                         val population=JSONArray();val sourceMembers=mutableListOf<Member>();val seen=hashSetOf(sha)
                         val basis=JSONArray()
+                        // Publication identity is used only to keep known
+                        // alternate encodes/reposts together in assessment.
+                        // Exact retained source receipts, never inferred tags
+                        // or current predicted semantic associations.
+                        val familyCache=HashMap<String,JSONArray?>()
+                        fun pins(source:String,bytes:Long):JSONArray?{
+                            if(familyCache.containsKey(source))return familyCache[source]
+                            val result=try{
+                                signal.throwIfCanceled()
+                                val linked=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(source)
+                                val publications=NexusDownloadV11Store(c).use{it.ordinaryArtworkPublications(source,bytes)}
+                                val values=(listOf(source,linked)+publications.map{it.publication}).distinct().sorted()
+                                require(values.all(p.sha::matches))
+                                JSONArray(values)
+                            }catch(cancel:OperationCanceledException){throw cancel}
+                            catch(failure:Exception){
+                                signal.throwIfCanceled();if(!active())throw failure
+                                // Unreadable provenance cannot establish an
+                                // independent known family in this candidate.
+                                null
+                            }
+                            familyCache[source]=result;return result
+                        }
+                        val targetPins=pins(sha,member.bytes)?:return null to emptyList<Member>()
                         val admittedPopulationBytes=admission.resources.getLong("memory_bytes")/64
                         var populationBytes=0L
                         val fitStart=android.os.SystemClock.elapsedRealtime()
@@ -1250,10 +1274,13 @@ internal object NexusVideoFrameAutomation {
                             for((_,row) in shortlist.sortedWith(compareBy<Pair<Double,Store.Cohort>>{it.first}.thenBy{it.second.study})){
                                 if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=1_000L)break
                                 if(row.sha in seen||!cohortCurrent(row.member))continue
-                                val bytes=p.utf8(row.moments.toString()).size.toLong()
+                                val groups=pins(row.sha,row.member.bytes)?:continue
+                                val source=p.copy(row.moments).put("sourceFamilyPins",groups)
+                                val bytes=p.utf8(source.toString()).size.toLong()
                                 if(bytes>localBudget-populationBytes)continue
-                                populationBytes+=bytes;seen.add(row.sha);population.put(row.moments);sourceMembers.add(row.member)
+                                populationBytes+=bytes;seen.add(row.sha);population.put(source);sourceMembers.add(row.member)
                                 basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments))
+                                    .put("knownSourceFamilyPinDigest",p.digest(groups.toString()))
                                     .put("acquisitionContext","observed-native-appearance-neighbor"))
                             }
                         }catch(failure:Exception){
@@ -1275,22 +1302,27 @@ internal object NexusVideoFrameAutomation {
                                 if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=2_000L){stop=true;break}
                                 cursor=row.study
                                 if(row.sha in seen||!cohortCurrent(row.member))continue
-                                val bytes=p.utf8(row.moments.toString()).size.toLong()
+                                val groups=pins(row.sha,row.member.bytes)?:continue
+                                val source=p.copy(row.moments).put("sourceFamilyPins",groups)
+                                val bytes=p.utf8(source.toString()).size.toLong()
                                 if(bytes>admittedPopulationBytes-populationBytes){stop=true;break}
                                 populationBytes+=bytes
-                                seen.add(row.sha);population.put(row.moments);sourceMembers.add(row.member)
-                                basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments)))
+                                seen.add(row.sha);population.put(source);sourceMembers.add(row.member)
+                                basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments))
+                                    .put("knownSourceFamilyPinDigest",p.digest(groups.toString())))
                             }
                             if(stop)break
                         }
                         if(active())store.checkpointContextCursor(account,member,observer.key,"global",cursor)
                         var model=if(population.length()<4)null else try{
-                            residual("temporalResidualFit",JSONObject().put("targetOriginalSha256",sha).put("sources",population))
+                            residual("temporalResidualFit",JSONObject().put("targetOriginalSha256",sha).put("targetSourceFamilyPins",targetPins).put("sources",population))
                                 .takeIf{it.getString("schema")=="asterion.e08-temporal-residual-fit/1"&&it.getString("edition")==observer.key&&
                                     !it.getBoolean("semanticCalibration")&&!it.getBoolean("nearAliasIndependenceEstablished")&&!it.getBoolean("canonicalWrite")&&
-                                    it.getBoolean("acceptedForSampling")&&it.getString("targetOriginalSha256")==sha}
+                                    it.getBoolean("acceptedForSampling")&&it.getString("targetOriginalSha256")==sha&&
+                                    it.opt("knownPublicationFamilySeparate")==true&&it.optInt("heldRegressedSources",-1)==0}
                                 ?.put("exactObservedSourceBasisSha256",p.digest(basis.toString()))
                                 ?.put("exactObservedSourceBasisCount",basis.length())
+                                ?.put("targetKnownSourceFamilyPinDigest",p.digest(targetPins.toString()))
                                 ?.put("appearanceConditionedDonors",targetAppearance!=null&&
                                     (0 until basis.length()).any{basis.getJSONObject(it).has("acquisitionContext")})
                                 ?.put("semanticSimilarityAccepted",false)

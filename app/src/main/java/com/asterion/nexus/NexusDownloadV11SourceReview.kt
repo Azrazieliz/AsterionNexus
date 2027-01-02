@@ -15,8 +15,7 @@ internal object NexusDownloadV11SourceReview {
     private data class Target(val key:String,val label:String,val module:String,val kind:String,val followSource:String?=null,val followProfile:String?=null,val followId:String?=null,
                               val sourceId:String?=null,val relationshipAccount:String?=null)
     private data class Rating(val sha:String,val score:Int,val personal:Boolean,val evidence:List<String>)
-    private data class Ratings(val seen:MutableSet<String> = hashSetOf(),
-                               val cohorts:MutableMap<String,MutableList<Rating>> = linkedMapOf())
+    private data class Ratings(val cohorts:MutableMap<String,NexusDownloadReviewRows.Cohort> = linkedMapOf())
     private data class Cached(val account:String,val revision:Long,val time:Long,val value:List<Recommendation>)
     @Volatile private var cached:Cached?=null
     private fun meta(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
@@ -37,13 +36,16 @@ internal object NexusDownloadV11SourceReview {
         val now=System.currentTimeMillis()
         cached?.let{previous->if(previous.account==account&&previous.revision==revision&&now-previous.time<10*60_000L)return previous.value}
         val groups=linkedMapOf<String,Pair<Target,Ratings>>()
-        fun remember(target:Target,cohort:String,rating:Rating){
-            val rows=groups.getOrPut(target.key){target to Ratings()}.second
-            if(rows.seen.add(rating.sha))rows.cohorts.getOrPut(cohort){mutableListOf()}.add(rating)
-        }
         NexusDownloadV11Store(c).use{store->
             val monitored=store.objectives().filter{it.enabled&&it.action==NexusDownloadV11SubjectPolicy.MONITOR}.groupBy{it.module}
             fun observe(rating:Rating){
+                    // The ordered frontier visits an exact SHA once, so only
+                    // duplicate targets within this original need a set.
+                    val seen=hashSetOf<String>()
+                    fun remember(target:Target,cohort:String,rating:Rating){
+                        if(seen.add(target.key))groups.getOrPut(target.key){target to Ratings()}
+                            .second.cohorts.getOrPut(cohort){NexusDownloadReviewRows.Cohort()}.add(rating.score,rating.personal,rating.evidence)
+                    }
                     val proven=store.ratedProvenance(rating.sha,account)
                     for(row in proven){
                         val source=row.source
@@ -86,34 +88,25 @@ internal object NexusDownloadV11SourceReview {
 
             }
             var after=""
-            val personal=hashSetOf<String>()
-            while(true){
-                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Source review stopped")
-                val page=NexusPersonalUnderstanding.exactCurrentRatings(c,after,128)
-                if(page.isEmpty())break
-                for(rating in page){
-                    personal.add(rating.sha)
-                    observe(Rating(rating.sha,rating.score,true,listOf(rating.eventId)))
-                }
-                after=page.last().sha
-            }
-            // Only verified, presently valid Download originals, never an
-            // exhaustive Gallery scan or previously predicted source scores.
-            // The ordinary model read does not remember a displayed estimate
-            // or add evidence. No autonomous rating/suggested removal feedback.
-            after=""
+            // One indexed exact provenance frontier, including certified
+            // historical originals. Query personal ratings only for this
+            // page, including genuinely rated removed copies; no second full
+            // Gallery scan and no global personal-identity hash set.
             while(true){
                 if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Source review stopped")
                 if(NexusPersonalUnderstanding.revision(c)!=revision)return emptyList()
-                val page=store.readableDatabase.rawQuery("""SELECT DISTINCT o.sha FROM objects o
-                    WHERE o.account=? AND o.valid=1 AND o.verified_at>0 AND o.sha>?
-                    AND EXISTS(SELECT 1 FROM bindings b WHERE b.object_id=o.id AND b.verified_at>0)
-                    ORDER BY o.sha LIMIT 128""",arrayOf(account,after)).use{r->
-                    buildList{while(r.moveToNext())add(r.getString(0))}
-                }
+                val page=store.reviewOriginals(account,after,128)
                 if(page.isEmpty())break
-                for(sha in page){
-                    if(sha in personal||!sha.matches(Regex("[0-9a-f]{64}")))continue
+                val actual=NexusPersonalUnderstanding.exactCurrentRatings(c,page.map{it.sha}.filter{it.matches(Regex("[0-9a-f]{64}"))})
+                for(item in page){
+                    val sha=item.sha
+                    if(!sha.matches(Regex("[0-9a-f]{64}")))continue
+                    val personal=actual[sha]
+                    if(personal!=null){
+                        observe(Rating(sha,personal.score,true,listOf(personal.eventId)))
+                        continue
+                    }
+                    if(!item.current)continue
                     val rating=try{
                         val work=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,true)?:continue
                         if(NexusPersonalUnderstanding.ownerRating(c,work)!=null)continue
@@ -128,7 +121,8 @@ internal object NexusDownloadV11SourceReview {
                     catch(_:Exception){continue}
                     observe(rating)
                 }
-                after=page.last()
+                check(page.last().sha>after)
+                after=page.last().sha
             }
         }
         if(NexusPersonalUnderstanding.revision(c)!=revision)return emptyList()
@@ -136,15 +130,12 @@ internal object NexusDownloadV11SourceReview {
             // A multipage work is one cohort; duplicate byte identities
             // contributed only once even if observed on multiple mirrors.
             val positive=target.followSource!=null
-            val effective=ratings.cohorts.values.map{cohort->cohort.filter{it.personal}.ifEmpty{cohort}}
-            val suggested=effective.count{cohort->cohort.none{it.personal}}
-            val consistent=effective.count{cohort->
-                val average=cohort.map{it.score}.average()
-                if(positive)average>50.0 else average < -50.0
-            }
+            val effective=ratings.cohorts.values
+            val suggested=effective.count{!it.personal}
+            val consistent=effective.count{cohort->if(positive)cohort.mean>50.0 else cohort.mean < -50.0}
             if(!clearlyPredominant(consistent,ratings.cohorts.size))null
             else Recommendation(target.key,target.label,target.module,target.kind,consistent,ratings.cohorts.size,
-                effective.flatten().flatMap{it.evidence}.distinct(),target.followSource,target.followProfile,target.followId,suggested,target.sourceId,target.relationshipAccount)
+                effective.flatMap{it.evidence}.distinct(),target.followSource,target.followProfile,target.followId,suggested,target.sourceId,target.relationshipAccount)
         }.sortedWith(compareByDescending<Recommendation>{it.poorlyRated.toDouble()/it.rated}.thenByDescending{it.rated}.thenBy{it.key})
         cached=Cached(account,revision,now,result)
         return result

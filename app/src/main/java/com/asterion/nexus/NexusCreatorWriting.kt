@@ -117,16 +117,26 @@ internal object NexusCreatorWriting {
         return Selection(refs,boundaries,pin,NexusCorpusProtocol.copy(proof))
     }
     /** First native Writer from an immutable neutral original-language
-     * course. Select the smallest complete owned graph admitting the lesson;
-     * later actual source acquisition remains free to grow the architecture.
-     * No personal original, existing Library source or donor is selected. */
+     * course. Admit the best existing source-supported graph within current
+     * physical storage, verified topology workspace and acquisition work.
+     * The selected graph freezes in its exact journal before learning;
+     * no personal original, existing Library source or donor is selected. */
     internal fun inspectNeutral(c:Context,refs:List<Uri>,course:NexusNeutralWritingSource.Course,
                                 signal:CancellationSignal,maximum:Long):Selection{
         val raw=read(c,refs,signal).map{checkNotNull(it.sample)}
         require(raw.zip(course.texts).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
-        val graph=NexusWritingGraphProfiles.entries.first()
-        require(graph.storageEstimate<=maximum){"Not enough available storage for the initial native Writer."}
-        val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,course.boundaries,maximum,graph)
+        val identities=refs.map(Uri::toString)
+        // Validate the complete source and derive its actual untruncated
+        // lexical extent before constructing an architecture candidate.
+        val source=NexusWritingIntake.inspect(identities,raw,course.boundaries,maximum,NexusWritingGraphProfiles.LEGACY)
+        if(NexusWritingGraphProfiles.entries.none{it.storageEstimate<=maximum})throw NexusCreatorSpans.StorageUnavailable()
+        val working=NexusResidentBudget.unclaimed(c)
+        val work=NexusLearningExperiment.initialSliceWork("E07",maximum)
+        val choice=NexusWritingInitialPlanning.choose(maximum,working,work,source.extent,NexusWritingIntake.SLICE){candidate->
+            signal.throwIfCanceled();graphs(c,candidate)
+        }?:throw NexusResidentBudget.MemoryPressure()
+        val signalGraph=choice.graph
+        val pin=NexusWritingIntake.inspect(identities,raw,course.boundaries,maximum,signalGraph)
         return Selection(refs,course.boundaries,pin)
     }
     internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
