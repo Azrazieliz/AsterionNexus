@@ -90,7 +90,7 @@ pub(super) fn read_semantic_page(root:&std::path::Path,descriptor:&Value,b:&mut 
     // compact subset; unknown versions fail closed.
     let version=if descriptor["custodyVersion"].is_null(){1}else{descriptor["custodyVersion"].as_u64().ok_or("E_SCOPE: semantic page custody version")?};
     if !(1..=2).contains(&version){return Err("E_SCOPE: semantic page custody version".into())}
-    for key in ["raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash"]{
+    for key in ["raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash","qualificationHeldExposed"]{
         if (version==2||descriptor.get(key).is_some())&&value[key]!=descriptor[key]{return Err("E_INTEGRITY: enrolled semantic page provenance changed".into())}
     }
     if value.get("projection").is_none()||value.get("cachedField").is_some()||value.get("recognition").is_some(){
@@ -102,6 +102,22 @@ pub(super) fn read_semantic_page(root:&std::path::Path,descriptor:&Value,b:&mut 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn semantic_page_exposure_marker_is_exact_paged_custody()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let source="a".repeat(64);let directory=tempfile::tempdir()?;
+        let original=json!({"source":source,"group":source,"partition":"held","projectionDigest":source,
+            "projection":{},"qualificationHeldExposed":true});
+        let raw=serde_json::to_vec(&original)?;let sha=hash(&raw);
+        std::fs::write(directory.path().join(format!("e08-raw-fit-{sha}.json")),&raw)?;
+        let mut descriptor=json!({"source":source,"group":source,"partition":"held","projectionDigest":source,
+            "pageSha256":sha,"pageBytes":raw.len(),"custodyVersion":2,"qualificationHeldExposed":true});
+        assert_eq!(read_semantic_page(directory.path(),&descriptor,&mut b)?,original);
+        descriptor["qualificationHeldExposed"]=json!(false);
+        assert!(read_semantic_page(directory.path(),&descriptor,&mut b).is_err());
+        descriptor.as_object_mut().unwrap().remove("qualificationHeldExposed");
+        assert!(read_semantic_page(directory.path(),&descriptor,&mut b).is_err());
+        Ok(())
+    }
     #[test]fn signed_page_descriptor_reopens_exact_original_and_rejects_changed_group_or_payload()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let source="a".repeat(64);let folder=tempfile::tempdir()?;

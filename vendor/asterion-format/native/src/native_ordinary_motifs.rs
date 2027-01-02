@@ -646,7 +646,7 @@ impl<'a> QueryPinChecks<'a>{
     fn release(mut self,b:&mut Budget){self.disable(b);}
 }
 struct SemanticBag {
-    pin:Value, aliases:Vec<Value>, quarantined:bool, rows:Rows, context:Option<Rows>, interactions:Option<Rows>, relative:Option<Rows>, topics:BTreeSet<String>, artist:Option<String>,
+    pin:Value, aliases:Vec<Value>, quarantined:bool, previously_consulted:bool, rows:Rows, context:Option<Rows>, interactions:Option<Rows>, relative:Option<Rows>, topics:BTreeSet<String>, artist:Option<String>,
     publisher:Option<String>,
 }
 impl SemanticBag {
@@ -655,6 +655,12 @@ impl SemanticBag {
             .ok_or("E_SCOPE: semantic cohort partition")?;
         b.charge(artist_candidates(row),c)?;
         let pin=semantic_pin(row,partition)?;
+        // Exposure belongs to qualification custody, not the physical
+        // source pin or model input. A previously observed holdout may
+        // still reveal alias bridges but cannot qualify a new hypothesis.
+        let previously_consulted=if row["qualificationHeldExposed"].is_null(){false}else{
+            row["qualificationHeldExposed"].as_bool().ok_or("E_EVIDENCE: exact held exposure marker")?};
+        if previously_consulted&&partition=="query"{return Err("E_SCOPE: held exposure is not query metadata".into());}
         let canonical=crate::operative::canonical(&row["projection"])?;
         b.charge(canonical.len()as u64,c)?;
         if format!("{:x}",Sha256::digest(&canonical))!=digest(&row["projectionDigest"])?{
@@ -675,7 +681,7 @@ impl SemanticBag {
             }
         }
         let rows=Rows::read(&row["projection"],b,c)?;
-        let context=if want_context {
+        let context=if want_context&&!previously_consulted {
             // Geometry is pinned to the same original projection; only the
             // numerical descriptor changes. A context model never borrows
             // a source tag or generated candidate at inference.
@@ -687,9 +693,9 @@ impl SemanticBag {
         if let Some(value)=&context{
             b.reserve((value.local.len()as u64).checked_add(1).and_then(|n|n.checked_mul((value.d as u64).checked_mul(8)?.checked_add(256)?)).ok_or("E_LIMIT: retained contextual features")?)?;
         }
-        let interactions=if want_interactions{Some(interaction_rows(&rows,b,c)?)}else{None};
-        let relative=if want_relative{Some(regional_contrast_rows(&rows,b,c)?)}else{None};
-        Ok(Self{pin,aliases:Vec::new(),quarantined:false,rows,context,interactions,relative,topics,artist,publisher})
+        let interactions=if want_interactions&&!previously_consulted{Some(interaction_rows(&rows,b,c)?)}else{None};
+        let relative=if want_relative&&!previously_consulted{Some(regional_contrast_rows(&rows,b,c)?)}else{None};
+        Ok(Self{pin,aliases:Vec::new(),quarantined:false,previously_consulted,rows,context,interactions,relative,topics,artist,publisher})
     }
     fn positive(&self,concept:&str)->bool{self.topics.contains(concept)}
     fn group(&self)->&str{self.pin["group"].as_str().unwrap()}
@@ -719,6 +725,7 @@ fn merge_witnesses(a:SemanticBag,z:SemanticBag,concept:Option<&str>)->SemanticBa
     if exact_source{kept.topics.extend(other.topics);}
     kept.aliases.push(other.pin);kept.aliases.extend(other.aliases);
     kept.quarantined|=quarantine;
+    kept.previously_consulted|=other.previously_consulted;
     if disputed_artist{kept.artist=None;}if disputed_publisher{kept.publisher=None;}
     kept
 }
@@ -1246,7 +1253,8 @@ pub(crate) fn semantic_fit_paged(q:&Value,b:&mut Budget,c:&AtomicBool,
     semantic_fit_bags(concept,bags,&q["priorModels"],q["allowImageScope"]==true,q["allowDiscriminativeFit"]==true,b,c)
 }
 fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image:bool,allow_discriminative:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let study=bags.iter().filter(|v|!v.held()&&!v.quarantined).collect::<Vec<_>>();
+    let study=bags.iter().filter(|v|!v.held()&&!v.quarantined&&!v.previously_consulted).collect::<Vec<_>>();
+    let prior_exposure=bags.iter().filter(|v|v.previously_consulted).count();
     let quarantined_families=bags.iter().filter(|v|v.quarantined).map(|v|v.custody().collect::<Vec<_>>()).collect::<Vec<_>>();
     let excluded=quarantined_families.iter().flatten().copied().collect::<Vec<_>>();
     for pin in &excluded{b.reserve(crate::operative::canonical(pin)?.len()as u64*2+128)?;}
@@ -1276,7 +1284,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
         b.charge(1,c)?;if study_artists.insert(artist){b.reserve(64)?;}
     }}}
     let mut held=Vec::new();
-    for bag in bags.iter().filter(|v|v.held()&&!v.quarantined){
+    for bag in bags.iter().filter(|v|v.held()&&!v.quarantined&&!v.previously_consulted){
         let mut overlaps=false;for pin in bag.custody(){b.charge(1,c)?;
             for artist in possible_artists(pin){b.charge(1,c)?;if study_artists.contains(artist){overlaps=true;break;}}
             if overlaps{break;}}
@@ -1471,7 +1479,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
     if selected.is_empty()&&alternate.is_none()&&relative_alternate.is_none(){
         return Ok(json!({"schema":"asterion.e08-weak-semantic-fit/1","models":[],"status":"insufficient-distinct-positive-unlabeled-local-evidence",
             "canonicalWrite":false,"semanticLabelEstablished":false,"heldUsedByFit":false,
-            "quarantinedCrossPartitionSources":excluded,"quarantinedFamilies":quarantined_families,"contaminatedPriorIds":contaminated}))
+            "quarantinedCrossPartitionSources":excluded,"previouslyConsultedQualificationFamiliesExcluded":prior_exposure,"quarantinedFamilies":quarantined_families,"contaminatedPriorIds":contaminated}))
     }
     let multiplicity=selected.len()as u64;
     let known_artists=study.iter().chain(held.iter()).all(|v|v.artist.is_some())&&!held.is_empty();
@@ -1505,7 +1513,8 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
             "studyPositiveGroupsCovered":coverage,"studySelectedModeCount":multiplicity,"heldAdjustedConservativeLift":adjusted,
             "studyHardUnlabelledContrastRefinement":contrast_refined,"studyDiscriminativeRegionalFit":discriminative_refined,
             "heldSourceGroupsIndependent":!held.is_empty(),"heldArtistGroupsIndependentlyWitnessed":known_artists,
-            "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()&&!v.quarantined).count()-held.len(),
+            "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()&&!v.quarantined&&!v.previously_consulted).count()-held.len(),
+            "previouslyConsultedQualificationFamiliesExcluded":prior_exposure,
             "confidenceKind":scope.confidence_kind(),"localizationScope":scope.wire(),
             "sourceTopicWitnessPolicy":"exact-physical-original-positive-only/1",
             "semanticAccuracyEstablished":false,"absenceIsUnknown":true,"localizedRegionGroundTruth":false});
@@ -1607,7 +1616,8 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
             "initialJointBankQualified":admitted,"initialUnionStudy":union_study,"initialUnionHeld":union_held,
             "initialUnionAdjustedConservativeLift":union_adjusted,"initialExpansionRequiresNonregression":true,
             "heldSourceGroupsIndependent":!held.is_empty(),"heldArtistGroupsIndependentlyWitnessed":known_artists,
-            "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()&&!v.quarantined).count()-held.len(),
+            "heldCrossPublisherWitness":independent_publisher,"heldArtistOverlapExcluded":bags.iter().filter(|v|v.held()&&!v.quarantined&&!v.previously_consulted).count()-held.len(),
+            "previouslyConsultedQualificationFamiliesExcluded":prior_exposure,
             "confidenceKind":scope.confidence_kind(),"localizationScope":scope.wire(),
             "sourceTopicWitnessPolicy":"exact-physical-original-positive-only/1",
             "semanticAccuracyEstablished":false,"absenceIsUnknown":true,"localizedRegionGroundTruth":false});
@@ -1619,7 +1629,7 @@ fn semantic_fit_bags(concept:&str,bags:Vec<SemanticBag>,prior:&Value,allow_image
         models.push(model);
     }
     let mut result=json!({"schema":"asterion.e08-weak-semantic-fit/1","models":models,"canonicalWrite":false,
-        "semanticLabelEstablished":false,"heldUsedByFit":false,"quarantinedCrossPartitionSources":excluded,
+        "semanticLabelEstablished":false,"heldUsedByFit":false,"quarantinedCrossPartitionSources":excluded,"previouslyConsultedQualificationFamiliesExcluded":prior_exposure,
         "quarantinedFamilies":quarantined_families,"contaminatedPriorIds":contaminated});
     if let Some(prior)=prior.as_array().filter(|v|!v.is_empty()&&contaminated.is_empty()){
         // The extra feature family is a predeclared extension hypothesis.
@@ -2639,6 +2649,27 @@ mod tests{
         let bags=semantic_bags(&json!({"concept":"concept-local","sources":confounded}),&mut b,&c)?;
         let study=bags.iter().filter(|v|!v.held()).collect::<Vec<_>>();let held=bags.iter().filter(|v|v.held()).collect::<Vec<_>>();
         assert!(joint_qualification("concept-local",&study,&held,&prior,&next,&mut b,&c)?.is_none());
+        Ok(())
+    }
+    #[test]fn spent_held_families_remain_custody_only_for_later_candidate_fit()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(192_000_000,300_000_000);
+        let mut sources=semantic_fixture(false,&mut b,&c)?;
+        let baseline=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        assert!(baseline["models"].as_array().unwrap().iter().any(|m|m["qualification"]["admitted"]==true));
+        let exposed=sources.iter_mut().filter(|v|v["partition"]=="held").map(|v|{
+            v["qualificationHeldExposed"]=json!(true);1usize
+        }).sum::<usize>();
+        let repeated=semantic_fit(&json!({"concept":"concept-local","sources":sources}),&mut b,&c)?;
+        assert_eq!(repeated["previouslyConsultedQualificationFamiliesExcluded"],exposed);
+        assert!(repeated["models"].as_array().unwrap().iter().all(|m|m["qualification"]["admitted"]!=true));
+        // Even a newly registered related crop cannot recycle that held
+        // family. Its distinct pixels and pin remain real custody.
+        let old=sources.iter().find(|row|row["partition"]=="held").unwrap().clone();
+        let mut alias=semantic_original(987654,"held",rows(vec![1.,0.4,0.,0.,1.,0.],&mut b,&c)?,&["concept-local"],"new-alias");
+        alias["duplicateGroup"]=old["source"].clone();
+        let mut old=old;old["duplicateGroup"]=alias["duplicateGroup"].clone();
+        let linked=semantic_bags(&json!({"concept":"concept-local","sources":[old,alias]}),&mut b,&c)?;
+        assert_eq!(linked.len(),1);assert!(linked[0].previously_consulted);assert_eq!(linked[0].custody().count(),2);
         Ok(())
     }
     #[test]fn weak_semantic_does_not_invent_identifiability_or_use_held_to_fit()->Result<()>{

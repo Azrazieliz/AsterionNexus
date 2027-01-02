@@ -822,7 +822,7 @@ internal object NexusE08OrdinarySemantic {
     /** One incremental source or concept fit per independent scheduler turn. */
     fun runSlice(c:Context,db:SQLiteDatabase,scope:String,basis:String,signal:CancellationSignal,
                  get:(Int)->Source?,pageRoom:()->Long,fit:(String,List<JSONObject>,List<JSONObject>,(JSONObject)->JSONObject)->JSONObject):Boolean{
-        install(db);pagedTransport(db,scope,basis);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
+        install(db);NexusE08HeldExposure.install(db);pagedTransport(db,scope,basis);taxonomyChanged(c,db,scope,basis,signal);seed(db,scope,basis);sourceChanges(c,db,scope,basis)
         if(recoverOne(c,db,scope,basis,get,signal))return true
         // Fit and indexing are independently resumable. Alternate using the
         // persisted count parity so new arrivals cannot starve qualification.
@@ -841,20 +841,32 @@ internal object NexusE08OrdinarySemantic {
                     return true
                 }
                 var members=group.members
+                val historicalExposureUnavailable=NexusE08HeldExposure.seed(db,scope,concept,signal)
                 val predecessor=try{priorBank(c,db,scope,basis,concept,get,signal)}
                 catch(cancel:OperationCanceledException){throw cancel}
                 catch(_:Exception){signal.throwIfCanceled();null}
                 var priorWire=predecessor?.wire().orEmpty()
+                var submittedExposure=emptyMap<Int,Boolean>()
                 fun actualFit():JSONObject {
                     if(members.isEmpty())return JSONObject().put("models",JSONArray())
                     val bySource=members.associateBy{it.pin.getString("source")}
                     require(bySource.size==members.size)
-                    return fit(concept,members.map{it.pin},priorWire){descriptor->
+                    submittedExposure=members.associate{entry->
+                        signal.throwIfCanceled()
+                        entry.image to NexusE08HeldExposure.exposed(db,scope,concept,entry.pin)
+                    }
+                    val descriptors=members.map{entry->
+                        p.copy(entry.pin).put(NexusE08HeldExposure.MARKER,submittedExposure.getValue(entry.image))
+                    }
+                    return fit(concept,descriptors,priorWire){descriptor->
                         signal.throwIfCanceled()
                         val page=checkNotNull(bySource[descriptor.getString("source")])
                         val live=checkNotNull(member(c,db,scope,basis,page.image,get,signal))
-                        require(live.digest==page.digest&&p.same(pagePin(live.wire),descriptor)){"The exact semantic source changed before page staging"}
-                        live.wire
+                        val sourcePin=p.copy(descriptor).apply{remove(NexusE08HeldExposure.MARKER)}
+                        require(live.digest==page.digest&&p.same(pagePin(live.wire),sourcePin)){"The exact semantic source changed before page staging"}
+                        // A spent holdout remains in the exact alias
+                        // custody roster, never a new study/held evaluation.
+                        p.copy(live.wire).put(NexusE08HeldExposure.MARKER,descriptor.getBoolean(NexusE08HeldExposure.MARKER))
                     }
                 }
                 var answer:JSONObject
@@ -880,6 +892,7 @@ internal object NexusE08OrdinarySemantic {
                 }
                 val result=answer.put("androidCohortPageCount",group.members.size).put("androidFittedPageCount",members.size)
                     .put("androidFullCohortFit",members.size==group.members.size)
+                    .put("historicalHeldExposureReceiptsUnavailable",historicalExposureUnavailable)
                 if(members.isNotEmpty())require(result.getString("schema")=="asterion.e08-weak-semantic-fit/1"&&result.opt("canonicalWrite")==false)
                 val qualified=rows(result.getJSONArray("models")).filter{m->
                     m.optString("schema")=="asterion.e08-weak-semantic-model/1"&&m.optString("concept")==concept&&m.optJSONObject("qualification")?.optBoolean("admitted")==true
@@ -918,6 +931,13 @@ internal object NexusE08OrdinarySemantic {
                 db.beginTransactionNonExclusive();try{
                     val current=db.rawQuery("SELECT epoch FROM nx_e08_semantic_work WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept)).use{r->r.moveToFirst();r.getLong(0)}
                     require(current>=group.epoch)
+                    // Another basis/worker may have committed the same
+                    // held family while this optional numerical job ran.
+                    // Never publish that result as a fresh qualification.
+                    if(members.any{entry->NexusE08HeldExposure.exposed(db,scope,concept,entry.pin)!=submittedExposure[entry.image]}){
+                        clearCohort(db,scope,basis,concept);db.setTransactionSuccessful();return true
+                    }
+                    NexusE08HeldExposure.rememberFit(db,scope,concept,result,signal)
                     db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_candidate VALUES(?,?,?,?,?)",arrayOf(scope,basis,concept,group.epoch,result.toString()))
                     val prior=db.rawQuery("SELECT model FROM nx_e08_semantic_model WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
                         .use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}

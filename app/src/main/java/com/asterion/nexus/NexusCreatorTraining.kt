@@ -2313,7 +2313,7 @@ internal object NexusCreatorTraining {
                             // must agree on every source/provenance pin. A
                             // disputed mirrored artist roster cannot be
                             // stripped from its held qualification boundary.
-                            for(key in listOf("raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash")){
+                            for(key in listOf("raster","location","duplicateGroup","artistGroup","publisherGroup","unresolvedArtistGroups","perceptualHash",NexusE08HeldExposure.MARKER)){
                                 require(p.canonical(page.opt(key))==p.canonical(metadata.opt(key))){"The exact semantic page provenance changed"}
                                 if(metadata.has(key))entry.put(key,metadata.get(key))
                             }
