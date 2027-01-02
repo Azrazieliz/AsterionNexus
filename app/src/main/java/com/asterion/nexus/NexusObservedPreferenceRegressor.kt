@@ -71,10 +71,21 @@ internal object NexusObservedPreferenceRegressor {
             internal fun fitSmall(rows:List<Observation>):Model?=fitMinimum(rows,2)
             private fun fitMinimum(rows:List<Observation>,minimum:Int):Model?{
                 val width=rows.firstOrNull()?.values?.size?:return null
-                if(width==0||rows.any{it.values.size!=width||it.values.any{v->!v.isFinite()}||it.score !in -100..100})return null
-                val grouped=rows.distinctBy{it.event}.groupBy{it.cohort}.toSortedMap()
+                if(width==0||rows.any{it.event.isBlank()||it.cohort.isBlank()||it.values.size!=width||
+                    it.values.any{v->!v.isFinite()}||it.score !in -100..100})return null
+                // One immutable personal evidence identity is exactly one
+                // observation. A conflicting duplicate is not a newer
+                // correction without its new evidence receipt: abstain
+                // rather than choose whichever row happened to arrive first.
+                val events=linkedMapOf<String,Observation>()
+                for(row in rows){
+                    val retained=events.putIfAbsent(row.event,row)
+                    if(retained!=null&&retained!=row)return null
+                }
+                val unique=events.values
+                val grouped=unique.groupBy{it.cohort}.toSortedMap()
                 if(grouped.size<minimum)return null
-                val scale=DoubleArray(width){i->rows.maxOf{abs(it.values[i])}.takeIf{it>0}?:1.0}
+                val scale=DoubleArray(width){i->unique.maxOf{abs(it.values[i])}.takeIf{it>0}?:1.0}
                 // Each independent cohort has equal normalization influence,
                 // even when one has many versions or related observations.
                 val mean=DoubleArray(width){i->grouped.values.map{group->group.map{it.values[i]/scale[i]}.average()}.average()}

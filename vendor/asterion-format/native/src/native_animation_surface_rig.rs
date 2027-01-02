@@ -198,7 +198,7 @@ fn query(tree:&Tree,p:Vec3,triangles:&[Triangle],b:&mut Numeric,c:&AtomicBool)->
     let mut result=None;tree.query(p,triangles,&mut result,b,c)?;Ok(result)
 }
 
-#[derive(Clone,Copy)]struct Alignment{scale:Vec3,translation:Vec3,axis_fitted:bool}
+#[derive(Clone,Copy)]struct Alignment{scale:Vec3,translation:Vec3,axis_fitted:bool,rotation:[Vec3;3],source_anchor:Vec3,target_anchor:Vec3,oriented:bool}
 impl Alignment{
     fn new(source:Box3,target:Box3,axis_fitted:bool)->Option<Self>{
         let uniform=target.span()/source.span();
@@ -215,13 +215,18 @@ impl Alignment{
         if scale.iter().any(|v|!v.is_finite()||*v<=0.){return None;}
         let a=source.centre();let z=target.centre();
         let translation=std::array::from_fn(|i|z[i]-a[i]*scale[i]);
-        translation.iter().all(|v|v.is_finite()).then_some(Self{scale,translation,axis_fitted})
+        translation.iter().all(|v|v.is_finite()).then_some(Self{scale,translation,axis_fitted,rotation:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],source_anchor:a,target_anchor:z,oriented:false})
     }
     fn normalized(self,p:Vec3,source:Box3,target:Box3)->Vec3{
         // Subtract the actual source frame before applying scale; an
         // irrelevant large target world origin must not destroy precision.
-        let relative=sub(p,source.centre());
-        std::array::from_fn(|i|relative[i]*self.scale[i]/target.span())
+        if !self.oriented{let relative=sub(p,source.centre());return std::array::from_fn(|i|relative[i]*self.scale[i]/target.span());}
+        let local=sub(p,self.source_anchor);let mapped=self.rotation.iter().zip(local).enumerate().fold(ZERO,|sum,(k,(&axis,v))|add(sum,scale(axis,v*self.scale[k])));
+        scale(add(mapped,sub(self.target_anchor,target.centre())),1./target.span())
+    }
+    fn matrix(self)->Matrix{
+        if !self.oriented{return reconstruct(self.translation,QID,self.scale);}
+        let mut m=identity();for row in 0..3{for col in 0..3{m[row][col]=self.rotation[col][row]*self.scale[col];}m[row][3]=self.translation[row];}m
     }
 }
 fn triangles(surface:&Surface,normalize:impl Fn(Vec3)->Vec3,b:&mut Numeric,c:&AtomicBool)->Result<Vec<Triangle>>{
@@ -270,10 +275,21 @@ fn project(p:Vec3,normal:Vec3,local_extent:f64,destination:&[Triangle],to:&Tree,
     witness.max_distance=witness.max_distance.max(hit.distance);witness.max_reciprocal=witness.max_reciprocal.max(round_trip);
     Ok(Some(hit))
 }
+/// A serialized independently oriented receiver has binary32 coordinates.
+/// Qualify geometric distance in the normalized source chart, not a
+/// tessellation-sensitive barycentric coefficient epsilon on thin faces.
+/// Competing nearby source skin fields still have to agree.
+fn exact_oriented_sample(p:Vec3,normal:Vec3,donor:&[Triangle],tree:&Tree,witness:&mut SurfaceWitness,b:&mut Numeric,c:&AtomicBool)->Result<Option<Weights>>{
+    let mut nearest=Nearest::default();tree.nearest(p,normal,donor,true,&mut nearest,b,c)?;
+    let Some(hit)=nearest.hit else{return Ok(None)};
+    if nearest.conflict||hit.distance>EPS||norm(normal)>0.&&dot(donor[hit.face].normal(),normal)<=0.{return Ok(None);}
+    let influences=donor[hit.face].weights.iter().map(|w|w.len()as u64).sum::<u64>();b.charge(influences.checked_mul(48).ok_or("E_LIMIT: exact oriented donor field sample")?,c)?;
+    witness.max_distance=witness.max_distance.max(hit.distance);Ok(Some(hit.weights(donor)))
+}
 fn build_fields(source:&Surface,target:&Surface,alignment:Alignment,projected:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<Field>>{
     let donor=triangles(source,|p|alignment.normalized(p,source.bounds,target.bounds),b,c)?;let donor_tree=tree(&donor,b,c)?;
-    let target_triangles=if projected{triangles(target,|p|target.bounds.normalize(p),b,c)?}else{Vec::new()};
-    let target_tree=if projected{Some(tree(&target_triangles,b,c)?)}else{None};
+    let target_triangles=if projected||alignment.oriented{triangles(target,|p|target.bounds.normalize(p),b,c)?}else{Vec::new()};
+    let target_tree=if projected||alignment.oriented{Some(tree(&target_triangles,b,c)?)}else{None};
     let mut fields=Vec::<Vec<Weights>>::new();let mut witness=SurfaceWitness::default();
     for part in &target.parts{
         b.reserve((part.points.len()as u64).checked_mul(96).ok_or("E_LIMIT: local target surface correspondence workset")?)?;
@@ -287,10 +303,11 @@ fn build_fields(source:&Surface,target:&Surface,alignment:Alignment,projected:bo
         }}
         let mut rows=Vec::new();
         for (i,&p)in points.iter().enumerate(){
-            let w=if let Some(back)=target_tree.as_ref(){
+            let w=if projected{let back=target_tree.as_ref().ok_or("E_BINDING: actual projected target tree")?;
                 let Some(hit)=project(p,normals[i],extents[i],&donor,&donor_tree,&target_triangles,back,true,false,&mut witness,b,c)?else{return Ok(None)};
                 let influences=donor[hit.face].weights.iter().map(|w|w.len()as u64).sum::<u64>();b.charge(influences.checked_mul(48).ok_or("E_LIMIT: donor projected influence field")?,c)?;
                 hit.weights(&donor)
+            }else if alignment.oriented{let Some(w)=exact_oriented_sample(p,ZERO,&donor,&donor_tree,&mut witness,b,c)?else{return Ok(None)};w
             }else{
                 let Some(w)=query(&donor_tree,p,&donor,b,c)?else{return Ok(None)};w
             };
@@ -307,10 +324,11 @@ fn build_fields(source:&Surface,target:&Surface,alignment:Alignment,projected:bo
             let extent=norm(sub(p[1],p[0])).max(norm(sub(p[2],p[0]))).max(norm(sub(p[2],p[1])));
             for coefficient in [[1./3.;3],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.5]]{
                 b.charge(96,c)?;let q=(0..3).fold(ZERO,|v,i|add(v,scale(p[i],coefficient[i])));
-                let actual=if let Some(back)=target_tree.as_ref(){
+                let actual=if projected{let back=target_tree.as_ref().ok_or("E_BINDING: actual projected target tree")?;
                     let Some(hit)=project(q,normal,extent,&donor,&donor_tree,&target_triangles,back,true,false,&mut witness,b,c)?else{return Ok(None)};
                     let influences=donor[hit.face].weights.iter().map(|w|w.len()as u64).sum::<u64>();b.charge(influences.checked_mul(48).ok_or("E_LIMIT: actual held-out donor influence sample")?,c)?;
                     hit.weights(&donor)
+                }else if alignment.oriented{let Some(w)=exact_oriented_sample(q,normal,&donor,&donor_tree,&mut witness,b,c)?else{return Ok(None)};w
                 }else{let Some(w)=query(&donor_tree,q,&donor,b,c)?else{return Ok(None)};w};
                 let error=discrepancy(&actual,&blend(w,coefficient));
                 witness.max_field_error=witness.max_field_error.max(error);
@@ -329,13 +347,46 @@ fn build_fields(source:&Surface,target:&Surface,alignment:Alignment,projected:bo
     // Also cover the source's actual nondegenerate face interiors. Without
     // reverse coverage a nearby unrelated surface subset could satisfy
     // every target-only query; it is not sufficient donor evidence.
-    if let Some(back)=target_tree.as_ref(){for face in &donor{
+    if projected{let back=target_tree.as_ref().ok_or("E_BINDING: actual projected target tree")?;for face in &donor{
         let p=scale(add(add(face.points[0],face.points[1]),face.points[2]),1./3.);
         if project(p,face.normal(),face.extent(),&target_triangles,back,&donor,&donor_tree,false,true,&mut witness,b,c)?.is_none(){return Ok(None);}
         witness.reverse+=1;
-    }}
+    }}else if alignment.oriented{
+        // A proper rotation selected from principal moments is only a
+        // hypothesis. Qualify the entire reciprocal surface, including all
+        // donor vertices, edges and interiors; a target subset or mirror
+        // cannot establish a full source-supported rig by moment agreement.
+        let back=target_tree.as_ref().ok_or("E_BINDING: actual reciprocal target tree")?;
+        for face in &donor{let normal=face.normal();for coefficient in [[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.],[1./3.;3]]{
+            b.charge(96,c)?;let p=(0..3).fold(ZERO,|sum,k|add(sum,scale(face.points[k],coefficient[k])));let mut nearest=Nearest::default();back.nearest(p,normal,&target_triangles,false,&mut nearest,b,c)?;
+            let Some(hit)=nearest.hit else{return Ok(None)};if hit.distance>EPS||dot(target_triangles[hit.face].normal(),normal)<=0.{return Ok(None);}
+            witness.max_reciprocal=witness.max_reciprocal.max(hit.distance);witness.reverse+=1;
+        }}
+    }
     Ok(Some(Field{rows:fields,witness,alignment,projected}))
 }
+fn infer_oriented_field(source:&Surface,target:&Surface,b:&mut Numeric,c:&AtomicBool)->Result<Option<Field>>{
+    let frame=|surface:&Surface,b:&mut Numeric|morph_transfer::principal_frame(surface.parts.iter().flat_map(|part|part.triangles.iter().map(move|&face|face.map(|v|part.points[v]))),surface.bounds.centre(),surface.bounds.span(),b,c);
+    let Some((source_anchor,r,from))=frame(source,b)?else{return Ok(None)};let Some((target_anchor,z,to))=frame(target,b)?else{return Ok(None)};
+    let uniform=z/r;if !uniform.is_finite()||uniform<=0.{return Ok(None);}
+    let mut selected:Option<(Field,u64)>=None;
+    for sign in [[1.,1.,1.],[1.,-1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.]]{
+        b.charge(256,c)?;let target_axes:[Vec3;3]=std::array::from_fn(|i|scale(to[i],sign[i]));
+        let rotation:[Vec3;3]=std::array::from_fn(|col|(0..3).fold(ZERO,|sum,i|add(sum,scale(target_axes[i],from[i][col]))));
+        let transformed=rotation.iter().zip(source_anchor).fold(ZERO,|sum,(&axis,v)|add(sum,scale(axis,v*uniform)));
+        let translation=sub(target_anchor,transformed);if translation.iter().any(|v|!v.is_finite()){continue;}
+        let alignment=Alignment{scale:[uniform;3],translation,axis_fitted:false,rotation,source_anchor,target_anchor,oriented:true};
+        let Some(field)=b.with_live_scope(|b|build_fields(source,target,alignment,false,b,c))?else{continue;};
+        if let Some((old,live))=selected.as_ref(){
+            // Geometry-only symmetry does not establish a single physical
+            // skeleton orientation. The complete proof must identify a
+            // unique proper chart, even when some skin weights coincide.
+            if old.alignment.rotation.iter().zip(rotation).any(|(&a,z)|norm(sub(a,z))>EPS){b.release(*live);return Err("E_EVIDENCE: multiple proper surface rig orientations satisfy the actual reciprocal field; retain source without guessing".into());}
+        }else{let live=field.live_bytes()?;b.reserve(live)?;selected=Some((field,live));}
+    }
+    if let Some((field,live))=selected{b.release(live);Ok(Some(field))}else{Ok(None)}
+}
+
 fn accessor(j:&mut Value,bin:&mut Vec<u8>,data:&[u8],kind:&str,component:u32,count:usize,b:&mut Numeric,c:&AtomicBool)->Result<usize>{
     b.reserve(data.len()as u64+512)?;b.charge(data.len()as u64*4,c)?;
     while bin.len()%4!=0{bin.push(0);}let start=bin.len();bin.extend_from_slice(data);
@@ -346,7 +397,7 @@ fn accessor(j:&mut Value,bin:&mut Vec<u8>,data:&[u8],kind:&str,component:u32,cou
 }
 
 pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],donor:&Rig,sdoc:&gltf::Document,sbin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
-    if tdoc.animations().len()!=0{return Err("E_CAPABILITY: target already has independently authored animations; no silent rig enrollment over those tracks".into());}
+    if tdoc.animations().len()!=0||tjson["animations"].as_array().is_some_and(|v|!v.is_empty()){return Err("E_CAPABILITY: target already has independently authored animations; no silent rig enrollment over those tracks".into());}
     let source=surface(sdoc,sbin,Some(donor),b,c)?;let target=surface(tdoc,tbin,None,b,c)?;
     let uniform=Alignment::new(source.bounds,target.bounds,false).ok_or("E_NUMERIC: original source/target geometric alignment")?;
     let axes=Alignment::new(source.bounds,target.bounds,true).filter(|a|a.scale!=uniform.scale);
@@ -359,6 +410,9 @@ pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],dono
         field=b.with_live_scope(|b|build_fields(&source,&target,alignment,true,b,c))?;
         if field.is_none()&&axes.is_some(){field=b.with_live_scope(|b|build_fields(&source,&target,uniform,true,b,c))?;}
     }
+    // Qualify a new orientation only after the previously accepted
+    // exact and measured local projection routes could not enroll it.
+    if field.is_none(){field=infer_oriented_field(&source,&target,b,c)?;}
     let field=field.ok_or("E_EVIDENCE: no complete exact or reciprocal surface-supported donor deformation field")?;
     b.reserve(field.live_bytes()?)?;
     let Field{rows:fields,witness,alignment,projected}=field;
@@ -370,16 +424,31 @@ pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],dono
     let mut needed=BTreeSet::new();for &node in &donor.joints{let mut current=Some(node);while let Some(i)=current{needed.insert(i);current=donor.parents[i];}}
     let start=j["nodes"].as_array().ok_or("E_SHAPE: target original nodes")?.len();
     let map=donor.order.iter().copied().filter(|i|needed.contains(i)).enumerate().map(|(k,i)|(i,start+1+k)).collect::<BTreeMap<_,_>>();
-    let shift=alignment.translation;
-    let transform=reconstruct(shift,QID,alignment.scale);
-    let roots=donor.order.iter().copied().filter(|i|needed.contains(i)&&donor.parents[*i].is_none()).map(|i|map[&i]).collect::<Vec<_>>();
-    j["nodes"].as_array_mut().unwrap().push(json!({"name":"Asterion source surface rig enrollment","translation":shift,"scale":alignment.scale,"children":roots}));
+    // Build actual bind palettes against the binary32 static chart that
+    // will be reopened, not an ideal unquantized inferred rotation.
+    let transform=if alignment.oriented{alignment.matrix().map(|row|row.map(|v|f64::from(v as f32)))}else{alignment.matrix()};
+    if transform.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: original surface chart cannot be serialized".into());}
+    let shift=if alignment.oriented{[transform[0][3],transform[1][3],transform[2][3]]}else{alignment.translation};
+    // The source traversal is ancestors-first with a LIFO scene roster.
+    // Preserve root sibling order or independent rigs could change joint
+    // slots even though every individual hierarchy was copied.
+    let roots=sdoc.scenes().nth(donor.scene).ok_or("E_BINDING: original source rig scene")?.nodes().map(|n|n.index()).filter(|i|needed.contains(i)).map(|i|map[&i]).collect::<Vec<_>>();
+    let root=if alignment.oriented{json!({"name":"Asterion source surface rig enrollment","matrix":(0..4).flat_map(|col|(0..4).map(move|row|transform[row][col])).collect::<Vec<_>>(),"children":roots})}
+        else{json!({"name":"Asterion source surface rig enrollment","translation":shift,"scale":alignment.scale,"children":roots})};j["nodes"].as_array_mut().unwrap().push(root);
     j["scenes"][target.scene]["nodes"].as_array_mut().ok_or("E_SHAPE: target original scene roots")?.push(json!(start));
     for &i in &donor.order{if !needed.contains(&i){continue;}b.charge(128,c)?;
         let mut row=json!({});if let Some(name)=sdoc.nodes().nth(i).and_then(|n|n.name().map(str::to_owned)){row["name"]=json!(name);}
         let children=sdoc.nodes().nth(i).unwrap().children().filter(|v|needed.contains(&v.index())).map(|v|map[&v.index()]).collect::<Vec<_>>();
         if !children.is_empty(){row["children"]=json!(children);}
-        if let Some(local)=donor.animated[i]{row["translation"]=json!(local.translation);row["rotation"]=json!(local.rotation);row["scale"]=json!(local.scale);}
+        if alignment.oriented{
+            // Preserve each actual source bind transform representation so
+            // the new chart changes only its parent world, not a local rest
+            // quaternion by independently normalizing the source data again.
+            match sdoc.nodes().nth(i).ok_or("E_BINDING: copied original rig node")?.transform(){
+                gltf::scene::Transform::Matrix{matrix}=>row["matrix"]=json!(matrix.into_iter().flatten().collect::<Vec<_>>()),
+                gltf::scene::Transform::Decomposed{translation,rotation,scale}=>{row["translation"]=json!(translation);row["rotation"]=json!(rotation);row["scale"]=json!(scale);}
+            }
+        }else if let Some(local)=donor.animated[i]{row["translation"]=json!(local.translation);row["rotation"]=json!(local.rotation);row["scale"]=json!(local.scale);}
         else{let m=donor.locals[i];row["matrix"]=json!((0..4).flat_map(|col|(0..4).map(move|r|m[r][col])).collect::<Vec<_>>());}
         j["nodes"].as_array_mut().unwrap().push(row);
     }
@@ -418,15 +487,15 @@ pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],dono
     if !embedded.starts_with(tbin){return Err("E_INTEGRITY: original mesh and material binary changed".into());}
     let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&derivative,&glb.json,embedded,None,b,c)?;
     let rig=Rig::read(&doc,&j,embedded,b,c)?;
-    if rig.joints.len()!=donor.joints.len(){return Err("E_INTEGRITY: actual enrolled original joint roster changed".into());}
+    if rig.joints!=palette{return Err("E_INTEGRITY: actual enrolled original joint ordinal roster changed".into());}
     Ok((derivative,json!({"schema":"asterion.e04-source-surface-rig-enrollment/1","originalSha256":format!("{:x}",Sha256::digest(raw)),
         "sourceJointCount":donor.joints.len(),"targetVertexCorrespondences":witness.vertices,"independentFaceFieldWitnesses":witness.heldout,
         "reverseDonorFaceWitnesses":witness.reverse,
-        "alignedOriginalUniformScale":(!alignment.axis_fitted).then_some(alignment.scale[0]),"alignedOriginalScaleXYZ":alignment.scale,"alignedOriginalTranslation":shift,
-        "surfaceCorrespondence":if projected{"bidirectional-local-surface-projection"}else if alignment.axis_fitted{"exact-axis-proportion-alignment"}else{"exact-uniform-alignment"},
+        "alignedOriginalUniformScale":(!alignment.axis_fitted).then_some(alignment.scale[0]),"alignedOriginalScaleXYZ":alignment.scale,"alignedOriginalTranslation":shift,"alignedOriginalProperRotationColumns":alignment.oriented.then_some(alignment.rotation),"actualOrientedRootMatrix":alignment.oriented.then_some(transform),
+        "surfaceCorrespondence":if projected{"bidirectional-local-surface-projection"}else if alignment.oriented{"unique-proper-principal-frame-reciprocal-surface"}else if alignment.axis_fitted{"exact-axis-proportion-alignment"}else{"exact-uniform-alignment"},
         "maximumNormalizedSurfaceDistance":witness.max_distance,"maximumNormalizedRoundTripError":witness.max_reciprocal,
         "maximumHeldoutInfluenceL1":witness.max_field_error,"maximumHeldoutNearestVertexBaselineL1":projected.then_some(witness.max_baseline_error),
-        "inferredSurfaceCorrespondence":projected,"targetJointPositionsIndependentlyMeasured":false,"exactTargetOriginalBinaryRetained":true,
+        "inferredSurfaceCorrespondence":projected||alignment.oriented,"targetJointPositionsIndependentlyMeasured":false,"exactTargetOriginalBinaryRetained":true,
         "originalMorphBasisRetained":true,"surfaceCorrespondenceUsesBaseBindPositions":true,
         "actualBindResidual":rig.bind_error,"independentUnseenDeformationVerified":false,"arbitraryShapeJointInferenceClaimed":false})))
 }
@@ -440,6 +509,61 @@ mod tests{
     }
     fn weights(u:f64)->Weights{
         [(0,1.-u),(1,u)].into_iter().filter(|(_,w)|*w>0.).collect()
+    }
+    fn rotated_withheld_field(source:&Surface,k:usize)->(Surface,Vec<Vec<Weights>>){
+        let angle=(k as f64+0.37)*0.13;let magnitude=0.4+(k%7)as f64*0.23;let transform=reconstruct([0.3,-1.7,2.4],qstep([1.2,-2.1,3.],angle*norm([1.2,-2.1,3.])),[magnitude;3]);
+        let mut out=Surface{scene:0,world:vec![identity()],parts:vec![],bounds:Box3::empty()};let mut truth=Vec::new();
+        for (i,part)in source.parts.iter().enumerate(){
+            // Physically distinct target chart: original positions bake into
+            // binary32 after an unknown proper transform, every triangle is
+            // separately refined at its centroid; source weights remain
+            // outside the receiver. Neither target metadata nor vertex
+            // ordering is used to infer the shared spatial frame.
+            let mut points=part.points.iter().map(|&p|point(transform,p).map(|v|v as f32 as f64)).collect::<Vec<_>>();let source_weights=part.skin.as_ref().unwrap();let mut expected=source_weights.clone();let mut faces=Vec::new();
+            for &f in &part.triangles{let p=f.map(|v|points[v]);let center=scale(add(add(p[0],p[1]),p[2]),1./3.).map(|v|v as f32 as f64);let new=points.len();points.push(center);
+                expected.push(blend(f.map(|v|&source_weights[v]),[1./3.;3]));faces.extend([[f[0],f[1],new],[f[1],f[2],new],[f[2],f[0],new]]);
+            }
+            // Reverse the independent target vertex and face rosters.
+            let n=points.len();points.reverse();expected.reverse();faces.reverse();for f in &mut faces{*f=f.map(|v|n-1-v);}
+            for &p in &points{out.bounds.include(p);}out.parts.push(Part{node:0,mesh:0,primitive:i,points,triangles:faces,skin:None});truth.push(expected);
+        }(out,truth)
+    }
+    fn detached_target_glb(target:&Surface,b:&mut Numeric,c:&AtomicBool)->Result<Vec<u8>>{
+        let mut j=json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.27,0.31,0.46,1.]}}],
+            "meshes":[{"primitives":[]}],"buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[]});let mut bin=Vec::new();
+        for part in &target.parts{let positions=part.points.iter().flatten().flat_map(|&v|(v as f32).to_le_bytes()).collect::<Vec<_>>();let p=accessor(&mut j,&mut bin,&positions,"VEC3",5126,part.points.len(),b,c)?;
+            let mut box3=Box3::empty();for &v in &part.points{box3.include(v);}j["accessors"][p]["min"]=json!(box3.lo);j["accessors"][p]["max"]=json!(box3.hi);
+            let faces=part.triangles.iter().flatten().flat_map(|&v|(v as u32).to_le_bytes()).collect::<Vec<_>>();let f=accessor(&mut j,&mut bin,&faces,"SCALAR",5125,part.triangles.len()*3,b,c)?;
+            j["meshes"][0]["primitives"].as_array_mut().unwrap().push(json!({"attributes":{"POSITION":p},"indices":f,"material":0}));
+        }j["buffers"][0]["byteLength"]=json!(bin.len());crate::owned_codec::pack_glb(&j,&bin,b,c)
+    }
+    #[test]fn independent_oriented_actual_rig_fields_and_reopening_preserve_withheld_weights()->Result<()>{
+        // Independent source families, source-only qualification using the
+        // retained neutral originals: CC0 PixelMannen Fox geometry and
+        // CC-BY tomkranis rig, Cesium CC-BY RiggedFigure, and the CC0
+        // Marco Hutter symmetric SimpleSkin (see retained source manifest).
+        let actual:[&[u8];3]=[include_bytes!("../../../../app/src/main/assets/asterion/animation-neutral-originals-v1/Fox.glb"),
+            include_bytes!("../../../../app/src/main/assets/asterion/animation-neutral-originals-v1/RiggedFigure.glb"),
+            include_bytes!("../../../../app/src/main/assets/asterion/animation-neutral-originals-v1/SimpleSkin-derived.glb")];
+        let c=AtomicBool::new(false);let mut compared=0usize;let mut worst=0f64;let mut admitted=0usize;let mut ambiguous=0usize;
+        for (family,raw)in actual.into_iter().enumerate(){let mut b=Numeric::new(1<<29,1<<34);let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().unwrap();let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,&mut b,&c)?;let rig=Rig::read(&doc,&j,bin,&mut b,&c)?;let source=surface(&doc,bin,Some(&rig),&mut b,&c)?;
+            for k in [1,5,11,19]{let (target,truth)=rotated_withheld_field(&source,k);
+                if family==2{let outcome=b.with_live_scope(|b|infer_oriented_field(&source,&target,b,&c));assert!(matches!(outcome,Err(ref e)if e.to_string().contains("multiple proper surface rig orientations")),"symmetric actual geometry cannot establish a unique receiving rig");ambiguous+=1;continue;}
+                let selected=b.with_live_scope(|b|infer_oriented_field(&source,&target,b,&c))?.expect("actual rotated independent source chart");
+                assert!(selected.alignment.oriented&&!selected.projected&&selected.witness.reverse>0&&selected.witness.heldout>0);
+                for (row,wanted)in selected.rows.iter().zip(&truth){for (a,z)in row.iter().zip(wanted){let error=discrepancy(a,z);assert!(error<=EPS*4.,"actual held original skin field {family} {k} {error}");worst=worst.max(error);compared+=1;}}
+                admitted+=1;drop(selected);
+                if k==11{
+                    // Full production input contains only target geometry
+                    // and a material, with no original skin buffers/labels.
+                    let input=detached_target_glb(&target,&mut b,&c)?;let glb=gltf::binary::Glb::from_slice(&input)?;let original=glb.bin.as_deref().unwrap();let(tdoc,tj,_)=crate::scene_asset::reopen_editable_glb_document(&input,&glb.json,original,None,&mut b,&c)?;
+                    let (output,proof)=enroll(&input,&tdoc,&tj,original,&rig,&doc,bin,&mut b,&c)?;assert_eq!(proof["surfaceCorrespondence"],"unique-proper-principal-frame-reciprocal-surface");
+                    let glb=gltf::binary::Glb::from_slice(&output)?;let decoded=glb.bin.as_deref().unwrap();let (new_doc,new_j,_)=crate::scene_asset::reopen_editable_glb_document(&output,&glb.json,decoded,None,&mut b,&c)?;
+                    let new_rig=Rig::read(&new_doc,&new_j,decoded,&mut b,&c)?;let reopened=surface(&new_doc,decoded,Some(&new_rig),&mut b,&c)?;assert!(decoded.starts_with(original));assert_eq!(tj["materials"],new_j["materials"]);assert_eq!(new_rig.joints.len(),rig.joints.len());
+                    for (part,wanted)in reopened.parts.iter().zip(&truth){for (a,z)in part.skin.as_ref().unwrap().iter().zip(wanted){assert!(discrepancy(a,z)<=EPS*4.,"serialized receiving model changed actual held donor influence");}}
+                }
+            }
+        }assert_eq!((admitted,ambiguous),(8,4));assert!(compared>10000);eprintln!("independent actual oriented skin fields: {admitted} distinct positive charts, {ambiguous} ambiguous symmetric rejections, {compared} held skin rows, worst L1 {worst:.9}");Ok(())
     }
     #[test]fn remodeled_tessellation_transfers_actual_continuous_donor_skin_field()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<26);

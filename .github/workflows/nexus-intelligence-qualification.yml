@@ -104,6 +104,7 @@ jobs:
                                   includeTestsMatching '*NexusControlRoutePolicyTest'
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
                                   includeTestsMatching '*NexusPreferenceTierScoreTest'
+                                  includeTestsMatching '*NexusObservedPreferenceIdentityTest'
                                   includeTestsMatching '*NexusEpubReadingScriptsTest'
                                   includeTestsMatching '*NexusWritingAssertionLessonTest'
                                   includeTestsMatching '*NexusLearnedVisualPriorTest'
@@ -401,6 +402,7 @@ jobs:
               independent_actual_cubic_rotation_and_travel_preserve_unseen_rest_charts
               cubic_controls_reject_hidden_axis_and_rotation_singularities_and_radial_motion
               original_cubic_joint_motion_cross_model_reopens_with_subframe_trajectory_and_skin
+              independent_oriented_actual_rig_fields_and_reopening_preserve_withheld_weights
               ordinary_optional_continuous_translation_rejects_actual_hidden_stage_crossing
               semantic_page_exposure_marker_is_exact_paged_custody
               calibration_requires_agreement_and_rejects_bad_cohort_without_losing_old_acceptances

@@ -14,26 +14,33 @@ const TOL:f64=32.*f32::EPSILON as f64;
 /// depend on mesh tessellation or vertex population.
 #[derive(Clone,Copy)]pub(super) struct Frame{center:Vec3,radius:f64,axes:[Vec3;3]}
 impl Frame{
+    pub(super) fn measured_components(self)->(Vec3,f64,[Vec3;3]){(self.center,self.radius,self.axes)}
     fn direct(s:&Shape)->Self{Self{center:s.center,radius:s.span,axes:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]}}
     fn point(self,p:Vec3)->Vec3{self.vector(sub(p,self.center))}
     fn vector(self,p:Vec3)->Vec3{self.axes.map(|axis|dot(axis,p)/self.radius)}
     fn from_chart(self,p:Vec3)->Vec3{self.axes.iter().zip(p).fold(ZERO,|sum,(&axis,v)|add(sum,scale(axis,v)))}
 }
 fn moments(shape:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<Frame>>{
+    measured_principal_frame(shape.parts.iter().flat_map(|part|part.faces.iter().map(move|&face|face.map(|v|point(part.world,part.base[v])))),shape.center,shape.span,false,b,c)
+}
+/// Shared exact area-integral frame. The rig enrollment caller has actual
+/// world-space base triangles, not morph shapes or semantic attributes.
+pub(super) fn measured_principal_frame(triangles:impl IntoIterator<Item=[Vec3;3]>,origin:Vec3,span:f64,skip_degenerate:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<Frame>>{
+    if !span.is_finite()||span<=0.||origin.iter().any(|v|!v.is_finite()){return Ok(None);}
     let mut mass=0.;let mut first=ZERO;let mut second=[[0.;3];3];
-    for part in &shape.parts{for &face in &part.faces{
+    for triangle in triangles{
         b.charge(192,c)?;
-        let p=face.map(|v|scale(sub(point(part.world,part.base[v]),shape.center),1./shape.span));
+        let p=triangle.map(|v|scale(sub(v,origin),1./span));
         let area=norm(cross(sub(p[1],p[0]),sub(p[2],p[0])))*0.5;
-        if !area.is_finite()||area<=0.{return Ok(None)}
+        if !area.is_finite(){return Ok(None)}if area<=0.{if skip_degenerate{continue}else{return Ok(None)}}
         let sum=add(add(p[0],p[1]),p[2]);
         mass+=area;first=add(first,scale(sum,area/3.));
         for i in 0..3{for j in 0..3{
             // Exact surface-integral law for a uniformly sampled triangle:
             // E[p_i p_j]=(sum(p_i)*sum(p_j)+sum(p_i*p_j))/12.
             second[i][j]+=area*(sum[i]*sum[j]+p.iter().map(|p|p[i]*p[j]).sum::<f64>())/12.;
-        }}
-    }}
+        }
+    }
     if mass<=0.||!mass.is_finite(){return Ok(None)}
     let center=scale(first,1./mass);
     for i in 0..3{for j in 0..3{second[i][j]=second[i][j]/mass-center[i]*center[j];}}
@@ -71,7 +78,7 @@ fn moments(shape:&Shape,b:&mut Numeric,c:&AtomicBool)->Result<Option<Frame>>{
     let second=std::array::from_fn(|r|vectors[r][order[1]]);
     let third=cross(first,second);
     if norm(third)<1.-TOL{return Ok(None)}
-    Ok(Some(Frame{center:add(shape.center,scale(center,shape.span)),radius:trace.sqrt()*shape.span,axes:[first,second,third]}))
+    Ok(Some(Frame{center:add(origin,scale(center,span)),radius:trace.sqrt()*span,axes:[first,second,third]}))
 }
 // A uniform surface can have tied principal moments while its actual
 // planar direction distribution is sharply constrained (a symmetric

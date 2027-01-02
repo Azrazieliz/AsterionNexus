@@ -12,6 +12,11 @@ struct Part{base:Vec<Vec3>,world:Matrix,faces:Vec<[usize;3]>,deltas:Vec<Option<V
     palette:Vec<(usize,Matrix)>,influences:Vec<Vec<(usize,f64)>>}
 struct Shape{node:usize,name:Option<String>,default:Vec<f32>,parts:Vec<Part>,center:Vec3,span:f64}
 pub(super) struct Catalog{shapes:Vec<Shape>}
+/// The same measured surface-area principal frame is reusable for actual
+/// donor skin enrollment. This contains no morph, label or identity data.
+pub(super) fn principal_frame(triangles:impl IntoIterator<Item=[Vec3;3]>,center:Vec3,span:f64,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec3,f64,[Vec3;3])>>{
+    Ok(correspondence::measured_principal_frame(triangles,center,span,true,b,c)?.map(|v|v.measured_components()))
+}
 pub(super) fn actual_channel(rig:&Rig,ch:&gltf::animation::Channel<'_>)->bool{
     let n=ch.target().node();rig.order.contains(&n.index())&&ch.target().property()==gltf::animation::Property::MorphTargetWeights&&
         n.mesh().is_some_and(|m|m.primitives().any(|p|p.morph_targets().any(|t|t.positions().is_some())))

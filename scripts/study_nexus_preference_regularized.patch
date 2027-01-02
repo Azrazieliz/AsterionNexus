@@ -1,0 +1,27 @@
+--- NexusObservedPreferenceRegressor.kt
++++ NexusObservedPreferenceRegressor.kt
+@@ -28 +28 @@
+-        private val alpha:DoubleArray,private val average:Double
++        private val alpha:DoubleArray,private val average:Double,private val family:Int
+@@ -51 +51 @@
+-                k[i]=items.map{kernel(point,it.value,dimensions)}.average()
++                k[i]=items.map{kernel(point,it.value,dimensions,family)}.average()
+@@ -72 +72,2 @@
+-            private fun fitMinimum(rows:List<Observation>,minimum:Int):Model?{
++            internal fun fitResearch(rows:List<Observation>,family:Int):Model?=fitMinimum(rows,8,family)
++            private fun fitMinimum(rows:List<Observation>,minimum:Int,family:Int=0):Model?{
+@@ -112 +113 @@
+-                    for(x in groups[i].points)for(y in groups[j].points)sum+=kernel(x.value,y.value,dim)
++                    for(x in groups[i].points)for(y in groups[j].points)sum+=kernel(x.value,y.value,dim,family)
+@@ -121 +122 @@
+-                val ridge=max(0.05,0.07*groups.indices.map{gram[it][it]}.average())
++                val ridge=max(0.05,(if(family==0)0.07 else if(family==1)0.5 else 1.0)*groups.indices.map{gram[it][it]}.average())
+@@ -124 +125 @@
+-                return Model(scale,mean,dev,lower,upper,dim,groups,centers,grand,alpha,average)
++                return Model(scale,mean,dev,lower,upper,dim,groups,centers,grand,alpha,average,family)
+@@ -131 +132 @@
+-    private fun kernel(a:DoubleArray,b:DoubleArray,dim:Int):Double{
++    private fun kernel(a:DoubleArray,b:DoubleArray,dim:Int,family:Int):Double{
+@@ -135 +136 @@
+-        return dot+dot*dot+exp(-0.5*distance(a,b,dim))
++        return if(family==1)dot else dot+dot*dot+exp(-0.5*distance(a,b,dim))
