@@ -1,0 +1,1503 @@
+{
+  "conclusion": "80 total actual optimizer steps including initial QuickDraw source; 64 additional across four named-artist independent museum originals. Both actual paired arms nominated 7 candidate modes, admitted zero. Baseline and cumulative: all 8 external queries abstain, 0 TP/FP and 8 FN, recall0, precision undefined. Best landscape adjusted held conservative lift regressed -0.4673 to -0.4956; best still-life improved -0.3007 to -0.2633, neither qualifies, no overall nonregression or semantic improvement. Artist-independent witnesses true, cross-publisher qualification false. Raw reconstruction loss decreased within each actual acquisition; statistical semantic competence remains inadequate. No activation or model promotion.",
+  "cumulativeTraining": [
+    {
+      "elapsedSeconds": 52.125,
+      "parent": {
+        "checkpointSha256": "fff63701eccfa4327f76a2f319230ed88f8feb26a93be9845d6440dfbc2ec70c",
+        "job": "8fae88a3-9d69-41ce-b915-5848111a404f",
+        "requestSha256": "09a15d3e6c4dd3d059bee7298207a36bb7fc80b3f4c6b54ea01836cb38cab4de"
+      },
+      "requestSha256": "bf90d2883f4ed9fe459940cf388e93b4629c500509c34a7ddbce36a37663ea70",
+      "signedSlices": [
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.22240965251675493,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 40994923,
+          "qualityVerified": false,
+          "receiptSha256": "6553483284ca58c1534002103d222a2995c466b9be83f9a4716abf289c16d350",
+          "step": 4,
+          "work": 664177175
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.1174658302174138,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41163900,
+          "qualityVerified": false,
+          "receiptSha256": "d2eec3c2a78cc7943b4b66f871cbdc9368f1c3318e5df92a14220db6b287da90",
+          "step": 8,
+          "work": 656430663
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.09521844929034953,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41163956,
+          "qualityVerified": false,
+          "receiptSha256": "ee463691e45f15d64d83eb7e8ed72147743e34213c2cb00a65280050a6f2a006",
+          "step": 12,
+          "work": 656430894
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": true,
+          "gradientMovement": true,
+          "loss": 0.049716172691578464,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41163956,
+          "qualityVerified": false,
+          "receiptSha256": "249a0cd45f7ba8f6a95768ead017f314cd0933b7813ee163f0546b56571134c1",
+          "step": 16,
+          "work": 656431054
+        }
+      ],
+      "source": "4408c24ad8b988beeeb61df2fd6328f07b0606a4f7190af6eba5d2aeb5513a80",
+      "spanBytes": 2156716
+    },
+    {
+      "elapsedSeconds": 55.052,
+      "parent": {
+        "checkpointSha256": "249a0cd45f7ba8f6a95768ead017f314cd0933b7813ee163f0546b56571134c1",
+        "job": "dae79154-3b09-4956-a9c9-da1a956fed10",
+        "requestSha256": "bf90d2883f4ed9fe459940cf388e93b4629c500509c34a7ddbce36a37663ea70"
+      },
+      "requestSha256": "0765665da35b3904c47b1b78610e74ea2f01b2bbb91013f122f9beb2823a04fc",
+      "signedSlices": [
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.057412128184597476,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41107430,
+          "qualityVerified": false,
+          "receiptSha256": "bbec19effda1459270150bbe3859a0c2fa17bb156759289c589fc3a08bd3a9cb",
+          "step": 4,
+          "work": 664041199
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.04045229506152034,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41277655,
+          "qualityVerified": false,
+          "receiptSha256": "d738081c6a08cd0b31387983dd9eb71155a793142404b1a58f4053b0c631d48f",
+          "step": 8,
+          "work": 656380462
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.03539539254067606,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41277711,
+          "qualityVerified": false,
+          "receiptSha256": "6b96fca9769e7f7ee7592bc3a4e9955dc74228278d51e117c20af976e88c4fd7",
+          "step": 12,
+          "work": 656380698
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": true,
+          "gradientMovement": true,
+          "loss": 0.02350883532768106,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41277711,
+          "qualityVerified": false,
+          "receiptSha256": "ea6b5d3b190c4e0b3ace4d775eae5104ed325b2bf59fad85530484d750d15eda",
+          "step": 16,
+          "work": 656380855
+        }
+      ],
+      "source": "e870bdf167fa01de7c98b9754d099b0160d177d07b2e8a24fae2b682575c2acd",
+      "spanBytes": 2135628
+    },
+    {
+      "elapsedSeconds": 51.598,
+      "parent": {
+        "checkpointSha256": "ea6b5d3b190c4e0b3ace4d775eae5104ed325b2bf59fad85530484d750d15eda",
+        "job": "a6675c2a-6245-4904-a7b2-9157ed56287b",
+        "requestSha256": "0765665da35b3904c47b1b78610e74ea2f01b2bbb91013f122f9beb2823a04fc"
+      },
+      "requestSha256": "13ef078a3a2e76c6679171cc3a7537bdabd45b5b921b586a076fc43b5f8eb9d4",
+      "signedSlices": [
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.03841585797395737,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41114502,
+          "qualityVerified": false,
+          "receiptSha256": "81648016d958a7581c5977b2e9c8566b7986fe4132103fb787a0b682c68b266f",
+          "step": 4,
+          "work": 664035394
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.02720500511918812,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41285975,
+          "qualityVerified": false,
+          "receiptSha256": "cf4151fe4b3efd1f4da98a098e00361d9eba14239f1a10768158146279fcd5dc",
+          "step": 8,
+          "work": 656461042
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.02234188401413034,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41286031,
+          "qualityVerified": false,
+          "receiptSha256": "91871f5833aa4e6ecc5d16a24066adf97cf19993ca53a261fc3d4b90a280a8ee",
+          "step": 12,
+          "work": 656461271
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": true,
+          "gradientMovement": true,
+          "loss": 0.01667235485372735,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41286031,
+          "qualityVerified": false,
+          "receiptSha256": "aba78eb4c2024725d36950329f8a0489fb1919ded7147857985f888a54650f94",
+          "step": 16,
+          "work": 656461422
+        }
+      ],
+      "source": "dadbc72c570d86c81e8e8f421fadb02f25ba12b895134be670a79e76ba16f7a3",
+      "spanBytes": 2150480
+    },
+    {
+      "elapsedSeconds": 49.598,
+      "parent": {
+        "checkpointSha256": "aba78eb4c2024725d36950329f8a0489fb1919ded7147857985f888a54650f94",
+        "job": "2762beeb-dee8-4075-a3ea-85c971d6206b",
+        "requestSha256": "13ef078a3a2e76c6679171cc3a7537bdabd45b5b921b586a076fc43b5f8eb9d4"
+      },
+      "requestSha256": "e20bf550b66770d8499e932f7ff4f48c96c8a754e3eebb0ed554a7f6e53dd594",
+      "signedSlices": [
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.032599370264936534,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41121574,
+          "qualityVerified": false,
+          "receiptSha256": "b16a78cd84bd6a6be417fb1b4e26cce780c9816254683fed23fc457cf4759469",
+          "step": 4,
+          "work": 664083876
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.026608883904272785,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41297207,
+          "qualityVerified": false,
+          "receiptSha256": "98a451dc058b95a5f682d37901ea98650b45280e9cf2d06efac15ff446de2e31",
+          "step": 8,
+          "work": 656457134
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": false,
+          "gradientMovement": true,
+          "loss": 0.024100347178551543,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41297263,
+          "qualityVerified": false,
+          "receiptSha256": "afc91559fb1f5d9d21d0778e86a9073e6c4381be667c85adcf0cd1b1376305e8",
+          "step": 12,
+          "work": 656457362
+        },
+        {
+          "accepted": false,
+          "changedTensors": 26,
+          "complete": true,
+          "gradientMovement": true,
+          "loss": 0.01989446951274525,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "parameterElements": 19901,
+          "peakBytes": 41297263,
+          "qualityVerified": false,
+          "receiptSha256": "3441d8a0e58b4f127e8093795561bd0ed4970d98670fef4389de407c6ac048b3",
+          "step": 16,
+          "work": 656457509
+        }
+      ],
+      "source": "0c2686b0caabda5482ad7ac83c9b4eeb01d6ae63399e2400ebe6737e0405ec3a",
+      "spanBytes": 2144224
+    }
+  ],
+  "date": "2027-01-02",
+  "methodology": {
+    "acceptance": "Existing conservative source and artist/publisher joint qualification unmodified. No candidate promotion, no canonical authority, no private owner media, no package or APK.",
+    "comparison": "Predeclared paired exact historical one-source raw bank versus cumulative four artist-disjoint additional images. Both arms share one fresh frozen held roster solely for direct A/B comparison; neither fitted on held labels nor reused held results to tune, no next model promotion/training from evaluation. Acquisition uses actual image-level unlabeled 4 native mask phases per original, 16 steps in four signed slices each. Raw study across distinct independent images with exact visualParent/advanceRefinedStored/verifyStored.",
+    "query": "Exact same field/source/artist/publisher custody with no publication topics vs deliberately misleading topics/description/filename. Empty admitted bank makes equal abstentions vacuous.",
+    "rawDecoder": "Exact JPEG bytes verified, EXIF-oriented PIL RGB, bilinear host 64x64 channel-first overview; not Android ImageDecoder qualification. Actual native acquired graph inference and weak semantic fit/observe, not proxy RGB features.",
+    "roles": "4 raw encoder-only images (2 each institution) excluded from all semantic roles; 20 semantic study, 12 deterministic e08-weak-held/1 held, 8 external; fixed 5 study/3 held/2 external per publisher/category; creator groups unique globally. Same two publishers represented in both semantic study and held/external; publisher-heldout transfer not claimed.",
+    "scope": "Two broad neutral historic painting categories (landscape and still life), small held sample, no professional illustration anatomy or local ground truth. All 44 images visually inspected before inference; no sexual subject matter. Original physical source bytes and decoded RGB/pHash distinct, globally disjoint named 44 Wikidata artist identities; no exact original/pixel or production 128-bit Hamming<=4 alias within cohort or with 117 prior QuickDraw roster images. No withheld source reused from prior QuickDraw experiment. Actual author and holding/publishing institution; image photographer identities not asserted."
+  },
+  "pairedEvaluation": {
+    "baseline": {
+      "result": {
+        "arm": "baseline",
+        "checkpointSha256": "fff63701eccfa4327f76a2f319230ed88f8feb26a93be9845d6440dfbc2ec70c",
+        "externalMetrics": {
+          "abstained": 8,
+          "fn": 8,
+          "fp": 0,
+          "metadataChanged": 0,
+          "tp": 0
+        },
+        "fits": [
+          {
+            "accepted": 0,
+            "candidateCount": 4,
+            "concept": "landscape",
+            "qualification": [],
+            "resultSha256": "f859ca573b48d8f49d82b530290ea62bcede4bdda2bcc899e9b1d8c2a98bda58"
+          },
+          {
+            "accepted": 0,
+            "candidateCount": 3,
+            "concept": "still life",
+            "qualification": [],
+            "resultSha256": "b4324d04774226dc3ef6f54fe6e0eaab63a471b150298d8fad1683a36fa314b5"
+          }
+        ],
+        "fittedModes": 0,
+        "frames": 40,
+        "hostElapsedSeconds": 29.62282241400044,
+        "librarySha256": "eed2f38b370921ee69c4d92180e2c7571f012f6896e9255bb99355fe8fe85327",
+        "maxRequestSeconds": 8.831027895999796,
+        "perConcept": {
+          "landscape": {
+            "fn": 4,
+            "fp": 0,
+            "tp": 0
+          },
+          "still life": {
+            "fn": 4,
+            "fp": 0,
+            "tp": 0
+          }
+        },
+        "precision": null,
+        "promoted": false,
+        "recall": 0.0,
+        "requestSha256": "09a15d3e6c4dd3d059bee7298207a36bb7fc80b3f4c6b54ea01836cb38cab4de",
+        "rosterSha256": "69ba42a65a3915247959cc60274811fec6bf74f5ded759a354212c14b540588e",
+        "scope": "exact historical cf71 signed raw E08 paired predeclared museum category study; two institutional publishers and globally disjoint named Wikidata artist families, no general visual competence claim",
+        "unknownAccepted": 0,
+        "unknownQueries": 0
+      },
+      "resultSha256": "857c8f3c8fafcae849d0e315feeff3c45e2b8a96b555b9582ee10231e2f27099",
+      "semanticFit": [
+        {
+          "candidates": [
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 5,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.4673298071753619,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 6,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 5
+              },
+              "heldAdjustedConservativeLift": -1.1339964738420285,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 10,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 2
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 3,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.8006631405086952,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "image-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 7,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 4,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.6622824628523475,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            }
+          ],
+          "concept": "landscape",
+          "heldUsedByFit": false,
+          "responseSha256": "f859ca573b48d8f49d82b530290ea62bcede4bdda2bcc899e9b1d8c2a98bda58"
+        },
+        {
+          "candidates": [
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 2,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.9299285480385968,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 10,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 6,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 1
+              },
+              "heldAdjustedConservativeLift": -0.4299285480385967,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "image-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 2
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 6,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.30066314050869525,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 1
+              }
+            }
+          ],
+          "concept": "still life",
+          "heldUsedByFit": false,
+          "responseSha256": "b4324d04774226dc3ef6f54fe6e0eaab63a471b150298d8fad1683a36fa314b5"
+        }
+      ]
+    },
+    "cumulative": {
+      "result": {
+        "arm": "cumulative",
+        "checkpointSha256": "3441d8a0e58b4f127e8093795561bd0ed4970d98670fef4389de407c6ac048b3",
+        "externalMetrics": {
+          "abstained": 8,
+          "fn": 8,
+          "fp": 0,
+          "metadataChanged": 0,
+          "tp": 0
+        },
+        "fits": [
+          {
+            "accepted": 0,
+            "candidateCount": 4,
+            "concept": "landscape",
+            "qualification": [],
+            "resultSha256": "5b6157c91b916b63bb8020b80dbdd36565d022d1da37a6fc7e4b908ae1d3def5"
+          },
+          {
+            "accepted": 0,
+            "candidateCount": 3,
+            "concept": "still life",
+            "qualification": [],
+            "resultSha256": "44a67bef5976824655a22c289d0afcc14c553d5775eeae9c9092796d8394f345"
+          }
+        ],
+        "fittedModes": 0,
+        "frames": 40,
+        "hostElapsedSeconds": 31.649623364001854,
+        "librarySha256": "eed2f38b370921ee69c4d92180e2c7571f012f6896e9255bb99355fe8fe85327",
+        "maxRequestSeconds": 10.132167239999944,
+        "perConcept": {
+          "landscape": {
+            "fn": 4,
+            "fp": 0,
+            "tp": 0
+          },
+          "still life": {
+            "fn": 4,
+            "fp": 0,
+            "tp": 0
+          }
+        },
+        "precision": null,
+        "promoted": false,
+        "recall": 0.0,
+        "requestSha256": "e20bf550b66770d8499e932f7ff4f48c96c8a754e3eebb0ed554a7f6e53dd594",
+        "rosterSha256": "69ba42a65a3915247959cc60274811fec6bf74f5ded759a354212c14b540588e",
+        "scope": "exact historical cf71 signed raw E08 paired predeclared museum category study; two institutional publishers and globally disjoint named Wikidata artist families, no general visual competence claim",
+        "unknownAccepted": 0,
+        "unknownQueries": 0
+      },
+      "resultSha256": "0a45cc1cd6056b0c6c7b51a0b4ec5c56a470748b316f71d9a9453aa62a5db6dd",
+      "semanticFit": [
+        {
+          "candidates": [
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 3,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.8006631405086952,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 5,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 3
+              },
+              "heldAdjustedConservativeLift": -0.9673298071753619,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 10,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 1
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 3,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.8006631405086952,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "image-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 7,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 5,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.49561579618568075,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            }
+          ],
+          "concept": "landscape",
+          "heldUsedByFit": false,
+          "responseSha256": "5b6157c91b916b63bb8020b80dbdd36565d022d1da37a6fc7e4b908ae1d3def5"
+        },
+        {
+          "candidates": [
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 6,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 1
+              },
+              "heldAdjustedConservativeLift": -0.4299285480385967,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 10,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 6,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 0
+              },
+              "heldAdjustedConservativeLift": -0.2632618813719301,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "image-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 1
+              }
+            },
+            {
+              "admitted": false,
+              "held": {
+                "positiveGroups": 6,
+                "positiveMatches": 2,
+                "unlabeledGroups": 6,
+                "unlabeledMatches": 1
+              },
+              "heldAdjustedConservativeLift": -1.1339964738420285,
+              "heldArtistGroupsIndependentlyWitnessed": true,
+              "heldCrossPublisherWitness": false,
+              "heldSourceGroupsIndependent": true,
+              "localizedRegionGroundTruth": false,
+              "scope": "local-candidate",
+              "semanticAccuracyEstablished": false,
+              "study": {
+                "positiveGroups": 10,
+                "positiveMatches": 9,
+                "unlabeledGroups": 10,
+                "unlabeledMatches": 0
+              }
+            }
+          ],
+          "concept": "still life",
+          "heldUsedByFit": false,
+          "responseSha256": "44a67bef5976824655a22c289d0afcc14c553d5775eeae9c9092796d8394f345"
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "Met": "https://metmuseum.github.io/; current public v1.1 index, v1 exact object publicDomain and primaryImageSmall; verified image isPublicDomain=true with explicit named Wikidata artist; no external model tags",
+    "NGA": "https://www.nga.gov/artworks/free-images-and-open-access and https://github.com/NationalGalleryOfArt/opendata; actual openaccess=1 unrestricted primary IIIF image rows, joined single unqualified artist/painter constituent with Wikidata ID; did not infer image rights from CC0 metadata alone",
+    "metadataSnapshots": {
+      "met-paint-landscape-index.json": {
+        "bytes": 636,
+        "sha256": "5d2731ac02abfc7e6e7b419de5395fe216520301505c68a3527ac67bae98b8fc"
+      },
+      "met-paint-still-index.json": {
+        "bytes": 286,
+        "sha256": "96088845eb8ea8706cf6926d6dd7641f1b584dab3ab5c20282df9ba84107399e"
+      },
+      "nga-constituents.csv": {
+        "bytes": 4496167,
+        "sha256": "f1a6742fbf6b7feb4f0a9fb6bc844e8028f82979904be3342f9cd7c29b445598"
+      },
+      "nga-objects.csv": {
+        "bytes": 82951190,
+        "sha256": "6598c68853d5312fc37dae6fbd2db26bb4c492a58d82889a9263e91041cbaf66"
+      },
+      "nga-objects_constituents.csv": {
+        "bytes": 39254668,
+        "sha256": "dc727b170814ebd0ddaa2d810279cd5968efcce065b7aac2ad9e9c28f9bd2a1e"
+      },
+      "nga-published_images.csv": {
+        "bytes": 92172902,
+        "sha256": "31ef112c4a7d1bf00b1589e77cf0e64205ca7abda245a074149847e39c68ae5a"
+      }
+    },
+    "preImageSelectionSha256": "6537773145a93de124d55cc77bed3c2222442533fde9945c878185577ff9fcf3",
+    "sourceEvidence": [
+      {
+        "artistGroup": "901f82c79db7fed2c20e919db8a9ff746d8228b7485cc3d32425ed79c59ef3c5",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q142710",
+        "family": "0bf7eb3ed30e43625af10ec827d00cfa4533058e15b66f89d6fcb0f7cba5b604",
+        "imageURL": "https://api.nga.gov/iiif/b09235ce-159b-4ba8-8ae4-abe3ec6be406/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "71023",
+        "perceptualHash": "c91d9c90b2322a9800848c98b8b8f8fc",
+        "pixelSha256": "1ebaffc08526e84619f5b43c33fc9be336e73e91d342d228d92a206f8fc111ac",
+        "publisher": "National Gallery of Art Washington",
+        "role": "encoder-study",
+        "sourceRecordSha256": "40e938c19f0a1db49ecbcecf3c165bc5bd4ee3fc316b33e990a27e3922e272b9",
+        "sourceSha256": "4408c24ad8b988beeeb61df2fd6328f07b0606a4f7190af6eba5d2aeb5513a80",
+        "sourceURL": "https://www.nga.gov/artworks/71023"
+      },
+      {
+        "artistGroup": "4347709ad44b3091d626676923dd05210411e4f5d633619822989a34851b2eef",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q6119594",
+        "family": "ca420f2ceeecdff66f0d812a51ca6209ae2da0bab6da9376bcdd2492d904a10b",
+        "imageURL": "https://api.nga.gov/iiif/dc12c502-5644-4e73-974e-2ca8ab8ea8fc/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "119295",
+        "perceptualHash": "7e3650f2e9c8f0c900ff7ef808000000",
+        "pixelSha256": "187aa69b70d89149f1a748cc4e82728ef6378fa0733e530b05f6793d6f7cf3c2",
+        "publisher": "National Gallery of Art Washington",
+        "role": "encoder-study",
+        "sourceRecordSha256": "4db07bcf6957ec5a8a3eaa4046bed1916b1fb669ed7cf6844e537e8ff924fdfe",
+        "sourceSha256": "e870bdf167fa01de7c98b9754d099b0160d177d07b2e8a24fae2b682575c2acd",
+        "sourceURL": "https://www.nga.gov/artworks/119295"
+      },
+      {
+        "artistGroup": "0d27dc1f6cdf3091c228e779d22b6eadd8987e4cad34e9c08d2f0161ec9925b5",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q34013",
+        "family": "1e5538d4840b516b77b3dfcd730ba878e10f8d6c18c52c179b58fdb2e78087ea",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-19196-001.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437657,
+        "perceptualHash": "f2f2faf8befefeee00127e3e02ffff22",
+        "pixelSha256": "8bf69dfec765a238b40b05be386991a7ace0fb49b6ea78ec4d39a9c43dae08eb",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "encoder-study",
+        "sourceRecordSha256": "5d6a9464c04fc3a033dab5683e44a9d2db778711c1a4fd518d11d97eb3face59",
+        "sourceSha256": "dadbc72c570d86c81e8e8f421fadb02f25ba12b895134be670a79e76ba16f7a3",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437657"
+      },
+      {
+        "artistGroup": "7305185866dae717307dd2331e9cca486dbe8997e1dee252d0fa7db464af709a",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q310715",
+        "family": "6fe6372c62442f828ebc3d356e173e765fd03fcd763e9cd01eab2364e2639d87",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DT8649.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 436292,
+        "perceptualHash": "c991919132381c3d00f8c0c01e1e0c04",
+        "pixelSha256": "eba93766bbc6295c4ee103599b40e636524245aa63fc680fbdffb8f0a61bf6e7",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "encoder-study",
+        "sourceRecordSha256": "cd26c5a22c58024dcc1f10ec10a2e6bf92d4be91feefb4b87f4e29999dee5b7e",
+        "sourceSha256": "0c2686b0caabda5482ad7ac83c9b4eeb01d6ae63399e2400ebe6737e0405ec3a",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/436292"
+      },
+      {
+        "artistGroup": "b667c64366247639f4d94ce1dedb68e7eed5d9e9b70498d8b9f2bee55d44e3fb",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q37693",
+        "family": "255f81551b392cff839849e86a1909a4e1541870c5332e144e47ec4ca31b6b04",
+        "imageURL": "https://api.nga.gov/iiif/ff6189ad-1385-4bc5-b63e-6a568a7288aa/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "61370",
+        "perceptualHash": "ff57c23b3f0511eb0001000100f7ffff",
+        "pixelSha256": "8f5b33b1b4fb3a18cb0f78e5414761e5ee84788c1f15cd8701f7abe41b3f0629",
+        "publisher": "National Gallery of Art Washington",
+        "role": "held",
+        "sourceRecordSha256": "32631f51bfbd948d22a0ac44c42f70ff7e1046da3cdf2e938f27533b418c565b",
+        "sourceSha256": "7e7b0c78dae055c7943c0fa61cbe509c9617d23a2dbeb8e1423afdf2813f683d",
+        "sourceURL": "https://www.nga.gov/artworks/61370"
+      },
+      {
+        "artistGroup": "b6477232c9a82388eee2b7e4aabe4949ac39d422ba77c8ad00c1ce84e5f6c9f3",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q252357",
+        "family": "63e19ac0eeec0a227370b97d72eb73599e4e244696991ec2a0d0427135adf100",
+        "imageURL": "https://api.nga.gov/iiif/35295bb4-6f47-432f-9253-f1c2e6fa4ce4/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "177919",
+        "perceptualHash": "f1f0946eb5c8191e101800fffffff800",
+        "pixelSha256": "e434181c4147dd72412f4a1d2adc0e728ad0ceafef67b43c7c1cffb4793d42f6",
+        "publisher": "National Gallery of Art Washington",
+        "role": "held",
+        "sourceRecordSha256": "79e2fd8820dc67281edc8172f36dee0e7eb2180317e974328f14f939cc2fa5c9",
+        "sourceSha256": "4a6385282a7380e1a7f12bf34a95f9dce14fb6975ffd47be26941b1c6b98af4a",
+        "sourceURL": "https://www.nga.gov/artworks/177919"
+      },
+      {
+        "artistGroup": "02c4b978f941aaefff1f78259921a77071ecf04d1565d05a2ef6e6f214701d55",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q2778951",
+        "family": "1eb1620468baab72518313c19f1b35bc0b189be470b73aa0f46f45e0cf27949f",
+        "imageURL": "https://api.nga.gov/iiif/3776e036-6d79-41d3-8900-bb5bdd1905cc/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "177550",
+        "perceptualHash": "0e3edcb13376663200000c393f3fffff",
+        "pixelSha256": "18c5de7fad71b505c88f4f32a6cfb4373ec4d349a7e204a97f3f27071c987f62",
+        "publisher": "National Gallery of Art Washington",
+        "role": "held",
+        "sourceRecordSha256": "8fdd68ac348c46c66c24f9c0771a0a8570f2026d3b1eda78de44cd2c3053a747",
+        "sourceSha256": "29647aec6bba19c60b11db7824179b866bd14d6d77377420e6e96ce78e929a12",
+        "sourceURL": "https://www.nga.gov/artworks/177550"
+      },
+      {
+        "artistGroup": "310637767bdc7b75ee09dbe50b1fd9b9ef4122a30cd34212bbad8b2b9a80abff",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q21498086",
+        "family": "c6768dc6e76c36e3dbd95fa1fe1d23bf7494b523a6fe396e7288a2589e17cb6a",
+        "imageURL": "https://api.nga.gov/iiif/9ceaf1ac-8e2a-4a26-8d4c-44c5d40bcefd/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "56734",
+        "perceptualHash": "f0f0f0f0e0f0f0f07810387cf8781000",
+        "pixelSha256": "23517fe473e9916376e1b4da0504c51b6bc69d8662c8d411ff0970be831096fd",
+        "publisher": "National Gallery of Art Washington",
+        "role": "held",
+        "sourceRecordSha256": "7c0b255040d5e8dd0b5c4bd8f705ba00325c0c3944528555484b201b0d33ca40",
+        "sourceSha256": "fbfe9bbb64d8c40aa0814247ee34ac8f267333f7baa40c631c6254c5f06e9b3a",
+        "sourceURL": "https://www.nga.gov/artworks/56734"
+      },
+      {
+        "artistGroup": "d90a9715e5618ed142542211015d9e62e90ca6e7f2745d283ecdfeeae1236f0b",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q1710710",
+        "family": "31aa8aed51337db24301cd9d40cfdd13bc994ae992261674e8a9278a6cd02ed5",
+        "imageURL": "https://api.nga.gov/iiif/939e38de-4d5f-416b-9cb4-2eea07e58793/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "46174",
+        "perceptualHash": "3853c7de969e9e86ffffe74702020000",
+        "pixelSha256": "0123a25c4680737ae2758cacd9f7a6fcb6783ddaf3c486e081536b780ea58f00",
+        "publisher": "National Gallery of Art Washington",
+        "role": "held",
+        "sourceRecordSha256": "3cd95b9642c784e6ed7723a609409da06aae325c6cd8e500acfec75a07411b4a",
+        "sourceSha256": "7e39210f366a0fa31d60f546f39c885cb1ea91ec4ad47b720b526ab4a832d8e2",
+        "sourceURL": "https://www.nga.gov/artworks/46174"
+      },
+      {
+        "artistGroup": "8835c20dcd3db2da13b5c19acc294d8c397aa362ed81f057d2624bab4192a418",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q21317354",
+        "family": "a5fe72d878b2dce4bf6cbeaa765b2bde6b4a04916ae4d5e43feb56ec28bb5d63",
+        "imageURL": "https://api.nga.gov/iiif/0132f7ad-adee-49c3-a79b-0108f66fc042/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "134166",
+        "perceptualHash": "9bb0a8f0f0e8f2de00f8fc38103e7e0f",
+        "pixelSha256": "c70519151a1542a2b1dd470f87dd016e2e897ab443ac39c46bb8bdf608f13c6a",
+        "publisher": "National Gallery of Art Washington",
+        "role": "held",
+        "sourceRecordSha256": "d3487a0c56fe0717f613305d2dc12e46e15681378cc94fadd13b1c7b72271139",
+        "sourceSha256": "b059ea3d16e1d1e78ba791169f281e200a109d974d619d86eb5f5c344b6c8fcf",
+        "sourceURL": "https://www.nga.gov/artworks/134166"
+      },
+      {
+        "artistGroup": "063c4bdeb8cf61e881298286bc91cb2862b5dd46d21b07715bbe0e74012badb2",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q335022",
+        "family": "9f48a36f297dbcdf729c0f353b66386df19019ea5107adfefcacae2e90572b2b",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/ep22.47.3.bw.R.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437781,
+        "perceptualHash": "f0580e06164f173b1800c0c0f0ffffff",
+        "pixelSha256": "3ad9cd9d1715db1d9491f8da86be9579a6f9aaabe86386b738de3466e7aefa41",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "held",
+        "sourceRecordSha256": "d8f0aa3c4e1fb46abbf4a6135a618ff588c3c4a63d4f967a5dd1c397e0b4da67",
+        "sourceSha256": "056f3575568eeb39d26b6cb0d83c683184b9a336bc78ea8eaa40ec524ad91642",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437781"
+      },
+      {
+        "artistGroup": "16aff700786fae26e1d623f1c95ba94dd434ce2c4c0414ead9096b6cd9af7fd3",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q647805",
+        "family": "21bcec7a1e492550e9ccb778c3ac8929011a2a5098594611da1649b5f64ac916",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP136056.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 438849,
+        "perceptualHash": "8caeee84988680800000fffffffefe00",
+        "pixelSha256": "f299a33a584dbff91b63dd0f08a8c978a7e9a76bf9b623bdfd85fefc4983f5e3",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "held",
+        "sourceRecordSha256": "15950ad776b4f3500c9382bdfb3e259af117bbf74eb184f359628411788ac9e6",
+        "sourceSha256": "f373f7271851fa0d6972903d7885ef9b24e7c0b0f4e70a973b1309581c3a15a4",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/438849"
+      },
+      {
+        "artistGroup": "7062ec95cfd5c93d7e8ace88d05d43cb701fa08d452ea7cd3e6a159a4b313748",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q148475",
+        "family": "6bcc798801983b1890319ca0990b6d7c310622d287aa7d55244f483c98a83906",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-16064-001.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 435964,
+        "perceptualHash": "cce2e2c687c6e6f60000f0e0c0c2f3ff",
+        "pixelSha256": "f908d4c26158dd65310b86c64a466ec73eaf951b4648251d0786142bc4d04584",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "held",
+        "sourceRecordSha256": "584794f24e62accf141f3d5547ad57252e2b0a97c6e63a9000309e73e6c42261",
+        "sourceSha256": "ccb02c62dc07ea47ea82a835edcf216a049074c2b86b73300c54c790d3086139",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/435964"
+      },
+      {
+        "artistGroup": "34f13572ed81dfcdba224d0acef5b8bd5eb8a6a3d88264eb0f58bece62cb6677",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q706913",
+        "family": "3fe67555a08fc0a76816882114a4cf5c8486fd73b5138ef88dfaca16eaf94dea",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-25756-001.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 438543,
+        "perceptualHash": "fef0f2e6f1f1f9f800f8fef200000000",
+        "pixelSha256": "d03d8b8aae77ee73a87497e7eaa356575ec2e1463bfc96700503f1330bbf7b5d",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "held",
+        "sourceRecordSha256": "3df611462a7440f7dbac96eb203cb2fbc2c5b5ad925a0f9fad7746452ca7fc41",
+        "sourceSha256": "cde3e0789560ad192dadae88574792c209e59e6aef508043823bfbdb92797f9a",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/438543"
+      },
+      {
+        "artistGroup": "a6851ef9902a177b629462532a6148cea4543784ca94285686a02bf60f3613b7",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q354832",
+        "family": "c34aac45ff747afb650f3aa5ea0c0901775339589abd6d25df370d7525f3c5e0",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP145929.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 435904,
+        "perceptualHash": "d23ab2b23274e486f3bb3e3e30747000",
+        "pixelSha256": "50bef7099facb6cc595d8e190f780acdac2d5f637566d6c0585b1544347b48d6",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "held",
+        "sourceRecordSha256": "37bc8405cbe1358a66c89576ff3262d4bd194ffabffe1cde7c78ab8dc1b498ec",
+        "sourceSha256": "7ec06ed549d548b837fad9d24b8a89ea885c295703fe746c92fc67da2f21ec75",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/435904"
+      },
+      {
+        "artistGroup": "9704db20857226c9a609fe28c7d06fccfb0141ef5bb7f0d8ff94768293ff984e",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q1359864",
+        "family": "9e84c5486f387a705d498a8af15561f1af6062b57fd659f09abe4df078b805d7",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP283310.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 436186,
+        "perceptualHash": "3c32933ad4cce942041b930bdcec7cf0",
+        "pixelSha256": "e90607ca4e92faed0f6003485d186c0886b725383a34cafabc75ceb0cb51c9ae",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "held",
+        "sourceRecordSha256": "42138f46b555d3f3ac764f8843c007e3e81fcd4282a722669b625613ae59526e",
+        "sourceSha256": "381c57c2f1ab9e85de0f658c1efd08fa576fb93da463a4223aa22fec345dd77c",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/436186"
+      },
+      {
+        "artistGroup": "1caddac12e5b8d9695cd042efe6eb8024a7fd90da25f7b337f2f122ad03db2fe",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q213612",
+        "family": "85d6bccc50776584c894e7e88663413729586f030aa42433f44a38cbb68bc65c",
+        "imageURL": "https://api.nga.gov/iiif/5f86ad9a-2691-4771-9e6a-4f2792c62eba/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "46184",
+        "perceptualHash": "f1910c050f0d99b1000080e0e7efffff",
+        "pixelSha256": "19aa3cedbdba50bcdecb221ed4aec143e2ba0ef7dfd3af289584d0ce8632228c",
+        "publisher": "National Gallery of Art Washington",
+        "role": "external-query",
+        "sourceRecordSha256": "c531005d463e28a205db928884201858b23a97fccb0b15332e3c09340ef30fa9",
+        "sourceSha256": "d9941e94d066c033c01487e1e672f133c22e7024c44fe972987ca56b28cd7019",
+        "sourceURL": "https://www.nga.gov/artworks/46184"
+      },
+      {
+        "artistGroup": "996afa8fe8a963bbb05a15fcf44ac37c5c3d5ce2175cce315a19a9133f62aebb",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q310025",
+        "family": "70fb01a0ee335d74918aab1491e66b1894b8159ea461e6a2610966d95e865f5e",
+        "imageURL": "https://api.nga.gov/iiif/c0279003-c6f3-4eed-a8f9-56d841c45d85/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "35094",
+        "perceptualHash": "e8b1f0f2f2f9e9fe00001070fbffffff",
+        "pixelSha256": "ad04170bc36b43c7cad53719da35b525e09fd390cfb990ce3a477b0215ed39b1",
+        "publisher": "National Gallery of Art Washington",
+        "role": "external-query",
+        "sourceRecordSha256": "dbd85b16f7786b814d27a5c62e853f55ab4089f60988a5141771c69912014bc4",
+        "sourceSha256": "128eadfd14c9cec8ae094ac37011455f0b990553a0dd34bc469b42650014a43a",
+        "sourceURL": "https://www.nga.gov/artworks/35094"
+      },
+      {
+        "artistGroup": "37b247f641c96717135405fe76404d0c3d9db4ed2bb305a146d6d8162978212b",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q207447",
+        "family": "8a991f8c54a0fd72a898ece1905a045b69077962ae0298a0b94735c45b18af3c",
+        "imageURL": "https://api.nga.gov/iiif/5983913c-1ece-4631-9b32-f7b450695dc1/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "53124",
+        "perceptualHash": "f8f6d4d2d2c0c0e8007ffcfaf0c00000",
+        "pixelSha256": "f58d1a108ba03d74782a4475b34f33f2e790bdb48a7524db097a06b9dcccbc9a",
+        "publisher": "National Gallery of Art Washington",
+        "role": "external-query",
+        "sourceRecordSha256": "d130b4959309ec19790ca4a9c2ee873004725488f226f22ffbc75491961f7022",
+        "sourceSha256": "f38934ad7b9c0ff286dcbb2a3bd3f623f072f0d79ff61fe586630a5308c04e85",
+        "sourceURL": "https://www.nga.gov/artworks/53124"
+      },
+      {
+        "artistGroup": "afa110533546b6204a6252609b34401b27d72b8703ba20970347b94406489039",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q3123472",
+        "family": "0bbb42d24243d5863a6767dab64b4d1788f0ebe8a0eb7f89a2f520d330dbe6ba",
+        "imageURL": "https://api.nga.gov/iiif/98a93313-dd43-472e-ac4e-ab3d72fb0afc/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "126147",
+        "perceptualHash": "d1f1557169f1517100ffffffff7c7000",
+        "pixelSha256": "1a0b0dae84d3f55debd99c4763270d46890f5ce558b6a05101ef022dc0609e47",
+        "publisher": "National Gallery of Art Washington",
+        "role": "external-query",
+        "sourceRecordSha256": "1621a239462862fc164e32a275a3ffe64d27d617bafe619ea45180db150fb497",
+        "sourceSha256": "df571dd237ba6bae8bd63b3800c6f34c542439d3ebe05d8bf901c9c1acef9140",
+        "sourceURL": "https://www.nga.gov/artworks/126147"
+      },
+      {
+        "artistGroup": "8ca1064109b76d9f8eb8b75c09d2ec6b331f7e534cdaa8b762961b4b0130e3c2",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q381801",
+        "family": "2419dbf1003d13b14b3e880e87b7d638c217dcf2bd3ee91006e6d343bd315bd2",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP146446.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437191,
+        "perceptualHash": "545cf4f070f0d8b80000007c7effffff",
+        "pixelSha256": "85b49f95ff7cc3f10193e25e4e1c9fa5ea4a7772f8545c291660a7b0a6593d61",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "external-query",
+        "sourceRecordSha256": "95354754b50b84e842ceb74c553ef8326eedbbf45145ce190676bdd56553e064",
+        "sourceSha256": "16636dd7a75c65c4b4f018f291cfa4ca2ceb28b7062756e30da6ce578f58b60d",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437191"
+      },
+      {
+        "artistGroup": "989a4e4ef90663ce6407e72d9e3aaff53b4402487461a97830d1a672672895d9",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q320118",
+        "family": "7d97fdad751c2d9e35797bb12e79befe997bc240d86a8fccef7e8e223c04dcd6",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-26973-001.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 436205,
+        "perceptualHash": "92f4fcf8d0c090e2001c3e7e7ef8f020",
+        "pixelSha256": "4210685ef97c3675205da42122f80db35ea70af2d442055d29f28f8df423db16",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "external-query",
+        "sourceRecordSha256": "45e0b61ee6b542fc38a3702f87b05174fc9c0b01c2eabdcebb38a12a501d9f40",
+        "sourceSha256": "8526cf4a3ddad2f9a5441422500868f386d5655dccf70740ccd07b211a19aedf",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/436205"
+      },
+      {
+        "artistGroup": "4783ceac54ba01f5a02f5e45c330fcf1efefce0295a25107b7736acea87bb43b",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q587078",
+        "family": "1bbd2a68c7e6293064f3f98aed3bbd4a1af60dd1f1221efa23e858f5b6065a69",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DT1989.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437916,
+        "perceptualHash": "73787ce9c9c1c347100e3ef8c0c0c0e0",
+        "pixelSha256": "74c9ae988dc842b87a0696efc2fa7ac7e6da0d43df4230b47b18f9fbce591282",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "external-query",
+        "sourceRecordSha256": "c3f0366ea3188ea60bdb53244b9974aafb905e19ed0b2013e78fbb6703a1f559",
+        "sourceSha256": "01570097e332b6cf12e2aa05237a5f3eee658bc05b0632edb027088333760572",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437916"
+      },
+      {
+        "artistGroup": "7a6e3eae21664e8122e13cd7181f7cda99cbeebeccc181c85e245542da74eccf",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q339270",
+        "family": "b79319dec5e30398703ec9c0c813f82069cd03969644bb66b3c7e545cb239535",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP145933.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 436976,
+        "perceptualHash": "592935695999e565ffa0046808007170",
+        "pixelSha256": "d06bc03e9dfc5b745bdf9469eab8c225149a0efc5c6630b6c461d7d36c67f728",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "external-query",
+        "sourceRecordSha256": "a781722ce486fedef949f18de35dbefe7a55dba65ff0b1060c3d8d3f328c7a42",
+        "sourceSha256": "c44a08a205e8716adb19dc10745f5fd08dd5ec5da46267cf450eef90e3ca4bf1",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/436976"
+      },
+      {
+        "artistGroup": "e79cad1729d02fa478ea5482b289c048d0bf74bb85dfc73bce16996eab0395ef",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q134741",
+        "family": "d499c75554eddcb7376885d416fbe512292dcadcddcaefa4ab532489e00ac0de",
+        "imageURL": "https://api.nga.gov/iiif/30176908-83b2-4f53-9e84-1af98c8db759/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "164950",
+        "perceptualHash": "c59a0b3375ded231008000fffffffff9",
+        "pixelSha256": "fac80f70d4916605a0de0565d4ffc31dcdc14b4aeac8f24ac9ad2aba560e111e",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "b6b926f92f0c8f5497866b403c5b9639f326b8225c26d7c46d20950450998462",
+        "sourceSha256": "bace562fd7da001e43439c43627c83d1674a18b44bf5b259ec4dea57dc24a79e",
+        "sourceURL": "https://www.nga.gov/artworks/164950"
+      },
+      {
+        "artistGroup": "1006a84858c511df606a68cd98269b6ef7e58906f08deaec1a6f1a8e44a5e60e",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q28771",
+        "family": "39a1a817ef8c78f16c775a6d02f70b5f323c9b305071756fda28eb6f8afcd908",
+        "imageURL": "https://api.nga.gov/iiif/a1da7862-6a90-402f-b904-3b5912e66161/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "66765",
+        "perceptualHash": "f2f8a6fefdbdb8f8000807073f3fbfff",
+        "pixelSha256": "f2954b01f36cc4d2b9651e39f0b45ff84688a5ed6e0fb3a02ca9cd30915d11fe",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "398fa96418459f2c0d3ccd824104c46f4e4a8d57a75308e8fcc8fdd7607f3ed4",
+        "sourceSha256": "6c4644aad62fbbe880975b3397ab1978d05eed57266afe4148e0daa3b5274210",
+        "sourceURL": "https://www.nga.gov/artworks/66765"
+      },
+      {
+        "artistGroup": "66db03fc9098d370109e800f826cf43711b077a19c9ac0242af35d8a7983acdb",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q1948749",
+        "family": "bf2261eee907a292b08c8e3d6b8a74b0a23094e1cb76bd25852030d0497ec7ad",
+        "imageURL": "https://api.nga.gov/iiif/655778ad-36d6-42b8-875c-7a04994f2eeb/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "176904",
+        "perceptualHash": "3c1769cc6839cc78ff8101000000ff3c",
+        "pixelSha256": "036938d60fb6663dfcfb2a6d6783d43fef7802ebd502ba65a6be3025e79d52f6",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "e17d65564cce12b281e9779d3a2b72ff91aace86ac594bd7712179e399c3a3dd",
+        "sourceSha256": "b5927b7361eadf0f17b9eaed1517c3c2f893dbd1b8a385b0790d9e4fa8ae02e4",
+        "sourceURL": "https://www.nga.gov/artworks/176904"
+      },
+      {
+        "artistGroup": "eec0f815ecd4a39287de0fdf813dde9221fd8af8f12c97608ed3d7ffab315ef1",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q248707",
+        "family": "364c5caee222d00c1657cb86d8989917799e24713293b4f4f0cfaebbb5976035",
+        "imageURL": "https://api.nga.gov/iiif/8386dbf7-9c18-4027-b132-7ad226dead26/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "166498",
+        "perceptualHash": "d0d3da48cc5baa4bdefbfa7cec480000",
+        "pixelSha256": "0ca2876c7c4251f47d6a28b1bd1b2893b7b97b2624a7c15cf76a1e4f15c0ddcb",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "7ff552a0e78a7ec1df3fb2e9659704d146290152449718529b7c0d4661ab0b2d",
+        "sourceSha256": "5f15f419cd7202733be3f62b9884c3b3f4fe363afb91109b93d600cae14eebc7",
+        "sourceURL": "https://www.nga.gov/artworks/166498"
+      },
+      {
+        "artistGroup": "52ec2fbe76a7a29d897df13cf6e272287de0f55ed207f436e87b526d3fbdf021",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q736207",
+        "family": "5649b126f65d3d0a42ee7de6f120b2c88e40e465e03d54d726fdf253131e61ef",
+        "imageURL": "https://api.nga.gov/iiif/286d4b52-4ef8-4758-a9a9-1a0659ec7b88/full/!512,512/0/default.jpg",
+        "label": "landscape",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "32689",
+        "perceptualHash": "7058d0f0f0e0611d0000007cfcfcfccf",
+        "pixelSha256": "5f94f2804087bd4374c695d061cbd382d2ca03d59ba90d9843c2f6a5a9499a87",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "1754a0fad28b2e0d8772671b8fd3d85ee258af2a021d14d4a0b72ae9dad27b14",
+        "sourceSha256": "3ba61816f0a497c30b5aac966bf88ae4286e61239b0391f646a0021d7daf7632",
+        "sourceURL": "https://www.nga.gov/artworks/32689"
+      },
+      {
+        "artistGroup": "fb5b32aca52e62f1f0700ab4d968568c3f3defef615c87d7af0cecbf30d30063",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q88498",
+        "family": "5ed8efe1e808db050a789125376b034cc6251ca70d777b343c9b9044a33e0955",
+        "imageURL": "https://api.nga.gov/iiif/b74ba454-2953-4b77-b0db-a501449f3ef0/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "166469",
+        "perceptualHash": "fae6861e3a64781800fe060e1e347c88",
+        "pixelSha256": "b47a2ab20ec3ec9dd642a43a79d953d7a73bcc8eebf0533481287407eaeabc56",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "93a252049b5811bc3ccb7eddbe9656c6f755b787616a0cd212adbc1eacbce74f",
+        "sourceSha256": "17db5595686dfd787b2a2c0b48c2dccd986220d3bef61bbb106accfffa903c69",
+        "sourceURL": "https://www.nga.gov/artworks/166469"
+      },
+      {
+        "artistGroup": "bf00b1a66f578d8b94246fda1676d284676bb8d9019576b4b55f1fd4da3e37a5",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q265398",
+        "family": "dea5ddce927e659e767296b73a100e45b424db28e4ba2e3e69c269f77ec4d080",
+        "imageURL": "https://api.nga.gov/iiif/27f9e698-03e7-4502-87dc-dfe5f3cf7619/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "217102",
+        "perceptualHash": "cd17232151331f4dff830101010183ff",
+        "pixelSha256": "c1855763574553fd6b396d78a2cf815078089d000894ac855454e60529563736",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "265b98fa9617ab574722a581d27b4df46d8295b0c2aade38a046f9bec1f7c751",
+        "sourceSha256": "a50781aa5f70e9458a1b19693a16c7730e936780d01ffc4db450b51349ae76bb",
+        "sourceURL": "https://www.nga.gov/artworks/217102"
+      },
+      {
+        "artistGroup": "00b5f516e623009b8b81293df76dfb75fd9faf196a3d2174bf5821a3c69a371a",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q1374536",
+        "family": "27d9596409b60757ee9c87200916a793cdbd8382a05529fa7a115372638f3f49",
+        "imageURL": "https://api.nga.gov/iiif/7a4bba6e-7c21-42fe-bdd5-7ba7bdeffd16/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "164945",
+        "perceptualHash": "cc1e923630080000ffffdbf2b0808000",
+        "pixelSha256": "993a74c15fe1247e3fbbcbea548909164e5e72c76ac06cf51a64e37700733fd3",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "a1a57bf7e43c1ad8b8bd35e29afacd568fa2453f64742bb676e5de49823422c7",
+        "sourceSha256": "8f4b57200f7286d6d87bf86304a7ab3111cdda4396479ef1d611c6fd08d62d66",
+        "sourceURL": "https://www.nga.gov/artworks/164945"
+      },
+      {
+        "artistGroup": "294ffe74f3700f2b1e640009438850374b4621fe4805773ff2b2c35700bbcbac",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q468772",
+        "family": "c9768d9ada2625c93c900e5807e75611e760f57c9cba473c1cb793dd2ff55091",
+        "imageURL": "https://api.nga.gov/iiif/2400455c-9b59-4464-94b0-874e0be2686b/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "227490",
+        "perceptualHash": "70bcf8707860606010be181c3c7c3800",
+        "pixelSha256": "038c2a25551af29c35bed9456c25b63cf8530924a06c25e478f17a152abfd9d0",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "733d02647285a13d8c3ef6c5ee1abb3f96b93e530ae67b5ce823201b8dedb773",
+        "sourceSha256": "a1540fe4241cf8d2327881577b1fb2c900fec60003184789c8cb75e78c18055b",
+        "sourceURL": "https://www.nga.gov/artworks/227490"
+      },
+      {
+        "artistGroup": "39876993a39c6f312401c7701556c6a584a956abc1a56557698df7aa066851a7",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q28144",
+        "family": "9d9732b92f2b77754931c48e4d820bf4e0550a1d0a0d4438542012dc05cf20a7",
+        "imageURL": "https://api.nga.gov/iiif/766c0a3f-cf18-404b-b1b0-374287112a43/full/!512,512/0/default.jpg",
+        "label": "still life",
+        "license": "NGA Open Access primary openaccess=1 unrestricted",
+        "objectID": "12206",
+        "perceptualHash": "e4ccf1e0ba98e8a426ff7f3e0a000000",
+        "pixelSha256": "8b94a722b6e4ffc52bc64cae64104e0ea0e9430b8ee5db56548043a273cf3680",
+        "publisher": "National Gallery of Art Washington",
+        "role": "study",
+        "sourceRecordSha256": "1db60623cdb37c0cc1e1e111ae120cfd3e0f1683ef0ba904bcc35660979251f2",
+        "sourceSha256": "67008585507adbc97e58f7992eff11c4077bb52332a638ce26fafc2a9131c93f",
+        "sourceURL": "https://www.nga.gov/artworks/12206"
+      },
+      {
+        "artistGroup": "edca08ab7f06ce6f2027c70edbce9347ce24b079f04625063e5eeec8fe3d14fd",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q209050",
+        "family": "0b8e4cb0863bcdf3b282972f1ef86c53340ed2bc68646b8565c2c896913f96bf",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-24113-001.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 438465,
+        "perceptualHash": "c6b6d4c4b4f4f4fc0002704016167e3e",
+        "pixelSha256": "04674a1c58d5cb197ffafbff7aa570d2e2e4c3648636b3c954528f31b31ccce4",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "d6b8b41fd9cc761ea12db2fb5f4adec21de0575c2fd94f1211dd65a40d3984f7",
+        "sourceSha256": "af71c074f382cd723e8980b1975bdc9e8dd9f2181896cd80b26e06b85968d056",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/438465"
+      },
+      {
+        "artistGroup": "aa8c1c1aaaa01c31b44498133edeb3135d558d8c09541edd97e3188023d94500",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q919093",
+        "family": "3810a2f001555fd9df01c32059bfcdd494c73ee34ffe297bc584f2ca69fd057c",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-22306-001.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437968,
+        "perceptualHash": "f6f4f0f8e0f0f8f80000007c7f3f7ffe",
+        "pixelSha256": "aeb6471372f9eea6e5dba1c3bd20365dc3a72b01659fa5e9df4937619aaf4927",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "d47893da589c9c3dccca92c45cd5619cad9886da9fca03eaa0d7d41f62d4bd2a",
+        "sourceSha256": "0ed733b405627fd2d25796a448ca6a7cfb5d845a81a0ddb656bd721f245bc59d",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437968"
+      },
+      {
+        "artistGroup": "60e58bd4bba0688a44a1c13ff6637947c1a516fc3b3a224344a1b9b70b43f6ec",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q296",
+        "family": "d44d0d47d3e1347ea793fad0d9e1c44ebe7887bae314e72ee686a918500655ac",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DT1891.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437107,
+        "perceptualHash": "c072c2c6e6f4e4e40030f2e2377e7070",
+        "pixelSha256": "39e83de4c834c81e92f56591e63e39da0b8225216242bb27c2f75006ab9efe1f",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "3fcf4d3ca9b4d4946eab3f9ae14391d9b632fbbe81c9b76e9eba8ca064b00109",
+        "sourceSha256": "091cd5b30ae4c89793e4508a604abacdcb20cf4fb6eb1d329c5ac641daabae0b",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437107"
+      },
+      {
+        "artistGroup": "7e2005bd68e6d964d745f41b25e79f73fbd36432531b841fe49a7d2cd934d6c6",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q1530172",
+        "family": "bff79ea269251c295af9da3e4fdd53517b5be29b7b29076588462c8d1545354b",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP281416.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 441755,
+        "perceptualHash": "d88c8efef4e0e0c2fe8c0007fff8fc00",
+        "pixelSha256": "383088ebcc7ac06a2c957da7bd2ea442a32a49c602cfa05fc72f667f29e98de1",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "ca10c5b522528a153927e09848d95f96393d5c61e2a9f3cbabd444f072601e14",
+        "sourceSha256": "b32a1c3d8783333e45cb1b50101f505b5415956d244582c2f4b41666391ce4c2",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/441755"
+      },
+      {
+        "artistGroup": "7245752b0b1bcdfa628c3344332208ce1b2526986ae8fc579105b3cfed387443",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q597322",
+        "family": "1b9f620cd951a7b286944ae69f25ab958a94021377647638488a527c512c9f98",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP143202.jpg",
+        "label": "landscape",
+        "license": "Public Domain Met Open Access",
+        "objectID": 437760,
+        "perceptualHash": "2f6e9b1f7fdf5f2e0000018fffffffff",
+        "pixelSha256": "151db576c383292a4f58420ae54d4fc7f0044391c98fb6b0a01d0d3b23e3ae07",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "9a93e85b7ce6497b9c523f2623d39a94ce62e59f2083ad757893fa3e7ebbba31",
+        "sourceSha256": "b5528d5db08398e0001903f91d7c1e0720eca4fd2a9ecefee74b27d485b61194",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/437760"
+      },
+      {
+        "artistGroup": "e03b17128e946ddc3af6a4502b5cc16dd7dd964d7416d217c8c063050ade7d3c",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q1677696",
+        "family": "f127470dd60d50b0cc7a76ac122bf4f650dbd5ae596f29df9336cf27b23ece36",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/ep64.294.bw.R.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 436698,
+        "perceptualHash": "56da9ab8b070a49c000b0fbcbc7ef000",
+        "pixelSha256": "731960ea1cf60c4f974097f5571d3dc5f255259b6930b15b42bbaf5ba6de0477",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "92164a3b9c5b4f4579a0bb213891d024e5674be3a7b9fa7891646b9e41782281",
+        "sourceSha256": "8a29a2b21a369019da113f9277e4f48783275eaae315cca01ecf357d99164bc3",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/436698"
+      },
+      {
+        "artistGroup": "15ba83d011a0419482b25a99db19738eebd0644d481c05991b1a3fadd6eea1d6",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q330848",
+        "family": "49aede6d0ac1b0422c63cf0a74d4a0094c7a7969de2557a8963b707b3ad6ae66",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP143207.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 435663,
+        "perceptualHash": "acbcb6cce4aceeeebe9efffc00200000",
+        "pixelSha256": "765d1f748838db5f6fbed8d0739c384c58a86ba90f2804f14256ea9d635b49fe",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "1494eb0848f90945ea15bcd232357a643db0697b75bfe8e58423d459180f154d",
+        "sourceSha256": "449c5ab98aa1a11081262bac412fbcc7cb746b1fef71d7c48aaa5f5ef3784157",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/435663"
+      },
+      {
+        "artistGroup": "c03e1ebf0d43b2ef902fe093e55512ac7c518edc2e3aacfcaf98b5f716c83325",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q472394",
+        "family": "1b9f718756c6573af9b869666d97ad6b3e72a7023973ee04b5fbe19550f750a1",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-25893-001.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 436305,
+        "perceptualHash": "86cbcdcac8eeb6f6ffe1edef4e060000",
+        "pixelSha256": "ba83e4fda6f52e28492525a6e67398e22c527159270d401113b66da9056a2bcc",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "b158706c51a621f00e461334ffb9e9e88bd2ed24f724bf1eea6a080ae16c6f40",
+        "sourceSha256": "91361ed00037545d846f234e9e5fdd21874a75e13d9b3cfcc382e8c8f51a1091",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/436305"
+      },
+      {
+        "artistGroup": "098a6785c2d27632d55f47792b4e95e5b1a82aaaf97a099bd5a2abb4690bc00d",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q2758548",
+        "family": "a8b4923b31e1daca128abe3d217660fce285683fe88ddac6e04ed0c284272511",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-23243-001.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 816519,
+        "perceptualHash": "fab0d8d8f0f8f0b6001e187c7c3c1000",
+        "pixelSha256": "741af643a1d71544d273b06b54d529dfe094c7298ab07a6668ad9ee55192d936",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "e66ce27f8fbef47488c3e4cafe47b26a15ca6716fa6652e90f725e45354ed619",
+        "sourceSha256": "cca3e398a2c9131cbde23f96afc937af265c1522d55cef9f5b0a878f31d8aa91",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/816519"
+      },
+      {
+        "artistGroup": "e48ba85996fd6321ca75ba13267f4f4a5b14f279e82973208750c2f1e9fdd11c",
+        "creatorIdentity": "https://www.wikidata.org/wiki/Q18573601",
+        "family": "2845d1432a90aa2c45e758cf968aefeb3e9ec3b84c95af50c4117af5db9dfcbd",
+        "imageURL": "https://images.metmuseum.org/CRDImages/ep/web-large/DP-19777-001.jpg",
+        "label": "still life",
+        "license": "Public Domain Met Open Access",
+        "objectID": 816520,
+        "perceptualHash": "f694f0c4c9c8cac610fffefefce84000",
+        "pixelSha256": "1a674aa1e06f605a810c7828e8de9a3963b8f76b30094c320f82514213734970",
+        "publisher": "The Metropolitan Museum of Art",
+        "role": "study",
+        "sourceRecordSha256": "735e8bdba129596d63a833673424f7648d8b5002b45cab7d516ac390d55707fb",
+        "sourceSha256": "0a44fe2f56759e2feb34351277348d3715e2dc21ae461650a8bfad3cda8482bc",
+        "sourceURL": "https://www.metmuseum.org/art/collection/search/816520"
+      }
+    ],
+    "sourceRosterSha256": "69ba42a65a3915247959cc60274811fec6bf74f5ded759a354212c14b540588e"
+  },
+  "schema": "nexus.e08.signed-neutral-museum-paired-study-rejected/1",
+  "sourceArtifact": {
+    "historicalBuild": "cf71",
+    "hostAbi": "Linux x86_64 exact ELF under Debian signed glibc2.44-7; no current-tip/Android qualification",
+    "librarySha256": "eed2f38b370921ee69c4d92180e2c7571f012f6896e9255bb99355fe8fe85327",
+    "nativeSourceTree": "ba085f149acf398ab7ef6ceb9d89672384399d16"
+  }
+}
