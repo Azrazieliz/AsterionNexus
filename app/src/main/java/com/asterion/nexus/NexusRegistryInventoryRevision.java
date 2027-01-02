@@ -49,7 +49,7 @@ final class NexusRegistryInventoryRevision {
     static Cursor changes(SQLiteDatabase db,long after,long through){
         if(after<0||through<after)throw new IllegalArgumentException("Invalid registry revision interval");
         return db.rawQuery("SELECT c.location_id,l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind "+
-            "FROM corpus_registry_changes c LEFT JOIN locations l ON l.id=c.location_id AND l.source_kind NOT IN ('cloud-verified','nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry') "+
+            "FROM corpus_registry_changes c LEFT JOIN locations l ON l.id=c.location_id AND l.source_kind NOT IN ('cloud-verified','nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry','nexus-neutral-public-animation') "+
             "AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) "+
             "LEFT JOIN originals o ON o.sha256=l.sha256 WHERE c.revision>? AND c.revision<=? ORDER BY c.location_id",
             new String[]{Long.toString(after),Long.toString(through)});

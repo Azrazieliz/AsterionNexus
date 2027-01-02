@@ -50,6 +50,14 @@ interface CoreOwnerArtworkAnalysis {
      * Legacy analysis and mere observation do not grant this route. */
     fun routeCurrent(ref:Ref,route:NativeRoute):Boolean = false
     fun usesNativeRecognition(ref:Ref):Boolean = false
+    /** An ordinary raw-only producer can declare actual platform-decoder
+     * support independently of the signed original format contract.
+     * Null means the ordinary route is not active; a non-null result with
+     * null MIME means the active route actually could not decode a static
+     * raster. This cannot grant any canonical recognition authority. */
+    data class OrdinaryRasterAdmission(val mime:String?)
+    fun ordinaryRasterAdmission(ref:Ref,file:File,signal:CancellationSignal,current:()->Unit):OrdinaryRasterAdmission?=null
+
     /** Digest of the actual current accepted K01/K07 roster for this exact
      * producer. A missing/unavailable roster is not an empty catalog. */
     fun recognitionRoster(ref:Ref):String? = null
@@ -80,4 +88,12 @@ interface CoreOwnerArtworkAnalysis {
 
     /** Runs the exact real native analysis against the Core-owned staged original. */
     fun analyze(ref: Ref, original: Original, signal: CancellationSignal, current: () -> Unit): Result
+}
+
+/** The absent ordinary route is distinct from an active ordinary producer
+ * declining a source. The signed decoder's current coverage remains exact. */
+internal object CoreE08OriginalAdmission {
+    fun mime(ordinary:CoreOwnerArtworkAnalysis.OrdinaryRasterAdmission?,signedDecoder:()->String?):String? =
+        if(ordinary!=null)ordinary.mime?.takeIf{it.startsWith("image/")&&it.length>6}
+        else signedDecoder()?.takeIf{it in setOf("image/png","image/jpeg","image/webp")}
 }

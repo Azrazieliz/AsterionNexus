@@ -54,20 +54,27 @@ internal object NexusE08VisualSamples {
         }finally{if(small!==bitmap)small.recycle()}
     }
 
-    fun extent(file:File,signal:CancellationSignal):Pair<Int,Int>{
-        signal.throwIfCanceled();var width=0;var height=0
+    data class StaticRaster(val width:Int,val height:Int,val mime:String)
+    /** Capability comes from decoding genuine image bytes, not a filename
+     * extension or a three-format roster belonging to a different native
+     * decoder. Animated sources must enter their real temporal path. */
+    fun inspect(file:File,signal:CancellationSignal):StaticRaster{
+        signal.throwIfCanceled();var observed:StaticRaster?=null
         try{
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->
-                if(info.isAnimated||info.mimeType !in setOf("image/png","image/jpeg","image/webp"))throw Unsupported()
-                width=info.size.width;height=info.size.height
+                if(info.isAnimated||!info.mimeType.startsWith("image/"))throw Unsupported()
+                val width=info.size.width;val height=info.size.height
                 if(width<=0||height<=0)throw Unsupported()
+                observed=StaticRaster(width,height,info.mimeType)
                 decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setTargetSize(1,1)
             }.recycle()
-            signal.throwIfCanceled();return width to height
+            signal.throwIfCanceled();return observed?:throw Unsupported()
         }catch(e:ImageDecoder.DecodeException){throw Unsupported()}
         catch(_:OutOfMemoryError){throw NexusResidentBudget.MemoryPressure()}
     }
+    fun extent(file:File,signal:CancellationSignal):Pair<Int,Int> =
+        inspect(file,signal).let{it.width to it.height}
     fun capture(file:File,sha:String,bytes:Long,signal:CancellationSignal,current:()->Unit,first:Long?=null,
                 expectedExtent:Pair<Int,Int>?=null,verifiedSource:(()->Boolean)?=null,context:Context?=null,reservedBytes:Long=0L):List<Window>{
         fun verify()=verifiedSource?.invoke()?:NexusOriginalStore.matches(file,bytes,sha){signal.throwIfCanceled()}

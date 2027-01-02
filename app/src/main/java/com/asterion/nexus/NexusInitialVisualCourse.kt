@@ -20,21 +20,34 @@ internal object NexusInitialVisualCourse {
         val row=NexusSelfTraining.status(c,profile)?:return false
         return row.getString("id")==lab&&row.getString("phase") in setOf("queued","preparing","learning","testing")&&!sourceScheduled(c,profile)
     }
+    /** A higher-priority actual acquired source is not permission to keep
+     * consuming the exact independent public preparation in the background.
+     * Preserve its frontier and any completed partitions without stopping
+     * unrelated Library observations. Call outside the SelfTraining lock. */
+    private fun pausePreparation(c:Context,row:JSONObject){
+        val id=row.optString("neutralVisualPreparation").takeIf(p.uuid::matches)?:return
+        val retained=NexusNativePreparation.read(c,id)?:return
+        val population=row.optJSONObject("neutralVisualPopulation")?:return
+        require(retained.optString("neutralVisualDigest")==p.digest(population)&&
+            retained.optJSONObject("neutralVisualPopulation")?.let{p.same(it,population)}==true)
+        NexusNativePreparation.pause(c,id)
+    }
     fun step(c:Context,row:JSONObject,signal:CancellationSignal,current:()->Unit,record:(String,String)->Unit):Boolean{
         val profile=row.getString("profile");val id=row.getString("id");require(profile in setOf("E01","E02")&&p.uuid.matches(id));current()
         fun native()=NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("localLab")==id&&it.optString("targetDerivative")==profile}
         val existing=native()
         if(sourceScheduled(c,profile)){
+            pausePreparation(c,row)
             existing?.let{NexusNativeAcquisitionJobs.pause(c,it.getString("id"))}
             record("complete","An approved Library course takes precedence. The neutral public checkpoint is retained; no personal teaching grant was generated.")
             return false
         }
         if(existing==null){
             val state=NexusIntegratedExecutables.firstUse(c,profile)
-            if(state.edition||state.trial||state.checkpoint||state.learning!=null){record("complete","Existing acquired visual state takes precedence; no neutral candidate replaced it.");return false}
+            if(state.edition||state.trial||state.checkpoint||state.learning!=null){pausePreparation(c,row);record("complete","Existing acquired visual state takes precedence; no neutral candidate replaced it.");return false}
             if(NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("localLab")!=id&&
                     it.optString("state") in setOf("queued","running","waiting","paused","blocked")}){
-                record("complete","An existing retained visual acquisition takes precedence.");return false
+                pausePreparation(c,row);record("complete","An existing retained visual acquisition takes precedence.");return false
             }
         }
         val approval=row.optJSONObject("neutralVisualApproval")?:NexusArtworkTrainingSetup.neutralVisualApproval(row.getLong("requestedAt"),id,profile).also{

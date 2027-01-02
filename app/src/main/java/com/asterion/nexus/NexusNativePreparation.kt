@@ -269,8 +269,18 @@ internal object NexusNativePreparation {
             .put("geometryOriginalPreparation",true).put("geometryLabDigest",digest).put("geometryLabPopulation",population)
         write(c,job);schedule(c,id,1);return id
     }
+    internal fun neutralAnimationInventory(c:Context,key:String,collection:String):JSONObject?{
+        if(!key.startsWith("neutral-animation:"))return null
+        val id=key.removePrefix("neutral-animation:");require(NexusCorpusProtocol.uuid.matches(id))
+        val job=checkNotNull(read(c,id));require(job.getString("inventoryKey")==key&&job.getString("collection")==collection)
+        val population=job.getJSONObject("animationLabPopulation")
+        require(job.getString("animationLabDigest")==NexusCorpusProtocol.digest(population)&&NexusAnimationLabDataset.matchesExact(c,population))
+        return population
+    }
     @Synchronized fun startAnimationLab(c:Context,population:JSONObject):String{
         require(population.getString("schema")=="nexus.animation-lab-population/1"&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
+        val exact=population.optInt("curriculumVersion")==NexusAnimationLabDataset.VERSION
+        if(exact)require(NexusAnimationLabDataset.matchesExact(c,population))
         require(population.getJSONArray("items").length()>=3)
         val owner=NexusPartnerBridge.embeddedOwner(c);val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
         val digest=NexusCorpusProtocol.digest(population)
@@ -278,7 +288,7 @@ internal object NexusNativePreparation {
             it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
         val id=UUID.randomUUID().toString()
         val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("model/gltf-binary"))
-            .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("inventoryKey",if(exact)"neutral-animation:$id" else UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("animationOriginalPreparation",true).put("animationLabDigest",digest).put("animationLabPopulation",population)
         write(c,job);schedule(c,id,1);return id

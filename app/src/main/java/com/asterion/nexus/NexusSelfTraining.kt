@@ -186,12 +186,13 @@ internal object NexusSelfTraining {
     /** A genuinely expanded exact public corpus may continue a previously
      * enabled completed local course once. Its new signed approval owns the
      * new source scope; an old failed candidate is not a serving parent. */
-    @Synchronized fun prepareExpandedGeometry(c:Context):Boolean{
-        val row=status(c,"E03")?:return false
-        if(row.optString("phase")!="complete"||!future(c,"E03")||row.has("ownedObjective")||
-            row.optJSONObject("approval")?.optJSONObject("body")?.optString(NexusNeutralGeometryDataset.APPROVAL)==NexusNeutralGeometryDataset.SHA||
-            NexusSourceTrainingRecovery.sourceScheduled(c,"E03"))return false
-        begin(c,"E03",future=true,scheduled=true,initialPreparation=row.optBoolean("initialPreparation"))
+    @Synchronized fun prepareExpandedSpatial(c:Context,profile:String):Boolean{
+        require(profile in setOf("E03","E04"))
+        val row=status(c,profile)?:return false
+        val (key,digest)=if(profile=="E03")NexusNeutralGeometryDataset.APPROVAL to NexusNeutralGeometryDataset.SHA else NexusNeutralAnimationDataset.APPROVAL to NexusNeutralAnimationDataset.SHA
+        if(row.optString("phase")!="complete"||!future(c,profile)||row.has("ownedObjective")||
+            row.optJSONObject("approval")?.optJSONObject("body")?.optString(key)==digest||NexusSourceTrainingRecovery.sourceScheduled(c,profile))return false
+        begin(c,profile,future=true,scheduled=true,initialPreparation=row.optBoolean("initialPreparation"))
         return true
     }
     @Synchronized fun startScheduled(c:Context,profile:String){
@@ -1288,7 +1289,7 @@ internal object NexusSelfTraining {
         val witnessRoots=if(witnesses==null)emptyList()else (0 until witnesses.length()).map{witnesses.getJSONObject(it)}
             .filter{NexusVoiceLabFeedback.knownFailure(it.getJSONObject("delivery"))}.map{it.getString("sha256")}
         require(witnessRoots.all(p.sha::matches))
-        if(row.optInt("voiceRound",0)>0&&population.optInt("ownOutputCount")==0&&corrective==null){
+        if(row.optInt("voiceRound",0)>0&&population.optInt("ownOutputCount")==0&&population.optInt("publicSpeechFit")==0&&corrective==null){
             NexusSelfTrainingCoverage(c).use{it.finish(campaign)}
             val phonetic=population.optJSONObject("correctiveRoles")?.optInt("phonology/acoustic-alignment",0)?:0
             record(c,row,"complete",if(phonetic>0)"The last tested acoustic component is retained. Remaining articulation discrepancies need separately observed phonetic evidence, not generated audio as truth."
@@ -1387,7 +1388,10 @@ internal object NexusSelfTraining {
             })
             beneficial(totals(before),totals(after))
         }else true
-        val approved=beneficial(parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))&&expressiveImprovement
+        val publicSpeech=NexusNeutralVoiceDataset.qualification(evaluation,parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))
+        if(publicSpeech!=null)row.put("publicSpeechComparison",publicSpeech)
+        val approved=beneficial(parentTest?.getJSONArray("after")?:tested.getJSONArray("before"),tested.getJSONArray("after"))&&expressiveImprovement&&
+            (publicSpeech==null||publicSpeech.getBoolean("improved"))
         row.put("comparison",tested).put("componentImproved",approved)
         if(spectral)row.put("independentSpectralObjectivesImproved",expressiveImprovement)
         if(approved){
@@ -1408,7 +1412,7 @@ internal object NexusSelfTraining {
             return false // successor owns its own signed journal and worker
         }
         NexusSelfTrainingCoverage(c).use{it.finish(campaign)}
-        record(c,row,"complete",if(approved)"Acoustic component improved on independent tested exercises. Ready for compatible full Voice learning; identity and pronunciation are not certified."
+        record(c,row,"complete",if(approved)"Acoustic component improved on independent tested sources. Ready for compatible full Voice learning; identity and pronunciation are not certified."
             else "Candidate did not improve the independent acoustic tests. Kept the previous component.",s)
         return false
     }

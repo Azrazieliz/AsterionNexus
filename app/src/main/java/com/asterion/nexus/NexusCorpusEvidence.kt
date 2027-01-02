@@ -262,6 +262,14 @@ internal object NexusCorpusEvidence {
             P.sha.matches(test)&&P.sha.matches(approval))
         retainLaboratoryOriginal(c,item,work,test,approval,origin,signal)
     }
+    @Synchronized internal fun retainLaboratoryPublicAnimation(c:Context,item:NexusRegistry.Item,work:String,family:String,descriptor:JSONObject,test:String,
+        approval:String,signal:android.os.CancellationSignal){
+        require(item.sourceKind==NexusNeutralAnimationDataset.KIND&&P.sha.matches(test)&&P.sha.matches(approval))
+        val expected=NexusNeutralAnimationDataset.sources(c).single{it.model.sha==item.sha256}
+        require(P.same(expected.wire,descriptor)&&work==expected.workGroup()&&family==expected.familyGroup()&&item.length==expected.model.bytes)
+        retainLaboratoryOriginal(c,item,work,test,approval,"independent-public-animation-original",signal,
+            listOf(family),JSONObject().put("publicOriginal",descriptor).put("personalPreferenceObserved",false).put("independentDecodeExtent",test))
+    }
     @Synchronized internal fun retainLaboratoryVisual(c:Context,item:NexusRegistry.Item,work:String,family:String,descriptor:JSONObject,test:String,
         approval:String,signal:android.os.CancellationSignal){
         require(item.sourceKind==NexusNeutralVisualDataset.KIND&&P.sha.matches(test)&&P.sha.matches(approval))

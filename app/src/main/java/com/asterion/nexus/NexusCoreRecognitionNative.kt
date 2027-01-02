@@ -821,6 +821,16 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 .put("features",learned).put("canonicalWrite",false).toString()
         }
 
+    fun ordinaryRasterAdmission(ref:CoreOwnerArtworkAnalysis.Ref,file:File,signal:CancellationSignal,
+                                current:()->Unit):CoreOwnerArtworkAnalysis.OrdinaryRasterAdmission? {
+        if(!ordinaryCurrent(ref))return null
+        signal.throwIfCanceled();current()
+        val actual=try{NexusE08VisualSamples.inspect(file,signal).mime}
+            catch(_:NexusE08VisualSamples.Unsupported){null}
+        current();require(ordinaryCurrent(ref))
+        return CoreOwnerArtworkAnalysis.OrdinaryRasterAdmission(actual)
+    }
+
     fun analyze(ref:CoreOwnerArtworkAnalysis.Ref,original:CoreOwnerArtworkAnalysis.Original,
                 signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result {
         if(ordinaryCurrent(ref)){

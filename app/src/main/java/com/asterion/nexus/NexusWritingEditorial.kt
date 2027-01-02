@@ -43,7 +43,14 @@ internal object NexusWritingEditorial{
 
     class Draft internal constructor(val saved:NexusIntegratedResults.Saved,private val file:File,
                                      val sections:List<E04Writing.Passage>,val scope:String,val memory:List<List<Earlier>> = emptyList(),
-                                     private val observations:List<JSONObject?> = emptyList()){
+                                     private val observations:List<JSONObject?> = emptyList(),
+                                     private val proposals:Map<Int,JSONObject> = emptyMap(),private val proposalBase:File?=null){
+        fun hasProposal(section:Int)=proposals[section]!=null
+        fun proposal(section:Int,signal:CancellationSignal):NexusWritingProposal.Retained{
+            signal.throwIfCanceled();current()
+            val retained=NexusWritingProposal.open(checkNotNull(proposalBase),checkNotNull(proposals[section]),signal::throwIfCanceled)
+            current();return retained
+        }
         private val stamp=file.lastModified()
         private fun current(){
             require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes&&file.lastModified()==stamp){
@@ -116,7 +123,11 @@ internal object NexusWritingEditorial{
             .put("sha256",saved.sha).put("index",index))
         val effective=NexusWritingSequence.effectiveSections(record)
         val memory=effective.mapIndexed{index,row->earlier(row,index)}
-        return Draft(saved,file,List(sections.length()){E04Writing.Passage.read(sections.getJSONObject(it))},scope,memory,effective.map{it.optJSONObject("narrativeObservation")})
+        val proposals=NexusWritingProposal.sources(record)
+        require(proposals.keys.all{it in effective.indices})
+        val proposalBase=saved.project?.let{project->File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(saved.producer+"/"+project))}
+        return Draft(saved,file,List(sections.length()){E04Writing.Passage.read(sections.getJSONObject(it))},scope,memory,
+            effective.map{it.optJSONObject("narrativeObservation")},proposals,proposalBase)
             .also{it.verify(signal)}
     }
 
@@ -232,6 +243,34 @@ internal object NexusWritingEditorial{
             Text("Section ${section+1} of ${draft.sections.size} · ${shown.part+1}/${shown.parts}",
                 style=MaterialTheme.typography.titleSmall)
             Text(shown.text)
+            if(draft.hasProposal(section)){
+                var compare by remember(file.sha,section){mutableStateOf(false)}
+                var proposalPart by remember(file.sha,section){mutableLongStateOf(0)}
+                var retained by remember(file.sha,section){mutableStateOf<NexusWritingProposal.Retained?>(null)}
+                var proposed by remember(file.sha,section){mutableStateOf<NexusWritingProposal.Page?>(null)}
+                var proposalError by remember(file.sha,section){mutableStateOf("")}
+                TextButton(onClick={compare=!compare}){Text(if(compare)"Hide retained proposal" else "Inspect unresolved continuity proposal")}
+                LaunchedEffect(signal,compare,proposalPart){
+                    if(!compare)return@LaunchedEffect
+                    proposed=null;proposalError=""
+                    try{
+                        val exact=retained?:readResultWindow{draft.proposal(section,signal)}.also{retained=it}
+                        proposed=readResultWindow{exact.read(proposalPart,signal::throwIfCanceled)}
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(_:Exception){proposalError="The verified proposal bytes are unavailable. The original section is unchanged."}
+                }
+                if(compare){
+                    Text("Unverified proposal · not applied to the document",style=MaterialTheme.typography.bodySmall)
+                    proposed?.let{candidate->
+                        Text(candidate.text)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            TextButton(enabled=proposalPart>0,onClick={proposalPart--}){Text("Previous proposal page")}
+                            TextButton(enabled=proposalPart+1<candidate.parts,onClick={proposalPart++}){Text("Next proposal page")}
+                        }
+                    }
+                    if(proposalError.isNotBlank())Text(proposalError,style=MaterialTheme.typography.bodySmall)
+                }
+            }
             val citations=draft.memory.getOrNull(section).orEmpty()
             if(citations.isNotEmpty()){
                 var inspect by remember(shown.section,file.sha){mutableStateOf(false)}

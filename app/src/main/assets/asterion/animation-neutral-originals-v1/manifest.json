@@ -1,0 +1,112 @@
+{
+  "schema": "nexus.neutral-animation-originals/1",
+  "originals": [
+    {
+      "work": "Fox",
+      "family": "fox-pixelmannen-tomkranis-asobo-scurest",
+      "credit": "PixelMannen model (CC0, 2014); tomkranis rigging and animation (CC-BY 4.0, 2014); @AsoboStudio and @scurest glTF conversion (CC-BY 4.0, 2017)",
+      "licenses": [
+        "CC0-1.0",
+        "CC-BY-4.0"
+      ],
+      "licenseUrls": [
+        "https://creativecommons.org/publicdomain/zero/1.0/",
+        "https://creativecommons.org/licenses/by/4.0/"
+      ],
+      "rightsSource": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Fox/README.md",
+      "rightsTerms": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Fox/LICENSE.md",
+      "model": {
+        "file": "Fox.glb",
+        "sha256": "d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7",
+        "bytes": 162852
+      },
+      "originalMembers": [
+        {
+          "file": "Fox.glb",
+          "sha256": "d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7",
+          "bytes": 162852,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Fox/glTF-Binary/Fox.glb"
+        }
+      ],
+      "conversion": "original-glb"
+    },
+    {
+      "work": "RiggedFigure",
+      "family": "cesium",
+      "credit": "Cesium (2017), complete original model",
+      "licenses": [
+        "CC-BY-4.0"
+      ],
+      "licenseUrls": [
+        "https://creativecommons.org/licenses/by/4.0/"
+      ],
+      "rightsSource": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/RiggedFigure/README.md",
+      "rightsTerms": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/RiggedFigure/LICENSE.md",
+      "model": {
+        "file": "RiggedFigure.glb",
+        "sha256": "d6be85417d3e256861ee733eea6916093a7af7c79c16366181fd8abcaeb38cf5",
+        "bytes": 50116
+      },
+      "originalMembers": [
+        {
+          "file": "RiggedFigure.glb",
+          "sha256": "d6be85417d3e256861ee733eea6916093a7af7c79c16366181fd8abcaeb38cf5",
+          "bytes": 50116,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/RiggedFigure/glTF-Binary/RiggedFigure.glb"
+        }
+      ],
+      "conversion": "original-glb"
+    },
+    {
+      "work": "SimpleSkin",
+      "family": "marco-hutter",
+      "credit": "Marco Hutter (2017), complete original components",
+      "licenses": [
+        "CC0-1.0"
+      ],
+      "licenseUrls": [
+        "https://creativecommons.org/publicdomain/zero/1.0/"
+      ],
+      "rightsSource": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/SimpleSkin/README.md",
+      "rightsTerms": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/SimpleSkin/LICENSE.md",
+      "model": {
+        "file": "SimpleSkin-derived.glb",
+        "sha256": "7d803097376581e57a933164283232e608a3aa33a15963f116ea17237d022b46",
+        "bytes": 2280
+      },
+      "originalMembers": [
+        {
+          "file": "SimpleSkin.gltf",
+          "sha256": "8d92e9888340eb98e82a65a1f8b037d9a1d9f09e5fd0b6ba6d40fd93700b3239",
+          "bytes": 2386,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/SimpleSkin/glTF/SimpleSkin.gltf"
+        },
+        {
+          "file": "SimpleSkin_geometry.bin",
+          "sha256": "35f0ca6bc07976c0aadc163d4737758989cfcc9870a99800004c4478fe698b63",
+          "bytes": 168,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/SimpleSkin/glTF/SimpleSkin_geometry.bin"
+        },
+        {
+          "file": "SimpleSkin_skinningData.bin",
+          "sha256": "413bc8a8c0da673df767874e6f05f0b00c9261756a08586b9d555bd5535414b5",
+          "bytes": 320,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/SimpleSkin/glTF/SimpleSkin_skinningData.bin"
+        },
+        {
+          "file": "SimpleSkin_inverseBindMatrices.bin",
+          "sha256": "5844ab221cd2ad367420a248f6387b46e5f8498604427730a37ee96b4d4ec599",
+          "bytes": 128,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/SimpleSkin/glTF/SimpleSkin_inverseBindMatrices.bin"
+        },
+        {
+          "file": "SimpleSkin_animation.bin",
+          "sha256": "ff21b1bc3d0abbe53f7665060ec6c22d873b6e85a7669171a2b6b8ae01c39347",
+          "bytes": 240,
+          "sourceUrl": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/SimpleSkin/glTF/SimpleSkin_animation.bin"
+        }
+      ],
+      "conversion": "byte-preserving-buffer-consolidation/1"
+    }
+  ]
+}

@@ -151,6 +151,8 @@ PUBLIC_COURSE_MANIFESTS = {
     "neutral-visual": ("nexus.neutral-visual-public-corpus/1", "bdad7589312e29e52a9afae207051b3184e64fb86387071ec39056ba84326f23", "files"),
     "neutral-sound": ("nexus.neutral-sound-public-corpus/1", "be46009b048bd94f2d08fc17839e950c57749d459d07497e72d88e51d692ca17", "files"),
     "geometry-neutral-originals-v1": ("nexus.neutral-geometry-originals/1", "067e4666c35b074dd46c6e66f5aa48097ad6758d7f667e6b3ca09bca6b1a3922", "originals"),
+    "animation-neutral-originals-v1": ("nexus.neutral-animation-originals/1", "479a4aed8c8be9ec0b1a2860e6274a6190740611798387eb6faf44b53d5ec54b", "originals"),
+    "neutral-voice": ("nexus.neutral-voice-public-corpus/1", "3ffa1ee26f51dba5c4aa17dfa05efa42737ef7ab0cde003ed61448d709f2fda5", "files"),
 }
 PUBLIC_WRITING_COURSES = {
     "writing-neutral-originals-v1.json": ("nexus.neutral-writing-original-course/1", "cc963bf6ee9749e1b3bb0590f3c90e67055ad2b17c2fb702d7d268eaa985a3a3"),
@@ -209,26 +211,64 @@ def public_course_assets(app=APP):
         required = {prefix + "manifest.json": manifest}
         families = set()
         identities = set()
+        source_roster = []
+        speech_roles = {}
         for row in rows:
+            if directory == "animation-neutral-originals-v1":
+                model = row["model"]
+                name = model["file"]
+                family = row["family"]
+                licenses = set(row["licenses"])
+                runtime.require(bool(licenses) and licenses <= {"CC0-1.0", "CC-BY-4.0"} and bool(row["credit"])
+                                and row["rightsSource"].startswith("https://") and row["rightsTerms"].startswith("https://")
+                                and name.lower().endswith(".glb"), "Exact independent public animation authority differs: " + name)
+                members = row["originalMembers"]
+                runtime.require(isinstance(members,list) and members and len({m["file"] for m in members}) == len(members)
+                                and all(m["sourceUrl"].startswith("https://") for m in members),
+                                "Incomplete original animation byte roster: " + name)
+                if row["conversion"] == "original-glb":
+                    runtime.require(len(members) == 1 and all(members[0][field] == model[field] for field in ("file","bytes","sha256")),
+                                    "Original animation model does not match exact source: " + name)
+                    source_roster.extend(members)
+                elif row["conversion"] == "byte-preserving-buffer-consolidation/1":
+                    runtime.require(name not in {m["file"] for m in members} and any(m["file"].lower().endswith(".gltf") for m in members),
+                                    "Derived animation model lost its complete original components: " + name)
+                    source_roster.extend(members)
+                    source_roster.append(model)
+                else:
+                    runtime.require(False,"Unknown public animation byte conversion: " + name)
+            else:
+                name = row["file"]
+                source_roster.append(row)
+                if directory == "neutral-visual":
+                    runtime.require(row["profile"] in {"E01", "E02"} and row["license"] in {"PDM-1.0", "CC0-1.0"},
+                                    "Public visual source authority differs: " + name)
+                    family = (row["profile"], row["family"])
+                elif directory == "neutral-sound":
+                    runtime.require(row["recordingLicense"] == "CC0-1.0" and row["scoreEditionYear"] <= 1931
+                                    and row["scoreReferenceOnly"] is True and row["mime"] == "audio/ogg",
+                                    "Exact independent public sound recording authority differs: " + name)
+                    family = row["composer"]
+                elif directory == "neutral-voice":
+                    runtime.require(row["audioLicense"] in {"CC0-1.0", "CC-BY-4.0"}
+                                    and row["transcriptLicense"] in {"CC-BY-2.0-FR", "source-public-lexical-label"}
+                                    and row["role"] in {"construction", "sealed"} and row["mime"] in {"audio/mpeg", "audio/wav", "audio/x-wav"}
+                                    and all(row[k] for k in ("speakerCredit","transcript","transcriptCredit","audioAttributionUrl","audioLicenseUrl","sourcePage","recordingUrl")),
+                                    "Exact independent public voice attribution or source scope differs: " + name)
+                    family = row["speakerCredit"]
+                    runtime.require(speech_roles.setdefault(family,row["role"]) == row["role"],
+                                    "Voice speaker occurs in both construction and sealed evaluation: " + family)
+                else:
+                    runtime.require(row["license"] == "CC0-1.0" and name.lower().endswith(".glb"),
+                                    "Public geometry source authority differs: " + name)
+                    family = row["family"]
+            runtime.require(directory == "neutral-voice" or family not in families, "Repeated independent public source family: " + name)
+            families.add(family)
+        for row in source_roster:
             name = row["file"]
             runtime.require(name == pathlib.PurePosixPath(name).name and name == pathlib.PureWindowsPath(name).name
                             and name not in identities, "Invalid or repeated public original name: " + name)
             identities.add(name)
-            if directory == "neutral-visual":
-                runtime.require(row["profile"] in {"E01", "E02"} and row["license"] in {"PDM-1.0", "CC0-1.0"},
-                                "Public visual source authority differs: " + name)
-                family = (row["profile"], row["family"])
-            elif directory == "neutral-sound":
-                runtime.require(row["recordingLicense"] == "CC0-1.0" and row["scoreEditionYear"] <= 1931
-                                and row["scoreReferenceOnly"] is True and row["mime"] == "audio/ogg",
-                                "Exact independent public sound recording authority differs: " + name)
-                family = row["composer"]
-            else:
-                runtime.require(row["license"] == "CC0-1.0" and name.lower().endswith(".glb"),
-                                "Public geometry source authority differs: " + name)
-                family = row["family"]
-            runtime.require(family not in families, "Repeated independent public source family: " + name)
-            families.add(family)
             split = row.get("parts")
             parts = split if split is not None else [row]
             runtime.require(isinstance(parts, list) and parts, "No original byte transport parts: " + name)
@@ -257,6 +297,9 @@ def public_course_assets(app=APP):
         if directory == "neutral-visual":
             runtime.require(all(sum(f[0] == profile for f in families) >= 3 for profile in ("E01", "E02")),
                             "Independent public visual profile families are absent")
+        if directory == "neutral-voice":
+            runtime.require(all(sum(value == role for value in speech_roles.values()) >= 2 for role in ("construction","sealed")),
+                            "Independent speaker-separated voice evaluation is absent")
         actual = {prefix + p.relative_to(course).as_posix() for p in course.rglob("*") if p.is_file() or p.is_symlink()}
         runtime.require(actual == set(required), "Unexpected source files in pinned public course: " + directory)
         entries.update(required)

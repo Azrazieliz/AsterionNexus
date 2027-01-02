@@ -91,6 +91,8 @@ internal object NexusCoreAnalysisSelection {
             override fun selected(): CoreOwnerArtworkAnalysis.Selection = nativeRecognition.selection()
             override fun usesNativeRecognition(ref:CoreOwnerArtworkAnalysis.Ref):Boolean =
                 nativeRecognition.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)
+            override fun ordinaryRasterAdmission(ref:CoreOwnerArtworkAnalysis.Ref,file:File,signal:CancellationSignal,current:()->Unit):
+                CoreOwnerArtworkAnalysis.OrdinaryRasterAdmission? = nativeRecognition.ordinaryRasterAdmission(ref,file,signal,current)
             override fun recognitionRoster(ref:CoreOwnerArtworkAnalysis.Ref):String? = nativeRecognition.recognitionRoster(ref)
             override fun reviewedIdentities(ref:CoreOwnerArtworkAnalysis.Ref,values:List<String>):List<CoreOwnerArtworkAnalysis.CanonicalIdentity>? =
                 nativeRecognition.reviewedIdentities(ref,values)

@@ -554,10 +554,35 @@ internal object NexusArtworkPartitions {
                 }
                 if(!db.rawQuery("SELECT 1 FROM animation_role_balance WHERE plan=?",arrayOf(plan.id)).use{it.moveToFirst()}){
                     val eligible=db.rawQuery("SELECT DISTINCT a.root FROM assets a JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND g.eligible=1",arrayOf(plan.id)).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
-                    val groups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
-                        val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,if(id in eligible)NexusGeometryRoleAssignment.ALL else 0,if(r.isNull(1))null else r.getString(1)))
+                    val currentPublicLab=lab?.optInt("curriculumVersion",0)==NexusAnimationLabDataset.VERSION
+                    val named=hashSetOf<String>()
+                    if(currentPublicLab)for((sha,row) in checkNotNull(permitted)){
+                        if(row.getString("source")=="authored-independent-exercise"||row.getString("source")=="independent-public-animation-original"&&row.optBoolean("authoredActionAvailable")){
+                            db.rawQuery("SELECT a.root FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND n.kind='sha' AND n.value=? AND g.eligible=1 LIMIT 1",
+                                arrayOf(plan.id,sha)).use{r->if(r.moveToFirst())named.add(r.getString(0))}
+                        }
+                    }
+                    val observedGroups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
+                        val id=r.getString(0);val mask=if(id !in eligible)0 else if(currentPublicLab)1 or (if(id in named)2 else 0) else NexusGeometryRoleAssignment.ALL
+                        add(NexusGeometryRoleAssignment.Group(id,mask,if(r.isNull(1))null else r.getString(1)))
                     }}}
-                    val assignment=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)
+                    val requested=linkedMapOf<String,MutableSet<String>>()
+                    if(currentPublicLab){
+                        val sources=NexusNeutralAnimationDataset.sources(c);val reservations=NexusNeutralAnimationDataset.reservations(sources)
+                        for(source in sources){
+                            signal.throwIfCanceled();val row=checkNotNull(permitted?.get(source.model.sha))
+                            require(p.same(row.getJSONObject("descriptor"),source.wire)&&row.getString("family")==source.familyGroup()&&row.getString("work")==source.workGroup())
+                            val root=db.rawQuery("SELECT a.root FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node WHERE a.plan=? AND a.grouped=1 AND n.kind='sha' AND n.value=? LIMIT 1",
+                                arrayOf(plan.id,source.model.sha)).use{r->if(r.moveToFirst())r.getString(0)else null}
+                            if(root!=null)requested.getOrPut(root){linkedSetOf()}.add(reservations.getValue(source.model.sha))
+                        }
+                    }
+                    val groups=NexusGeometryRoleAssignment.withReservations(observedGroups,requested)
+                    // Unnamed authored motion contributes actual numerical
+                    // evidence, not an invented semantic instruction. Each
+                    // arm must also retain a genuinely named independent
+                    // target before comparing a generated rig action.
+                    val assignment=NexusGeometryRoleAssignment.solveSubset(groups,if(currentPublicLab)3 else NexusGeometryRoleAssignment.ALL,signal::throwIfCanceled)
                         ?:throw AnimationInsufficientSources(eligible.size)
                     transaction(db){for((id,role)in assignment)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,id));db.execSQL("INSERT INTO animation_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
                 }

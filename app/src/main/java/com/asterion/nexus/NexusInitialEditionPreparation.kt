@@ -30,7 +30,7 @@ internal object NexusInitialEditionPreparation {
             // preparation/FFI path, not InitialAcquisition's JNI availability.
             if(!genesis&&profile !in setOf("E01","E02","E05"))continue
             try {
-                if(profile=="E03"&&NexusSelfTraining.prepareExpandedGeometry(c)){progressed=true;continue}
+                if(profile in setOf("E03","E04")&&NexusSelfTraining.prepareExpandedSpatial(c,profile)){progressed=true;continue}
                 val state=store.firstUse(c,profile)
                 val checkpoint=store.acquisition(c,profile)
                 if(state.pending&&!state.trial&&checkpoint?.optBoolean("complete")==true&&

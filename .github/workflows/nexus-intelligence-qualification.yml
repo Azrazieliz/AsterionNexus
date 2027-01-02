@@ -119,6 +119,14 @@ jobs:
                                   includeTestsMatching '*NexusRawVideoCheckpointTest'
                                   includeTestsMatching '*NexusWritingImpactTest'
                                   includeTestsMatching '*NexusWritingContinuityTest'
+                                  includeTestsMatching '*NexusWritingProposalTest'
+                                  includeTestsMatching '*NexusNeutralAnimationDatasetTest'
+                                  includeTestsMatching '*NexusNeutralVoiceDatasetTest'
+                                  includeTestsMatching '*NexusDownloadV11AgentHttpTest'
+                                  includeTestsMatching '*NexusDownloadV11AdaptiveBookTest'
+                                  includeTestsMatching '*NexusDownloadV11BookCoverageTest'
+                                  includeTestsMatching '*NexusDownloadV11BookLanguageTest'
+                                  includeTestsMatching '*NexusVideoEditionPolicyTest'
                                   includeTestsMatching '*NexusCreatorMethodologyIntelligenceTest'
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
                                   includeTestsMatching '*NexusCreatorLargeProfileTest'
@@ -149,13 +157,23 @@ jobs:
                       if (t.name == 'testDebugUnitTest') t.filter {
                           setFailOnNoMatchingTests(true)
                           includeTestsMatching '*CoreE08InferredImageObservationsTest'
+                          includeTestsMatching '*CoreE08OriginalAdmissionTest'
+                      }
+                  }
+              } else if (p.path == ':rounder' && System.getenv('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101') {
+                  p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { t ->
+                      if (t.name == 'testDebugUnitTest') t.filter {
+                          setFailOnNoMatchingTests(true)
+                          includeTestsMatching '*FgDownloadNetworkTest'
+                          includeTestsMatching '*FgMediaByteWindowTest'
+                          includeTestsMatching '*FgSeekRequestsTest'
                       }
                   }
               }
           }
           GRADLE
           jvm_tasks=(:app:testDebugUnitTest)
-          if [[ "$GITHUB_REF_NAME" == 'dot/nexus-final-consolidation-20270101' ]]; then jvm_tasks+=(:fusion:testDebugUnitTest); fi
+          if [[ "$GITHUB_REF_NAME" == 'dot/nexus-final-consolidation-20270101' ]]; then jvm_tasks+=(:fusion:testDebugUnitTest :rounder:testDebugUnitTest); fi
           gradle --no-daemon --max-workers=1 \
             -Dorg.gradle.jvmargs="-Xmx${NEXUS_SOURCE_HEAP_MIB}m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process \
@@ -171,12 +189,12 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkPackedHeldoutMetricsTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusRawVideoCheckpointTest', 'NexusWritingImpactTest', 'NexusWritingContinuityTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
-              names.add('CoreE08InferredImageObservationsTest')
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkPackedHeldoutMetricsTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusRawVideoCheckpointTest', 'NexusWritingImpactTest', 'NexusWritingContinuityTest', 'NexusWritingProposalTest', 'NexusNeutralAnimationDatasetTest', 'NexusNeutralVoiceDatasetTest', 'NexusDownloadV11AgentHttpTest', 'NexusDownloadV11AdaptiveBookTest', 'NexusDownloadV11BookCoverageTest', 'NexusDownloadV11BookLanguageTest', 'NexusVideoEditionPolicyTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusNeutralVisualDatasetTest', 'NexusNeutralGeometryDatasetTest', 'NexusNeutralSoundDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'CoreE08InferredImageObservationsTest','CoreE08OriginalAdmissionTest','FgDownloadNetworkTest','FgMediaByteWindowTest','FgSeekRequestsTest'})
           ran = set()
           executed = 0
           skipped = 0
-          for file in [f for module in ('app','fusion') for f in Path(module+'/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]:
+          for file in [f for module in ('app','fusion','rounder') for f in Path(module+'/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]:
               root = ET.parse(file).getroot()
               if int(root.get('tests', '0')) > int(root.get('skipped', '0')):
                   ran.add(root.get('name', '').split('.')[-1])
@@ -250,7 +268,7 @@ jobs:
     needs: source-verification
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -322,6 +340,7 @@ jobs:
               vocal_path_respects_repeated_phone_blank_and_reports_actual_margin
               regional_contrast_removes_shared_nuisance_without_amplifying_repeat_noise
               ordinary_semantic_late_duplicate_bridge_merges_votes_and_retains_all_custody
+              weak_semantic_joint_qualification_preserves_fixed_prior_and_excludes_reused_holdout
               ordinary_semantic_pixels_localize_disjoint_marks_and_ignore_misleading_query_metadata
               learned_relative_bank_retains_distinctions_when_isolated_feature_marginals_match
               disputed_artist_partition_reserves_every_possible_artist_and_retains_custody
@@ -357,6 +376,8 @@ jobs:
               overlapping_cubic_positional_weights_retain_authored_tangents_and_step_events
               paired_chart_midpoint_preserves_topology_skin_uv_and_actual_fit_coupling
               uv_aliases_inside_one_component_subdivide_both_original_chart_sides
+              independently_supported_child_pivot_tracks_actual_fitted_skin_without_moving_other_branches
+              repeated_chart_rows_cannot_qualify_their_own_pivot
               cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
               fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
               nonconsecutive_actual_pulse_survives_offbeats_missing_attack_and_exact_recovery
@@ -465,6 +486,14 @@ jobs:
           python3 ../../scripts/check_owner_k02_bundles.py --native-library "$ASTERION_NATIVE_LIBRARY" || status=1
           if (( status != 0 )); then exit "$status"; fi
           echo 'PASS: signed K02 selection, single construction, exact restart and artifact reopening exercised by actual native FFI' >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure exact native source-only visual seed readiness
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nexus-visual-seed-diagnostic"
+          sha=$(sha256sum "$ASTERION_NATIVE_LIBRARY" | cut -d' ' -f1)
+          python3 scripts/check_neutral_visual_native_source.py --native-library "$ASTERION_NATIVE_LIBRARY" --expected-elf-sha256 "$sha" --source-revision "$GITHUB_SHA" --workspace "$RUNNER_TEMP/nexus-visual-seed-diagnostic" --process-memory-mib 1536 --operation-memory-mib 512 2>&1 | tee "$RUNNER_TEMP/nexus-visual-native-source.log"
       - name: Retrieve exact production-composed neutral writing request
         if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' }}
         uses: actions/download-artifact@v4
@@ -521,6 +550,7 @@ jobs:
             ${{ runner.temp }}/nexus-ffi-checks.log
             ${{ runner.temp }}/nexus-neutral-writing-native.log
             ${{ runner.temp }}/nexus-creator-methodology-native.log
+            ${{ runner.temp }}/nexus-visual-native-source.log
             ${{ runner.temp }}/nexus-writer-contrast-baseline.log
             ${{ runner.temp }}/nexus-writer-contrast-candidate.log
           if-no-files-found: ignore

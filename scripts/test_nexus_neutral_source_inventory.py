@@ -27,6 +27,7 @@ with sqlite3.connect(':memory:') as db:
     add('visual','neutral-visual:job','READY',9)
     add('sound','neutral-sound:job','READY',10)
     add('geometry','neutral-geometry:job','READY',12)
+    add('animation','neutral-animation:job','READY',13)
     add('pending','neutral-visual:pending','PENDING',11)
     add('legacy-mixed','normal-legacy','READY',15)
     db.execute('INSERT INTO inventory_entries VALUES(?,?,?)',('legacy-mixed',3,'nexus-neutral-public-geometry'))
@@ -38,7 +39,7 @@ with sqlite3.connect(':memory:') as db:
         plan=' '.join(str(r) for r in db.execute('EXPLAIN QUERY PLAN SELECT id FROM inventory WHERE '+suffix,('nexus','signed','registry','epoch')))
         assert 'inventory_entries_local_only' in plan, plan
     # Exact retained course lookup does not use this discovery exclusion.
-    for key in ('visual','sound','geometry'):
+    for key in ('visual','sound','geometry','animation'):
         assert db.execute('SELECT id FROM inventory WHERE pkg=? AND signer=? AND operation_key=?',('nexus','signed','neutral-'+key+':job')).fetchone()==(key,)
     db.execute("DELETE FROM inventory WHERE id='ordinary'")
     for suffix in queries:
@@ -53,17 +54,17 @@ with sqlite3.connect(':memory:') as db:
     db.execute('CREATE TABLE originals(sha256 TEXT,mime TEXT,byte_length INTEGER,verified_at INTEGER)')
     db.execute('CREATE TABLE publication_staging(sha256 TEXT)')
     db.execute('CREATE TABLE corpus_registry_changes(location_id INTEGER,revision INTEGER)')
-    donors=('local','nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry','nexus-geometry-laboratory','cloud-verified')
+    donors=('local','nexus-neutral-visual-laboratory','nexus-neutral-sound-laboratory','nexus-neutral-public-geometry','nexus-neutral-public-animation','nexus-geometry-laboratory','cloud-verified')
     for id,kind in enumerate(donors,1):
         sha=str(id)*64;db.execute('INSERT INTO locations VALUES(?,?,?,?)',(id,sha,kind,kind))
         db.execute('INSERT INTO originals VALUES(?,?,?,?)',(sha,'model/gltf-binary',72,1))
         db.execute('INSERT INTO corpus_registry_changes VALUES(?,?)',(id,10))
-    assert [r[0] for r in db.execute(ordinary_rows,(0,9,100))]==[1,5]
+    assert [r[0] for r in db.execute(ordinary_rows,(0,9,100))]==[1,6]
     delta=list(db.execute(revision_rows,(0,20)))
-    assert [(r[0],r[1]) for r in delta]==[(1,1),(2,None),(3,None),(4,None),(5,5),(6,None)]
-    for id in (2,3,4):
+    assert [(r[0],r[1]) for r in delta]==[(1,1),(2,None),(3,None),(4,None),(5,None),(6,6),(7,None)]
+    for id in (2,3,4,5):
         kind=donors[id-1]
         exact=db.execute(exact_rows,(str(id),str(id)*64,kind)).fetchone()
         assert exact[0]==id and exact[-1]==kind
         assert db.execute(exact_rows,(str(id),str(id)*64,'local')).fetchone() is None
-print('Exact neutral visual/sound/geometry populations isolated from all ordinary retained, full and delta captures; exact scoped originals remain accessible.')
+print('Exact neutral visual/sound/geometry/animation populations isolated from all ordinary retained, full and delta captures; exact scoped originals remain accessible.')

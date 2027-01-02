@@ -5016,11 +5016,17 @@ object StandaloneRuntime {
                     ReviewProcessing.revision(imageId,input),sha))return mapOf("ok" to true,
                 "status" to "native_learning_duplicate","native_population_acquired" to false,
                 "message" to "Exact original visual acquisition already retained.")
-            val mime = android.graphics.BitmapFactory.Options().also {
-                it.inJustDecodeBounds = true
-                android.graphics.BitmapFactory.decodeFile(file.path,it)
-            }.outMimeType.orEmpty()
-            if (mime !in setOf("image/png","image/jpeg","image/webp")) {
+            // The raw learned route has its own verified static-raster
+            // decoder; the signed native original format contract must not
+            // incorrectly prevent that route from observing other formats.
+            val ordinaryRaster=port.ordinaryRasterAdmission(ref,file,signal,::current)
+            val mime=CoreE08OriginalAdmission.mime(ordinaryRaster){
+                android.graphics.BitmapFactory.Options().also {
+                    it.inJustDecodeBounds = true
+                    android.graphics.BitmapFactory.decodeFile(file.path,it)
+                }.outMimeType
+            }.orEmpty()
+            if (mime.isEmpty()) {
                 if(trainingOnly)return mapOf("ok" to false,"status" to "training_source_undecodable",
                     "message" to "Unsupported training original retained without changing Core filing or Review.")
                 if (retryReview != null) return mapOf("ok" to false, "status" to "unreadable_image",

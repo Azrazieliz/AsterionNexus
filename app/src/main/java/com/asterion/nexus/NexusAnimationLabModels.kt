@@ -13,7 +13,7 @@ internal object NexusAnimationLabModels {
     data class Model(val family:String,val action:String,val rest:ByteArray,val animated:ByteArray,val seconds:Double,val channels:Int)
     data class Clip(val document:JSONObject,val binary:ByteArray)
     data class Channel(val node:Int,val path:String,val times:DoubleArray,val values:List<DoubleArray>)
-    data class Observation(val action:String,val channels:List<Channel>,val duration:Double)
+    data class Observation(val action:String,val channels:List<Channel>,val duration:Double,val sourceRotationNormError:Double=0.0,val sourceOrientationsNormalized:Boolean=false)
     fun reopen(raw:ByteArray):Clip{
         val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
         require(b.int==0x46546c67&&b.int==2&&b.int==raw.size)
@@ -82,7 +82,7 @@ internal object NexusAnimationLabModels {
         return Model(family,action,rest,animated,duration,channels.length())
     }
     /** An independent byte/accessor reader, not the writer's arrays. */
-    fun observe(raw:ByteArray,last:Boolean=false):Observation{
+    fun observe(raw:ByteArray,last:Boolean=false,normalizeAuthoredSource:Boolean=false):Observation{
         val parsed=reopen(raw);val d=parsed.document;val animations=d.getJSONArray("animations");require(animations.length()>0)
         val a=animations.getJSONObject(if(last)animations.length()-1 else 0);val samplers=a.getJSONArray("samplers")
         fun accessor(index:Int,width:Int):List<DoubleArray>{
@@ -96,17 +96,23 @@ internal object NexusAnimationLabModels {
             return List(count){i->DoubleArray(width){k->b.getFloat(offset+i*stride+4*k).toDouble().also{require(it.isFinite())}}}
         }
         val rows=a.getJSONArray("channels");val unique=mutableSetOf<Pair<Int,String>>();val channels=ArrayList<Channel>()
+        var normError=0.0
         for(i in 0 until rows.length()){
             val r=rows.getJSONObject(i);val target=r.getJSONObject("target");val path=target.getString("path");val node=target.getInt("node")
             require(node in 0 until d.getJSONArray("nodes").length()&&unique.add(node to path))
             val width=when(path){"translation"->3;"rotation"->4;else->continue}
             val s=samplers.getJSONObject(r.getInt("sampler"));require(s.optString("interpolation","LINEAR")=="LINEAR")
-            val times=accessor(s.getInt("input"),1).map{it[0]}.toDoubleArray();val values=accessor(s.getInt("output"),width)
-            require(times.size>=2&&values.size==times.size&&times[0]>=0&&times.indices.drop(1).all{times[it]>times[it-1]})
-            if(width==4)require(values.all{abs(it.sumOf{v->v*v}-1)<1e-4})
+            val times=accessor(s.getInt("input"),1).map{it[0]}.toDoubleArray();val rawValues=accessor(s.getInt("output"),width)
+            require(times.size>=2&&rawValues.size==times.size&&times[0]>=0&&times.indices.drop(1).all{times[it]>times[it-1]})
+            val values=if(width==4)rawValues.map{q->
+                val squared=q.sumOf{it*it};require(squared.isFinite()&&squared>0.0)
+                normError=maxOf(normError,abs(squared-1.0))
+                if(normalizeAuthoredSource){val n=sqrt(squared);q.map{it/n}.toDoubleArray()}
+                else q.also{require(abs(squared-1.0)<1e-4)} // generated output stays strict
+            }else rawValues
             channels.add(Channel(node,path,times,values))
         }
-        require(channels.isNotEmpty());return Observation(a.optString("name"),channels,channels.maxOf{it.times.last()})
+        require(channels.isNotEmpty());return Observation(a.optString("name"),channels,channels.maxOf{it.times.last()},normError,normalizeAuthoredSource)
     }
     fun compare(expected:Observation,actual:Observation,rest:Clip):JSONObject{
         require(expected.duration>0&&actual.duration>0)

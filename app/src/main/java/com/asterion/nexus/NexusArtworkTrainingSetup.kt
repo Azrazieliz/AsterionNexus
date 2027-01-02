@@ -85,6 +85,7 @@ internal object NexusArtworkTrainingSetup {
             .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
             .put("source","local-self-laboratory").put("lab",lab).apply{
                 if(profile=="E03")put(NexusNeutralGeometryDataset.APPROVAL,NexusNeutralGeometryDataset.SHA)
+                if(profile=="E04")put(NexusNeutralAnimationDataset.APPROVAL,NexusNeutralAnimationDataset.SHA)
                 // Same previously authorized local exercise scope, not a
                 // newly manufactured owner approval or external corpus grant.
                 autonomousBasis?.let{require(p.sha.matches(it));put("continuation","autonomous-observed-deficit").put("deficitBasis",it)}

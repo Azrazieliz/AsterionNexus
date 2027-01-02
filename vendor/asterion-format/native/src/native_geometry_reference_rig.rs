@@ -10,33 +10,60 @@ fn transform(m:Matrix,v:Point)->Point{std::array::from_fn(|i|m[i][3]+(0..3).map(
 fn direction(m:Matrix,v:Point)->Point{std::array::from_fn(|i|(0..3).map(|k|m[i][k]*v[k]).sum::<f64>())}
 fn square(a:Point)->f64{a.iter().map(|v|v*v).sum()}
 fn matrix(v:&Value)->Option<Matrix>{let a=v.as_array().filter(|a|a.len()==4)?;Some([vector(&a[0]).ok()?,vector(&a[1]).ok()?,vector(&a[2]).ok()?,vector(&a[3]).ok()?])}
-fn noncollinear(samples:&[Sample],parity:usize)->bool{
-    let mut points=samples.iter().skip(parity).step_by(2).map(|s|s.old);
+fn noncollinear(samples:&[Sample])->bool{
+    let mut points=samples.iter().map(|s|s.old);
     let Some(a)=points.next()else{return false};let Some(z)=points.find(|z|*z!=a)else{return false};
     let u=sub(z,a);let length= square(u).sqrt();if !length.is_finite()||length==0.{return false;}
     let u=u.map(|v|v/length);
     points.any(|p|{let v=sub(p,a);let l=square(v).sqrt();if !l.is_finite()||l==0.{return false;}let v=v.map(|n|n/l);
         square([u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]])>f64::EPSILON})
 }
+#[derive(Clone,Copy)]
 struct Sample{old:Point,delta:Point,weight:f64}
+struct PivotFit{shift:Point,prior:[f64;2],next:[f64;2],counts:[usize;2],aliases:usize}
 fn residual(world_inverse:Matrix,sample:&Sample,shift:Point)->f64{square(direction(world_inverse,sub(sample.delta,shift)))}
-fn fit(samples:&[Sample],world_inverse:Matrix,b:&mut Budget,c:&AtomicBool)->Result<Option<(Point,f64,f64,f64,f64)>>{
-    if samples.len()<6||!noncollinear(samples,0)||!noncollinear(samples,1){return Ok(None);}
-    let mut shift=[0.;3];let mut weight=0.;
-    for sample in samples.iter().step_by(2){b.charge(16,c)?;weight+=sample.weight;for i in 0..3{shift[i]+=sample.delta[i]*sample.weight;}}
-    shift=shift.map(|v|v/weight);
-    if shift.iter().any(|v|!v.is_finite())||shift==[0.;3]{return Ok(None);}
-    let mut previous=[0.;2];let mut next=[0.;2];
-    for (i,sample) in samples.iter().enumerate(){b.charge(64,c)?;
-        let old=residual(world_inverse,sample,[0.;3]);let new=residual(world_inverse,sample,shift);
-        // Every observed influenced source point must retain its prior
-        // joint-local offset at least as well. The interleaved heldout
-        // geometry is never used to derive the displacement.
-        if !old.is_finite()||!new.is_finite()||new>old{return Ok(None);}
-        previous[i%2]+=old*sample.weight;next[i%2]+=new*sample.weight;
-    }
-    if previous.iter().chain(&next).any(|v|!v.is_finite())||next[0]>=previous[0]||next[1]>=previous[1]{return Ok(None);}
-    Ok(Some((shift,previous[0],next[0],previous[1],next[1])))
+fn fit(samples:&[Sample],world_inverse:Matrix,b:&mut Budget,c:&AtomicBool)->Result<Option<PivotFit>>{
+    if samples.len()<6{return Ok(None);}
+    b.with_live_scope(|b|{
+        // Mesh rows are not independent physical observations. UV, material
+        // and normal chart aliases at an exact source point share a witness.
+        // Divergent observed displacements at that point cannot justify one
+        // pivot transport. Take the largest genuine influence once.
+        let mut unique=BTreeMap::<[u64;3],Sample>::new();
+        for &sample in samples {b.charge(32,c)?;
+            if !sample.old.iter().chain(&sample.delta).all(|x|x.is_finite())||!sample.weight.is_finite()||sample.weight<=0.{return Ok(None);}
+            let key=sample.old.map(|v|if v==0.{0}else{v.to_bits()});
+            if let Some(prior)=unique.get_mut(&key){if prior.delta!=sample.delta{return Ok(None);}prior.weight=prior.weight.max(sample.weight);}
+            else {b.reserve(128)?;unique.insert(key,sample);}
+        }
+        if unique.len()<6{return Ok(None);}
+        let aliases=samples.len()-unique.len();
+        let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
+        for sample in unique.values(){b.charge(16,c)?;for i in 0..3{lo[i]=lo[i].min(sample.old[i]);hi[i]=hi[i].max(sample.old[i]);}}
+        let spread=sub(hi,lo);if spread.iter().any(|v|!v.is_finite()){return Ok(None);}
+        let axis=(0..3).max_by(|&a,&z|spread[a].total_cmp(&spread[z]).then_with(||z.cmp(&a))).unwrap();
+        let n=unique.len();b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: physical point partition")?)?;
+        let mut points=unique.into_values().collect::<Vec<_>>();
+        b.charge((n as u64).saturating_mul(1+n.ilog2() as u64),c)?;
+        points.sort_unstable_by(|a,z|a.old[axis].total_cmp(&z.old[axis]).then_with(||a.old[(axis+1)%3].total_cmp(&z.old[(axis+1)%3])).then_with(||a.old[(axis+2)%3].total_cmp(&z.old[(axis+2)%3])));
+        let (training,held)=points.split_at(n/2);
+        if !noncollinear(training)||!noncollinear(held){return Ok(None);}
+        let mut shift=[0.;3];let mut weight=0.;
+        for sample in training{b.charge(16,c)?;weight+=sample.weight;for i in 0..3{shift[i]+=sample.delta[i]*sample.weight;}}
+        shift=shift.map(|v|v/weight);
+        if shift.iter().any(|v|!v.is_finite())||shift==[0.;3]{return Ok(None);}
+        let mut prior=[0.;2];let mut next=[0.;2];
+        for (partition,points) in [training,held].into_iter().enumerate(){for sample in points{b.charge(64,c)?;
+            let old=residual(world_inverse,sample,[0.;3]);let new=residual(world_inverse,sample,shift);
+            // Every distinct observed source point must retain its prior
+            // joint-local offsets. The spatial held partition did not derive
+            // the fitted displacement. This is not a measured joint label.
+            if !old.is_finite()||!new.is_finite()||new>old{return Ok(None);}
+            prior[partition]+=old*sample.weight;next[partition]+=new*sample.weight;
+        }}
+        if prior.iter().chain(&next).any(|v|!v.is_finite())||next[0]>=prior[0]||next[1]>=prior[1]{return Ok(None);}
+        Ok(Some(PivotFit{shift,prior,next,counts:[training.len(),held.len()],aliases}))
+    })
 }
 pub(super) fn refine(original:&Value,candidate:&mut Value,support:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if original["componentCoordinates"]!="bind-world"||original["skinConvention"]!="world-joint-times-inverse-bind"||original["matrixConvention"]!="row-major"||
@@ -84,9 +111,9 @@ pub(super) fn refine(original:&Value,candidate:&mut Value,support:&Value,b:&mut 
         }
         let mut offsets=vec![[0.;3];n];let mut reports=Vec::new();
         for j in 0..n{if missing[j]{continue;}
-            if let Some((shift,fit_old,fit_new,held_old,held_new))=fit(&samples[j],source_inverse[j],b,c)?{
-                offsets[j]=shift;reports.push(json!({"joint":j,"shift":shift,"fitSurfaceSamples":(samples[j].len()+1)/2,"heldoutSurfaceSamples":samples[j].len()/2,
-                    "fitJointLocalOffsetSseBefore":fit_old,"fitJointLocalOffsetSseAfter":fit_new,"heldoutJointLocalOffsetSseBefore":held_old,"heldoutJointLocalOffsetSseAfter":held_new}));
+            if let Some(fit)=fit(&samples[j],source_inverse[j],b,c)?{
+                offsets[j]=fit.shift;reports.push(json!({"joint":j,"shift":fit.shift,"fitSurfaceSamples":fit.counts[0],"heldoutSurfaceSamples":fit.counts[1],"collapsedSourcePointAliases":fit.aliases,
+                    "fitJointLocalOffsetSseBefore":fit.prior[0],"fitJointLocalOffsetSseAfter":fit.next[0],"heldoutJointLocalOffsetSseBefore":fit.prior[1],"heldoutJointLocalOffsetSseAfter":fit.next[1]}));
             }
         }
         if reports.is_empty(){return Ok(None);}
@@ -120,7 +147,7 @@ pub(super) fn refine(original:&Value,candidate:&mut Value,support:&Value,b:&mut 
         }
         Ok(Some((json!(updated),json!(inverses),json!({"schema":"asterion.e03-reference-rig-transport/1","joints":reports,
             "unobservedWorldPivotsRetained":true,"jointRotationScaleAndSkinWeightsRetained":true,"maximumPortableBindResidual":max_error,
-            "independentSurfacePointEvidence":true,"heldoutSurfaceSamplesUsedForPivotFit":false,"directJointMeasurementEstablished":false,
+            "independentSurfacePointEvidence":true,"sourcePointSpatialPartition":true,"heldoutSurfaceSamplesUsedForPivotFit":false,"directJointMeasurementEstablished":false,
             "posedDeformationQualityVerified":false}))))
     })?;
     let Some((joints,matrices,report))=result else{return Ok(Value::Null)};
@@ -155,4 +182,47 @@ mod tests{
         differing["components"][0]["vertices"][1][0]=json!(-0.25);
         assert!(refine(&original,&mut differing,&support,&mut b,&c)?.is_null());Ok(())
     }
+    #[test]fn repeated_chart_rows_cannot_qualify_their_own_pivot()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let repeated=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]].into_iter().flat_map(|p|[Sample{old:p,delta:[0.25,0.,0.],weight:1.};2]).collect::<Vec<_>>();
+        // Both old parity partitions would have contained precisely the same
+        // three noncollinear points; no independent held point exists.
+        assert!(fit(&repeated,identity(),&mut b,&c)?.is_none());
+        let mut samples=vec![];for y in [0.,1.,2.,3.] {for x in [0.,1.] {samples.push(Sample{old:[x,y,0.],delta:[0.25,0.,0.],weight:1.});}}
+        let before=fit(&samples,identity(),&mut b,&c)?.unwrap();
+        let duplicates=samples.clone();samples.extend(duplicates);samples.reverse();
+        let after=fit(&samples,identity(),&mut b,&c)?.unwrap();
+        assert_eq!(before.shift,after.shift);assert_eq!(before.counts,after.counts);assert_eq!(before.prior,after.prior);assert_eq!(before.next,after.next);assert_eq!(after.aliases,8);
+        samples[0].delta[0]+=0.125;assert!(fit(&samples,identity(),&mut b,&c)?.is_none());Ok(())
+    }
+    #[test]#[ignore = "requires independent CC0 RobotExpressive source GLB"]
+    fn independently_authored_skin_charts_hold_disjoint_actual_surface_points()->Result<()>{
+        let path=std::env::var("ASTERION_TEST_COMPLEX_MORPH_GLB")?;let bytes=std::fs::read(path)?;let glb=gltf::Gltf::from_slice(&bytes)?;let bin=glb.blob.as_ref().ok_or("source BIN")?;
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<28);let mut admitted=0;let mut rejected=0;let mut aliases=0;let mut fit_count=0;let mut held_count=0;let mut max_error=0f64;
+        for node in glb.nodes().filter(|n|n.skin().is_some()){
+            let skin=node.skin().unwrap();let mesh=node.mesh().ok_or("source skinned geometry")?;let mut groups=BTreeMap::<usize,Vec<Sample>>::new();
+            // Actual geometry positions, primitive charts and skin weights are
+            // independently authored. A controlled constant translation
+            // supplies the test displacement, not a measured pose or body label.
+            let shift=[0.25,-0.125,0.0625];
+            for primitive in mesh.primitives(){let reader=primitive.reader(|_|Some(bin));
+                let positions=reader.read_positions().ok_or("source positions")?;
+                let joints=reader.read_joints(0).ok_or("source joint indices")?.into_u16();
+                let weights=reader.read_weights(0).ok_or("source skin weights")?.into_f32();
+                for ((position,joint),weight) in positions.zip(joints).zip(weights){for (j,w) in joint.into_iter().zip(weight){if w>0.{groups.entry(j as usize).or_default().push(Sample{old:position.map(f64::from),delta:shift,weight:f64::from(w)});}}}
+            }
+            for (j,mut samples) in groups{assert!(j<skin.joints().len());
+                let Some(result)=fit(&samples,identity(),&mut b,&c)? else{rejected+=1;continue;};admitted+=1;
+                aliases+=result.aliases;fit_count+=result.counts[0];held_count+=result.counts[1];
+                max_error=max_error.max(square(sub(result.shift,shift)).sqrt());
+                let duplicate=samples[0];samples.push(duplicate);samples.reverse();
+                let reorder=fit(&samples,identity(),&mut b,&c)?.ok_or("physical sample duplication changed admission")?;
+                assert_eq!(result.shift,reorder.shift);assert_eq!(result.counts,reorder.counts);assert_eq!(result.prior,reorder.prior);assert_eq!(result.next,reorder.next);
+                samples[0].delta[0]+=0.125;assert!(fit(&samples,identity(),&mut b,&c)?.is_none());
+            }
+        }
+        assert!(admitted>0);assert!(aliases>0);assert!(fit_count>0&&held_count>0);assert!(max_error<1e-12);
+        eprintln!("independent authored skin chart geometry: {admitted} admitted joint supports, {rejected} conservatively unqualified, {aliases} original aliased rows, {fit_count} unique fitting points, {held_count} disjoint held points, max imposed translation error {max_error:.12}");Ok(())
+    }
+
 }

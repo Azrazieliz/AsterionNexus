@@ -38,16 +38,23 @@ internal object NexusAnimationLabTrial {
             val start=p.digest(binding.getString("selectionDigest")+role).take(15).toLong(16)%count
             val rows=population.getJSONArray("items");val allowed=(0 until rows.length()).map{rows.getJSONObject(it)}.associateBy{it.getString("sha256")}
             var selected:Triple<Long,JSONObject,JSONObject>?=null;var offset=0L
-            while(offset<count&&selected==null){signal.throwIfCanceled();val ordinal=(start+offset)%count
+            // Prefer a real independently authored named public target in
+            // its reserved arm. Unnamed tracks remain numerical evidence.
+            var publicSelected:Triple<Long,JSONObject,JSONObject>?=null
+            while(offset<count&&publicSelected==null){signal.throwIfCanceled();val ordinal=(start+offset)%count
                 val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
                 val source=checkNotNull(allowed[asset.getString("originalSha256")])
                 require(asset.getString("mime")==NexusGeometryRetained.MIME)
-                if(source.getString("source")=="authored-independent-exercise")selected=Triple(ordinal,asset,source)
-                else require(role=="construction"){"A generated exercise cannot enter an independent development or sealed population"}
+                when(source.getString("source")){
+                    "authored-independent-exercise"->if(selected==null)selected=Triple(ordinal,asset,source)
+                    "independent-public-animation-original"->if(source.optBoolean("authoredActionAvailable"))publicSelected=Triple(ordinal,asset,source)
+                    else->require(role=="construction"){"A generated exercise cannot enter an independent development or sealed population"}
+                }
                 offset++
             }
-            val (ordinal,asset,source)=checkNotNull(selected){"No independent authored exercise in the exact selected population"}
-            val registry=NexusRegistry(c);val item=checkNotNull(registry.findSourceIdentity(NexusAnimationLabDataset.KIND,"device",source.getString("sourceKey")))
+            val (ordinal,asset,source)=checkNotNull(publicSelected?:selected){"No independent authored action exercise in the exact selected population"}
+            val registry=NexusRegistry(c);val kind=if(source.getString("source")=="independent-public-animation-original")NexusNeutralAnimationDataset.KIND else NexusAnimationLabDataset.KIND
+            val item=checkNotNull(registry.findSourceIdentity(kind,"device",source.getString("sourceKey")))
             require(item.sha256==source.getString("sha256")&&item.length==asset.getLong("originalBytes")&&registry.verifyOriginal(item))
             p.copy(source).put("selectionDigest",binding.getString("selectionDigest")).put("partition",role).put("ordinal",ordinal) to registry.original(item)
         }}
@@ -62,7 +69,8 @@ internal object NexusAnimationLabTrial {
             require(output.isFile&&output.length()==cached.getLong("outputBytes")&&sha(output.readBytes())==cached.getString("outputSha256"))
             return Result(cached,output)
         }
-        val expected=NexusAnimationLabModels.observe(original.readBytes());require(expected.action==source.getString("action"))
+        val expected=NexusAnimationLabModels.observe(original.readBytes(),normalizeAuthoredSource=source.getString("source")=="independent-public-animation-original")
+        require(expected.action==source.getString("action")&&expected.action.isNotBlank())
         val rest=NexusAnimationLabDataset.restFile(c,source,signal);val restRaw=rest.readBytes()
         val parsed=NexusAnimationLabModels.reopen(restRaw);require(!parsed.document.has("animations"))
         val restSha=sha(restRaw)

@@ -85,6 +85,9 @@ internal object NexusVoiceLabDataset {
             require(row.getJSONObject("test").getLong("frames")==RATE.toLong())
             if(holdout)sealed.add(row)else construction.add(row)
         }
+        val publicSpeech=NexusNeutralVoiceDataset.prepare(c,dir,excluded,s)
+        construction.addAll(publicSpeech.filter{it.getString("publicRole")=="construction"})
+        sealed.addAll(publicSpeech.filter{it.getString("publicRole")=="sealed"})
         constructionFamilies.forEach{exercise(it,false)};sealedFamilies.forEach{exercise(it,true)}
         val slots=NexusCreatorCurriculum.STEPS-construction.size
         val order=compareByDescending<JSONObject>{it.getDouble("preference")}.thenBy{it.getString("sha256")}
@@ -127,11 +130,12 @@ internal object NexusVoiceLabDataset {
         val availableOwn=bank.selected();val own=availableOwn.take(NexusCreatorCurriculum.STEPS-construction.size)
         construction.addAll(own)
         return JSONObject().put("schema","nexus.voice-lab-population/1").put("construction",JSONArray(construction))
-            .put("sealed",JSONArray(sealed)).put("ownOutputCount",own.size)
+            .put("sealed",JSONArray(sealed)).put("ownOutputCount",own.size).put("publicSpeechFit",publicSpeech.count{it.getString("publicRole")=="construction"}).put("publicSpeechHeld",publicSpeech.count{it.getString("publicRole")=="sealed"})
             .put("correctiveWitnesses",JSONArray(failures)).put("correctiveRoles",NexusVoiceLabFeedback.roles(evidence))
             .put("correctiveFocus",focus?:JSONObject.NULL).put("remainingOwnOutputs",bank.remaining||availableOwn.size>own.size||witnesses.remaining)
     }
     fun open(c:Context,dir:File,row:JSONObject,s:CancellationSignal):File{
+        if(row.has(NexusNeutralVoiceDataset.FIELD))return NexusNeutralVoiceDataset.open(c,dir,row,s)
         val sha=row.getString("sha256");val bytes=row.getLong("bytes")
         val source=row.optJSONObject("receipt")
         val file=if(source==null)File(dir,"$sha.wav")else{
