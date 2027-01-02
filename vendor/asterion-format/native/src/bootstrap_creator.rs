@@ -382,6 +382,24 @@ fn semantic_blueprint_training(request:&Value,b:&mut Budget<'_>)->Result<bool>{
     let lesson=parse(raw.as_bytes(),b)?;
     Ok(matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/2"|"asterion.creator-scoped-construction-lesson/1"))||evidence::is_bundle(&lesson))
 }
+/// Re-lowering a historic signed acquisition must not silently revise its
+/// operation program. Only a signed construction brief carrying the new
+/// independent type declaration opts its direct Blueprint into V2. Inspect
+/// the source brief, never the paired answer or held evaluation values.
+fn structured_type_contract_training(request:&Value,b:&mut Budget)->Result<bool>{
+    let lesson=parse(evidence::construction_lesson(request)?.as_bytes(),b)?;
+    fn declared(row:&Value,b:&mut Budget)->Result<bool>{
+        let brief=parse(nonempty(row,"brief")?.as_bytes(),b)?;
+        Ok(brief["task"]["objective"]["constraints"].get("structuredOutputTypes").is_some())
+    }
+    if evidence::is_bundle(&lesson){
+        for row in lesson["pairs"].as_array().ok_or("E_EVIDENCE: exact Creator construction roster")?{
+            if declared(row,b)?{return Ok(true)}
+        }Ok(false)
+    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/2"|"asterion.creator-scoped-construction-lesson/1")){
+        declared(&lesson,b)
+    }else{Ok(false)}
+}
 // A corrective decode receives the actual structural deficiency alongside
 // the complete original evidence, never an evaluator's expected answer.
 // Reuse this exact expression when retaining the independently reviewed
@@ -409,7 +427,7 @@ fn creator_grounding_context(base:Value,observation:Value)->Value{
     }));
     merge(base,record(json!({"task":merge(task,record(json!({"sourceGroundingDiagnostics":diagnostic})))})))
 }
-fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, structured_sections:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
+fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, structured_sections:bool, typed_sections:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;
     let routed_heads=routing::declarations(em,ids,b)?;
     let compilers: [(&str, &[u8]);6] = [
@@ -459,7 +477,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, struct
         let call=|name:&str,args:Vec<Value>|json!({"op":"call","name":name,"args":args});
         let merge=|a:Value,z:Value|json!({"op":"merge","replace":true,"args":[a,z]});
         let one=|context:Value|{
-            let value_schema=if structured_sections{json!({"op":"creator.structured-section-schema-v1","schema":constant(schema.clone()),"context":context.clone()})}
+            let value_schema=if structured_sections{json!({"op":if typed_sections{"creator.structured-section-schema-v2"}else{"creator.structured-section-schema-v1"},"schema":constant(schema.clone()),"context":context.clone()})}
                 else{constant(schema.clone())};
             json!({"op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({"captured_context":context}))}],
              "body":invocation("construction-window",json!({"context_tensor":get(variable("encoded"),"/context"),"context_mask":get(variable("encoded"),"/mask"),
@@ -786,7 +804,7 @@ pub(super) fn compile(
     let mut ids = heads(&mut em, arch, &lex, b)?;
     ids["owner"] = json!(namespace);
     let catalog = production(&mut em, arch, namespace, &ids, &mut templates, false,b)?;
-    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,false,&lex,usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?,b)?;
+    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,false,false,&lex,usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?,b)?;
     let (studies, roots) = retain(&mut em, observed, &ids, b)?;
     finish::paired(
         em,
@@ -826,9 +844,12 @@ pub(super) fn compile_direct(
     ids["owner"]=json!(namespace);
     let blueprint=semantic_blueprint_training(target.request,b)?;
     let trained=usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?;
-    if blueprint {knowledge_compilers(&mut em,&ids,true,true,&lex,trained,b)?;}
+    if blueprint {
+        let typed=structured_type_contract_training(target.request,b)?;
+        knowledge_compilers(&mut em,&ids,true,true,typed,&lex,trained,b)?;
+    }
     let catalog=production(&mut em,arch,namespace,&ids,&mut templates,blueprint,b)?;
-    if !blueprint {knowledge_compilers(&mut em,&ids,false,false,&lex,trained,b)?;}
+    if !blueprint {knowledge_compilers(&mut em,&ids,false,false,false,&lex,trained,b)?;}
     let (studies,roots)=retain(&mut em,observed,&ids,b)?;
     finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
 }
@@ -839,6 +860,19 @@ pub(super) fn validate_growth(arch:&Value,b:&mut Budget<'_>)->Result<()>{graphs:
 #[cfg(test)]
 mod direct_proposal_tests {
     use super::*;
+    #[test]
+    fn scoped_type_instruction_version_depends_only_on_signed_source_brief()->Result<()> {
+        let stop=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&stop);
+        let brief=json!({"task":{"objective":{"constraints":{"canonicalWrite":false,"ownerWrite":false}}}});
+        let mut typed=brief.clone();typed["task"]["objective"]["constraints"]["structuredOutputTypes"]=json!({"schema":"asterion.creator-structured-output-types/1","profile":"K02","fields":{"arbitrary":"object"}});
+        let request=|lesson:Value|json!({"proposal":{"architecture":{"source":{"ownedAssets":{"initialCreator":{"lessons":{"native-construction":lesson.to_string()}}}}}}});
+        let old=json!({"schema":"asterion.creator-full-construction-lesson/2","brief":brief.to_string(),"answer":typed.to_string()});
+        assert!(!structured_type_contract_training(&request(old),&mut b)?);
+        let new=json!({"schema":"asterion.creator-full-construction-lesson/2","brief":typed.to_string(),"answer":brief.to_string()});
+        assert!(structured_type_contract_training(&request(new),&mut b)?);
+        let bundle=json!({"schema":"asterion.creator-full-construction-bundle/3","pairs":[{"brief":brief.to_string(),"answer":typed.to_string()},{"brief":typed.to_string(),"answer":brief.to_string()}]});
+        assert!(structured_type_contract_training(&request(bundle),&mut b)?);Ok(())
+    }
     #[test]
     fn direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review()->Result<()> {
         let templates:Value=serde_json::from_slice(include_bytes!("bootstrap_creator.json"))?;

@@ -9,8 +9,12 @@ concurrency:
   group: nexus-intelligence-qualification-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
+  # The native-regression marker runs exact Android/native compilation,
+  # focused native regressions and signed FFI reopening without repeating
+  # unchanged long Writer/Creator acquisition studies. Full qualification
+  # and neutral-only qualification retain their original scope.
   source-verification:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-jvm-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-jvm-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]') || contains(github.event.head_commit.message, '[intelligence-native-regression]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -118,6 +122,7 @@ jobs:
                                   includeTestsMatching '*NexusArtworkMatchedCompositionTest'
                                   includeTestsMatching '*NexusVoiceWindowCoverageTest'
                                   includeTestsMatching '*NexusVoiceLibraryFoundationTest'
+                                  includeTestsMatching '*NexusFirstVisualProductionProofTest'
                                   includeTestsMatching '*NexusAdaptiveLearningWorkTest'
                                   includeTestsMatching '*NexusOwnerMethodologyRecoveryTest'
                                   includeTestsMatching '*NexusNeutralVisualAdmissionTest'
@@ -328,7 +333,7 @@ jobs:
           retention-days: 7
   native-source-verification:
     needs: source-verification
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]')) }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-neutral-qualify]') || contains(github.event.head_commit.message, '[intelligence-native-regression]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -357,7 +362,7 @@ jobs:
         run: cargo +1.101.0 check --locked --lib -j1
       - name: Compile the actual native test harness once
         id: native_test_binary
-        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-native-regression]')
         working-directory: vendor/asterion-format/native
         shell: bash
         run: |
@@ -396,6 +401,8 @@ jobs:
               writing_lexical_foundation::tests
               direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review
               structured_sections_preserve_types_scope_and_complete_actual_roster
+              explicit_scoped_output_types_constrain_actual_compiler_grammar_without_held_value
+              scoped_type_instruction_version_depends_only_on_signed_source_brief
               actual_tokenizer_reduces_same_original_structured_context_without_losing_observations
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
               original_cubic_appearance_clip_preserves_actual_binary_law_and_raw_ordinal
@@ -591,7 +598,7 @@ jobs:
           path: ${{ runner.temp }}/nexus-native-ffi
           key: nexus-host-ffi-rust-1.101.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffi_tree.outputs.tree }}
       - name: Exercise authored K02 compiler and signed native task recovery with actual FFI
-        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]') || contains(github.event.head_commit.message, '[intelligence-native-regression]')) }}
         id: ffi_execution
         working-directory: vendor/asterion-format
         shell: bash
@@ -618,13 +625,13 @@ jobs:
           sha=$(sha256sum "$ASTERION_NATIVE_LIBRARY" | cut -d' ' -f1)
           python3 scripts/check_neutral_visual_native_source.py --native-library "$ASTERION_NATIVE_LIBRARY" --expected-elf-sha256 "$sha" --source-revision "$GITHUB_SHA" --workspace "$RUNNER_TEMP/nexus-visual-seed-diagnostic" --process-memory-mib 1536 --operation-memory-mib 512 2>&1 | tee "$RUNNER_TEMP/nexus-visual-native-source.log"
       - name: Retrieve exact production-composed neutral writing request
-        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' }}
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && !contains(github.event.head_commit.message, '[intelligence-native-regression]') }}
         uses: actions/download-artifact@v4
         with:
           name: neutral-writing-source-${{ github.sha }}
           path: ${{ runner.temp }}/neutral-writing-source
       - name: Exercise actual signed neutral Writer acquisition and independent readback
-        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' }}
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && !contains(github.event.head_commit.message, '[intelligence-native-regression]') }}
         shell: bash
         run: |
           set -euo pipefail

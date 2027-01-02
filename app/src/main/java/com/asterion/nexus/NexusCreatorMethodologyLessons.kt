@@ -55,7 +55,11 @@ internal object NexusCreatorMethodologyLessons {
         val context=NexusCreatorTaxonomyLessons.sourceOnlyContext("K02",namespace,
             "Construct a typed methodology proposal preserving the exact observed controls and selection policy.",
             "Read-only source projection; no publication, execution, or inferred unobserved rules.",source,JSONArray(
-                selected.map{key->JSONObject().put("observedRole",key).put("value",semantic.getJSONObject(key))}))
+                selected.map{key->JSONObject().put("observedRole",key).put("value",semantic.getJSONObject(key))}),
+            // This original source adapter accepts JSON objects at these
+            // three exact addresses. Declare the existing caller invariant,
+            // not the observed values, nested keys or held semantic target.
+            outputFieldTypes=sections.associateWith{"object"})
         if(sectionRole!=null)context.getJSONObject("task").put("structuredConstructionScope",JSONObject()
             .put("observedRole",sectionRole).put("originalObservationIndex",sections.indexOf(sectionRole))
             .put("originalObservationCount",sections.size).put("completeOriginalRetainedForGrounding",true)

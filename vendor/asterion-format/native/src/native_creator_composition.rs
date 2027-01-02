@@ -188,6 +188,9 @@ pub(crate) fn compose_document_bridges(fragments:&Value,expected:&Value,context:
 pub(crate) fn structured_section_schema(schema:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structured_sections::section_schema(schema,context,b,c)
 }
+pub(crate) fn structured_section_schema_v2(schema:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structured_sections::section_schema_v2(schema,context,b,c)
+}
 pub(crate) fn partition_structured_sections(context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if let Some(plan)=structured_sections::partition_structured(context,tokenizer,trained,b,c)?{Ok(plan)}else{partition_documents(context,tokenizer,trained,b,c)}
 }

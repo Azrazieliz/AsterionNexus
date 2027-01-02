@@ -94,6 +94,52 @@ pub(super) fn section_schema(schema:&Value,context:&Value,b:&mut Budget,c:&Atomi
     let mut result=schema.clone();result["properties"]["nodes"]["prefixItems"]=json!([object(&["data","derivative"]),object(&[domain]),object(&[role])]);
     Ok(result)
 }
+/// Versioned scoped output-type contract. Older signed V1 instructions
+/// retain address-only grammar. A generic caller may declare the structural
+/// type at an exact role independently of its semantic source value; unknown
+/// roles remain unconstrained. No source observation value or target tree is
+/// examined to choose this type (including object keys, counts or literals).
+pub(super) fn section_schema_v2(schema:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=section_schema(schema,context,b,c)?;
+    let task=&context["task"];let Some(scope)=task.get("structuredConstructionScope")else{return Ok(result)};
+    let objective=&task["objective"];let Some(contract)=objective["constraints"].get("structuredOutputTypes")else{return Ok(result)};
+    if contract.as_object().is_none_or(|v|v.len()!=3)||contract["schema"]!="asterion.creator-structured-output-types/1"||
+        contract["profile"]!=objective["goals"]["profile"]{
+        return Err("E_SCHEMA: exact scoped Creator output-type contract".into())
+    }
+    let fields=contract["fields"].as_object().filter(|v|!v.is_empty()).ok_or("E_SCHEMA: scoped Creator output fields")?;
+    let tag=|kind:&str|match kind{"object"=>Some("o"),"array"=>Some("a"),"string"=>Some("s"),"integer"=>Some("i"),
+        "number"=>Some("n"),"boolean"=>Some("b"),"null"=>Some("z"),_=>None};
+    for (field,kind) in fields{
+        b.charge(field.len() as u64+1,c)?;
+        if field.trim().is_empty()||kind.as_str().and_then(tag).is_none(){return Err("E_SCHEMA: declared Creator output field type".into())}
+    }
+    let role=scope["observedRole"].as_str().ok_or("E_SCHEMA: scoped Creator output role")?;
+    let Some(kind)=fields.get(role)else{return Ok(result)};
+    let expected=tag(kind.as_str().unwrap()).unwrap();
+    let node=&schema["properties"]["nodes"];
+    // Intersect the independently declared type with the *actual* signed
+    // compiler grammar. Do not invent a fresh unconstrained field schema or
+    // weaken its string/numeric/array bounds.
+    let choices=node["items"]["oneOf"].as_array().ok_or("E_SCHEMA: existing compact Creator node alternatives")?;
+    let mut matches=choices.iter().filter(|choice|choice["type"]=="object"&&choice["properties"].as_object()
+        .is_some_and(|properties|properties.len()==1&&properties.contains_key(expected)));
+    let selected=matches.next().ok_or("E_SCHEMA: declared Creator output type conflicts with compiler grammar")?;
+    if matches.next().is_some(){return Err("E_SCHEMA: ambiguous compact Creator type".into())}
+    let prefix=node["prefixItems"].as_array().ok_or("E_SCHEMA: existing compact Creator prefix")?;
+    if prefix.len()>4||prefix.get(3).is_some_and(|existing|existing!=selected){return Err("E_SCHEMA: conflicting Creator field prefix".into())}
+    // Previously constrained address children must remain exact. The root
+    // prefix is narrowed by V1 to the same three known structural rows.
+    let rows=result["properties"]["nodes"]["prefixItems"].as_array().ok_or("E_SCHEMA: scoped Creator address prefix")?;
+    for i in 1..prefix.len().min(3){if prefix[i]!=rows[i]{return Err("E_SCHEMA: conflicting Creator address contract".into())}}
+    let min=node["minItems"].as_u64().unwrap_or(0).max(4);
+    if node["maxItems"].as_u64().is_none_or(|max|max<min){return Err("E_SCHEMA: declared Creator type exceeds compiler extent".into())}
+    let extent=crate::native_program::value_bytes(selected,b.max_bytes,0)?;b.reserve(extent.checked_add(64).ok_or("E_LIMIT: typed Creator field schema")?)?;
+    b.charge(extent.div_ceil(8)+1,c)?;
+    result["properties"]["nodes"]["prefixItems"].as_array_mut().ok_or("E_SCHEMA: scoped Creator type prefix")?.push(selected.clone());
+    result["properties"]["nodes"]["minItems"]=json!(min);
+    Ok(result)
+}
 fn structural_empty(root:&Value)->bool{
     root.as_object().is_some_and(|m|m.len()==11)&&["assertions","mechanisms","objects","relations","uncertainty"].iter().all(|k|root[*k]==json!([]))&&
         ["content","discovery","exports","operations"].iter().all(|k|root[*k]==json!({}))
@@ -169,6 +215,53 @@ pub(super) fn compose_structured(fragments:&Value,expected:&Value,context:&Value
         assert_eq!(json!(recovered),observed);
         let mut malformed=context.clone();malformed["task"]["evidence"][0]["observations"][1]["observedRole"]=json!("surface");
         assert!(partition_structured(&malformed,&tokenizer,400,&mut b,&c)?.is_none());Ok(())
+    }
+    #[test]fn explicit_scoped_output_types_constrain_actual_compiler_grammar_without_held_value()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let variants=[("object","o",json!({"type":"array","items":{"type":"string","maxLength":20},"maxItems":16})),
+            ("array","a",json!({"type":"integer","minimum":0,"maximum":16})),("string","s",json!({"type":"string","maxLength":20})),
+            ("integer","i",json!({"type":"integer"})),("number","n",json!({"type":"number"})),
+            ("boolean","b",json!({"type":"boolean"})),("null","z",json!({"type":"null"}))];
+        let alternatives=variants.iter().map(|(_,tag,rule)|json!({"type":"object","properties":{(*tag):rule}})).collect::<Vec<_>>();
+        // Independent profiles/roles never require one named methodology or
+        // access to the observed value. Test deliberately conflicting source
+        // values; the declared structural type stays identical. A later exact
+        // source-grounding comparison must still reject mismatched values.
+        for (profile,domain) in [("K02","methodology"),("K05","artist"),("K06","motion")]{
+            let root="a".repeat(64);let source=json!({"task":{"objective":{"goals":{"profile":profile},"constraints":{"canonicalWrite":false,"ownerWrite":false}},
+                "evidence":[{"root":root,"sha256":root,"sourceRoot":root,"sourceKind":"authorized-read-only-structured-source","observations":[
+                    {"observedRole":"unfamiliar-role","value":"never-copy-this-source-value"},{"observedRole":"other","value":null}]}]}});
+            let data=super::source(&source,&mut b,&c)?.unwrap();let roster=digest("creator-structured-original-observation-roster/1",&data.row["observations"],&mut b,&c)?;
+            let r=proof(&data,0,&roster,&mut b,&c)?;let local=patch(&data,0,&r);let mut scope=source.clone();
+            for(k,v)in local.as_object().unwrap(){scope["task"][k]=v.clone();}
+            let base=json!({"semanticBlueprintTree":true,"compactNativeTree":true,"knowledgeDomain":domain,"type":"object","properties":{
+                "derivative":{"const":profile},"nodes":{"type":"array","items":{"oneOf":alternatives},"minItems":3,"maxItems":64,"prefixItems":[]}}});
+            let legacy=section_schema(&base,&scope,&mut b,&c)?;assert_eq!(legacy,section_schema_v2(&base,&scope,&mut b,&c)?);
+            for (i,(kind,tag,_)) in variants.iter().enumerate(){
+                scope["task"]["objective"]["constraints"]["structuredOutputTypes"]=json!({"schema":"asterion.creator-structured-output-types/1","profile":profile,"fields":{"unfamiliar-role":kind}});
+                let typed=section_schema_v2(&base,&scope,&mut b,&c)?;
+                assert_eq!(typed["properties"]["nodes"]["prefixItems"][3],alternatives[i]);assert_eq!(typed["properties"]["nodes"]["minItems"],4);
+                assert!(!typed.to_string().contains("never-copy-this-source-value"));
+                let mut other=scope.clone();other["task"]["evidence"][0]["observations"][0]["value"]=json!({"not-a-target":1.0});
+                assert_eq!(typed,section_schema_v2(&base,&other,&mut b,&c)?);
+                let values=[json!({"o":[]}),json!({"a":0}),json!({"s":"different"}),json!({"i":9}),json!({"n":3.25}),json!({"b":true}),json!({"z":null})];
+                for (j,value) in values.iter().enumerate(){
+                    let candidate=json!({"derivative":profile,"nodes":[{"o":["data","derivative"]},{"o":[domain]},{"o":["unfamiliar-role"]},value,{"s":profile}]});
+                    assert_eq!(crate::owned_decode::valid(&candidate,&typed),i==j,"declared {kind} compact tag {tag} vs alternative {j}");
+                }
+            }
+            scope["task"]["objective"]["constraints"]["structuredOutputTypes"]=json!({"schema":"asterion.creator-structured-output-types/1","profile":profile,"fields":{"other":"object"}});
+            assert_eq!(legacy,section_schema_v2(&base,&scope,&mut b,&c)?);
+            scope["task"]["objective"]["constraints"]["structuredOutputTypes"]["fields"]=json!({"unfamiliar-role":"object"});
+            let mut conflict=base.clone();conflict["properties"]["nodes"]["items"]["oneOf"]=json!([alternatives[1]]);
+            assert!(section_schema_v2(&conflict,&scope,&mut b,&c).is_err());
+            conflict=base.clone();conflict["properties"]["nodes"]["maxItems"]=json!(3);
+            assert!(section_schema_v2(&conflict,&scope,&mut b,&c).is_err());
+            scope["task"]["objective"]["constraints"]["structuredOutputTypes"]["profile"]=json!("bad-profile");
+            assert!(section_schema_v2(&base,&scope,&mut b,&c).is_err());
+            // V1 remains unchanged even when a new caller supplies a map.
+            assert_eq!(legacy,section_schema(&base,&scope,&mut b,&c)?);
+        }Ok(())
     }
     #[test]fn structured_sections_preserve_types_scope_and_complete_actual_roster()->Result<()>{
         let root="1".repeat(64);let context=json!({"task":{"objective":{"goals":{"profile":"K02"},"constraints":{"ownerWrite":false,"canonicalWrite":false}},

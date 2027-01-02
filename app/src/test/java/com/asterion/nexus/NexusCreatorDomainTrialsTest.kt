@@ -150,6 +150,10 @@ class NexusCreatorDomainTrialsTest {
                 sectionTargets.getOrPut(role to family){mutableSetOf()}+=targetDigest
                 assertTrue(sectionSources.add(local.getString("sourceSha256")));assertNotEquals(lesson.getString("sourceSha256"),local.getString("sourceSha256"))
                 val localPair=JSONObject(local.getString("pair"));val localTask=localPair.getJSONObject("context").getJSONObject("task")
+                val types=localTask.getJSONObject("objective").getJSONObject("constraints").getJSONObject("structuredOutputTypes")
+                assertEquals("asterion.creator-structured-output-types/1",types.getString("schema"));assertEquals("K02",types.getString("profile"))
+                val declared=types.getJSONObject("fields");assertEquals(setOf("controls","selectionPolicy","integration"),declared.keys().asSequence().toSet())
+                assertTrue(declared.keys().asSequence().all{declared.getString(it)=="object"})
                 val scope=localTask.getJSONObject("structuredConstructionScope");assertEquals(role,scope.getString("observedRole"))
                 assertEquals(ordinal,scope.getInt("originalObservationIndex"));assertEquals(3,scope.getInt("originalObservationCount"))
                 val original=localTask.getJSONArray("evidence").getJSONObject(0);assertEquals(lesson.getString("sourceSha256"),original.getString("root"))
