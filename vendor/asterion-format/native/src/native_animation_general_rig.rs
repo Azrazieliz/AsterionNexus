@@ -2080,6 +2080,43 @@ mod tests{
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
     }
+    #[test]fn composed_dynamic_morph_validates_actual_skinned_faces_and_rejects_new_collapse()->Result<()>{
+        let c=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();
+        // Both actual joints have exact non-singular identity bind maps;
+        // mixed influences are retained so the actual renderer skins the
+        // same morphing positions rather than using a standalone array.
+        j["nodes"][1]=json!({"name":"tip"});j["nodes"][2]=json!({"name":"root","children":[1]});
+        let accessor=j["skins"][0]["inverseBindMatrices"].as_u64().unwrap()as usize;
+        let view=j["accessors"][accessor]["bufferView"].as_u64().unwrap()as usize;
+        let offset=j["bufferViews"][view]["byteOffset"].as_u64().unwrap()as usize;
+        for matrix in 0..2{for column in 0..4{for row in 0..4{
+            let start=offset+matrix*64+(column*4+row)*4;
+            bin[start..start+4].copy_from_slice(&(if column==row{1f32}else{0f32}).to_le_bytes());
+        }}}
+        let start=bin.len();for v in [0f32,0.,0.,-1.,0.,0.,0.,0.,0.]{bin.extend(v.to_le_bytes());}
+        let view=j["bufferViews"].as_array().unwrap().len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":start,"byteLength":36}));
+        let accessor=j["accessors"].as_array().unwrap().len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[-1,0,0],"max":[0,0,0]}));
+        for primitive in j["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!([{"POSITION":accessor}]);}
+        j["meshes"][0]["weights"]=json!([0.]);j["buffers"][0]["byteLength"]=json!(bin.len());
+        let mut b=Numeric::new(1<<28,1<<32);let receiver=crate::owned_codec::pack_glb(&j,&bin,&mut b,&c)?;
+        let glb=gltf::binary::Glb::from_slice(&receiver)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&receiver,&glb.json,bin,None,&mut b,&c)?;
+        let rig=Rig::read(&doc,&meta,bin,&mut b,&c)?;
+        let make=|middle|Track{node:0,path:"weights",width:1,times:vec![0.,0.5,1.],values:vec![0.,middle,0.]};
+        let linear=BTreeSet::from([(0,"weights")]);
+        let donor=append_tracks_checked(&receiver,&doc,&meta,bin,&rig,vec![make(0.)],&linear,&mut b,&c,|_,_,_,_|Ok(()))?;
+        let good=append_tracks_checked(&receiver,&doc,&meta,bin,&rig,vec![make(0.2)],&linear,&mut b,&c,|_,_,_,_|Ok(()))?;
+        let bad=append_tracks_checked(&receiver,&doc,&meta,bin,&rig,vec![make(1.)],&linear,&mut b,&c,|_,_,_,_|Ok(()))?;
+        let(output,report)=motion_composition::compose(&receiver,&donor,&good,3,2,false,&mut b,&c)?;
+        let witness=&report["actualDynamicMorphSampledGeometryChecks"];
+        assert_eq!(witness["status"],"sampled-no-new-collapse");assert_eq!(witness["actualSampledPoses"],5);
+        assert_eq!(witness["comparedOriginalFaceSamples"],10);assert!(witness["minimumCandidateToDonorFaceArea"].as_f64().unwrap()>0.79);
+        let reopened=gltf::binary::Glb::from_slice(&output)?;assert!(reopened.bin.as_deref().unwrap().starts_with(bin));
+        let error=motion_composition::compose(&receiver,&donor,&bad,3,2,false,&mut b,&c).expect_err("actual newly collapsed face must be rejected");
+        assert!(error.to_string().contains("newly collapses actual morph/skin surface face"),"{error}");
+        Ok(())
+    }
     #[test]fn mixed_original_morph_and_skeletal_curves_verify_combined_actual_deformation()->Result<()>{
         let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
         let mut j:Value=serde_json::from_slice(&glb.json)?;let mut bin=glb.bin.as_deref().unwrap().to_vec();

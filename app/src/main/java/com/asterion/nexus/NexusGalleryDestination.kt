@@ -146,22 +146,32 @@ internal fun showNexusGalleryDestination(
 private fun NexusDestinationBand(scope:String,path:String,height:androidx.compose.ui.unit.Dp,open:()->Unit){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
     val pixels by produceState<Bitmap?>(null,scope,path){
-        value=try{runInterruptible(Dispatchers.IO){
-            var after=""
-            while(true){
-                val paths=NexusPreviewPreparation.bannerReadyPaths(context,scope,path,after,64)
-                if(paths.isEmpty())return@runInterruptible null
-                for(row in FgTeraboxSearchIndex.cachedPreparedFolderBanners(context,scope,path,paths)){
-                    val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,row.path,row.size,row.objectId,row.modified,row.checksum)
-                    val bitmap=NexusMediaPreviews.cachedCloudDisk(context,uri,NexusMediaPreviews.bookCover(row.path),
-                        row.size,row.modified,row.objectId,queueMissing=false)
-                    if(bitmap!=null)return@runInterruptible bitmap
-                }
-                after=paths.last()
+        // Destination selection can remain open while the independent
+        // preview worker finishes a previously unprepared directory. Keep
+        // the watcher installed before the first local lookup so no ready
+        // transition can be lost between the scan and waiting for changes.
+        NexusPreviewPreparation.watch(scope,path.trimEnd('/')+"/").use{watch->
+            while(value==null){
+                val observed=watch.version()
+                value=try{runInterruptible(Dispatchers.IO){
+                    var after=""
+                    while(true){
+                        val paths=NexusPreviewPreparation.bannerReadyPaths(context,scope,path,after,64)
+                        if(paths.isEmpty())return@runInterruptible null
+                        for(row in FgTeraboxSearchIndex.cachedPreparedFolderBanners(context,scope,path,paths)){
+                            val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,row.path,row.size,row.objectId,row.modified,row.checksum)
+                            val bitmap=NexusMediaPreviews.cachedCloudDisk(context,uri,NexusMediaPreviews.bookCover(row.path),
+                                row.size,row.modified,row.objectId,queueMissing=false)
+                            if(bitmap!=null)return@runInterruptible bitmap
+                        }
+                        after=paths.last()
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    null
+                }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+                if(value==null)watch.awaitChange(observed)
             }
-            @Suppress("UNREACHABLE_CODE")
-            null
-        }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+        }
     }
     Box(Modifier.fillMaxWidth().height(height).background(NexusVisual.canvas).clickable(onClick=open)){
         pixels?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}

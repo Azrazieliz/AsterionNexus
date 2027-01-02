@@ -45,7 +45,7 @@ internal object NexusArtworkOriginalSelection {
                     val u=left.getJSONObject(j);val v=right.getJSONObject(j)
                     if(u.getInt("index")!=v.getInt("index")||u.getInt("channel")!=v.getInt("channel")||
                         u.optString("observation","absolute")!=v.optString("observation","absolute")||
-                        u.optString("observation","absolute") !in setOf("absolute","source-ring-contrast/1")||
+                        u.optString("observation","absolute") !in setOf("absolute","source-ring-contrast/1","source-ordinal-bracket/1")||
                         u.getDouble("support")!=v.getDouble("support")||u.getDouble("confidence")!=v.getDouble("confidence")||
                         !measured.residual(u.getDouble("distance"),v.getDouble("distance")))return Relation.INCOMPARABLE
                 }

@@ -114,4 +114,29 @@ class NexusE08SubjectAssociationTest {
         NexusE08SubjectAssociation.provisionalGeometry(projection,falseRelation,native)
         assertFalse(falseRelation.getBoolean("localGeometryComplete"))
     }
+    @Test fun exactSpatialRunAttributionMatchesPixelOracleAcrossOverlappingBoxes(){
+        val random=java.util.Random(811902)
+        val width=31;val height=27
+        repeat(96){
+            val actual=BooleanArray(width*height){random.nextInt(7)<3}
+            // Every trial contains a real contiguous run crossing rows.
+            for(i in width*5+4 until width*8+9)actual[i]=true
+            val runs=JSONArray();var i=0
+            while(i<actual.size){if(!actual[i]){i++;continue};val a=i;while(i<actual.size&&actual[i])i++
+                runs.put(JSONArray(listOf(a,i)))}
+            val boxes=List(180){val x=random.nextInt(width);val y=random.nextInt(height)
+                NexusE08SubjectAssociation.Box(x.toLong(),y.toLong(),(1+random.nextInt(width-x)).toLong(),(1+random.nextInt(height-y)).toLong())}
+            val expected=boxes.map{b->actual.indices.count{p->actual[p]&&(p%width).toLong() in b.x until b.x+b.w&&
+                (p/width).toLong() in b.y until b.y+b.h}.toLong()}.toLongArray()
+            val observed=NexusE08SubjectAssociation.intersection(runs,actual.count{it}.toLong(),width.toLong(),height.toLong(),boxes,{})
+            assertArrayEquals(expected,observed)
+        }
+    }
+    @Test fun sparseSubjectSupportDoesNotRequireExpandedSourceOrPerBoxWalk(){
+        val width=1_000_000L;val height=1_000_000L
+        val boxes=List(4096){i->NexusE08SubjectAssociation.Box((i%64)*15000L,(i/64)*15000L,3,3)}
+        val runs=JSONArray(boxes.map{b->JSONArray(listOf(b.y*width+b.x,b.y*width+b.x+2))})
+        val counts=NexusE08SubjectAssociation.intersection(runs,8192L,width,height,boxes,{})
+        assertArrayEquals(LongArray(4096){2},counts)
+    }
 }

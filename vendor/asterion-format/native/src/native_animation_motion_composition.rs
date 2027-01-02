@@ -424,10 +424,24 @@ pub(super) fn compose(raw:&[u8],donor:&[u8],knowledge:&[u8],frames:usize,fps:usi
     let normalized_linear=linear.iter().map(|&(n,p)|(if n==nodes&&expected.iter().any(|t|t.node==usize::MAX&&t.path==p){usize::MAX}else{n},p)).collect::<BTreeSet<_>>();
     let result=append_tracks_named(raw,&doc,&j,bin,&rig,tracks,&linear,b,c,
         |d,z,b,c|exact_readback(d,z,&expected,&normalized_linear,nodes,b,c),"Asterion E04 composed original and K06 motion")?;
+    let dynamic=if morphs.is_empty(){json!({"status":"not-applicable","sampledOnly":true})}else{
+        // This additional independent witness cannot consume an unmetered
+        // complete animated model. Preserve existing editable output when
+        // only the new witness itself is resource-deferred; an observed
+        // actual face collapse still rejects publication.
+        match b.with_live_scope(|b|{
+            let clock=composite_clock(frames,fps,expected.iter(),b,c)?;
+            crate::scene_asset::original_world_guard::sampled_morph_surface_continuation(donor,&result,rig.scene,&morphs,&clock,b,c)
+        }){
+            Ok(value)=>value,
+            Err(e) if e.to_string().starts_with("E_LIMIT")||e.to_string().starts_with("E_RESOURCE_EXHAUSTED")=>json!({"status":"deferred-or-unsupported","reason":e.to_string(),"sampledOnly":true}),
+            Err(e)=>return Err(e),
+        }
+    };
     Ok((result,json!({"schema":"asterion.e04-original-k06-composition/1","frames":frames,"fps":fps,"loop":closed,
         "originalTrackCount":donor_count,"knowledgeTrackCount":knowledge_count,"overlappingTracks":overlap,"distinctTracks":distinct,
         "finalTracks":expected.len(),"actualKnowledgeContribution":contribution,"serializedComposedTrackReadback":true,
-        "actualContinuousCompoundTrajectoryChecks":continuity,"actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
+        "actualContinuousCompoundTrajectoryChecks":continuity,"actualCheckedStaticSkinSamples":skin_checked,"actualCheckedStaticSkinEventAndMidpointSamples":skin_event_checks,"actualDynamicMorphSampledGeometryChecks":dynamic,"dynamicMorphSkinInteractionQualified":false,"independentMotionQualityVerified":false})))
 }
 
 #[cfg(test)]mod tests{

@@ -332,7 +332,7 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
     let core=visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?))
         .and_then(|n|n.checked_add(base.checked_mul(3)?));
     let available=b.limits.work.saturating_sub(b.work);
-    let mut contextual=BTreeSet::new();
+    let mut contextual=BTreeSet::new();let mut ordinal_context=BTreeSet::new();
     if let Some(core)=core.filter(|n|*n<=available){
         let evaluation=if recovery{core}else{estimate.unwrap().0};
         let reserve=if assess{evaluation.checked_add(visible.saturating_mul(1024)).filter(|n|*n<=available).unwrap_or(core).max(core)}else{core};
@@ -345,10 +345,30 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
             // Optional partial silhouettes cannot supersede the complete
             // contextual cycles or independently held geometry. Retain the
             // same raw source-envelope gate for actually applied directions.
+            let mut partial_context=BTreeSet::new();
             if let Some(partial)=context::partial_consensus(parent,references,b)?{
                 let mut protected=recovered.keys().copied().collect::<BTreeSet<_>>();
                 for &i in &contextual{for v in 0..references.len(){protected.insert((i,v));}}
-                context::reconcile(&mut correspondence,&partial,&protected,b)?;
+                partial_context=context::reconcile(&mut correspondence,&partial,&protected,b)?;
+            }
+            // Exact ordering can recover nonlinear positive tones. Never
+            // displace already corroborated full/partial contrast or held
+            // geometry. Rank equality is not absolute appearance agreement.
+            if let Some(order)=context::ordinal_consensus(parent,references,b)?{
+                let mut protected=recovered.keys().copied().collect::<BTreeSet<_>>();
+                for &i in contextual.iter().chain(partial_context.iter()){for v in 0..references.len(){protected.insert((i,v));}}
+                b.charge((parent.support.len()as u64).checked_mul(views).and_then(|n|n.checked_mul(28)).ok_or("E_LIMIT: ordinal protection scan")?,0)?;
+                // The added witness must not replace any existing measured
+                // two-source direction. A single uncorroborated match has
+                // not contributed appearance to the ordinary creation.
+                for i in 0..parent.support.len(){if correspondence.iter().filter(|rows|rows[i].is_some()).count()>=2{
+                    for v in 0..references.len(){protected.insert((i,v));}
+                }}
+                // Same-key agreement at already protected cells is not an
+                // additional calibrated intervention.
+                let mut order=order;
+                for i in 0..parent.support.len(){if (0..references.len()).any(|v|protected.contains(&(i,v))){for rows in &mut order{rows[i]=None;}}}
+                ordinal_context=context::reconcile(&mut correspondence,&order,&protected,b)?;
             }
             Ok(())
         })();
@@ -370,6 +390,11 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
         let needed=if retain{ordinary.checked_add(visible.saturating_mul(1024))}else{Some(ordinary)};
         needed.and_then(|n|n.checked_add(work)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work))
     });
+    let ordinal_work=(ordinal_context.len()as u64).checked_mul(views.saturating_add(1)).and_then(|n|n.checked_mul(c)).and_then(|n|n.checked_mul(256));
+    let ordinal_enabled=ordinal_work.zip(core).is_some_and(|(work,ordinary)|{
+        let needed=if retain{ordinary.checked_add(visible.saturating_mul(1024))}else{Some(ordinary)};
+        needed.and_then(|n|n.checked_add(work)).and_then(|n|n.checked_add(if relative_enabled{relative_work.unwrap_or(0)}else{0})).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work))
+    });
     for i in 0..parent.support.len(){b.check()?;
         let agreed=correspondence.iter().enumerate().filter_map(|(view,rows)|rows[i].map(|(cell,confidence)|(view,cell,confidence))).collect::<Vec<_>>();
         if agreed.len()<2{continue;}
@@ -385,6 +410,18 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
             let range=high-low;
             let mut d=if scale>0.&&range<=scale{(p.clamp(low,high)-p).clamp(-scale,scale)*0.35*(1.-range/scale)*confidence}else{0.};
             let mut interval=(scale>0.&&range<scale).then_some((low,high,scale,false));
+            if ordinal_context.contains(&i){
+                // The source lighting may be nonlinear: the exact ordering
+                // alone never authorizes raw tone or relative-contrast transfer.
+                d=0.;interval=None;
+                if ordinal_enabled{
+                b.charge((agreed.len()as u64+1).checked_mul(256).ok_or("E_LIMIT: local ordinal calibration work")?,0)?;
+                if let Some((lo,hi,parent_scale))=context::ordinal_envelope(parent,k,i,references,&agreed){
+                    d=(p.clamp(lo,hi)-p).clamp(-parent_scale,parent_scale)*0.35*(1.-(hi-lo)/parent_scale)*confidence;
+                    interval=Some((lo,hi,parent_scale,false));
+                }
+                }
+            }
             if interval.is_none()&&relative_enabled&&contextual.contains(&i){
                 // If independent raw appearance disagrees (for instance
                 // due to lighting, color grade or style), transfer only
@@ -410,6 +447,7 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
                 if trust>0.&&strongest.as_ref().is_none_or(|(old,_)|trust>*old){
                     let mut row=json!({"index":i,"channel":k,"low":lo,"high":hi,"scale":scale,"confidence":trust,"witnesses":agreed.iter().map(|(v,j,_)|[*v,*j]).collect::<Vec<_>>()});
                     if relative{row["observation"]=json!("source-ring-contrast/1");}
+                    else if ordinal_context.contains(&i){row["observation"]=json!("source-ordinal-bracket/1");}
                     strongest=Some((trust,row));
                 }
             }}
@@ -508,7 +546,7 @@ impl Field{
     }
 }
 
-fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f64,f64,f64,f64,bool)>>{
+fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f64,f64,f64,f64,&'static str)>>{
     let [w,h]:[usize;2]=serde_json::from_value(raw["grid"].clone())?;
     let n=w.checked_mul(h).ok_or("E_LIMIT: actual local evidence grid")?;
     let a=&raw["assessment"];
@@ -520,10 +558,10 @@ fn validate_intervals(raw:&Value,c:usize,views:usize)->Result<Vec<(usize,usize,f
         let f=|key:&str|row[key].as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: source interval");
         let(lo,hi,scale,trust)=(f("low")?,f("high")?,f("scale")?,f("confidence")?);
         let witnesses:Vec<[usize;2]>=serde_json::from_value(row["witnesses"].clone())?;let mut distinct=BTreeSet::new();
-        let relative=row.get("observation").is_some();
-        if row.as_object().is_none_or(|m|m.len()!=7+usize::from(relative))||relative&&(row["observation"]!="source-ring-contrast/1"||scale!=1.)||
+        let observation=match row.get("observation").map(Value::as_str){None=>"absolute",Some(Some("source-ring-contrast/1"))=>"source-ring-contrast/1",Some(Some("source-ordinal-bracket/1"))=>"source-ordinal-bracket/1",_=>return Err("E_INTEGRITY: unknown local observation".into())};
+        if row.as_object().is_none_or(|m|m.len()!=7+usize::from(observation!="absolute"))||observation=="source-ring-contrast/1"&&scale!=1.||
             lo>hi||scale<=0.||hi-lo>=scale||trust<=0.||trust>1.||witnesses.len()<2||witnesses.iter().any(|[v,j]|*v>=views||*j>=n||!distinct.insert(*v)){return Err("E_EVIDENCE: independent stable local source interval".into());}
-        out.push((i,k,lo,hi,scale,trust,relative));
+        out.push((i,k,lo,hi,scale,trust,observation));
     }Ok(out)
 }
 pub(super) fn assess(raw:&Value,observed:&LocalMap,views:usize,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -531,16 +569,16 @@ pub(super) fn assess(raw:&Value,observed:&LocalMap,views:usize,b:&mut Budget<'_>
     if raw["grid"]!=json!([observed.w,observed.h]){return Err("E_SHAPE: actual candidate local grid".into())}
     let intervals=validate_intervals(raw,observed.c,views)?;
     let mut measured=Vec::new();
-    for &(i,k,lo,hi,scale,trust,relative) in &intervals{
+    for &(i,k,lo,hi,scale,trust,observation) in &intervals{
         b.branch()?;if observed.support[i]<=0.{continue}
-        let v=if relative{
+        let v=if observation=="source-ring-contrast/1"{
             b.charge(64,0)?;
             let Some((v,_))=context::center_contrast(observed,k,i)else{continue};v
         }else{observed.value(k,i)};
         let distance=(v-v.clamp(lo,hi)).abs()/scale;
         if !distance.is_finite(){return Err("E_NUMERIC: local source residual".into())}
         let mut row=json!({"index":i,"channel":k,"support":observed.support[i],"confidence":trust,"distance":distance});
-        if relative{row["observation"]=json!("source-ring-contrast/1");}
+        if observation!="absolute"{row["observation"]=json!(observation);}
         measured.push(row);
     }
     Ok(Some(json!({"schema":"asterion.artwork-k01-local-appearance/1","sourceCells":intervals.len(),"cells":measured,"claimsIdentity":false,"claimsNamedPart":false})))

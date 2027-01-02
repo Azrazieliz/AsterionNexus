@@ -33,17 +33,15 @@ internal object NexusCreatorMethodologyLessons {
             Source(namespace,digest,pin)
         }.sortedBy{it.namespace}
     }
-    internal fun pair(namespace:String,revision:String,fileSha:String,bundleSha:String,observed:JSONObject):JSONObject{
-        require(p.uuid.matches(namespace)&&listOf(revision,fileSha,bundleSha).all(p.sha::matches))
+    internal data class Projection(val raw:String,val source:String,val work:String)
+    internal fun sourceProjection(namespace:String,observed:JSONObject):Projection{
+        require(p.uuid.matches(namespace))
         require(observed.keys().asSequence().toSet()==sections.toSet()&&sections.all{observed.optJSONObject(it)!=null})
         // Exact full observed controls and policies, including zero/X,
         // empty objects, booleans and range values. No taxonomy inference.
         val semantic=JSONObject().apply{sections.forEach{put(it,p.copy(observed.getJSONObject(it)))}}
         val work=p.digest("creator-methodology-source/1:$namespace")
         val source=p.digest(JSONObject().put("work",work).put("semantic",semantic))
-        val receipt=JSONObject().put("schema",SCHEMA).put("namespace",namespace).put("revision",revision)
-            .put("fileSha256",fileSha).put("bundleSourceSha256",bundleSha).put("sourceSemanticSha256",source)
-            .put("ownerWrite",false).put("operationExecuted",false).put("operationalQualityAccepted",false)
         val context=JSONObject().put("task",JSONObject().put("objective",JSONObject().put("profile","K02")
             .put("purpose","Construct a typed methodology proposal preserving the exact observed controls and selection policy."))
             .put("scope","Read-only source projection; no publication, execution, or inferred unobserved rules."))
@@ -54,7 +52,15 @@ internal object NexusCreatorMethodologyLessons {
         for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())
         val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context)
             .put("tree",NexusCreatorTaxonomyLessons.tree("K02",proposal)).toString()
-        return NexusCreatorFullPair.wrap(raw,source,work,p.digest(receipt)).put("methodologyStudyReceipt",receipt)
+        return Projection(raw,source,work)
+    }
+    internal fun pair(namespace:String,revision:String,fileSha:String,bundleSha:String,observed:JSONObject):JSONObject{
+        require(listOf(revision,fileSha,bundleSha).all(p.sha::matches))
+        val projection=sourceProjection(namespace,observed)
+        val receipt=JSONObject().put("schema",SCHEMA).put("namespace",namespace).put("revision",revision)
+            .put("fileSha256",fileSha).put("bundleSourceSha256",bundleSha).put("sourceSemanticSha256",projection.source)
+            .put("ownerWrite",false).put("operationExecuted",false).put("operationalQualityAccepted",false)
+        return NexusCreatorFullPair.wrap(projection.raw,projection.source,projection.work,p.digest(receipt)).put("methodologyStudyReceipt",receipt)
     }
     private fun read(c:Context,source:Source,s:CancellationSignal):JSONObject=NexusKnowledgeQuestions.creatorMethodologyStudy(c,source.pin,s){native->
         fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)

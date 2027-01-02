@@ -55,6 +55,12 @@ class NeutralWritingAcquire {
         for(int i=2;i<=slices;i++)step(dir,spans,key,request,requestProof,i,maximum);
         byte[] progress=read(dir,"progress-"+slices+".json"),proof=read(dir,"progress-"+slices+".sig");
         InitialAcquisition.verifyStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum);
+        // Optional E09 source method holdout is separately signed and enters
+        // only the native read-only comparison, never numerical advance.
+        if(new File(dir,"held-creator.json").isFile()){
+            byte[] held=read(dir,"held-creator.json");
+            write(dir,"comparison.json",InitialAcquisition.evaluateLaboratory(request,requestProof,progress,proof,key.getPublic(),spans,maximum,held,sign(key.getPrivate(),held)));
+        }
         write(dir,"registry.json",InitialAcquisition.inspectFirstStored(request,requestProof,progress,proof,key.getPublic(),spans,maximum));
         byte[] plan;
         try(OutputStream out=new FileOutputStream(new File(dir,"chunks.bin"))){

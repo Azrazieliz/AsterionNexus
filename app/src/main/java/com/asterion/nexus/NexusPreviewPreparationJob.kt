@@ -685,8 +685,17 @@ internal object NexusPreviewPreparation {
         }
         while(SystemClock.elapsedRealtime()<sliceDeadline){
             checkActive(db,j,stop)
-            val rows=db.rawQuery("""SELECT path,revision FROM preview_results WHERE scope=? AND folder=? AND epoch=? AND ready=1 AND path>? ORDER BY path LIMIT 64""",
-                arrayOf(j.scope,j.folder,j.epoch,after)).use{q->buildList{while(q.moveToNext())add(q.getString(0) to q.getLong(1))}}
+            // The banner catalogue also contains positive legacy-adoption
+            // hints, which may have no preview_results row yet. Audit both
+            // bounded indexes with the same durable cursor. A missing hint
+            // must not persist forever merely because no progress receipt
+            // ever existed for that historical derivative.
+            val prefix=j.folder.trimEnd('/')+"/";val upper=prefix.dropLast(1)+"0"
+            val rows=db.rawQuery("""SELECT path,MAX(revision) FROM (
+                SELECT path,revision FROM (SELECT path,revision FROM preview_results WHERE scope=? AND folder=? AND epoch=? AND ready=1 AND path>? ORDER BY path LIMIT 64)
+                UNION ALL SELECT path,-1 AS revision FROM (SELECT path FROM banner_adoptions WHERE scope=? AND path>=? AND path<? AND path>? ORDER BY path LIMIT 64)
+                ) GROUP BY path ORDER BY path LIMIT 64""",
+                arrayOf(j.scope,j.folder,j.epoch,after,j.scope,prefix,upper,after)).use{q->buildList{while(q.moveToNext())add(q.getString(0) to q.getLong(1))}}
             if(rows.isEmpty()){
                 save("",now+24*60*60_000L)
                 return repaired
@@ -698,7 +707,7 @@ internal object NexusPreviewPreparation {
                 // Directory mutations/new exact revisions are owned by the
                 // catalogue delta and explicit removal lanes.
                 var missing=false
-                if(item!=null&&item.revision==revision){
+                if(item!=null&&(revision<0L||item.revision==revision)){
                     val source=source(item)
                     if(source!=null){
                         missing=try{!source.hasDurable(c)}
@@ -710,11 +719,14 @@ internal object NexusPreviewPreparation {
                 checkActive(db,j,stop)
                 db.beginTransactionNonExclusive()
                 try{
-                    if(missing&&item!=null&&index.previewExact(j.generation,path)?.revision==revision){
+                    if(missing&&item!=null&&index.previewExact(j.generation,path)?.revision==item.revision){
                         db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,0,0,'persistent preview integrity repair')",
-                            arrayOf(j.scope,j.folder,path,revision))
-                        outcome(db,j,path,revision,false)
+                            arrayOf(j.scope,j.folder,path,item.revision))
+                        // Adoption is a positive hint only. Do not invent a
+                        // prior counted outcome for an unobserved adoption.
+                        if(revision>=0L)outcome(db,j,path,revision,false)
                         db.execSQL("DELETE FROM banner_adoptions WHERE scope=? AND path=?",arrayOf(j.scope,path))
+                        synchronized(observedBanners){observedBanners.remove(NexusDeferredBannerHints.Hint(j.scope,path).key)}
                         repaired=true
                     }
                     // If interrupted before this commit the exact row is

@@ -271,6 +271,141 @@ pub(super) fn partial_consensus(parent:&LocalMap,references:&[LocalMap],b:&mut B
     Ok(Some(result))
 }
 
+// Compare a complete observed local ordering rather than its absolute
+// contrast. Positive monotone changes, including nonlinear tone curves,
+// preserve order but do not preserve Euclidean or normalized contrast.
+// A 5x5 aperture supplies redundant multi-scale context; the canonical
+// orientation is one of the square-grid symmetries shared across every
+// channel, never a separate convenient orientation per channel.
+const ORDER_SIDE:usize=5;
+const ORDER_AREA:usize=ORDER_SIDE*ORDER_SIDE;
+fn ordinal_key(map:&LocalMap,i:usize)->Option<Vec<u8>>{
+    let (x,y)=(i%map.w,i/map.w);
+    let border=ORDER_SIDE/2;
+    if x<border||y<border||x+border>=map.w||y+border>=map.h{return None;}
+    let cells=std::array::from_fn::<_,ORDER_AREA,_>(|j|(y+j/ORDER_SIDE-border)*map.w+x+j%ORDER_SIDE-border);
+    if cells.iter().any(|&j|map.support[j]<=0.){return None;}
+    let mut ranks=Vec::with_capacity(map.c.checked_mul(ORDER_AREA)?);
+    let mut varied=false;
+    for k in 0..map.c{
+        let values=cells.map(|j|map.value(k,j));
+        if values.iter().any(|x|!x.is_finite()){return None;}
+        // The middle cell is the future appearance target. Exclude it
+        // from the match and leave it genuinely unobserved by calibration.
+        let middle=ORDER_AREA/2;
+        let mut order=(0..ORDER_AREA).filter(|&j|j!=middle).collect::<Vec<_>>();
+        order.sort_unstable_by(|&u,&v|values[u].total_cmp(&values[v]));
+        let mut row=[0u8;ORDER_AREA];row[middle]=u8::MAX;let mut rank=0;
+        for (n,&j) in order.iter().enumerate(){
+            // Equal numeric values, including signed zero, have the same
+            // rank. Never let a tie invent a positional identity.
+            if n>0&&values[j]!=values[order[n-1]]{rank=n as u8;varied=true;}
+            row[j]=rank;
+        }
+        ranks.extend(row);
+    }
+    if !varied{return None;}
+    let mut best=None::<Vec<u8>>;
+    for swap in [false,true]{for fx in [false,true]{for fy in [false,true]{
+        let permutation=std::array::from_fn::<_,ORDER_AREA,_>(|j|{
+            let (mut u,mut v)=(j%ORDER_SIDE,j/ORDER_SIDE);
+            if swap{std::mem::swap(&mut u,&mut v);}
+            if fx{u=ORDER_SIDE-1-u;}if fy{v=ORDER_SIDE-1-v;}
+            v*ORDER_SIDE+u
+        });
+        let trial=ranks.chunks_exact(ORDER_AREA).flat_map(|row|permutation.iter().map(|&j|row[j])).collect::<Vec<_>>();
+        if best.as_ref().is_none_or(|old|trial<*old){best=Some(trial);}
+    }}}
+    best
+}
+
+/// Learn a bounded monotone source-to-current appearance relation from
+/// surrounding observed cells. Neither source nor current center enters
+/// the fit. Under the already-qualified equal order, the source center's
+/// two adjacent observed values bracket its value in the current tone.
+/// Independent source brackets must overlap. This retains the current
+/// view's light/material envelope instead of copying a differently lit
+/// source or assuming an affine calibration across different pictures.
+pub(super) fn ordinal_envelope(parent:&LocalMap,k:usize,i:usize,references:&[LocalMap],seen:&[(usize,usize,f64)])->Option<(f64,f64,f64)>{
+    let collect=|map:&LocalMap,index:usize|->Option<Vec<f64>>{
+        let (x,y)=(index%map.w,index/map.w);let border=ORDER_SIDE/2;
+        if x<border||y<border||x+border>=map.w||y+border>=map.h{return None;}
+        let mut values=Vec::with_capacity(ORDER_AREA-1);
+        for yy in y-border..=y+border{for xx in x-border..=x+border{
+            let j=yy*map.w+xx;if map.support[j]<=0.{return None;}if j==index{continue;}
+            let v=map.value(k,j);if !v.is_finite(){return None;}values.push(v);
+        }}values.sort_unstable_by(f64::total_cmp);Some(values)
+    };
+    if seen.len()<2{return None;}
+    let p=collect(parent,i)?;
+    let span=p[p.len()-1]-p[0];if !span.is_finite()||span<=0.{return None;}
+    let normalized=p.iter().map(|&v|(v-p[0])/span).collect::<Vec<_>>();
+    let mean=normalized.iter().sum::<f64>()/normalized.len()as f64;
+    let scale=span*libm::sqrt(normalized.iter().map(|v|(v-mean).powi(2)).sum::<f64>()/normalized.len()as f64);
+    if !scale.is_finite()||scale<=0.{return None;}
+    let(mut low,mut high)=(f64::NEG_INFINITY,f64::INFINITY);
+    for &(view,j,_) in seen{
+        let source=&references[view];let v=source.value(k,j);let z=collect(source,j)?;
+        if !v.is_finite()||v<z[0]||v>z[z.len()-1]{return None;}
+        // Equal ties must agree with the parent rank. Exact order keys
+        // already constrain them, but enforce here independently so this
+        // operation cannot be reused with arbitrary unqualified pairs.
+        if p.windows(2).zip(z.windows(2)).any(|(a,b)|(a[0]==a[1])!=(b[0]==b[1])){return None;}
+        let l=z.partition_point(|&x|x<=v).checked_sub(1)?;
+        let r=z.partition_point(|&x|x<v);
+        low=low.max(p[l.min(r)]);high=high.min(p[l.max(r)]);
+    }
+    (low.is_finite()&&high.is_finite()&&low<=high&&high-low<scale).then_some((low,high,scale))
+}
+
+/// An exact ordinal signature must be unique in every participating
+/// view. All links share the identical key, so all reference cycles close
+/// by construction. No duplicate or partly observed signature is usable.
+/// Unlike a dense all-pairs search, indexing scales with observed cells.
+/// This is only an additional observed correspondence, not an identity,
+/// anatomical label or learned semantic assertion.
+pub(super) fn ordinal_consensus(parent:&LocalMap,references:&[LocalMap],b:&mut Budget<'_>)->Result<Option<Vec<Matches>>>{
+    if references.len()<2||parent.w<ORDER_SIDE||parent.h<ORDER_SIDE{return Ok(None);}
+    let maps=std::iter::once(parent).chain(references).collect::<Vec<_>>();
+    let n=parent.support.len()as u64;let c=parent.c as u64;let views=maps.len()as u64;
+    if maps.iter().any(|m|m.w!=parent.w||m.h!=parent.h||m.c!=parent.c){return Err("E_SHAPE: ordinal reference agreement".into());}
+    let estimate=(||->Option<(u64,u64)>{
+        let rows=n.checked_mul(views)?;
+        let key=c.checked_mul(ORDER_AREA as u64)?;
+        let depth=u64::from(n.max(1).ilog2()+1);
+        // Rank sorting, eight orientations, tree traversal, collision
+        // checking and complete witness output are accounted before use.
+        let work=rows.checked_mul(key.checked_mul(32u64.checked_add(depth.checked_mul(4)?)?)?.checked_add(128)?)?;
+        let bytes=rows.checked_mul(key.checked_mul(3)?.checked_add(256)?)?.checked_add(rows.checked_mul(48)?)?.checked_add(4096)?;
+        Some((work,bytes))
+    })();
+    let Some((work,bytes))=estimate else{return Ok(None);};
+    let reconcile=n.checked_mul(views).and_then(|v|v.checked_mul(128)).ok_or("E_LIMIT: ordinal witness reconciliation")?;
+    if work.checked_add(reconcile).is_none_or(|v|v>b.limits.work.saturating_sub(b.work))||bytes>b.limits.memory_bytes{return Ok(None);}
+    b.charge(work,0)?;
+    let mut fields=Vec::<BTreeMap<Vec<u8>,Option<usize>>>::new();
+    for map in maps{
+        let mut index=BTreeMap::new();
+        for i in 0..map.support.len(){
+            if i%map.w==0{b.check()?;}
+            if let Some(key)=ordinal_key(map,i){index.entry(key).and_modify(|p|*p=None).or_insert(Some(i));}
+        }
+        fields.push(index);
+    }
+    let mut result=vec![vec![None;parent.support.len()];references.len()];
+    for (key,index) in &fields[0]{
+        b.check()?;
+        let Some(i)=*index else{continue};
+        let seen=fields.iter().enumerate().skip(1).filter_map(|(v,field)|Some((v,field.get(key)?.as_ref()?))).collect::<Vec<_>>();
+        if seen.len()<2{continue;}
+        // Exact rank equality with uniqueness is a correspondence
+        // witness, not a calibrated probability. Actual appearance
+        // still needs the existing independent raw-envelope gate.
+        for (v,j) in seen{result[v-1][i]=Some((*j,1.));}
+    }
+    Ok(Some(result))
+}
+
 /// A corroborated contextual assignment may replace a per-view nearest
 /// point (whose global whitening can depend on occlusion). Never overwrite
 /// an independently fitted geometric chart or allow the same reference cell
@@ -556,4 +691,72 @@ mod tests{
         assert!(count(&unrelated)*4<count(&before));
         Ok(())
     }
+    #[test]fn indexed_ordinal_cycles_keep_nonlinear_tone_correspondence_and_abstain_on_ambiguous_support()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:1_300_000_000,..Default::default()},&cancel);
+        let (p,_)=synthetic(47123,0);let(mut a,at)=synthetic(47123,1);let(mut z,zt)=synthetic(47123,2);
+        let tone=|map:&mut LocalMap,exponent:f64|{
+            let n=map.support.len();
+            for k in 0..map.c{for i in 0..n{if map.support[i]>0.{map.values[k*n+i]=libm::pow(1.+map.values[k*n+i].abs(),exponent);}}}
+        };
+        tone(&mut a,3.8);tone(&mut z,0.27);
+        let order=ordinal_consensus(&p,&[a.clone(),z.clone()],&mut b)?.unwrap();
+        let mut good=0;for i in 0..p.support.len(){if let(Some((a,_)),Some((z,_)))=(order[0][i],order[1][i]){
+            assert_eq!(Some(a),at[i]);assert_eq!(Some(z),zt[i]);good+=1;
+        }}assert!(good>=15,"only {good} jointly qualified nonlinear tone observations");
+        let mut hidden=a.clone();for i in 0..hidden.support.len(){if hidden.support[i]==0.{for k in 0..hidden.c{let n=hidden.support.len();hidden.values[k*n+i]=1e8+i as f64;}}}
+        assert_eq!(order,ordinal_consensus(&p,&[hidden,z.clone()],&mut b)?.unwrap());
+        let(other,_)=synthetic(923,2);
+        let unrelated=ordinal_consensus(&p,&[a.clone(),other],&mut b)?.unwrap();
+        assert!(unrelated.iter().all(|rows|rows.iter().all(Option::is_none)));
+        let mut repeated=p.clone();for k in 0..repeated.c{for y in 0..repeated.h{for x in 0..repeated.w{let n=repeated.support.len();repeated.values[k*n+y*repeated.w+x]=x as f64+y as f64;}}}
+        let duplicates=ordinal_consensus(&repeated,&[repeated.clone(),repeated.clone()],&mut b)?.unwrap();
+        assert!(duplicates.iter().all(|rows|rows.iter().all(Option::is_none)));
+        let mut tiny=Budget::new(crate::operative::Limits{work:400,..Default::default()},&cancel);
+        assert!(ordinal_consensus(&p,&[a,z],&mut tiny)?.is_none());Ok(())
+    }
+
+    #[test]fn ordinal_calibration_learns_monotone_brackets_from_neighbors_without_target_leakage()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:1_300_000_000,..Default::default()},&cancel);
+        let(p,_)=synthetic(47123,0);let(mut a,at)=synthetic(47123,1);let(mut z,zt)=synthetic(47123,2);
+        for(map,exponent)in [(&mut a,3.8),(&mut z,0.27)]{let n=map.support.len();for k in 0..map.c{for i in 0..n{if map.support[i]>0.{map.values[k*n+i]=libm::pow(1.+map.values[k*n+i].abs(),exponent);}}}}
+        let src=[a,z];let order=ordinal_consensus(&p,&src,&mut b)?.unwrap();
+        let mut count=0;
+        for i in 0..p.support.len(){let(Some((a,_)),Some((z,_)))=(order[0][i],order[1][i])else{continue};
+            assert_eq!(Some(a),at[i]);assert_eq!(Some(z),zt[i]);let seen=[(0,a,1.),(1,z,1.)];
+            for k in 0..p.c{let Some((lo,hi,scale))=ordinal_envelope(&p,k,i,&src,&seen)else{continue};let target=p.value(k,i);
+                assert!(lo<=target&&target<=hi,"target was not in independently learned bracket");
+                let mut retake=p.clone();retake.values[k*p.support.len()+i]=target+3.*scale;
+                assert_eq!(ordinal_key(&p,i),ordinal_key(&retake,i));
+                assert_eq!(Some((lo,hi,scale)),ordinal_envelope(&retake,k,i,&src,&seen));
+                let observed=retake.value(k,i);let next=observed+(observed.clamp(lo,hi)-observed).clamp(-scale,scale)*0.35*(1.-(hi-lo)/scale);
+                assert!((next-target).abs()<(observed-target).abs());count+=1;
+            }
+        }assert!(count>=20,"only {count} independently bracketed centers");Ok(())
+    }
+
+    #[test]fn ordinary_plan_carries_independently_calibrated_directions_and_reopenable_evidence()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,..Default::default()},&cancel);
+        let (original,_)=synthetic(47123,0);let(mut a,at)=synthetic(47123,1);let(mut z,zt)=synthetic(47123,2);
+        let n=original.support.len();let mut candidate=original.clone();
+        for (x,y) in [(7,6),(12,6),(7,11),(12,11)]{for k in 0..candidate.c{candidate.values[k*n+y*candidate.w+x]+=4.;}}
+        for(map,exponent)in [(&mut a,3.8),(&mut z,0.27)]{for k in 0..map.c{for i in 0..n{if map.support[i]>0.{map.values[k*n+i]=libm::pow(1.+map.values[k*n+i].abs(),exponent);}}}}
+        for map in [&mut candidate,&mut a,&mut z]{let total=map.support.iter().sum::<f64>();for k in 0..map.c{let m=(0..n).map(|i|map.support[i]*map.values[k*n+i]).sum::<f64>()/total;map.moments.mean[k]=m;map.moments.spread[k]=libm::sqrt((0..n).map(|i|map.support[i]*(map.values[k*n+i]-m).powi(2)).sum::<f64>()/total);}}
+        let src=[a,z];let plan=super::super::plan_assessed(&src,&candidate,&mut b)?;
+        let field=super::super::Field::parse(&plan,candidate.c,2)?;assert_eq!(field.grid(),(candidate.w,candidate.h));
+        let mut adjusted=candidate.clone();let mut changed=0;let mut error=0.;let mut next_error=0.;
+        for row in plan["assessment"]["cells"].as_array().unwrap(){if row["observation"]!="source-ordinal-bracket/1"{continue;}
+            let i=row["index"].as_u64().unwrap()as usize;let k=row["channel"].as_u64().unwrap()as usize;
+            assert_eq!(row["witnesses"],serde_json::json!([[0,at[i].unwrap()],[1,zt[i].unwrap()]]));
+            if let Some(delta)=plan["cells"].as_array().unwrap().iter().find(|r|r["index"]==row["index"]){
+                let d=delta["delta"][k].as_f64().unwrap();if d==0.{continue;}
+                let target=original.value(k,i);let value=candidate.value(k,i);error+=(value-target).powi(2);next_error+=(value+d-target).powi(2);
+                adjusted.values[k*n+i]+=d;changed+=1;
+            }
+        }
+        let before=super::super::assess(&plan,&candidate,2,&mut b)?.unwrap();let after=super::super::assess(&plan,&adjusted,2,&mut b)?.unwrap();
+        assert_eq!(before["sourceCells"],after["sourceCells"]);
+        assert!(changed>0&&next_error<error,"ordinary calibrated directions: {changed}, true error {error}->{next_error}");
+        println!("ordinary calibrated directions: {changed}, true held-center squared error {error}->{next_error}");Ok(())
+    }
+
 }

@@ -27,6 +27,7 @@ public final class NexusDocumentComprehension {
             String value=Objects.requireNonNull(text(section));for(int start=0;start<value.length();){int end=(int)Math.min((long)value.length(),start+8192L);
                 if(end<value.length()&&Character.isHighSurrogate(value.charAt(end-1)))end--;target.accept(value.substring(start,end));start=end;}
         }
+        default boolean structuredEvidence(int first,int last,Consumer<NexusDocumentComprehensionCore.Evidence> target,CancellationSignal stop)throws Exception{return false;}
         default void verify()throws Exception{}
     }
     private static long grant(){Runtime rt=Runtime.getRuntime();long free=rt.maxMemory()-(rt.totalMemory()-rt.freeMemory());return Math.max(16384L,Math.min(free/12,rt.maxMemory()/24));}
@@ -36,7 +37,8 @@ public final class NexusDocumentComprehension {
         if(first<0||last<first||last>=count)throw new IOException("The selected section is not in this exact document projection.");return new int[]{first,last};
     }
     private static void scan(SectionProvider source,int first,int last,Consumer<NexusDocumentComprehensionCore.Evidence> receive,CancellationSignal signal)throws Exception{
-        source.verify();for(int i=first;i<=last;i++){
+        source.verify();if(source.structuredEvidence(first,last,receive,signal)){source.verify();signal.throwIfCanceled();return;}
+        for(int i=first;i<=last;i++){
             signal.throwIfCanceled();String title=Objects.requireNonNull(source.title(i)),qualification=Objects.requireNonNull(source.coverage(i));
             // Even readable sections containing no text count toward scope.
             receive.accept(new NexusDocumentComprehensionCore.Evidence(new NexusDocumentComprehensionCore.Anchor(i,title,"",0,0,qualification),null));

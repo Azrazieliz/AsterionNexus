@@ -67,6 +67,13 @@ class NexusArtworkOriginalSelectionTest {
             selector.identity(observed(.1,null),parent))
         assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
             selector.identity(observed(.1,"source-ring-contrast/1",false),parent))
+        val ordinal=observed(.4,"source-ordinal-bracket/1")
+        assertEquals(NexusArtworkOriginalSelection.Relation.IMPROVED,
+            selector.identity(observed(.2,"source-ordinal-bracket/1"),ordinal))
+        assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
+            selector.identity(observed(.1,"source-ring-contrast/1"),ordinal))
+        assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
+            selector.identity(observed(.1,null),ordinal))
         assertEquals(NexusArtworkOriginalSelection.Relation.INCOMPARABLE,
             selector.identity(observed(.1,"unknown"),observed(.4,"unknown")))
     }

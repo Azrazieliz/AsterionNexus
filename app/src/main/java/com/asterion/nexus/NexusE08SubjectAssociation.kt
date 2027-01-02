@@ -25,8 +25,12 @@ internal object NexusE08SubjectAssociation {
      * source pixel runs and an Android raw source-coordinate rectangle.
      * Full rows are calculated analytically, never expanded per pixel. */
     fun intersection(runs:JSONArray,expected:Long,width:Long,height:Long,boxes:List<Box>,check:()->Unit,integrity:java.security.MessageDigest?=null):LongArray{
-        val counts=LongArray(boxes.size)
-        checkedRuns(runs,expected,width,height,check,integrity){a,z->countRun(a,z,width,boxes,counts)}
+        return intersection(runs,expected,width,height,BoxIndex(boxes,width,height),check,integrity)
+    }
+    private fun intersection(runs:JSONArray,expected:Long,width:Long,height:Long,index:BoxIndex,check:()->Unit,
+                             integrity:java.security.MessageDigest?):LongArray{
+        val counts=LongArray(index.size)
+        checkedRuns(runs,expected,width,height,check,integrity){a,z->index.countRun(a,z,counts,check)}
         return counts
     }
     private fun checkedRuns(runs:JSONArray,expected:Long,width:Long,height:Long,check:()->Unit,
@@ -47,19 +51,60 @@ internal object NexusE08SubjectAssociation {
         }
         require(total==expected)
     }
-    private fun countRun(a:Long,z:Long,width:Long,boxes:List<Box>,counts:LongArray){
-        for(j in boxes.indices){
-            val box=boxes[j]
-            val start=maxOf(a,Math.multiplyExact(box.y,width));val end=minOf(z,Math.multiplyExact(box.y+box.h,width))
-            if(end<=start)continue
-            val first=start/width;val last=(end-1)/width
-            fun inRow(row:Long):Long{
-                val origin=row*width
-                return (minOf(end-origin,box.x+box.w)-maxOf(start-origin,box.x)).coerceAtLeast(0)
+    /** A single immutable spatial index for every candidate rectangle of
+     * this source, reused across all signed subjects and union streams.
+     * A row-major run is exactly one, two or three disjoint rectangles;
+     * test only intersecting AABB branches, never every aperture for every
+     * source run or an image-sized expanded mask. Overlapping candidate
+     * rectangles retain independent exact counts and original ordering.
+     * Bounds and accumulated areas remain checked at full 64-bit precision.
+     */
+    private class BoxIndex(boxes:List<Box>,private val width:Long,height:Long){
+        private data class Node(val bounds:Box,val item:Int=-1,val left:Node?=null,val right:Node?=null)
+        private val entries=boxes.toList()
+        val size get()=entries.size
+        init{
+            require(width>0&&height>0)
+            Math.multiplyExact(width,height)
+            for(b in entries)require(b.x>=0&&b.y>=0&&b.w>0&&b.h>0&&Math.addExact(b.x,b.w)<=width&&Math.addExact(b.y,b.h)<=height)
+        }
+        private fun enclosure(ids:List<Int>):Box{
+            var x=Long.MAX_VALUE;var y=Long.MAX_VALUE;var right=0L;var bottom=0L
+            for(i in ids){val b=entries[i];x=minOf(x,b.x);y=minOf(y,b.y);right=maxOf(right,b.x+b.w);bottom=maxOf(bottom,b.y+b.h)}
+            return Box(x,y,right-x,bottom-y)
+        }
+        private fun build(ids:MutableList<Int>):Node?{
+            if(ids.isEmpty())return null
+            val b=enclosure(ids)
+            if(ids.size==1)return Node(b,ids.single())
+            if(b.w>=b.h)ids.sortWith(compareBy<Int>{entries[it].x+entries[it].w/2}.thenBy{it})
+            else ids.sortWith(compareBy<Int>{entries[it].y+entries[it].h/2}.thenBy{it})
+            val mid=ids.size/2
+            return Node(b,left=build(ids.subList(0,mid)),right=build(ids.subList(mid,ids.size)))
+        }
+        private val tree=build(entries.indices.toMutableList())
+        private fun rectangle(x:Long,y:Long,w:Long,h:Long,counts:LongArray,check:()->Unit){
+            if(w<=0||h<=0)return
+            var visits=0
+            fun visit(node:Node?){
+                if(node==null)return
+                if(++visits%256==0)check()
+                val b=node.bounds
+                val dx=minOf(x+w,b.x+b.w)-maxOf(x,b.x)
+                val dy=minOf(y+h,b.y+b.h)-maxOf(y,b.y)
+                if(dx<=0||dy<=0)return
+                if(node.item>=0){
+                    val i=node.item;counts[i]=Math.addExact(counts[i],Math.multiplyExact(dx,dy));require(counts[i]<=b.area)
+                }else{visit(node.left);visit(node.right)}
             }
-            val amount=if(first==last)inRow(first)else Math.addExact(Math.addExact(inRow(first),inRow(last)),Math.multiplyExact(last-first-1,box.w))
-            counts[j]=Math.addExact(counts[j],amount)
-            require(counts[j]<=box.area)
+            visit(tree)
+        }
+        fun countRun(a:Long,z:Long,counts:LongArray,check:()->Unit){
+            val first=a/width;val last=(z-1)/width;val start=a%width
+            if(first==last){rectangle(start,first,z-a,1,counts,check);return}
+            rectangle(start,first,width-start,1,counts,check)
+            rectangle(0,first+1,width,last-first-1,counts,check)
+            rectangle(0,last,(z-1)%width+1,1,counts,check)
         }
     }
     /** The union of multiple immutable native-region RLE streams. One
@@ -85,7 +130,7 @@ internal object NexusE08SubjectAssociation {
             flush();require(data.filePointer==Math.addExact(start,bytes))
             streams.add(Cursor(start,data.filePointer))
         }
-        fun counts(width:Long,boxes:List<Box>,check:()->Unit):LongArray{
+        fun counts(index:BoxIndex,check:()->Unit):LongArray{
             val queue=PriorityQueue<Cursor>(compareBy<Cursor>{it.a}.thenBy{it.z})
             val readBuffer=java.nio.ByteBuffer.allocate(16)
             fun next(cursor:Cursor){
@@ -95,7 +140,7 @@ internal object NexusE08SubjectAssociation {
                 cursor.next=data.filePointer;queue.add(cursor)
             }
             for(cursor in streams){check();next(cursor)}
-            val counts=LongArray(boxes.size)
+            val counts=LongArray(index.size)
             var active=false;var begin=0L;var end=0L;var work=0L
             while(queue.isNotEmpty()){
                 if(work++%256L==0L)check()
@@ -103,9 +148,9 @@ internal object NexusE08SubjectAssociation {
                 next(cursor)
                 if(!active){begin=a;end=z;active=true}
                 else if(a<=end){end=maxOf(end,z)}
-                else{countRun(begin,end,width,boxes,counts);begin=a;end=z}
+                else{index.countRun(begin,end,counts,check);begin=a;end=z}
             }
-            if(active)countRun(begin,end,width,boxes,counts)
+            if(active)index.countRun(begin,end,counts,check)
             return counts
         }
         override fun close(){try{data.close()}finally{file.delete()}}
@@ -258,6 +303,7 @@ internal object NexusE08SubjectAssociation {
         if(candidates.isEmpty())return
         val boxes=candidates.map{it.second}.distinct()
         val boxIndices=boxes.withIndex().associate{it.value to it.index}
+        val spatial=BoxIndex(boxes,width,height)
         val support=List(boxes.size){mutableListOf<Support>()}
         val seen=hashSetOf<String>()
         for(i in 0 until groups.length()){
@@ -287,13 +333,13 @@ internal object NexusE08SubjectAssociation {
                     hash.update(NexusCorpusProtocol.utf8("e08-signed-source-runs/1:$source:$height:$width:$region:$count:"))
                     if(union!=null){union.add(runs,count,width,height,check,hash);proofs+=RegionProof(region,NexusCorpusProtocol.hex(hash.digest()))}
                     else{
-                        val values=intersection(runs,count,width,height,boxes,check,hash)
+                        val values=intersection(runs,count,width,height,spatial,check,hash)
                         val proof=NexusCorpusProtocol.hex(hash.digest())
                         for(k in values.indices)if(values[k]>0)support[k].add(Support(i,identity,region,values[k],proof))
                     }
                 }
                 if(union!=null){
-                    val values=union.counts(width,boxes,check)
+                    val values=union.counts(spatial,check)
                     for(k in values.indices)if(values[k]>0)support[k].add(Support(i,identity,-1,values[k],
                         NexusCorpusProtocol.digest(unionProof(source,extent,identity,boxes[k],values[k],proofs)),proofs))
                 }

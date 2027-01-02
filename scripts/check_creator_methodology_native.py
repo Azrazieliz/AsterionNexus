@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Optional first-detail E09 native acquisition/held-out numeric proof from
+actual owner-provided compiled K02 controls and selection relationships.
+No APK, phone, owner credentials or unsupported learned-competence claim.
+Export is produced by NexusCreatorMethodologyIntelligenceTest using the exact
+production course composer; the other seven roles are analytic exercises.
+"""
+from __future__ import annotations
+import argparse, gzip, hashlib, json, math, os, shutil, struct, subprocess, sys, tempfile, time, uuid
+from pathlib import Path
+from check_neutral_writing_native import NativeLibrary,ROOT,FILES,sha,load,need
+
+def canonical(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+def run(export,library):
+    identities=load(export/"source-identities.json")
+    request_raw=(export/"request.json").read_bytes();request=json.loads(request_raw)
+    hold_raw=(export/"held-creator.json").read_bytes();hold=json.loads(hold_raw)
+    need(request["profile"]==hold["profile"]=="E09" and request["schema"]=="asterion.initial-native-acquisition/2", "Wrong exact Creator source")
+    need(request["authority"]["partition"]=="construction" and request["authority"]["learningAllowed"] is True and not request["authority"]["sealedTruth"],"Wrong acquisition scope")
+    need(hold["authority"]["partition"]=="sealed" and not hold["authority"]["learningAllowed"] and hold["authority"]["sealedTruth"],"Holdout must remain sealed")
+    need(set(request["authority"]["originals"]).isdisjoint(hold["authority"]["originals"]),"Original overlap")
+    base=ROOT/"app/src/main/assets/nexus-owner-methodologies"
+    roster={r["namespace"]:r for r in load(base/"manifest.json")["packages"]}
+    for key in ("construction","held"):
+        receipt=identities[key];namespace=receipt["namespace"]
+        need(receipt["schema"]=="nexus.test-owner-compiled-methodology-source/1" and not receipt["ownerSignedCarrierClaim"] and not receipt["ownerWrite"],"Test source must not manufacture owner authority")
+        need((sha(("creator-methodology-holdout/1:"+namespace).encode())[0] in "0123")== (key=="held"),"Held family partition changed")
+        row=roster[namespace];raw=gzip.decompress(b"".join((base/c["asset"]).read_bytes() for c in row["chunks"]))
+        need(sha(raw)==receipt["compiledSha256"]==row["sha256"],"Exact original source changed")
+        compiled=json.loads(raw);root=compiled["records"]["objects"][compiled["exports"]["asterion.profile"]["object"]]["payload"]["data"]["methodology"]
+        fields={s:root[s] for s in ("controls","selectionPolicy","integration")}
+        pair=json.loads(identities[key+"Pair"]);tree=pair["tree"]
+        def decode(i):
+            n=tree["nodes"][i];need(n["id"]==i,"Invalid typed source tree")
+            if n["kind"]=="object":return {r["key"]:decode(r["value"]) for r in n["entries"]}
+            if n["kind"]=="array":return [decode(j) for j in n["items"]]
+            return None if n["kind"]=="null" else n["value"]
+        need(decode(tree["root"])["data"]["methodology"]==fields,"Projection modified authored data")
+        need({r["observedRole"]:r["value"] for r in pair["context"]["evidence"][0]["observations"]}==fields,"Actual source context changed")
+        source=receipt["sourceSemanticSha256"]
+        need(pair["context"]["evidence"][0]["sourceRoot"]==source,"Source pin changed")
+        if key=="held":need(source.encode() not in request_raw,"Held source leaked into acquisition")
+        else:need(source.encode() in request_raw,"Actual source absent from acquired request")
+    plan=request["proposal"]["acquisition"];maximum=request["authority"]["maximumStorageBytes"]
+    steps,stride=plan["steps"],plan["checkpoint_every"]
+    need(steps>0 and stride>0 and steps%stride==0 and len(request["samples"])==len(hold["samples"])==8,"Incomplete eight-role acquisition")
+    provider=NativeLibrary(library)
+    for suffix in ("stored0","genesis0","laboratoryEvaluate0"):
+        need(hasattr(provider._lib,"Java_org_asterion_runtime_InitialAcquisition_"+suffix),"Missing host native acquisition/holdout symbol")
+    with tempfile.TemporaryDirectory(prefix="nexus-real-k02-creator-") as name:
+        job=request["job"];need(str(uuid.UUID(job))==job,"Invalid job identity")
+        work=Path(name)/"nexus-creator-components"/job;(work/"spans").mkdir(parents=True)
+        libs=Path(name)/"lib";libs.mkdir();(libs/"libasterion_store.so").symlink_to(provider.path)
+        (work/"request.json").write_bytes(request_raw);(work/"held-creator.json").write_bytes(hold_raw)
+        for row in request["samples"]:
+            digest=row["sampleSha256"];need(len(digest)==64 and all(c in "0123456789abcdef" for c in digest),"Invalid sample digest")
+            f=export/"spans"/f"sample-{digest}.json";raw=f.read_bytes()
+            need(sha(raw)==digest and len(raw)==row["sampleBytes"],"Acquired actual sample changed")
+            need(json.loads(raw)["evidence"]==row["evidence"] and json.loads(raw)["stage"]==row["stage"],"Sample authority changed")
+            (work/"spans"/f.name).write_bytes(raw)
+        javac,java=shutil.which("javac"),shutil.which("java");need(javac and java,"Host JDK required")
+        classes=work/"classes";classes.mkdir();source=work/"NeutralWritingAcquire.java"
+        source.write_bytes((ROOT/"scripts/neutral_writing_acquire.java.txt").read_bytes())
+        subprocess.run([javac,"-d",str(classes),str(FILES/"native/android/src/org/asterion/runtime/InitialAcquisition.java"),str(source)],check=True)
+        elapsed=[]
+        for phase in ("first","resume"):
+            started=time.monotonic()
+            subprocess.run([java,"-Xmx2g",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(steps//stride),str(maximum)],check=True)
+            elapsed.append(time.monotonic()-started)
+        previous=None;total_work=0
+        for index in range(1,steps//stride+1):
+            raw=(work/f"progress-{index}.json").read_bytes();progress=json.loads(raw)
+            need(progress["checkpoint"]["step"]==index*stride and progress["previousSha256"]==previous and progress["requestSha256"]==sha(request_raw),"Numerical resume changed source")
+            need(progress["complete"]==(index==steps//stride) and progress["acquisitionPerformed"] and not progress["accepted"] and not progress["qualityVerified"],"Incorrect acquisition authority")
+            previous=sha(raw);total_work+=progress["work"]
+        registry=load(work/"registry.json");parameters=sum(math.prod(d["shape"]) for d in registry["manifest"]["parameters"].values())
+        need(registry["checkpointSha256"]==previous and registry["productionSourceBound"] and progress["movedParameters"] and progress["gradientMovement"],"No real acquired source-bound parameter movement")
+        comparison=load(work/"comparison.json")
+        need(comparison["schema"]=="asterion.local-laboratory-comparison/1" and comparison["requestSha256"]==sha(request_raw) and comparison["checkpointSha256"]==previous and comparison["holdoutSha256"]==sha(hold_raw),"Wrong independent observation")
+        need(not comparison["heldoutConsumedByOptimizer"] and not comparison["canonicalWrite"],"Sealed source authority leak")
+        before,after=comparison["before"],comparison["after"]
+        need(len(before)==len(after)==len(hold["samples"]) and all(math.isfinite(x) for x in before+after),"Incomplete actual heldout loss roster")
+        roles=[r["stage"] for r in hold["samples"]]
+        print(json.dumps({"scope":"actual owner-compiled K02 control/selection source plus seven analytic roles","androidJNIQualified":False,
+            "generalCompetenceQualified":False,"modelRevision":registry["modelRevision"],"constructionSource":identities["construction"],"heldSource":identities["held"],
+            "acquiredValues":parameters,"rawFloat32Bytes":parameters*4,"tensorCount":registry["parameterCount"],"numericalSteps":steps,"totalObservedWork":total_work,
+            "hostAcquisitionAndComparisonSeconds":sum(elapsed),"sourceWorkspaceBytes":sum(p.stat().st_size for p in (work/"spans").iterdir() if p.is_file()),
+            "roles":[{"stage":r,"before":a,"after":z,"improved":z<a} for r,a,z in zip(roles,before,after)],"loweredPlanProfile":load(work/"plan.json")["profile"]},sort_keys=True),flush=True)
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--export",required=True,type=Path);parser.add_argument("--native-library",default=os.environ.get("ASTERION_NATIVE_LIBRARY"))
+    args=parser.parse_args();need(args.native_library,"Fresh exact native host library required");run(args.export.resolve(strict=True),args.native_library)
