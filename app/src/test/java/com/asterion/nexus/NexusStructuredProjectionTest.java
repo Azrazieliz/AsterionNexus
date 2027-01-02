@@ -169,6 +169,18 @@ public final class NexusStructuredProjectionTest {
         assertEquals(raw.indexOf("4"),size.source().offset());
         assertEquals("true",get(rows,"/options/window/\"literal.dot\"",Kind.BOOLEAN).value());
     }
+    @Test public void duplicateSemanticInlineTomlKeysDoNotCreateMisleadingChildren()throws Exception{
+        for(String invalid:new String[]{"{a=1, \"a\"=2}","{a.b=1, a=2}","{a=1, a.b=2}","{a=1, \"\\u0061\"=2}"}){
+            var rows=parse(Format.TOML,"options = "+invalid+"\nnext = true\n");
+            assertEquals(invalid,get(rows,"/options",Kind.EXPRESSION).value());
+            assertFalse(rows.stream().anyMatch(x->x.path().startsWith("/options/")&&x.kind()==Kind.NUMBER));
+            assertEquals("true",get(rows,"/next",Kind.BOOLEAN).value());
+        }
+        var valid=parse(Format.TOML,"options={a.x=1, \"a\".y=2}\n");
+        assertEquals("1",get(valid,"/options/a/x",Kind.NUMBER).value());
+        assertEquals("2",get(valid,"/options/\"a\"/y",Kind.NUMBER).value());
+        assertEquals("a.x",get(valid,"/options/a/x",Kind.FIELD).value());
+    }
     @Test public void largeMultilineValueExactSourceRemainsReadable()throws Exception{
         String body="line = [ignored] 😀\r\n".repeat(220000);
         String raw="body = \'\'\'\n"+body+"\'\'\'\nnext = 4\n";

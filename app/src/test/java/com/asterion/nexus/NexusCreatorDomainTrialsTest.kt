@@ -93,4 +93,52 @@ class NexusCreatorDomainTrialsTest {
         }
         assertEquals(0,broken.getInt("passed"))
     }
+    @Test fun exactAuthoredMethodologyControlsProduceSeparatedReconstructibleLessons() {
+        val root=listOf(java.io.File("src/main/assets/nexus-owner-methodologies"),
+            java.io.File("app/src/main/assets/nexus-owner-methodologies")).first{it.isDirectory}
+        val packages=JSONObject(java.io.File(root,"manifest.json").readText()).getJSONArray("packages")
+        val p=NexusCorpusProtocol
+        val workByFamily=mutableMapOf<Boolean,MutableSet<String>>()
+        val sourceByFamily=mutableMapOf<Boolean,MutableSet<String>>()
+        for(i in 0 until packages.length()){
+            val packageRow=packages.getJSONObject(i);val chunks=packageRow.getJSONArray("chunks")
+            val stream=java.io.SequenceInputStream(java.util.Collections.enumeration((0 until chunks.length()).map{j->
+                java.io.File(root,chunks.getJSONObject(j).getString("asset")).inputStream() as java.io.InputStream
+            }))
+            val bytes=java.util.zip.GZIPInputStream(stream).use{it.readBytes()}
+            assertEquals(packageRow.getString("sha256"),p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)))
+            val payload=JSONObject(bytes.toString(Charsets.UTF_8));val id=payload.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val authored=payload.getJSONObject("records").getJSONObject("objects").getJSONObject(id)
+                .getJSONObject("payload").getJSONObject("data").getJSONObject("methodology")
+            val observed=JSONObject().apply{for(section in listOf("controls","selectionPolicy","integration"))put(section,authored.getJSONObject(section))}
+            val namespace=packageRow.getString("namespace");val family=NexusCreatorMethodologyLessons.reserved(namespace)
+            // Test pins identify disposable source projection only, not a
+            // signed installed carrier; production independently reopens it.
+            val pin="a".repeat(64);val file="b".repeat(64)
+            val lesson=NexusCreatorMethodologyLessons.pair(namespace,pin,file,packageRow.getString("sha256"),observed)
+            val receipt=lesson.getJSONObject("methodologyStudyReceipt")
+            assertFalse(receipt.getBoolean("ownerWrite"));assertFalse(receipt.getBoolean("operationExecuted"))
+            assertFalse(receipt.getBoolean("operationalQualityAccepted"));assertEquals(p.digest(receipt),lesson.getString("receiptSha256"))
+            val tree=JSONObject(lesson.getString("pair")).getJSONObject("tree");val nodes=tree.getJSONArray("nodes")
+            fun decode(index:Int):Any?{val node=nodes.getJSONObject(index);assertEquals(index,node.getInt("id"));return when(node.getString("kind")){
+                "object"->JSONObject().apply{val entries=node.getJSONArray("entries");for(j in 0 until entries.length()){
+                    val entry=entries.getJSONObject(j);put(entry.getString("key"),decode(entry.getInt("value")))} }
+                "array"->JSONArray().apply{val items=node.getJSONArray("items");for(j in 0 until items.length())put(decode(items.getInt(j)))}
+                "null"->JSONObject.NULL
+                else->node.get("value")
+            }}
+            val reconstructed=(decode(tree.getInt("root")) as JSONObject).getJSONObject("data").getJSONObject("methodology")
+            assertTrue(p.same(observed,reconstructed));assertEquals("K02",tree.getString("derivative"))
+            workByFamily.getOrPut(family){mutableSetOf()}+=lesson.getString("workSha256")
+            sourceByFamily.getOrPut(family){mutableSetOf()}+=lesson.getString("sourceSha256")
+            val changed=p.copy(observed);changed.getJSONObject("selectionPolicy").put("testOnlyCorrection",false)
+            val successor=NexusCreatorMethodologyLessons.pair(namespace,pin,file,packageRow.getString("sha256"),changed)
+            assertEquals(lesson.getString("workSha256"),successor.getString("workSha256"))
+            assertNotEquals(lesson.getString("sourceSha256"),successor.getString("sourceSha256"))
+        }
+        assertEquals(9,workByFamily.values.sumOf{it.size});assertEquals(9,sourceByFamily.values.sumOf{it.size})
+        assertTrue(workByFamily.getValue(true).intersect(workByFamily.getValue(false)).isEmpty())
+        assertTrue(sourceByFamily.getValue(true).intersect(sourceByFamily.getValue(false)).isEmpty())
+    }
+
 }

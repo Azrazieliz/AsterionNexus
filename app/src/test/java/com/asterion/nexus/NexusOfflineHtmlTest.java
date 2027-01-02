@@ -148,6 +148,17 @@ public class NexusOfflineHtmlTest {
         assertFalse(text.toString().contains("color:red"));assertTrue(text.toString().contains("Diagram internals"));
     }
 
+    @Test public void passiveAnalysisUsesAuthoredAlternativesButNotUrlsOrScripts()throws Exception{
+        String source="<p>Measured river flow</p><figure><img src='private/report.png' ALT='Section A &amp; B: 14.2 m³/s' alt='false duplicate' /><figcaption>Observed after rain.</figcaption></figure>"
+            +"<template><img alt='inactive hidden'></template><script>window.fake='<img alt=notEvidence>';</script><img alt=diagram><img src='secret.png'>";
+        StringBuilder text=new StringBuilder();NexusHtmlTextStream.projectEvidence(new StringReader(source),text::append);
+        assertTrue(text.toString().contains("[Authored image alternative: Section A & B: 14.2 m³/s]"));
+        assertTrue(text.toString().contains("Observed after rain."));assertTrue(text.toString().contains("[Authored image alternative: diagram]"));
+        for(String absent:new String[]{"private/report.png","false duplicate","inactive hidden","notEvidence","secret.png"})assertFalse(text.toString().contains(absent));
+        StringBuilder ordinary=new StringBuilder();NexusHtmlTextStream.project(new StringReader(source),ordinary::append);
+        assertFalse(ordinary.toString().contains("Authored image alternative"));
+    }
+
     @Test public void exactFileAliasesProjectOnlyArchivedResourcesAndRetainOriginal()throws Exception{
         String html="<base href='file:///C:/saved/pages/'><link rel=stylesheet href='file:///C:/saved/css/site.css'>"
             +"<img src='file:///C:/saved/media/diagram.svg?rev=1'><img src='file:///private/missing.png'>"

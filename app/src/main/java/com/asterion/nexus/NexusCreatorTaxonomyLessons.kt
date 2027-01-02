@@ -13,7 +13,8 @@ internal object NexusCreatorTaxonomyLessons {
     private val p=NexusCorpusProtocol
     private const val SCHEMA="nexus.creator-k07-read-only-pair/1"
 
-    private fun tree(proposal:JSONObject):JSONObject{
+    internal fun tree(profile:String,proposal:JSONObject):JSONObject{
+        require(profile.matches(Regex("K0[1-7]"))&&proposal.getString("derivative")==profile)
         val nodes=mutableListOf<JSONObject>()
         fun encode(value:Any?):Int{
             val id=nodes.size;val row=JSONObject().put("id",id);nodes.add(row)
@@ -32,7 +33,7 @@ internal object NexusCreatorTaxonomyLessons {
             return id
         }
         val root=encode(proposal)
-        return JSONObject().put("derivative","K07").put("root",root).put("nodes",JSONArray(nodes))
+        return JSONObject().put("derivative",profile).put("root",root).put("nodes",JSONArray(nodes))
     }
 
     internal fun pair(pin:NexusPrivateReviewSource.Binding,family:JSONObject,entry:JSONObject,parents:List<JSONObject>):JSONObject?{
@@ -90,7 +91,7 @@ internal object NexusCreatorTaxonomyLessons {
             .put("proposedTerm",semantic).put("canonicalWrite",false).put("canonicalIdentityAllocated",false)))
         for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())
         for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())
-        val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context).put("tree",tree(proposal)).toString()
+        val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context).put("tree",tree("K07",proposal)).toString()
         return NexusCreatorFullPair.wrap(raw,source,work,p.digest(receipt)).put("taxonomyStudyReceipt",receipt)
     }
 

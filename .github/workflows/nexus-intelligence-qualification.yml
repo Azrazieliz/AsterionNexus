@@ -162,6 +162,7 @@ jobs:
           python3 scripts/test_nexus_v11_recovery_security.py
           python3 scripts/test_creator_teaching_intake.py
           python3 scripts/test_nexus_semantic_inference_recovery.py
+          python3 scripts/test_nexus_download_cost_evidence.py
       - name: Verify all exact owner methodology source inventories
         if: always()
         run: python3 scripts/check_owner_k02_bundles.py
@@ -265,6 +266,8 @@ jobs:
               constant_discrete_pose_preserves_independent_continuous_motion
               nonlinear_independent_glb_motion_laws_reopen_with_qualified_subframe_trajectories
               independent_constant_discrete_motion_preserves_native_continuous_travel
+              mixed_discrete_and_continuous_motion_reopens_without_frame_quantization
+              mixed_motion_generalizes_across_independent_rotation_scale_and_morph_changes
             )
           fi
           for test in \

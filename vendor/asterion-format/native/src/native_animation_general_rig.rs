@@ -1899,6 +1899,42 @@ mod tests{
         assert!((values[3][1]-both_peak[1]).abs()<1e-6);
         Ok(())
     }
+    #[test]fn mixed_discrete_and_continuous_motion_reopens_without_frame_quantization()->Result<()>{
+        let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<28,1<<32);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&signal)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&signal)?;
+        let node=doc.nodes().find(|n|n.name()==Some("root")).unwrap().index();
+        let rest=rig.animated[node].unwrap().translation.map(|v|v as f32);
+        let linear=BTreeSet::from([(node,"translation")]);
+        let mut peak=rest;peak[0]+=0.31;
+        let moving=Track{node,path:"translation",width:3,times:vec![0.,0.27,1.],values:rest.into_iter().chain(peak).chain(rest).collect()};
+        let mut held=rest;held[1]+=0.15;let jump=0.413f32;
+        let steps=Track{node,path:"translation",width:3,times:vec![0.,jump,0.89,1.],values:rest.into_iter().chain(held).chain(rest).chain(rest).collect()};
+        let donor=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![moving.clone()],&linear,&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let selected=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![steps.clone()],&BTreeSet::new(),&mut b,&signal,|_,_,_,_|Ok(()))?;
+        let(output,proof)=motion_composition::compose(&raw,&donor,&selected,3,2,false,&mut b,&signal)?;
+        let reopened=gltf::binary::Glb::from_slice(&output)?;let actual_bin=reopened.bin.as_deref().unwrap();
+        assert!(actual_bin.starts_with(bin));
+        let(actual,meta,_)=crate::scene_asset::reopen_editable_glb_document(&output,&reopened.json,actual_bin,None,&mut b,&signal)?;
+        assert_eq!(meta["skins"],j["skins"]);assert_eq!(meta["materials"],j["materials"]);
+        let channel=actual.animations().last().unwrap().channels().next().unwrap();
+        assert_eq!(channel.sampler().interpolation(),gltf::animation::Interpolation::Linear);
+        let reader=channel.reader(|_|Some(actual_bin));let times=reader.read_inputs().unwrap().collect::<Vec<_>>();
+        let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Translations(v)=>v.flatten().collect::<Vec<_>>(),_=>panic!("translation required")};
+        let before=f32::from_bits(jump.to_bits()-1);
+        assert!(times.contains(&before)&&times.contains(&jump));assert_eq!(proof["actualContinuousCompoundTrajectoryChecks"][0]["portableStepBridges"],2);
+        let exact=|t:f64|->Result<[f32;3]>{let a=crate::scene_asset::sample_portable_pose(&moving.times,&moving.values,3,false,true,t)?;
+            let z=crate::scene_asset::sample_portable_pose(&steps.times,&steps.values,3,false,false,t)?;Ok(std::array::from_fn(|i|a[i]+z[i]-rest[i]))};
+        let mut maximum=0f32;
+        for t in (0..409).map(|i|(i as f64+0.371)/409.).chain([f64::from(before),f64::from(jump)]){
+            let observed=crate::scene_asset::sample_portable_pose(&times,&values,3,false,true,t)?;
+            let expected=exact(t)?;for i in 0..3{maximum=maximum.max((observed[i]-expected[i]).abs());}
+        }
+        assert!(maximum<=2e-6,"held-out actual reopened motion error {maximum}");
+        eprintln!("mixed independent reopened GLB: 411 held-out/event samples, max error={maximum}, {} portable keys",times.len());
+        Ok(())
+    }
     #[test]fn independent_constant_discrete_motion_preserves_native_continuous_travel()->Result<()>{
         let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<28,1<<32);
         let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();

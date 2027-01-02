@@ -45,11 +45,17 @@ final class NexusHtmlTextStream {
     private int breaks,pre,templates,svg;
     private long reads,position,lastBoundary;
     private BoundarySink boundary;
-    private boolean selfClosed;
+    private boolean selfClosed,evidence,imageDescribed;
     private NexusHtmlTextStream(Reader input,TextSink output,boolean proseOnly){
         this.input=new PushbackReader(new BufferedReader(input,64*1024),4);this.output=output;this.proseOnly=proseOnly;
     }
     static void project(Reader input,TextSink output)throws IOException{new NexusHtmlTextStream(input,output,false).parse();}
+    /** Faithful passive analysis projection: authored image alternative text
+     * is identified as a description rather than inferred visual evidence.
+     * Viewer/prose projections and their retained checkpoint meaning stay unchanged. */
+    static void projectEvidence(Reader input,TextSink output)throws IOException{
+        NexusHtmlTextStream reader=new NexusHtmlTextStream(input,output,false);reader.evidence=true;reader.parse();
+    }
     /** Training prose must not mistake viewer placeholders or text inside
      * a graphic for the author's textual continuation. The ordinary reader
      * keeps its existing image placeholder semantics. */
@@ -199,23 +205,40 @@ final class NexusHtmlTextStream {
     /** Consume arbitrary attribute lengths without retaining attributes.
      * Quotes delimit only quoted attribute values, not malformed unquoted
      * names/values. Thus a literal apostrophe can't hide the remaining file. */
-    private boolean tagEnd()throws IOException{
+    private boolean tagEnd()throws IOException{return tagEnd(false);}
+    private boolean tagEnd(boolean inspectImage)throws IOException{
         final int BEFORE=0,NAME=1,AFTER_NAME=2,BEFORE_VALUE=3,VALUE=4,QUOTED=5;
         int state=BEFORE,quote=0,c;selfClosed=false;
-        boolean slash=false;
+        boolean slash=false,alt=false,seenAlt=false,describing=false;
+        StringBuilder attribute=inspectImage?new StringBuilder(4):null;
         while((c=get())!=-1){
-            if(state==QUOTED){if(c==quote)state=BEFORE;continue;}
-            if(c=='>'){selfClosed=slash;return true;}
+            if(state==QUOTED){
+                if(c==quote){if(describing){value("]",false);separation(1);}describing=false;alt=false;state=BEFORE;}
+                else if(alt){if(!describing&&!ws(c)){separation(1);value("[Authored image alternative: ",false);describing=true;imageDescribed=true;}
+                    if(describing){if(c=='&')value(entity(),false);else text(c,false);}}
+                continue;
+            }
+            if(c=='>'){if(describing){value("]",false);separation(1);}selfClosed=slash;return true;}
             if(!ws(c))slash=c=='/'&&state!=VALUE&&state!=QUOTED&&state!=BEFORE_VALUE;
-            if(state==BEFORE){if(!ws(c)&&c!='/')state=NAME;}
+            if(state==BEFORE){if(!ws(c)&&c!='/'){state=NAME;if(inspectImage){attribute.setLength(0);attribute.append(lower(c));}}}
             else if(state==NAME){
-                if(c=='=')state=BEFORE_VALUE;else if(ws(c))state=AFTER_NAME;else if(c=='/')state=BEFORE;
+                if(c=='='||ws(c)||c=='/'){
+                    alt=inspectImage&&!seenAlt&&attribute.toString().equals("alt");seenAlt|=alt;
+                    if(c=='=')state=BEFORE_VALUE;else if(ws(c))state=AFTER_NAME;else {state=BEFORE;alt=false;}
+                }else if(inspectImage&&attribute.length()<4)attribute.append(lower(c));
             }else if(state==AFTER_NAME){
-                if(c=='=')state=BEFORE_VALUE;else if(!ws(c)&&c!='/')state=NAME;else if(c=='/')state=BEFORE;
+                if(c=='=')state=BEFORE_VALUE;
+                else if(!ws(c)&&c!='/'){state=NAME;alt=false;if(inspectImage){attribute.setLength(0);attribute.append(lower(c));}}
+                else if(c=='/'){state=BEFORE;alt=false;}
             }else if(state==BEFORE_VALUE){
-                if(c=='"'||c=='\''){quote=c;state=QUOTED;}else if(!ws(c))state=VALUE;
-            }else if(state==VALUE&&ws(c))state=BEFORE;
+                if(c=='"'||c=='\''){quote=c;state=QUOTED;}
+                else if(!ws(c)){state=VALUE;if(alt){separation(1);value("[Authored image alternative: ",false);describing=true;imageDescribed=true;if(c=='&')value(entity(),false);else text(c,false);}}
+            }else if(state==VALUE){
+                if(ws(c)){if(describing){value("]",false);separation(1);}state=BEFORE;describing=false;alt=false;}
+                else if(alt){if(c=='&')value(entity(),false);else text(c,false);}
+            }
         }
+        if(describing){value("]",false);separation(1);}
         return false;
     }
     private String tagName(int first)throws IOException{
@@ -290,7 +313,7 @@ final class NexusHtmlTextStream {
         }
         if(!visible())return;
         if(name.equals("br")){explicitBreak();return;}
-        if(name.equals("img")){if(!proseOnly)text(0xfffc,false);return;} // original reader's passive image placeholder
+        if(name.equals("img")){if(!proseOnly&&(!evidence||!imageDescribed))text(0xfffc,false);return;} // original reader's passive image placeholder
         if(BLOCK.contains(name))separation(1);
         if(name.equals("pre"))pre=Math.addExact(pre,1);
     }
@@ -306,7 +329,8 @@ final class NexusHtmlTextStream {
                 boolean end=first=='/';int start=end?get():first;
                 if(alpha(start)){
                     String name=tagName(start);
-                    if(tagEnd())tag(end,name);
+                    imageDescribed=false;
+                    if(tagEnd(evidence&&!end&&name.equals("img")&&visible()))tag(end,name);
                 }else{
                     text('<',false);if(end)text('/',false);unread(start);
                 }

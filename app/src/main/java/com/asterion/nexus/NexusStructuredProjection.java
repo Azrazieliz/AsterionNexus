@@ -718,6 +718,21 @@ final class NexusStructuredProjection {
         catch(IllegalArgumentException incomplete){return false;}
         for(Fact fact:pending)out.accept(fact);anchors.putAll(parser.localAnchors);return true;
     }
+    /** A TOML inline table is a closed object. Semantic key identity must
+     * reject duplicate spellings and scalar/object ancestor conflicts before
+     * any inferred children are committed. The streaming exact source remains. */
+    private static final class KeyRoster {
+        final Map<String,KeyRoster> members=new HashMap<>();boolean assigned;
+        void add(List<String> segments){
+            KeyRoster current=this;
+            for(String segment:segments){
+                if(current.assigned)throw new IllegalArgumentException("TOML key ancestor already assigned");
+                current=current.members.computeIfAbsent(segment,unused->new KeyRoster());
+            }
+            if(current.assigned||!current.members.isEmpty())throw new IllegalArgumentException("TOML key already assigned");
+            current.assigned=true;
+        }
+    }
     private static final class Flow{
         final Format format;final String text;final Position start;final List<Fact> out;final Map<String,Anchor> anchors,localAnchors=new LinkedHashMap<>();
         final long workingBudget=Math.max(CHUNK*4L,Runtime.getRuntime().freeMemory()/16);
@@ -765,23 +780,26 @@ final class NexusStructuredProjection {
             if(open=='['||open=='{'){
                 boolean array=open=='[';char close=array?']':'}';cursor++;
                 fact(path,label,array?Kind.ARRAY:Kind.OBJECT,"",begin);space();int index=0;
+                KeyRoster roster=!array&&format==Format.TOML?new KeyRoster():null;
                 if(cursor<text.length()&&text.charAt(cursor)==close){fact(path,label,Kind.END,"",cursor++);return;}
                 while(true){
                     space();if(cursor>=text.length())throw new IllegalArgumentException();
-                    String key;
+                    String key;int keyStart=cursor;
                     if(array)key=Integer.toString(index++);
                     else{
-                        int keyStart=cursor;key=token(true).strip();if(key.isEmpty())throw new IllegalArgumentException();
-                        fact(child(path,key),key,Kind.FIELD,key,keyStart);space();
+                        key=token(true).strip();if(key.isEmpty())throw new IllegalArgumentException();
+                        space();
                         char delimiter=format==Format.YAML?':':'=';
                         if(cursor>=text.length()||text.charAt(cursor++)!=delimiter)throw new IllegalArgumentException();
                     }
                     String memberPath=child(path,key);
                     if(!array&&format==Format.TOML){
-                        List<String> keys=semanticTomlKey(key)==null?null:dotted(key);
-                        if(keys==null)throw new IllegalArgumentException();
-                        memberPath=path;for(String segment:keys)memberPath=child(memberPath,segment);
+                        List<String> semantic=semanticTomlKey(key);
+                        if(semantic==null)throw new IllegalArgumentException();
+                        roster.add(semantic);
+                        memberPath=path;for(String segment:dotted(key))memberPath=child(memberPath,segment);
                     }
+                    if(!array)fact(memberPath,key,Kind.FIELD,key,keyStart);
                     value(memberPath,key,depth+1);space();
                     if(cursor>=text.length())throw new IllegalArgumentException();char next=text.charAt(cursor++);
                     if(next==close){fact(path,label,Kind.END,"",cursor-1);return;}

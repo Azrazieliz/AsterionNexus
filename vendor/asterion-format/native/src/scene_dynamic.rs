@@ -880,7 +880,7 @@ fn sample_linear_pose(a:&[f32],b:&[f32],phase:f64,rotation:bool)->Result<Vec<f32
 /// the actual retained GLB renderer. No independent approximate slerp.
 pub(super) fn sample_portable_pose(times:&[f32],values:&[f32],width:usize,rotation:bool,linear:bool,time:f64)->Result<Vec<f32>>{
     let n=times.len();
-    if n==0||!matches!((rotation,width),(true,4)|(false,3))||n.checked_mul(width)!=Some(values.len()){
+    if n==0||width==0||rotation&&width!=4||n.checked_mul(width)!=Some(values.len()){
         return Err("E_SHAPE: actual portable pose projection".into());
     }
     let lower=times.partition_point(|t|f64::from(*t)<=time).saturating_sub(1).min(n-1);

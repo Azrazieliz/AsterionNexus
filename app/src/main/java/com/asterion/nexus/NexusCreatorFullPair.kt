@@ -116,6 +116,7 @@ internal object NexusCreatorFullPair {
     }
     fun selectSingleHeldout(c:Context,id:String,training:JSONObject,s:CancellationSignal):JSONObject{
         s.throwIfCanceled()
+        if(training.has("methodologyStudyReceipt"))return NexusCreatorMethodologyLessons.heldout(c,s,training)?:throw IndependentExerciseUnavailable()
         if(profile(training)=="K07")return NexusCreatorTaxonomyLessons.heldout(c,s,training)?:throw IndependentExerciseUnavailable()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         return exercise(bank,id,true,profile=profile(training),
@@ -130,6 +131,8 @@ internal object NexusCreatorFullPair {
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         fun keys(key:String)=diagnostic.getJSONArray(key).let{a->(0 until a.length()).map(a::getString).toSet()}
         val source=keys("sealedSources");val work=keys("sealedWorks")
+        if(training.has("methodologyStudyReceipt"))
+            return NexusCreatorMethodologyLessons.heldout(c,s,training,source,work)?:throw IndependentExerciseUnavailable()
         if(!training.has("pairs")&&profile(training)=="K07")
             return NexusCreatorTaxonomyLessons.heldout(c,s,training,source,work)?:throw IndependentExerciseUnavailable()
         val next=rows(training).map{row->exercise(bank,id,true,profile=profile(row),
@@ -272,6 +275,16 @@ internal object NexusCreatorFullPair {
             // packaged as an ordinary full-tree bundle. Same-profile
             // independently authored holdout remains selected separately.
             selection(setOf(scoped.getString("sourceSha256")),true);return scoped
+        }
+        // The authorized K02 files carry actual authored controls and
+        // selection relationships independent of the analytic exercise bank.
+        // Use the real source alone when no verified native construction is
+        // available, so its corresponding held methodology cannot disappear
+        // into a mixed six-domain analytic comparison.
+        if(!heldOut&&tested.isEmpty()&&single==null){
+            NexusCreatorMethodologyLessons.select(c,s,effectiveLearned,excluded,admit)?.let{pair->
+                selection(setOf(pair.getString("sourceSha256")),true);return pair
+            }
         }
         val bundle=curriculum(bank,id,heldOut,effectiveLearned,tested)
         val course=if(heldOut||admit==null)bundle else fitCourse(bundle,tested.isNotEmpty(),single,effectiveLearned,admit)

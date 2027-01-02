@@ -86,12 +86,12 @@ internal object NexusDownloadV11Preference {
             familiarSeries=known("preferenceFamiliarSeries"),family=data.optString("suggestedRatingFamily").takeUnless{it.isBlank()||it=="null"})
     }
     fun projection(c:Context,w:Work,typical:(String)->Long?,followRelevance:(Member?)->Boolean={false},
-                   explorationSelected:Boolean=false,verifiedDigest:(Member?)->String?={null}):Work{
+                   explorationSelected:Boolean=false,typicalMember:(String)->Long?=typical,verifiedDigest:(Member?)->String?={null}):Work{
         val revisions=mutableMapOf<String,Long>()
         fun calibrationRevision(domain:String)=revisions.getOrPut(domain){NexusPreferencePredictionJournal.revision(c,domain)}
         if(w.module=="Torrents"||w.kind=="torrent"){
             return w.copy(members=w.members.map{m->
-                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m),followRelevance(m),::calibrationRevision,false))
+                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typicalMember(m.destinationModule),verifiedDigest(m),followRelevance(m),::calibrationRevision,false))
             })
         }
         if(w.module=="Unassigned")return w

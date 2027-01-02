@@ -20,7 +20,7 @@ internal object NexusKnowledgeQuestions {
     private fun checked(pin:NexusPrivateReviewSource.Binding,result:JSONObject){
         require(result.getString("revision")==pin.revision&&result.getString("namespace")==pin.namespace)
     }
-    private fun <T> open(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,use:(NativePackage)->T):T{
+    private fun <T> open(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,readOnly:Boolean=false,use:(NativePackage)->T):T{
         val receipt=if(pin.kind=="knowledge")NexusKnowledgeFiles.metadata(c,pin)
             else if(pin.profile=="K07")NexusK07Transfer.resolve(c,pin.namespace,pin.sha)
             else NexusFirstFiles.receipt(c,pin.key)
@@ -29,7 +29,7 @@ internal object NexusKnowledgeQuestions {
         val target=if(receipt.optBoolean("workingK07"))NexusK07Transfer.working(c,receipt,s)
             else NexusPrivateReviewSource.file(c,pin)
         val admission=NexusNativeTaskOptions.parse(receipt.getJSONObject("opening").toString())
-        val options=p.copy(admission.trust).put("compute",pin.profile!="K07").put("edit",false).put("revision",pin.revision)
+        val options=p.copy(admission.trust).put("compute",!readOnly&&pin.profile!="K07").put("edit",false).put("revision",pin.revision)
         if(receipt.optBoolean("workingK07"))options.put("canonicalRead",JSONObject().put("mode","prefix")
             .put("sha256",pin.sha).put("bytes",pin.bytes))
         else options.put("preservedBaselineSha256",pin.sha)
@@ -71,6 +71,20 @@ internal object NexusKnowledgeQuestions {
             val cap=JSONObject(native.request("""{"method":"capabilities"}"""))
             require(cap.getString("authority")=="Authorized"&&cap.getString("profile")=="K07"&&
                 cap.getString("namespace")==pin.namespace&&cap.getString("revision")==pin.revision&&!cap.getBoolean("compute")&&!cap.getBoolean("edit"))
+            use(native)
+        }
+    }
+
+    /** Reopen exact installed methodology source without execution or edit
+     * authority. The File Creator may inspect typed authored source, never
+     * silently execute or modify the owner's methodology as training. */
+    internal fun <T> creatorMethodologyStudy(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,use:(NativePackage)->T):T{
+        require(pin.profile=="K02"&&pin.kind=="knowledge")
+        return open(c,pin,s,readOnly=true){native->
+            val cap=JSONObject(native.request("""{"method":"capabilities"}"""))
+            require(cap.getString("authority")=="Authorized"&&cap.getString("profile")=="K02"&&
+                cap.getString("namespace")==pin.namespace&&cap.getString("revision")==pin.revision&&
+                !cap.getBoolean("compute")&&!cap.getBoolean("edit"))
             use(native)
         }
     }

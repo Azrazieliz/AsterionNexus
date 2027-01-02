@@ -438,7 +438,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
             }
             @Override public int count(){return 1;}
             @Override public String title(int section){return heading==null||heading.isBlank()?title:heading;}
-            @Override public String coverage(int section){return "passive-html-text; dynamic script and nontext graphics are not source text";}
+            @Override public String coverage(int section){return "passive-html-text; authored image alternatives are descriptions, not visual inference; dynamic script and nontext graphics are not source text";}
             @Override public void verify()throws IOException{selected();}
             @Override public String text(int section)throws Exception{StringBuilder buffer=new StringBuilder();read(section,buffer::append);return buffer.toString();}
             @Override public void read(int section,Consumer<String> target)throws Exception{
@@ -446,7 +446,7 @@ public final class NexusOfflineHtmlActivity extends ComponentActivity {
                 try(InputStream bytes=opened.assetStream(asset,null);
                     Reader reader=asset.charset()==null?NexusHtmlTextStream.reader(bytes):
                         new InputStreamReader(bytes,java.nio.charset.Charset.forName(asset.charset()))){
-                    NexusHtmlTextStream.project(reader,target::accept);
+                    NexusHtmlTextStream.projectEvidence(reader,target::accept);
                 }verify();
             }
         };

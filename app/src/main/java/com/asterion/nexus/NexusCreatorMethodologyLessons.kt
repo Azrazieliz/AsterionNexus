@@ -1,0 +1,112 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Actual owner authored K02 source, not a generated example or proof of
+ * creative quality. Its typed controls and selection relationships form
+ * source-grounded read-only lessons with entire methodology families reserved
+ * before acquisition. No authored taxonomy, original, or authority changes. */
+internal object NexusCreatorMethodologyLessons {
+    private val p=NexusCorpusProtocol
+    private const val SCHEMA="nexus.creator-k02-read-only-pair/1"
+    private val sections=listOf("controls","selectionPolicy","integration")
+    private data class Source(val namespace:String,val digest:String,val pin:NexusPrivateReviewSource.Binding)
+    internal fun reserved(namespace:String)=p.digest("creator-methodology-holdout/1:$namespace").first() in "0123"
+    private fun sources(c:Context,s:CancellationSignal):List<Source>{
+        val manifest=c.assets.open("nexus-owner-methodologies/manifest.json").bufferedReader(Charsets.UTF_8).use{JSONObject(it.readText())}
+        require(manifest.getString("schema")=="nexus.owner-methodology-bundle/1")
+        val packages=manifest.getJSONArray("packages")
+        return (0 until packages.length()).mapNotNull{index->
+            s.throwIfCanceled()
+            val row=packages.getJSONObject(index);val namespace=row.getString("namespace");val digest=row.getString("sha256")
+            require(p.uuid.matches(namespace)&&p.sha.matches(digest))
+            // Deliberately removed or evolved methodologies are not restored
+            // or superseded by this optional neutral source study.
+            val head=NexusKnowledgeFiles.ownerMethodologyHead(c,namespace)?:return@mapNotNull null
+            if(head.optString("bundledSourceSha256")!=digest)return@mapNotNull null
+            val exact=NexusKnowledgeFiles.ownerMethodologySource(c,namespace,digest)?:return@mapNotNull null
+            val pin=NexusKnowledgeFiles.binding(exact)
+            if(pin!=NexusKnowledgeFiles.binding(head)||pin.profile!="K02")return@mapNotNull null
+            Source(namespace,digest,pin)
+        }.sortedBy{it.namespace}
+    }
+    internal fun pair(namespace:String,revision:String,fileSha:String,bundleSha:String,observed:JSONObject):JSONObject{
+        require(p.uuid.matches(namespace)&&listOf(revision,fileSha,bundleSha).all(p.sha::matches))
+        require(observed.keys().asSequence().toSet()==sections.toSet()&&sections.all{observed.optJSONObject(it)!=null})
+        // Exact full observed controls and policies, including zero/X,
+        // empty objects, booleans and range values. No taxonomy inference.
+        val semantic=JSONObject().apply{sections.forEach{put(it,p.copy(observed.getJSONObject(it)))}}
+        val work=p.digest("creator-methodology-source/1:$namespace")
+        val source=p.digest(JSONObject().put("work",work).put("semantic",semantic))
+        val receipt=JSONObject().put("schema",SCHEMA).put("namespace",namespace).put("revision",revision)
+            .put("fileSha256",fileSha).put("bundleSourceSha256",bundleSha).put("sourceSemanticSha256",source)
+            .put("ownerWrite",false).put("operationExecuted",false).put("operationalQualityAccepted",false)
+        val context=JSONObject().put("task",JSONObject().put("objective",JSONObject().put("profile","K02")
+            .put("purpose","Construct a typed methodology proposal preserving the exact observed controls and selection policy."))
+            .put("scope","Read-only source projection; no publication, execution, or inferred unobserved rules."))
+            .put("evidence",JSONArray().put(JSONObject().put("sourceRoot",source).put("observations",JSONArray(
+                sections.map{key->JSONObject().put("observedRole",key).put("value",semantic.getJSONObject(key))}))))
+        val proposal=JSONObject().put("derivative","K02").put("data",JSONObject().put("methodology",semantic))
+        for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())
+        for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())
+        val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context)
+            .put("tree",NexusCreatorTaxonomyLessons.tree("K02",proposal)).toString()
+        return NexusCreatorFullPair.wrap(raw,source,work,p.digest(receipt)).put("methodologyStudyReceipt",receipt)
+    }
+    private fun read(c:Context,source:Source,s:CancellationSignal):JSONObject=NexusKnowledgeQuestions.creatorMethodologyStudy(c,source.pin,s){native->
+        fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+            .put("namespace",source.pin.namespace).put("revision",source.pin.revision)
+        fun checked(result:JSONObject){require(result.getString("namespace")==source.pin.namespace&&
+            result.getString("revision")==source.pin.revision&&result.getBoolean("complete"))}
+        val row=NexusKnowledgeFiles.metadata(c,source.pin)
+        require(row.getString("bundledSourceSha256")==source.digest)
+        val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+        checked(manifest);require(manifest.getString("manifestChunk")==row.getString("manifestChunk")&&manifest.getString("profile")=="K02")
+        val root=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+        val observed=JSONObject()
+        for(section in sections){
+            s.throwIfCanceled()
+            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",root)
+                .put("pointer","/payload/data/methodology/$section").put("limit",1).toString()))
+            checked(result);val records=result.getJSONArray("records");require(records.length()==1)
+            val record=records.getJSONObject(0);require(record.getString("id")==root&&record.getBoolean("present"))
+            observed.put(section,record.getJSONObject("value"))
+        }
+        pair(source.namespace,source.pin.revision,source.pin.sha,source.digest,observed)
+    }
+    fun select(c:Context,s:CancellationSignal,learned:Set<String>,excluded:(String)->Boolean,fits:((JSONObject)->Boolean)?):JSONObject?{
+        val all=sources(c,s)
+        // An actual separately reopened held family must already exist.
+        if(all.none{reserved(it.namespace)}||all.all{reserved(it.namespace)})return null
+        if(all.filter{reserved(it.namespace)}.none{source->readAvailable(c,source,s)!=null})return null
+        for(source in all.filterNot{reserved(it.namespace)}){
+            val lesson=readAvailable(c,source,s)?:continue
+            val sha=lesson.getString("sourceSha256")
+            if(sha !in learned&&!excluded(sha)&&(fits==null||fits(lesson)))return lesson
+        }
+        return null
+    }
+    private fun readAvailable(c:Context,source:Source,s:CancellationSignal):JSONObject?=try{read(c,source,s)}
+        catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(pressure:NexusPhoneBudget.NotReady){throw pressure}
+        catch(_:Exception){s.throwIfCanceled();null}
+    fun heldout(c:Context,s:CancellationSignal,training:JSONObject,excludedSources:Set<String> = emptySet(),excludedWorks:Set<String> = emptySet()):JSONObject?{
+        val receipt=training.getJSONObject("methodologyStudyReceipt")
+        require(receipt.getString("schema")==SCHEMA&&p.digest(receipt)==training.getString("receiptSha256")&&
+            !reserved(receipt.getString("namespace")))
+        // Do not rebind the enrolled lesson to a changed signed source.
+        val all=sources(c,s)
+        val exact=all.singleOrNull{it.namespace==receipt.getString("namespace")&&it.digest==receipt.getString("bundleSourceSha256")&&
+            it.pin.revision==receipt.getString("revision")&&it.pin.sha==receipt.getString("fileSha256")}?:return null
+        if(readAvailable(c,exact,s)?.getString("sourceSha256")!=training.getString("sourceSha256"))return null
+        for(source in all.filter{reserved(it.namespace)}){
+            val lesson=readAvailable(c,source,s)?:continue
+            if(lesson.getString("sourceSha256") !in excludedSources&&lesson.getString("workSha256") !in excludedWorks&&
+                lesson.getString("sourceSha256")!=training.getString("sourceSha256")&&lesson.getString("workSha256")!=training.getString("workSha256"))return lesson
+        }
+        return null
+    }
+}

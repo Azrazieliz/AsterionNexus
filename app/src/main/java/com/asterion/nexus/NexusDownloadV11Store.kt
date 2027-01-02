@@ -2552,20 +2552,24 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return false
     }
     private object CostMemo { val values=mutableMapOf<String,Pair<Long,Long?>>() }
-    fun typicalOriginalBytes(module:String):Long?{
+    fun typicalOriginalBytes(module:String,memberOnly:Boolean=false):Long?{
         val account=currentBrowser()
         if(account.isBlank())return null
-        val key=account+"\u0000"+module;val now=System.currentTimeMillis()
+        val key=account+"\u0000"+module+"\u0000"+memberOnly;val now=System.currentTimeMillis()
         synchronized(CostMemo.values){CostMemo.values[key]?.takeIf{now-it.first<300000}?.let{return it.second}}
-        val retained=query(readableDatabase,"""SELECT bytes FROM objects WHERE module=? AND account=? AND valid=1 AND verified_at>0 AND bytes>0
-                ORDER BY verified_at DESC LIMIT 128""",listOf(module,account)){it.n("bytes")}
-        // An empty new module cannot obtain its first informative sample
-        // if relative cost requires a previously owned original. Use actual
-        // complete, known publisher-declared catalogue rosters as a
-        // provisional transfer-cost baseline only when verified costs are
-        // absent. This is neither a rating nor a claim of source integrity.
-        // Real byte reservation and verification still govern retrieval.
-        val sizes=if(retained.isNotEmpty())retained else {
+        val measured=if(memberOnly)query(readableDatabase,NexusDownloadCostEvidence.VERIFIED_MEMBER_BYTES,listOf(module,account)){it.n("bytes")}
+        else query(readableDatabase,NexusDownloadCostEvidence.VERIFIED_WORKS,listOf(module,account)){it.s("id")}.mapNotNull{id->
+            // SQLite SUM can overflow. Such a roster cannot establish a
+            // representable cost; it is not a cheap or free work.
+            runCatching{readableDatabase.rawQuery(NexusDownloadCostEvidence.VERIFIED_WORK_BYTES,arrayOf(account,account,id)).use{r->
+                if(r.moveToFirst()&&!r.isNull(0))r.getLong(0)else 0L}}.getOrNull()?.takeIf{it>0}
+        }
+        // Cold modules can use complete, known publisher-declared catalogue
+        // rosters as provisional estimates, never as verified transfer facts.
+        // Compare like units even before any original has been acquired.
+        val sizes=if(measured.isNotEmpty())measured else if(memberOnly){
+            query(readableDatabase,NexusDownloadCostEvidence.DECLARED_MEMBER_BYTES,listOf(module)){it.n("bytes")}
+        }else{
             val candidates=query(readableDatabase,"""SELECT w.id FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
                 WHERE w.module=? AND w.inventory=1 AND w.removed=0 AND s.enabled=1 AND
                 EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0) AND
@@ -2573,8 +2577,6 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     (m.removed=1 OR m.bytes IS NULL OR m.bytes<=0)) ORDER BY w.changed DESC,w.id LIMIT 128""",
                 listOf(module)){it.s("id")}
             candidates.mapNotNull{id->
-                // Do not use SQL SUM with an overflowing logical package
-                // extent. A missing/unrepresentable cost remains unknown.
                 runCatching{readableDatabase.rawQuery("SELECT SUM(bytes) FROM members WHERE work_id=? AND active=1 AND removed=0",
                     arrayOf(id)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getLong(0)else 0L}}.getOrNull()?.takeIf{it>0}
             }
@@ -2613,7 +2615,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 NexusDownloadV11SubjectPolicy.relevance(o,m?.name?:w.title,m?.metadata?:w.metadata)
             }
         val selected=discretionaryExploration(db,w)&&explorationChoiceCurrent(db,w,NexusPersonalUnderstanding.authorityState(app).getString("knowledgeAuthority"),currentBrowser())
-        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::subjectRelevance,selected){m->
+        return NexusDownloadV11Preference.projection(app,w,{module->typicalOriginalBytes(module)},::subjectRelevance,selected,
+            typicalMember={module->typicalOriginalBytes(module,memberOnly=true)}){m->
             if(m==null)whole else byMember[m.id]?.map{it.digest}?.distinct()?.singleOrNull()
         }
     }
