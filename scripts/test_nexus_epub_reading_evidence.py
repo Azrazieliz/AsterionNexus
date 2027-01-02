@@ -5,7 +5,7 @@ from pathlib import Path
 SOURCE=(Path(__file__).resolve().parents[1]/'app/src/main/java/com/asterion/nexus/NexusBookIndex.java').read_text()
 MIGRATION=SOURCE.split('private void addEpubReadingEvidence(SQLiteDatabase db){',1)[1].split('private void addWordProjection',1)[0]
 SQL=re.findall(r'db\.execSQL\("([^"\n]+)"\)',MIGRATION)
-SEED=re.search(r'rawQuery\("(SELECT sha,mime,declared_languages,source_location,title FROM books[^"\n]+)"',SOURCE).group(1)
+SEED=re.search(r'rawQuery\("(SELECT sha,mime,declared_languages,source_location,title,reading_metadata_sample FROM books[^"\n]+)"',SOURCE).group(1)
 class ReadingEvidence(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:')
@@ -28,8 +28,11 @@ class ReadingEvidence(unittest.TestCase):
         self.db.execute("INSERT INTO chapters VALUES('old',2,1,'','漢')")
         self.assertEqual(self.eligible(),{'txt'})
         self.db.execute("UPDATE chapters SET reading_script_sample='あ' WHERE sha='old' AND chapter=1")
+        self.assertEqual(self.eligible(),{'txt'})
+        self.db.execute("UPDATE books SET reading_metadata_sample='' WHERE sha='old'")
         self.assertEqual(self.eligible(),{'old','txt'})
         self.db.execute("UPDATE chapters SET reading_script_sample='' WHERE sha='body'")
+        self.db.execute("UPDATE books SET reading_metadata_sample='あ' WHERE sha='body'")
         self.assertEqual(self.eligible(),{'old','body','txt'})
         self.db.execute("UPDATE chapters SET cjk_ready=0 WHERE sha='body'")
         self.assertEqual(self.eligible(),{'old','txt'})

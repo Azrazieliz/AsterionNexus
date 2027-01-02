@@ -250,6 +250,19 @@ public final class BookArchive implements Closeable {
         if(entry==null||entry.isDirectory())throw new IOException("Missing chapter member");
         return zip.verifiedMember(entry);
     }
+    /** Exact package-owned metadata and navigation files, separately from
+     * the reading spine. This is not arbitrary archive-file authority. */
+    public int readingMetadataCount(){return packageIndex==null?0:packageIndex.readingMetadata().size();}
+    public String readingMetadataKind(int index)throws IOException{
+        if(packageIndex==null||index<0||index>=readingMetadataCount())throw new IOException("Reading metadata index out of range");
+        return packageIndex.readingMetadata().get(index).kind();
+    }
+    public InputStream readingMetadataStream(int index)throws IOException{
+        if(packageIndex==null||index<0||index>=readingMetadataCount())throw new IOException("Reading metadata index out of range");
+        ZipEntry entry=zip.getEntry(packageIndex.readingMetadata().get(index).path());
+        if(entry==null||entry.isDirectory())throw new IOException("Missing declared reading metadata");
+        return zip.verifiedMember(entry);
+    }
     public long chapterBytes(int index) throws IOException {
         EpubPackageIndex.Chapter chapter=chapterAt(index);
         if(chapter==null)throw new IOException("Chapter index out of range");

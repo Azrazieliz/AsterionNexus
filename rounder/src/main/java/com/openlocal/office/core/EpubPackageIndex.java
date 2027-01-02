@@ -20,11 +20,12 @@ final class EpubPackageIndex implements Closeable {
     private static final Set<String> PASSIVE=Set.of("text/css","font/ttf","font/otf","font/woff","font/woff2",
         "application/font-woff","application/font-sfnt","application/vnd.ms-opentype","application/x-font-ttf","application/x-font-opentype");
     private final SeekableZip zip;private final SQLiteDatabase db;private final File workspace;
-    private String title="",author="",cover,navPath,ncxPath,tocId,coverId;
+    private String title="",author="",cover,navPath,ncxPath,tocId,coverId,packagePath;
     private boolean fixed,coverDeclared;
     private int count;private long manifestOrd,spineOrd,navOrd,writes;
     record Chapter(String path,String title,boolean fixed,boolean declared){}
     record TitleRow(int ordinal,String title){}
+    record ReadingMetadata(String path,String kind){}
     private record Manifest(String path,String media,String properties,String fallback){}
     private EpubPackageIndex(SeekableZip zip,File file)throws IOException{
         this.zip=zip;workspace=file.getParentFile();
@@ -60,6 +61,16 @@ final class EpubPackageIndex implements Closeable {
         }
     }
     String title(){return title;}String author(){return author;}String cover(){return cover;}
+    List<ReadingMetadata> readingMetadata(){
+        // Only package-owned reading metadata, not arbitrary extra archive
+        // members or remote URLs. These exact paths were discovered from the
+        // verified package and declared navigation inventory.
+        ArrayList<ReadingMetadata> result=new ArrayList<>(3);
+        if(packagePath!=null)result.add(new ReadingMetadata(packagePath,"opf"));
+        if(navPath!=null&&!navPath.equals(packagePath))result.add(new ReadingMetadata(navPath,"xhtml"));
+        if(ncxPath!=null&&!ncxPath.equals(navPath)&&!ncxPath.equals(packagePath))result.add(new ReadingMetadata(ncxPath,"ncx"));
+        return List.copyOf(result);
+    }
     boolean coverDeclared(){return coverDeclared;}
     int count(){return count;}
     synchronized List<String> languages(){
@@ -185,6 +196,7 @@ final class EpubPackageIndex implements Closeable {
             }
         });
         if(opf[0]==null)throw new IOException("EPUB is missing its package description");
+        packagePath=opf[0];
         db.beginTransactionNonExclusive();
         try{
             xml(opf[0],new Event(){

@@ -41,11 +41,24 @@ final class NexusEpubReadingScripts {
     static final class Stream {
         private final NexusCjkTerms.Scripts scripts=new NexusCjkTerms.Scripts();
         private int excluded=0;
+        private final String kind;
+        private final java.util.ArrayDeque<String> stack=new java.util.ArrayDeque<>();
+        Stream(){this("xhtml");}
+        Stream(String kind){if(!java.util.Set.of("xhtml","opf","ncx").contains(kind))throw new IllegalArgumentException("Reading metadata kind");this.kind=kind;}
+        private boolean readableText(){
+            String owner=stack.peek();
+            return switch(kind){
+                case "opf" -> java.util.Set.of("title","description","subject").contains(owner==null?"":owner);
+                case "ncx" -> "text".equals(owner)&&(stack.contains("navlabel")||stack.contains("doctitle"));
+                default -> true;
+            };
+        }
         void declaration(String text)throws IOException {
             if(text!=null&&(text.contains("[")||text.toUpperCase(java.util.Locale.ROOT).contains("ENTITY")))
                 throw new IOException("EPUB contains unsupported entity declarations");
         }
         boolean start(String name){
+            stack.push(name.substring(name.lastIndexOf(':')+1).toLowerCase(java.util.Locale.ROOT));
             if(NexusEpubReadableAttributes.INSTANCE.excludedElement(name))excluded++;
             return excluded==0;
         }
@@ -53,12 +66,15 @@ final class NexusEpubReadingScripts {
             if(excluded==0&&NexusEpubReadableAttributes.INSTANCE.readable(name,namespace==null?"":namespace,key,type==null?"":type,meta==null?"":meta))
                 scripts.add(value);
         }
-        void end(String name){if(NexusEpubReadableAttributes.INSTANCE.excludedElement(name))excluded--;}
+        void end(String name)throws IOException {
+            if(stack.isEmpty()||!stack.pop().equals(name.substring(name.lastIndexOf(':')+1).toLowerCase(java.util.Locale.ROOT)))throw new IOException("Incomplete reading metadata structure");
+            if(NexusEpubReadableAttributes.INSTANCE.excludedElement(name))excluded--;
+        }
         void text(String value)throws IOException {
-            if(excluded==0){if(value==null)throw new IOException("Unresolved EPUB text entity");scripts.add(value);}
+            if(excluded==0&&readableText()){if(value==null)throw new IOException("Unresolved EPUB text entity");scripts.add(value);}
         }
         String finish()throws IOException {
-            if(excluded!=0)throw new IOException("Incomplete EPUB literal coverage");
+            if(excluded!=0||!stack.isEmpty())throw new IOException("Incomplete EPUB literal coverage");
             return scripts.text();
         }
     }

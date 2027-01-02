@@ -56,7 +56,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,18);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,19);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -78,6 +78,7 @@ public final class NexusBookIndex {
             addWordProjection(db);
             NexusSpreadsheetTextIndex.install(db);
             addEpubReadingEvidence(db);
+            addEpubMetadataEvidence(db);
         }
         private void addEpubReadingEvidence(SQLiteDatabase db){
             // Old body-only script samples never proved that accessibility
@@ -88,6 +89,10 @@ public final class NexusBookIndex {
             db.execSQL("ALTER TABLE books ADD COLUMN reading_script_retry INTEGER NOT NULL DEFAULT 0");
             db.execSQL("CREATE INDEX idx_epub_missing_reading_sample ON chapters(sha,chapter) WHERE reading_script_sample IS NULL");
             db.execSQL("CREATE INDEX idx_epub_reading_wake ON books(reading_script_retry,updated) WHERE mime='application/epub+zip' AND translation_checked=0");
+            db.execSQL("UPDATE books SET translation_checked=0 WHERE mime='application/epub+zip' AND state IN ('complete','partial')");
+        }
+        private void addEpubMetadataEvidence(SQLiteDatabase db){
+            db.execSQL("ALTER TABLE books ADD COLUMN reading_metadata_sample TEXT");
             db.execSQL("UPDATE books SET translation_checked=0 WHERE mime='application/epub+zip' AND state IN ('complete','partial')");
         }
         private void addWordProjection(SQLiteDatabase db){
@@ -190,6 +195,7 @@ public final class NexusBookIndex {
                 before=17;
             }
             if(before==17&&after>=18){addEpubReadingEvidence(db);before=18;}
+            if(before==18&&after>=19){addEpubMetadataEvidence(db);before=19;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -553,6 +559,12 @@ public final class NexusBookIndex {
                 JSONArray languages=archive.metadata().optJSONArray("declaredLanguages");
                 helper.getWritableDatabase().execSQL("UPDATE books SET declared_languages=? WHERE sha=?",
                     new Object[]{languages==null?"[]":languages.toString(),p.sha});
+                // The spine can be fully English while the exact owned
+                // publication description and navigation still contain
+                // readable untranslated words. It is not safe to infer
+                // that those separate package files are English.
+                try{ensureEpubMetadataEvidence(helper.getWritableDatabase(),archive,p.sha,item,stop);}
+                catch(Exception unavailable){if(interrupted(stop))throw unavailable;}
             }finally{helper.close();}
             if(p.next>0)restoreDeclaredTitles(p.sha,archive,stop);
             Turn turn=turn();
@@ -697,6 +709,32 @@ public final class NexusBookIndex {
             }finally{db.endTransaction();}
         }
     }
+    private void ensureEpubMetadataEvidence(SQLiteDatabase db,BookArchive archive,String sha,NexusRegistry.Item item,AtomicBoolean stop)throws Exception{
+        try(Cursor row=db.rawQuery("SELECT reading_metadata_sample FROM books WHERE sha=?",new String[]{sha})){
+            if(!row.moveToFirst())throw new IOException("Book index changed");
+            if(!row.isNull(0))return;
+        }
+        int count=archive.readingMetadataCount();if(count<=0)throw new IOException("Missing exact package reading metadata");
+        NexusCjkTerms.Scripts scripts=new NexusCjkTerms.Scripts();
+        for(int i=0;i<count;i++)try(InputStream source=archive.readingMetadataStream(i)){
+            org.xmlpull.v1.XmlPullParser parser=android.util.Xml.newPullParser();
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false);
+            parser.setInput(source,"UTF-8");NexusEpubReadingScripts.Stream reading=new NexusEpubReadingScripts.Stream(archive.readingMetadataKind(i));
+            for(int event;(event=parser.nextToken())!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT;){
+                if(interrupted(stop))throw new InterruptedIOException("Reading metadata witness interrupted");
+                observeReadingStream(reading,parser,event);
+            }
+            scripts.add(reading.finish());
+        }
+        if(interrupted(stop))throw new InterruptedIOException("Reading metadata witness interrupted");
+        NexusRegistry.Item live=new NexusRegistry(app).findLocation(item.locationId,sha);
+        if(live==null||live.length!=item.length||!live.mime.equals(item.mime)||!live.accountKey.equals(item.accountKey)||!live.sourceKind.equals(item.sourceKind))
+            throw new IOException("Reading metadata source changed");
+        ContentValues witness=new ContentValues();witness.put("reading_metadata_sample",scripts.text());
+        if(db.update("books",witness,"sha=? AND reading_metadata_sample IS NULL AND (source_location IS NULL OR source_location=?)",new String[]{sha,Long.toString(item.locationId)})!=1)
+            throw new IOException("Reading metadata witness no longer current");
+    }
     private static void observeReadingStream(NexusEpubReadingScripts.Stream reading,org.xmlpull.v1.XmlPullParser parser,int event)throws IOException {
         switch(event){
             case org.xmlpull.v1.XmlPullParser.DOCDECL:reading.declaration(parser.getText());break;
@@ -733,7 +771,7 @@ public final class NexusBookIndex {
             String sha,title;long location;int count;
             try(Cursor c=db.rawQuery("SELECT b.sha,b.title,b.source_location,b.chapter_count FROM books b "+
                 "WHERE b.mime='application/epub+zip' AND b.translation_checked=0 AND b.state IN ('complete','partial') "+
-                "AND b.chapter_count>0 AND b.reading_script_retry<=? AND EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count AND c.reading_script_sample IS NULL) "+
+                "AND b.chapter_count>0 AND b.reading_script_retry<=? AND (b.reading_metadata_sample IS NULL OR EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count AND c.reading_script_sample IS NULL)) "+
                 "ORDER BY b.reading_script_retry,b.updated LIMIT 1",new String[]{Long.toString(System.currentTimeMillis())})){
                 if(!c.moveToFirst())return false;
                 sha=c.getString(0);title=c.getString(1);location=c.getLong(2);count=c.getInt(3);
@@ -755,6 +793,7 @@ public final class NexusBookIndex {
                 Uri uri=NexusLibraryProvider.uriForItem(app,item);
                 try(BookArchive archive=new BookArchive(app,uri,true,null,()->NexusCloudRetention.openProcessingDescriptor(app,item))){
                     if(count<=0||archive.chapterCount()!=count)throw new IOException("Retained reading extent changed");
+                    ensureEpubMetadataEvidence(db,archive,sha,item,stop);
                     Turn turn=turn();boolean processed=false;
                     while(!processed||turn.admits(android.os.SystemClock.elapsedRealtime())){
                         if(interrupted(stop))return true;
@@ -1365,8 +1404,8 @@ public final class NexusBookIndex {
         java.util.ArrayList<String[]> rows=new java.util.ArrayList<>();
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
-            try(Cursor c=db.rawQuery("SELECT sha,mime,declared_languages,source_location,title FROM books WHERE translation_checked=0 AND state IN ('complete','partial') AND NOT EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND cjk_ready=0) AND (mime!='application/epub+zip' OR (chapter_count>0 AND chapter_count=(SELECT count(*) FROM chapters WHERE chapters.sha=books.sha AND chapter>=0 AND chapter<books.chapter_count AND reading_script_sample IS NOT NULL))) LIMIT 8",null)){
-                while(c.moveToNext())rows.add(new String[]{c.getString(0),c.getString(1),c.isNull(2)?"[]":c.getString(2),c.getString(3),c.getString(4)});
+            try(Cursor c=db.rawQuery("SELECT sha,mime,declared_languages,source_location,title,reading_metadata_sample FROM books WHERE translation_checked=0 AND state IN ('complete','partial') AND NOT EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND cjk_ready=0) AND (mime!='application/epub+zip' OR (reading_metadata_sample IS NOT NULL AND chapter_count>0 AND chapter_count=(SELECT count(*) FROM chapters WHERE chapters.sha=books.sha AND chapter>=0 AND chapter<books.chapter_count AND reading_script_sample IS NOT NULL))) LIMIT 8",null)){
+                while(c.moveToNext())rows.add(new String[]{c.getString(0),c.getString(1),c.isNull(2)?"[]":c.getString(2),c.getString(3),c.getString(4),c.getString(5)});
             }
             NexusTranslationQueue queue=new NexusTranslationQueue(app);
             NexusRegistry registry=new NexusRegistry(app);
@@ -1391,6 +1430,7 @@ public final class NexusBookIndex {
                 NexusTranslationReadingReadiness.reconsiderStandaloneBook(app,item);
                 if(!"nexus-translation".equals(item.sourceKind)&&!"nexus-comic-release".equals(item.sourceKind)){
                     NexusCjkTerms.Scripts sample=new NexusCjkTerms.Scripts();
+                    if(row[5]!=null)sample.add(row[5]);
                     boolean lost=false;
                     try(Cursor c=db.rawQuery("SELECT c.script_sample,CASE WHEN c.script_sample IS NULL AND c.cjk_full=1 "+
                         "THEN (SELECT terms FROM book_cjk WHERE docid=c.rowid) END,c.reading_script_sample,c.declared_title,c.title "+
