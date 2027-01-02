@@ -32,6 +32,19 @@ class PrimaryKey(unittest.TestCase):
                     self.assertEqual(len(x),1);digest.update(x[0][0]);ordinal.update(db.execute('SELECT substr(CAST(body AS BLOB),?,?) FROM study ORDER BY '+order+' LIMIT 1 OFFSET ?',(start+1,amount,i)).fetchone()[0])
                 expected=a if i==1 else b;self.assertEqual(digest.digest(),hashlib.sha256(expected).digest());self.assertEqual(ordinal.digest(),digest.digest())
             db.close()
+    def test_result_column_envelope_is_not_a_wide_table_ceiling(self):
+        db=sqlite3.connect(':memory:');names=['c'+str(i) for i in range(900)];columns=','.join(quote(n)+' BLOB' for n in names)
+        db.execute('CREATE TABLE wide(k BLOB PRIMARY KEY,'+columns+') WITHOUT ROWID');raw=b'large\x00'*1000000
+        db.execute('INSERT INTO wide(k,c0,c512,c899) VALUES(?,?,?,?)',(b'\x00\xff',1,raw,b''));db.commit()
+        for start in range(0,len(names),256):
+            group=names[start:start+256];expressions=[]
+            for n in group:
+                c=quote(n);expressions += ['typeof('+c+')','length(CAST('+c+' AS BLOB))','CASE WHEN typeof('+c+") IN ('integer','real','null') THEN "+c+' WHEN length(CAST('+c+' AS BLOB))<=2048 THEN CAST('+c+' AS BLOB) ELSE NULL END']
+            cells=db.execute('SELECT '+','.join(expressions)+' FROM wide WHERE k=?',(b'\x00\xff',)).fetchone();self.assertEqual(len(cells),len(group)*3)
+            if start==512:self.assertEqual(cells[:3],('blob',len(raw),None))
+            if start==768:self.assertEqual(cells[-3:],('blob',0,b''))
+        self.assertEqual(hashlib.sha256(b''.join(db.execute('SELECT substr(c512,?,?) FROM wide WHERE k=?',(i+1,32768,b'\x00\xff')).fetchone()[0] for i in range(0,len(raw),32768))).digest(),hashlib.sha256(raw).digest())
+        db.close()
     def test_source_has_read_only_typed_binds_and_ordinal_fallback(self):
         for field in ('query.bindBlob(index,bytes)','query.bindLong(index,n)','query.bindDouble(index,n)','query.bindString(index,literal)','PRAGMA index_xinfo',' LIMIT 1 OFFSET ?','inspectWithoutRowid(db,table,root,encoding,out,stop)'):
             self.assertIn(field,SRC)

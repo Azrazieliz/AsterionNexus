@@ -110,6 +110,8 @@ jobs:
                                   includeTestsMatching '*NexusLearnedViewSupportTest'
                                   includeTestsMatching '*NexusArtworkCoherenceTest'
                                   includeTestsMatching '*NexusCreatorHoldoutPolicyTest'
+                                  includeTestsMatching '*NexusSelfTrainingRetryTest'
+                                  includeTestsMatching '*NexusDocumentLiteralRecallTest'
                                   includeTestsMatching '*NexusStructuredDatabaseTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusArtworkVisitCoverageTest'

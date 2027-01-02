@@ -48,9 +48,15 @@ final class NexusDocumentComprehensionCore {
     record NativeCoverage(long windows,long sourcePoints,long readablePoints,long parserPoints,long encoderPoints,long observedClaims,int retainedClaims,String limitation){
         NativeCoverage{if(windows<0||sourcePoints<0||readablePoints<0||readablePoints>sourcePoints||parserPoints<0||parserPoints>readablePoints||encoderPoints<0||encoderPoints>readablePoints||observedClaims<0||retainedClaims<0||retainedClaims>observedClaims)throw new IllegalArgumentException("Invalid acquired coverage");Objects.requireNonNull(limitation);}
     }
-    record ContextEvidence(Map<Anchor,Double> ranks,List<NativeClaim> claims,NativeCoverage coverage){
-        ContextEvidence{ranks=Map.copyOf(ranks);claims=List.copyOf(claims);}
+    record LocalCoverage(long eligiblePoints,long retainedPoints,String limitation){
+        LocalCoverage{if(eligiblePoints<0||retainedPoints<0||retainedPoints>eligiblePoints)throw new IllegalArgumentException("Invalid literal context coverage");Objects.requireNonNull(limitation);}
+    }
+    record ContextEvidence(Map<Anchor,Double> ranks,List<NativeClaim> claims,NativeCoverage coverage,Map<Anchor,Double> localRanks,LocalCoverage localCoverage){
+        ContextEvidence{ranks=Map.copyOf(ranks);claims=List.copyOf(claims);localRanks=Map.copyOf(localRanks);
+            if(localRanks.values().stream().anyMatch(v->!Double.isFinite(v)||v<=0||v>1))throw new IllegalArgumentException("Invalid literal context resemblance");}
+        ContextEvidence(Map<Anchor,Double> ranks,List<NativeClaim> claims,NativeCoverage coverage){this(ranks,claims,coverage,Map.of(),null);}
         ContextEvidence(Map<Anchor,Double> ranks,List<NativeClaim> claims){this(ranks,claims,null);}
+        ContextEvidence withLocal(Map<Anchor,Double> ranks,LocalCoverage coverage){return new ContextEvidence(this.ranks,claims,this.coverage,ranks,coverage);}
         static ContextEvidence empty(){return new ContextEvidence(Map.of(),List.of());}
     }
     interface ContextRanking {ContextEvidence evidence(String question,List<Anchor> anchors) throws Exception;}
@@ -839,6 +845,23 @@ final class NexusDocumentComprehensionCore {
             if(r.mode.equals("why")&&n>0)causalSynthesis(supported,r,out,citations);
             if(n>0)sourceOppositions(supported,r,out,citations,Math.max(4096L,memory/8));
             if(n>0&&supported.size()>n)out.append("Additional candidate statements occur in the selected source.\n");
+        }
+        if(acquisition.localCoverage()!=null&&!r.question.isBlank()){
+            LocalCoverage v=acquisition.localCoverage();
+            // Distributional resemblance is a retrieval cue, never an
+            // acquired semantic assertion or a reason to reinterpret literal
+            // source statements. Keep scores and coverage visibly separate.
+            long localBytes=Math.max(1024L,memory/16);boolean heading=false;
+            List<Map.Entry<Anchor,Double>> local=new ArrayList<>(acquisition.localRanks().entrySet());
+            local.sort(Map.Entry.<Anchor,Double>comparingByValue().reversed().thenComparing(e->e.getKey().section()).thenComparing(e->e.getKey().startCodePoint()));
+            for(var item:local){Anchor a=item.getKey();if(citations.containsKey(a))continue;
+                long cost=512L+4L*a.source().length();if(cost>localBytes)continue;localBytes-=cost;
+                if(!heading){out.append("\nRelated passages from this document's learned local wording (not an asserted answer or acquired semantic reading):\n");heading=true;}
+                out.append("• ").append(phrase(a.source()));anchor(out,citations,a);out.append('\n');
+            }
+            if(!acquisition.localRanks().isEmpty())method+="; source-local distributional retrieval";
+            out.append("\nSource-local context coverage: ").append(v.retainedPoints()).append(" of ").append(v.eligiblePoints()).append(" eligible exact source points retained.");
+            if(!v.limitation().isBlank())out.append(' ').append(v.limitation()).append('.');
         }
         nativeObservations(acquisition,r,out,citations,Math.max(4096L,memory/8));
         if(acquisition.coverage()!=null){NativeCoverage v=acquisition.coverage();

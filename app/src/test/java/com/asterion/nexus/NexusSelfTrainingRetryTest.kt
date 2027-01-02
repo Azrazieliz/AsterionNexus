@@ -18,4 +18,14 @@ class NexusSelfTrainingRetryTest {
         assertFalse(NexusSelfTraining.temporaryFailure(IllegalArgumentException("E_LIMIT: signed work grant")))
         assertFalse(NexusSelfTraining.temporaryFailure(IllegalArgumentException("E_INTEGRITY: source changed")))
     }
+    @Test fun exactMethodologySourcePressureDoesNotBecomeAbsentEvidence(){
+        val retry=listOf(NexusResidentBudget.MemoryPressure(),NexusNativeExecutionGate.Busy(),
+            IllegalStateException("E_THERMAL: actual device pressure"),IllegalStateException("E_POWER: charging interrupted"),
+            java.lang.reflect.InvocationTargetException(IllegalStateException("E_BUSY: native source is occupied")))
+        retry.forEach{assertTrue(NexusCreatorMethodologyLessons.retrySourceRead(it))}
+        listOf(IllegalStateException("E_INTEGRITY: exact source identity changed"),IllegalStateException("E_BUDGET: immutable source grant"),
+            java.io.FileNotFoundException("Original source was deliberately removed")).forEach{
+            assertFalse(NexusCreatorMethodologyLessons.retrySourceRead(it))
+        }
+    }
 }

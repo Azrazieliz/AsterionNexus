@@ -123,9 +123,7 @@ final class NexusStructuredDatabase {
         try(Cursor c=db.rawQuery("SELECT * FROM "+quote(table)+" LIMIT 0",null)){
             Collections.addAll(names,c.getColumnNames());
         }
-        // Three SQL expressions per column; unusual widths use the original
-        // read-only cursor rather than creating an invalid SQL statement.
-        if(names.isEmpty()||names.size()>600)return false;
+        if(names.isEmpty())return false;
         String id=null;
         for(String candidate:List.of("rowid","_rowid_","oid")){
             if(names.stream().anyMatch(x->x.equalsIgnoreCase(candidate)))continue;
@@ -134,6 +132,10 @@ final class NexusStructuredDatabase {
             }catch(android.database.sqlite.SQLiteException unavailable){}
         }
         if(id==null)return false;
+        // SQLite's result-column limit is a per-statement limit, not a
+        // limit on source table width. Keep the dense cursor fast path and
+        // inspect wider rows in bounded, exact-key column windows.
+        if(names.size()>600)return inspectWideRowid(db,table,root,encoding,out,stop,names,id);
         int cellWindow=Math.max(128,524288/names.size());
         StringBuilder query=new StringBuilder("SELECT ").append(id);
         for(String name:names){
@@ -206,7 +208,7 @@ final class NexusStructuredDatabase {
         if(keys.isEmpty())return false;
         ArrayList<String> names=new ArrayList<>();
         try(Cursor c=db.rawQuery("SELECT * FROM "+quote(table)+" LIMIT 0",null)){Collections.addAll(names,c.getColumnNames());}
-        if(names.isEmpty()||names.size()>600||!names.containsAll(keys.values()))return false;
+        if(names.isEmpty()||!names.containsAll(keys.values()))return false;
         int cellWindow=Math.max(128,524288/names.size());
         // A PRIMARY KEY term may override its column's default collation
         // and direction. Use its actual index roster both for equality and
@@ -234,6 +236,7 @@ final class NexusStructuredDatabase {
         String order=String.join(",",directions.values());
         String where=String.join(" AND ",expressions.values().stream().map(n->n+"=?").collect(java.util.stream.Collectors.toList()));
         int[] keyColumns=keys.values().stream().mapToInt(names::indexOf).toArray();
+        if(names.size()>600)return inspectWidePrimary(db,table,root,encoding,out,stop,names,new ArrayList<>(keys.values()),where,order);
         StringBuilder query=new StringBuilder("SELECT ");
         for(int i=0;i<names.size();i++){
             if(i>0)query.append(',');String col=quote(names.get(i)),type="typeof("+col+")",bytes="length(CAST("+col+" AS BLOB))";
@@ -295,6 +298,87 @@ final class NexusStructuredDatabase {
             }
         }
         return true;
+    }
+    /** Bound result columns and materialized small-cell bytes; each
+     * ordinary wide row has one exact rowid, so the common large table
+     * path uses indexed lookups rather than repeated full-table offsets. */
+    private static boolean inspectWideRowid(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop,List<String> names,String id)throws IOException {
+        try(Cursor ids=db.rawQuery("SELECT "+id+" FROM "+quote(table)+" ORDER BY "+id,null)){
+            long row=0;while(ids.moveToNext()){
+                active(stop);long key=ids.getLong(0);String record=root+"/rowid/"+key;
+                emit(out,record,"Row "+(++row),Kind.ROW,"rowid "+key,LOGICAL);
+                wideRow(db,table,record,encoding,out,stop,names,id+"=?",id,new Object[]{key},row-1);
+            }
+        }
+        return true;
+    }
+    private static boolean inspectWidePrimary(SQLiteDatabase db,String table,String root,Charset encoding,Sink out,BooleanSupplier stop,List<String> names,List<String> keys,String where,String order)throws IOException{
+        // Large composite keys up to the real statement expression envelope
+        // remain exact typed lookup keys. An exceptional key wider than that
+        // still has a stable ordinal in the immutable WITHOUT ROWID b-tree.
+        boolean keyProjection=keys.size()<=600;int keyWindow=Math.max(128,524288/keys.size());
+        String projection=keyProjection?cellProjection(keys,keyWindow):"1";
+        try(Cursor rows=db.rawQuery("SELECT "+projection+" FROM "+quote(table)+" ORDER BY "+order,null)){
+            long row=0;while(rows.moveToNext()){
+                active(stop);long ordinal=row++;Object[] locator=keyProjection?new Object[keys.size()]:null;
+                if(locator!=null)for(int k=0;k<keys.size();k++){
+                    int base=k*3;String type=rows.getString(base);long size=rows.getLong(base+1);
+                    if(type.equals("integer"))locator[k]=rows.getLong(base+2);
+                    else if(type.equals("real"))locator[k]=rows.getDouble(base+2);
+                    else if((type.equals("blob")||type.equals("text"))&&size<=keyWindow){
+                        byte[] raw=rows.getBlob(base+2);if(raw==null){locator=null;break;}
+                        if(type.equals("blob"))locator[k]=raw;
+                        else try{locator[k]=encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(raw)).toString();}
+                        catch(CharacterCodingException invalid){locator=null;break;}
+                    }else{locator=null;break;}
+                }
+                String record=root+"/pk-row/"+ordinal;
+                emit(out,record,"Row "+row,Kind.ROW,"Primary-key order; original key values follow",LOGICAL);
+                wideRow(db,table,record,encoding,out,stop,names,where,order,locator,ordinal);
+            }
+        }
+        return true;
+    }
+    private static String cellProjection(List<String> names,int cellWindow){
+        StringBuilder query=new StringBuilder();
+        for(String name:names){
+            if(query.length()>0)query.append(',');String col=quote(name),type="typeof("+col+")",bytes="length(CAST("+col+" AS BLOB))";
+            query.append(type).append(',').append(bytes).append(",CASE WHEN ").append(type).append(" IN ('integer','real','null') THEN ").append(col)
+                .append(" WHEN ").append(bytes).append("<=").append(cellWindow).append(" THEN CAST(").append(col).append(" AS BLOB) ELSE NULL END");
+        }
+        return query.toString();
+    }
+    private static void wideRow(SQLiteDatabase db,String table,String record,Charset encoding,Sink out,BooleanSupplier stop,List<String> names,String where,String order,Object[] locator,long ordinal)throws IOException{
+        // Preferred projection size, not a table-column ceiling. Each
+        // query fits the actual Android SQLite result-column and small-cell
+        // CursorWindow envelope, with large cells streamed independently.
+        final int group=256;
+        for(int start=0;start<names.size();start+=group){
+            active(stop);List<String> columns=names.subList(start,Math.min(names.size(),start+group));int cellWindow=Math.max(128,524288/columns.size());
+            String suffix=locator==null?" ORDER BY "+order+" LIMIT 1 OFFSET ?":" WHERE "+where;
+            Object[] args=locator==null?new Object[]{ordinal}:locator;
+            try(Cursor cells=typedQuery(db,"SELECT "+cellProjection(columns,cellWindow)+" FROM "+quote(table)+suffix,args)){
+                if(!cells.moveToFirst())throw new EOFException("Exact stored wide row disappeared");
+                for(int c=0;c<columns.size();c++){
+                    active(stop);int base=c*3;String name=columns.get(c),location=record+"/"+(start+c),type=cells.getString(base);long size=cells.getLong(base+1);
+                    switch(type){
+                        case "null" -> emit(out,location,name,Kind.NULL,"null",LOGICAL);
+                        case "integer" -> emit(out,location,name,Kind.NUMBER,Long.toString(cells.getLong(base+2)),LOGICAL);
+                        case "real" -> {double value=cells.getDouble(base+2);emit(out,location,name,Kind.NUMBER,Double.toString(value),LOGICAL);emit(out,location+"/binary64",name+" (IEEE 754)",Kind.BINARY,Long.toUnsignedString(Double.doubleToRawLongBits(value),16),LOGICAL);}
+                        case "text","blob" -> {
+                            String col=quote(name);java.util.function.Supplier<InputStream> input=size<=cellWindow?
+                                ()->new ByteArrayInputStream(cells.getBlob(base+2)):
+                                ()->new CompositeCellBytes(db,table,col,where,order,locator,ordinal,size,stop);
+                            if(type.equals("blob"))try(InputStream bytes=input.get()){hex(out,location,name,bytes,stop);}
+                            else try(InputStream bytes=input.get();Reader reader=new InputStreamReader(bytes,encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))){text(out,location,name,reader,stop);}
+                            catch(CharacterCodingException invalid){emit(out,location,name,Kind.NOTICE,"Invalid stored text encoding; exact storage bytes follow.",LOGICAL);try(InputStream bytes=input.get()){hex(out,location+"/storage-bytes",name,bytes,stop);}}
+                        }
+                        default -> throw new IOException("Unknown SQLite storage class at "+location);
+                    }
+                }
+                if(cells.moveToNext())throw new IOException("Ambiguous exact stored wide row");
+            }
+        }
     }
     /** Android's string-only rawQuery arguments would coerce numeric and
      * blob primary keys. Bind the actual SQLite storage classes in the

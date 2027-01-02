@@ -132,7 +132,15 @@ internal object NexusCreatorMethodologyLessons {
     private fun readAvailable(c:Context,source:Source,s:CancellationSignal,sectionRole:String?=null):JSONObject?=try{read(c,source,s,sectionRole)}
         catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(pressure:NexusPhoneBudget.NotReady){throw pressure}
-        catch(_:Exception){s.throwIfCanceled();null}
+        catch(failure:Exception){
+            // A signed source that cannot be opened at this moment is not
+            // absent. Preserve the actual pressure (also through reflected
+            // native errors) for the existing resumed local course rather
+            // than silently replacing authored evidence with analytic work.
+            s.throwIfCanceled();if(retrySourceRead(failure))throw failure
+            null
+        }
+    internal fun retrySourceRead(failure:Exception):Boolean=NexusResidentBudget.retryablePressure(failure)
     fun heldout(c:Context,s:CancellationSignal,training:JSONObject,excludedSources:Set<String> = emptySet(),excludedWorks:Set<String> = emptySet(),
                 selectionKey:String=training.getString("sourceSha256")):JSONObject?{
         val receipt=training.getJSONObject("methodologyStudyReceipt")

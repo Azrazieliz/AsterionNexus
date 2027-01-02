@@ -88,7 +88,14 @@ internal object NexusDocumentComprehensionNative {
     @JvmStatic fun progressive(context:Context,question:String,source:NexusDocumentComprehensionCore.Scan,
                               projection:Consumer<NexusDocumentComprehensionCore.Evidence>,signal:CancellationSignal,memory:Long):NexusDocumentComprehensionCore.ContextEvidence{
         signal.throwIfCanceled()
-        val accumulated=NexusDocumentComprehensionCore.ProgressiveEvidence(question,memory)
+        val local=NexusDocumentLiteralRecall(question,memory/4)
+        val accumulated=NexusDocumentComprehensionCore.ProgressiveEvidence(question,memory-memory/4)
+        fun result(windows:Long,points:Long,readable:Long):NexusDocumentComprehensionCore.ContextEvidence{
+            val native=accumulated.finish(windows,points,readable)
+            if(question.isBlank())return native
+            val observed=local.finish{signal.throwIfCanceled()}
+            return native.withLocal(observed.ranks,NexusDocumentComprehensionCore.LocalCoverage(observed.eligiblePoints,observed.retainedPoints,observed.limitation))
+        }
         val pin=try{NexusControlAssetWork.general(context,"E07").also{
             require(it.profile=="E07"&&it.kind=="integrated");NexusIntegratedExecutables.retained(context,it)
         }}catch(unavailable:Exception){signal.throwIfCanceled();null}
@@ -98,9 +105,9 @@ internal object NexusDocumentComprehensionNative {
             // native window or claim an encoder observation. The literal
             // projection remains fully usable.
             var points=0L;var readable=0L
-            source.scan{row->signal.throwIfCanceled();projection.accept(row);val n=row.anchor().endCodePoint()-row.anchor().startCodePoint();points=Math.addExact(points,n);if(!row.anchor().source().isBlank())readable=Math.addExact(readable,n)}
+            source.scan{row->signal.throwIfCanceled();projection.accept(row);local.accept(row);val n=row.anchor().endCodePoint()-row.anchor().startCodePoint();points=Math.addExact(points,n);if(!row.anchor().source().isBlank())readable=Math.addExact(readable,n)}
             accumulated.limited("Current signed E07 edition or request aperture unavailable")
-            return accumulated.finish(0,points,readable)
+            return result(0,points,readable)
         }
         val actualScalars=maxOf(1,(aperture-4)/4)
         var parserEnabled=true;var encoderEnabled=question.isNotBlank();var nativeBlocked=false
@@ -196,9 +203,9 @@ internal object NexusDocumentComprehensionNative {
         // Both limits derive from current runtime grants rather than the
         // response's brief/detailed/comprehensive display selection.
         val windows=NexusDocumentComprehensionCore.ProgressiveWindows(actualScalars,maxOf(1024L,memory/8),::batch)
-        source.scan{row->signal.throwIfCanceled();projection.accept(row);windows.accept(row.anchor())}
+        source.scan{row->signal.throwIfCanceled();projection.accept(row);local.accept(row);windows.accept(row.anchor())}
         windows.finish();signal.throwIfCanceled()
-        return accumulated.finish(windows.windows,windows.sourcePoints,windows.readablePoints)
+        return result(windows.windows,windows.sourcePoints,windows.readablePoints)
     }
 
     @JvmStatic fun rank(context: Context, question: String, candidates: List<NexusDocumentComprehensionCore.Anchor>,
@@ -208,8 +215,11 @@ internal object NexusDocumentComprehensionNative {
         // Reuse E07's existing local distributional reading. Only the exact
         // retained source clauses compete; contextual resemblance is not a
         // synonym, identity, contradiction or entailment assertion.
-        val local = if(question.isBlank())emptyMap() else NexusWritingContextualRecall.evidence(question,
-            candidates.asSequence().mapIndexed{ i,a->NexusWritingContextualRecall.Source(i,a.source()) },memory/4){signal.throwIfCanceled()}
+        val sourceLocal=NexusDocumentLiteralRecall(question,memory/4)
+        candidates.forEach{sourceLocal.accept(NexusDocumentComprehensionCore.Evidence(it,null))}
+        val local=sourceLocal.finish{signal.throwIfCanceled()}
+        fun withLocal(native:NexusDocumentComprehensionCore.ContextEvidence):NexusDocumentComprehensionCore.ContextEvidence=
+            if(question.isBlank())native else native.withLocal(local.ranks,NexusDocumentComprehensionCore.LocalCoverage(local.eligiblePoints,local.retainedPoints,local.limitation))
         val scores = linkedMapOf<NexusDocumentComprehensionCore.Anchor,Double>()
         fun similarity(a:DoubleArray,b:DoubleArray):Double?{
             if(a.size!=b.size)return null
@@ -222,7 +232,7 @@ internal object NexusDocumentComprehensionNative {
         // contextual resemblance as actual trained model evidence.
         val pin=try{NexusControlAssetWork.general(context,"E07").also{
             require(it.profile=="E07"&&it.kind=="integrated");NexusIntegratedExecutables.retained(context,it)
-        }}catch(unavailable:Exception){signal.throwIfCanceled();return NexusDocumentComprehensionCore.ContextEvidence.empty()}
+        }}catch(unavailable:Exception){signal.throwIfCanceled();return withLocal(NexusDocumentComprehensionCore.ContextEvidence.empty())}
         return NexusPhoneBudget.exclusive(context,signal){
             NexusVisualKnowledge.read(context,pin,signal){native->
                 fun vector(literal:String):NexusLiteraryContextRepresentation.Window?{
@@ -265,11 +275,10 @@ internal object NexusDocumentComprehensionNative {
                     if(sorted.last()-median>1e-9)for((i,v) in ranked){
                         if(v<=0||v<=median)continue
                         val contrast=((v-median)/(1-median).coerceAtLeast(1e-9)).coerceIn(0.0,1.0)
-                        val localSupport=local[i]?.values?.maxOrNull()?.coerceIn(0.0,1.0)?:0.0
-                        scores[candidates[i]]=(contrast+.15*localSupport).coerceAtMost(1.0)
+                        scores[candidates[i]]=contrast
                     }
                 }
-                NexusDocumentComprehensionCore.ContextEvidence(scores,semantic.toList())
+                withLocal(NexusDocumentComprehensionCore.ContextEvidence(scores,semantic.toList()))
             }
         }
     }
