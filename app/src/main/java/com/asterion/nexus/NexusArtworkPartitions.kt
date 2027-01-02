@@ -123,6 +123,7 @@ internal object NexusArtworkPartitions {
     private fun build(c:Context,store:NexusCorpusStore,inventory:String,snapshot:String,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?,selection:JSONObject,signal:CancellationSignal):Plan{
         val total=parent.getLong("count")
         val rawWriting=selection.optString("kind")=="writing-curriculum"
+        val neutralVisual=selection.optString("kind")=="visual-local-laboratory"
         return NexusRegistry(c).corpusReadDatabase().use{registry->
             if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()else registry.beginTransactionNonExclusive()
             try{NexusCorpusEvidence.Reader(c).use{evidence->
@@ -223,8 +224,17 @@ internal object NexusArtworkPartitions {
                                 db.execSQL("UPDATE components SET role='construction' WHERE plan=? AND role IS NULL AND root IN(SELECT root FROM assets WHERE plan=? AND grouped=2)",arrayOf(id,id))
                             }
                             val qualifiedCount=if(rawWriting)db.rawQuery("SELECT COUNT(*) FROM components c WHERE c.plan=? AND NOT EXISTS(SELECT 1 FROM assets a WHERE a.plan=c.plan AND a.root=c.root AND a.grouped=2)",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}else count
-                            if(!rawWriting||qualifiedCount>=3L)for(role in roles){val exists=db.rawQuery("SELECT 1 FROM components WHERE plan=? AND role=? LIMIT 1",arrayOf(id,role)).use{it.moveToFirst()}
-                                if(!exists){val next=db.rawQuery("SELECT root FROM components WHERE plan=? AND role IS NULL ORDER BY root LIMIT 1",arrayOf(id)).use{if(it.moveToFirst())it.getString(0) else null}
+                            // The finite public starting course needs two
+                            // independent construction families for fitting
+                            // and a distinct development/sealed family. The
+                            // original SHA roster orders selection without
+                            // observing any outcomes; inherited roles win.
+                            val priority=if(neutralVisual)listOf("sealed","development","construction")else roles
+                            if(!rawWriting||qualifiedCount>=3L)for(role in priority){val exists=db.rawQuery("SELECT 1 FROM components WHERE plan=? AND role=? LIMIT 1",arrayOf(id,role)).use{it.moveToFirst()}
+                                if(!exists){val sql=if(neutralVisual)
+                                    "SELECT c.root FROM components c JOIN assets a ON a.plan=c.plan AND a.root=c.root JOIN nodes n ON n.plan=a.plan AND n.id=a.node WHERE c.plan=? AND c.role IS NULL GROUP BY c.root ORDER BY MAX(n.value) DESC,c.root LIMIT 1"
+                                    else "SELECT root FROM components WHERE plan=? AND role IS NULL ORDER BY root LIMIT 1"
+                                    val next=db.rawQuery(sql,arrayOf(id)).use{if(it.moveToFirst())it.getString(0) else null}
                                     if(!rawWriting)require(next!=null){"No fresh independent Artwork group is available for $role"}
                                     if(next!=null)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,id,next))
                                 }
@@ -232,7 +242,7 @@ internal object NexusArtworkPartitions {
                             // Role assignment is on an actual connected work
                             // component. Existing sealed/development groups
                             // remain independent as new Library items appear.
-                            if(rawWriting)db.execSQL("UPDATE components SET role='construction' WHERE plan=? AND role IS NULL",arrayOf(id))
+                            if(rawWriting||neutralVisual)db.execSQL("UPDATE components SET role='construction' WHERE plan=? AND role IS NULL",arrayOf(id))
                             else db.execSQL("UPDATE components SET role=CASE WHEN substr(root,1,1) IN ('0','1') THEN 'development' WHEN substr(root,1,1) IN ('2','3') THEN 'sealed' ELSE 'construction' END WHERE plan=? AND role IS NULL",arrayOf(id))
                             phase=5;db.execSQL("UPDATE plans SET phase=5 WHERE id=?",arrayOf(id))
                         }

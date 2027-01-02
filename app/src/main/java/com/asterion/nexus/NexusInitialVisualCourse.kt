@@ -38,7 +38,7 @@ internal object NexusInitialVisualCourse {
         val existing=native()
         if(sourceScheduled(c,profile)){
             pausePreparation(c,row)
-            existing?.let{NexusNativeAcquisitionJobs.pause(c,it.getString("id"))}
+            existing?.let{val child=it.getString("id");NexusArtworkPackedHeldoutTrial.pauseLocal(c,child,id);NexusNativeAcquisitionJobs.pause(c,child)}
             record("complete","An approved Library course takes precedence. The neutral public checkpoint is retained; no personal teaching grant was generated.")
             return false
         }
@@ -67,6 +67,8 @@ internal object NexusInitialVisualCourse {
             if(state!="prepared")return true
             val bound=NexusArtworkPartitions.advanceNeutralVisual(c,job,signal)
             if(bound.bindings==null){record("preparing",bound.message);return true}
+            current();require(!sourceScheduled(c,profile))
+            if(NexusNeutralVisualPriorCourse.step(c,profile,population,bound.bindings,row,signal,current,record))return true
             current();require(!sourceScheduled(c,profile))
             val seed=NexusIndependentArtworkSeed.open(c,profile,signal)
             val scope=NexusNativePreparation.requireLiveConnection(c,job,true)

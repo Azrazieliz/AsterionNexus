@@ -254,7 +254,10 @@ internal object NexusSelfTraining {
         for(id in acquisitionChildren(c,row)){
             val job=NexusNativeAcquisitionJobs.read(c,id)?:continue
             if(job.optString("mode")!="cancel")NexusNativeAcquisitionJobs.pause(c,id)
-            if(row.getString("profile")=="E03"&&job.optString("state")=="boundary")NexusGeometryHeldoutTrial.pauseLocal(c,id,row.getString("id"))
+            if(job.optString("state")=="boundary")when(row.getString("profile")){
+                "E01","E02"->NexusArtworkPackedHeldoutTrial.pauseLocal(c,id,row.getString("id"))
+                "E03"->NexusGeometryHeldoutTrial.pauseLocal(c,id,row.getString("id"))
+            }
         }
     }
     private fun promoteChildren(c:Context,row:JSONObject,retryBlocked:Boolean=false){
@@ -270,7 +273,10 @@ internal object NexusSelfTraining {
             }else if(retryBlocked&&job.optString("mode")!="cancel"&&job.optString("state") in setOf("paused","blocked"))NexusNativeAcquisitionJobs.resume(c,id)
             // Numerical boundary may have committed between our read and
             // pause. Recheck instead of resuming a terminal acquisition.
-            if(row.getString("profile")=="E03"&&NexusNativeAcquisitionJobs.read(c,id)?.optString("state")=="boundary")NexusGeometryHeldoutTrial.enqueue(c,id,retryBlocked=retryBlocked,foreground=true)
+            if(NexusNativeAcquisitionJobs.read(c,id)?.optString("state")=="boundary")when(row.getString("profile")){
+                "E01","E02"->NexusArtworkPackedHeldoutTrial.enqueue(c,id,retryBlocked=retryBlocked,foreground=true)
+                "E03"->NexusGeometryHeldoutTrial.enqueue(c,id,retryBlocked=retryBlocked,foreground=true)
+            }
         }
     }
     /** Scoped controls do not manufacture a standing future Train consent.

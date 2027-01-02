@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Exercise the actual Kotlin local-visual learner on pinned neutral originals.
+
+This optional host study uses Pillow decoding and a whole-overview plus nine
+native detail strata per work, with disjoint original author families.
+No decoder/phone/creative-synthesis qualification or private media access.
+The learner is compiled from production Kotlin, not reproduced in Python.
+"""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "app/src/main/assets/asterion/neutral-visual"
+MANIFEST_SHA = "bdad7589312e29e52a9afae207051b3184e64fb86387071ec39056ba84326f23"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def observations(row):
+    chunks = []
+    for part in row["parts"]:
+        chunk = (ASSETS / part["file"]).read_bytes()
+        assert len(chunk) == part["bytes"] and sha(chunk) == part["sha256"]
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    assert len(raw) == row["bytes"] and sha(raw) == row["sha256"]
+    with Image.open(io.BytesIO(raw)) as opened:
+        image = opened.convert("RGBA")
+        w, h = image.size
+        d = 256
+        cw, ch = min(w, d) // 2 * 2, min(h, d) // 2 * 2
+        positions = dict.fromkeys((round((w-cw)*x), round((h-ch)*y))
+                                  for y in (0, .5, 1) for x in (0, .5, 1))
+        for x, y in positions:
+            yield image.crop((x, y, x+cw, y+ch))
+        if w > d or h > d:
+            ratio = min(1., d/w, d/h)
+            aw, ah = max(2, int(w*ratio)//2*2), max(2, int(h*ratio)//2*2)
+            yield image.resize((aw, ah), Image.Resampling.LANCZOS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler-classpath", required=True, help="Local Kotlin 2.x compiler and its dependencies")
+    parser.add_argument("--runtime-classpath", required=True, help="Local Kotlin stdlib and org.json implementation")
+    args = parser.parse_args()
+    manifest = (ASSETS / "manifest.json").read_bytes()
+    assert sha(manifest) == MANIFEST_SHA
+    files = json.loads(manifest)["files"]
+    with tempfile.TemporaryDirectory(prefix="nexus-local-learned-visual-") as home:
+        out = Path(home)
+        rows = []
+        for profile in ("E01", "E02"):
+            selected = sorted((r for r in files if r["profile"] == profile), key=lambda r: r["sha256"])
+            assert len({r["family"] for r in selected}) == len(selected) >= 4
+            for i, row in enumerate(selected):
+                group = {"profile": profile, "family": row["family"], "sha256": row["sha256"],
+                         "role": ("construction" if i < len(selected)-2 else
+                                  "development" if i == len(selected)-2 else "sealed"),
+                         "images": []}
+                for j, image in enumerate(observations(row)):
+                    w, h = image.size
+                    raw = image.tobytes()
+                    name = f"{profile}-{i}-{j}.rgba"
+                    (out / name).write_bytes(raw)
+                    group["images"].append({"file": name, "w": w, "h": h, "sha256": sha(raw)})
+                rows.append(group)
+        (out / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
+        classes = out / "classes"
+        subprocess.run(["java", "-Xmx300m", "-cp", args.compiler_classpath,
+                        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",
+                        "-classpath", args.runtime_classpath, "-d", str(classes),
+                        str(ROOT / "app/src/main/java/com/asterion/nexus/NexusLearnedVisualPrior.kt"),
+                        str(ROOT / "scripts/study_nexus_learned_visual_prior_fixture.kt")], check=True)
+        subprocess.run(["java", "-Xmx192m", "-XX:ActiveProcessorCount=2", "-cp",
+                        f"{classes}:{args.runtime_classpath}", "com.asterion.nexus.NexusLearnedVisualPriorStudy",
+                        str(out)], check=True)
+
+
+if __name__ == "__main__":
+    main()

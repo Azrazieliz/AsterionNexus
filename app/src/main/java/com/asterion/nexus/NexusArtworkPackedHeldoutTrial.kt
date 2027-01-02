@@ -36,17 +36,33 @@ internal object NexusArtworkPackedHeldoutTrial {
         val row=JSONObject().put("schema",SCHEMA).put("job",id).put("state",state).put("message",message.take(500)).put("updated",System.currentTimeMillis())
         proof?.let{row.put("observation",it)};NexusPhoneReview.save(statusFile(c,id),row)
     }
-    fun enqueue(c:Context,id:String,retry:Boolean=false){
+    private val running=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal fun enter(id:String)=running.add(id)
+    internal fun leave(id:String){running.remove(id)}
+    fun pauseLocal(c:Context,id:String,lab:String){
+        val row=NexusNativeAcquisitionJobs.read(c,id)?:return
+        if(row.optString("targetDerivative") in setOf("E01","E02")&&row.optString("localLab")==lab&&status(c,id)?.optString("state")!="complete")
+            WorkManager.getInstance(c).cancelUniqueWork("nexus-artwork-packed-heldout-$id")
+    }
+    fun enqueue(c:Context,id:String,retryBlocked:Boolean=false,foreground:Boolean=false){
         val row=NexusNativeAcquisitionJobs.read(c,id)?:return
         if(row.optString("targetDerivative") !in setOf("E01","E02")||row.optString("state")!="boundary"||
             row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")!=true)return
         val old=status(c,id)?.optString("state")
-        if(old=="complete"||old=="blocked"&&!retry)return
+        if(old=="complete"||old=="blocked"&&!retryBlocked)return
         val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-        if(row.has("localLab"))constraints.setRequiresCharging(true).setRequiresDeviceIdle(true)else constraints.setRequiredNetworkType(NetworkType.CONNECTED)
+        if(!row.has("localLab"))constraints.setRequiredNetworkType(NetworkType.CONNECTED)
+        else{
+            val lab=row.getString("localLab");val profile=row.getString("targetDerivative")
+            if(!NexusSelfTraining.localChildAllowed(c,profile,lab)||!NexusInitialVisualCourse.live(c,profile,lab))return
+            val opening=NexusSelfTraining.workerOpening(c,profile,lab)?:return
+            if(foreground&&opening.automatic)return
+            constraints.setRequiresCharging(opening.automatic).setRequiresDeviceIdle(opening.automatic)
+        }
+        if(old=="blocked")save(c,id,"waiting","Continuing the same independent visual trial")
         val work=OneTimeWorkRequestBuilder<NexusArtworkPackedHeldoutTrialWorker>().setInputData(workDataOf("job" to id))
             .setConstraints(constraints.build()).build()
-        WorkManager.getInstance(c).enqueueUniqueWork("nexus-artwork-packed-heldout-$id",ExistingWorkPolicy.KEEP,work)
+        WorkManager.getInstance(c).enqueueUniqueWork("nexus-artwork-packed-heldout-$id",if(foreground&&row.has("localLab"))ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,work)
     }
     private fun sha(bytes:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     private fun checkedBytes(file:File,count:Int,expected:String,signal:CancellationSignal):ByteArray{
@@ -235,6 +251,12 @@ internal object NexusArtworkPackedHeldoutTrial {
         val identity=stored.getJSONObject("identity")
         require(identity.getString("neutralVisualCorpus")==NexusNeutralVisualDataset.SHA&&identity.getString("lab")==row.getString("localLab"))
         val opener=NexusArtworkPrivateReview.open(c,id,signal)
+        val local=NexusSelfTraining.status(c,g.sourceProfile)
+        val compact=local?.takeIf{it.optString("id")==row.getString("localLab")}?.optJSONObject("learnedVisualPrior")?.takeIf{
+            it.optBoolean("finished")&&it.optBoolean("qualified")&&it.optJSONObject("identity")?.optString("corpus")==NexusNeutralVisualDataset.SHA&&
+                it.optJSONObject("identity")?.optString("profile")==g.sourceProfile&&
+                it.optJSONObject("identity")?.optString("population")==local.optJSONObject("neutralVisualPopulation")?.let(p::digest)}
+        val learnedPrior=compact?.optJSONObject("model")?.let{NexusLearnedVisualPrior.Model.open(it)}
         save(c,id,"running","Testing the acquired native visual reconstruction on independent public originals")
         val observed=NexusArtworkPrivateReview.read(c,opener,signal){native->
             val grid=inspect(native,opener.pin,emptySet(),allowBase=true)
@@ -249,8 +271,21 @@ internal object NexusArtworkPackedHeldoutTrial {
                     source.proof.getInt("validWidth"),source.proof.getInt("validHeight"),signal::throwIfCanceled)
                 val after=arm(c,opener.pin,grid,source,native,signal)
                 val comparison=NexusArtworkPackedHeldoutMetrics.compare(baseline,after.getJSONObject("metrics"))
-                rows.put(JSONObject().put("source",source.proof).put("before",baseline).put("after",after).put("change",comparison))
-                admission.include(comparison)
+                val evidence=JSONObject().put("source",source.proof).put("before",baseline).put("after",after).put("change",comparison)
+                if(learnedPrior!=null){
+                    val roster=compact.getJSONObject("identity").getJSONArray("roster")
+                    require((0 until roster.length()).any{i->val member=roster.getJSONObject(i)
+                        member.getString("sha256")==original&&member.getString("role")==partition})
+                    // Evaluate a separately fitted source-family-disjoint
+                    // local prior as additional independent evidence, not a
+                    // substitute for the signed native decoder or its gate.
+                    val w=source.proof.getInt("validWidth");val h=source.proof.getInt("validHeight")
+                    val exact=ByteArray(Math.multiplyExact(Math.multiplyExact(w,h),4))
+                    for(y in 0 until h){signal.throwIfCanceled();source.reference.copyInto(exact,y*w*4,y*grid.w*4,(y*grid.w+w)*4)}
+                    val observed=NexusLearnedVisualPrior.evaluate(exact,w,h,learnedPrior,signal::throwIfCanceled)
+                    evidence.put("learnedLocalPriorIndependentDiagnostic",observed.wire()).put("learnedLocalPriorModelDigest",p.digest(learnedPrior.wire()))
+                }
+                rows.put(evidence);admission.include(comparison)
             }
             require(populations.values.toSet()==setOf("development","sealed")&&scales.values.all{it==setOf("overview","detail")})
             JSONObject().put("schema","nexus.initial-public-visual-observation/1").put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
@@ -343,12 +378,22 @@ class NexusArtworkPackedHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(
     override fun doWork():Result{
         val id=inputData.getString("job")?:return Result.failure()
         val c=applicationContext
+        val row=NexusNativeAcquisitionJobs.read(c,id)?:return Result.failure()
+        val local=row.has("localLab");val profile=row.optString("targetDerivative");val lab=row.optString("localLab")
+        val opening=if(local)NexusSelfTraining.workerOpening(c,profile,lab)else null
+        if(local&&(opening==null||opening.owner?.permits(c)==false||!NexusInitialVisualCourse.live(c,profile,lab)))return Result.success()
+        if(opening?.automatic==true&&!NexusInitiativePower.intensiveReady(c))return Result.retry()
+        if(!NexusArtworkPackedHeldoutTrial.enter(id))return Result.retry()
+        val power=if(opening?.automatic==true)NexusInitiativePower.watch(c,signal)else null
         return try{
             val channel="nexus-artwork-packed-qualification"
             val manager=c.getSystemService(NotificationManager::class.java);manager.createNotificationChannel(NotificationChannel(channel,"Artwork review",NotificationManager.IMPORTANCE_LOW))
             val note=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_gallery).setContentTitle("Asterion Artwork").setContentText("Comparing independent detail quality").setOngoing(true).build()
             setForegroundAsync(ForegroundInfo(maxOf(1,id.take(7).toInt(16)),note,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get()
             NexusBackgroundLearningDemand.observe(c,signal).use{NexusArtworkPackedHeldoutTrial.run(c,id,signal)};Result.success()
-        }catch(e:android.os.OperationCanceledException){Result.retry()}catch(e:Exception){if(NexusGeometryHeldoutTrial.retryable(e))Result.retry()else Result.failure()}
+        }catch(e:android.os.OperationCanceledException){
+            if(local&&(!NexusSelfTraining.localChildAllowed(c,profile,lab)||!NexusInitialVisualCourse.live(c,profile,lab)))Result.success()else Result.retry()
+        }catch(e:Exception){if(NexusGeometryHeldoutTrial.retryable(e))Result.retry()else Result.failure()}
+        finally{power?.close();NexusArtworkPackedHeldoutTrial.leave(id)}
     }
 }
