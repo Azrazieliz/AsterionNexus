@@ -2994,8 +2994,7 @@ internal object NexusCreatorTraining {
                 if(oneStoredSlice)reserveNew()
                 val selected = if (canStore) NexusCreatorSpans(journal.spans).stage(request, signal::throwIfCanceled)
                     else request
-                val raw = if(selected.getString("schema")==NexusCreatorSpans.SCHEMA&&selected.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optString("task") in setOf(NexusWritingLibrarySamples.STAGE,NexusE08VisualSamples.STAGE))
-                    NexusSymbolicRequest.encode(selected) else p.utf8(p.canonical(selected))
+                val raw = NexusSymbolicRequest.encodeComponent(selected,setOf(NexusWritingLibrarySamples.STAGE,NexusE08VisualSamples.STAGE))
                 require(raw.size <= (if (selected.getString("schema") == NexusCreatorSpans.SCHEMA) REQUEST else 1 shl 20))
                 signal.throwIfCanceled()
                 beforeSlice()

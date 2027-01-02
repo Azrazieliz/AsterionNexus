@@ -27,6 +27,18 @@ internal object NexusSymbolicRequest {
         return exact(staged,NexusJournalWire.request)
     }
 
+    /** Fresh private studio Voice admission binds the authored graph's
+     * exact typed literals, just like the already typed Writer/visual
+     * enrollments. Do not recode historical signed frames: callers only
+     * use this when creating a brand-new enrollment. */
+    fun encodeComponent(staged:JSONObject,typedTasks:Set<String>):ByteArray {
+        val source=staged.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val typedStudio=staged.getString("profile")=="E06"&&source.optString("purpose")=="private-component-study"&&
+            source.optString("task")=="voice.waveform-continuation"&&source.optString("voiceCapacityEdition")=="nexus.voice.studio48k.v3"
+        return if(staged.getString("schema")==NexusCreatorSpans.SCHEMA&&(typedStudio||source.optString("task") in typedTasks))
+            encode(staged) else NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(staged))
+    }
+
     /** Files compares E04 typed construction and correction records directly
      * to the untouched annotation document. Keep integral floats as floats
      * on those pages, both at staging and during independent resume replay. */

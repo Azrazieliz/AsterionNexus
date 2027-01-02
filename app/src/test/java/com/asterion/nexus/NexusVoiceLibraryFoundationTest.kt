@@ -29,8 +29,21 @@ class NexusVoiceLibraryFoundationTest{
         val projection=JSONObject().put("originalSha256",sha).put("observedFrames",frames).put("observedRate",48000)
         // Numerical fixture checks only the exact signed graph reproduction.
         course.add(sha){count,emit->course.voiceObserved(sha,frames,projection,count,{}, {i->((i%31)-15)/32f},emit)}
-        val graph=course.request().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
+        val request=course.request()
+        val graph=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
         assertArrayEquals(NexusSymbolicRequest.value(original),NexusSymbolicRequest.value(graph))
+        // Same typed writer used by actual runComponent after staging.
+        val sample=request.getJSONArray("samples").getJSONObject(0)
+        val pin=NexusSymbolicRequest.sample(request,sample)
+        request.put("schema",NexusCreatorSpans.SCHEMA).put("samples",JSONArray().put(JSONObject()
+            .put("stage",sample.getString("stage")).put("evidence",sample.getJSONArray("evidence"))
+            .put("sampleSha256",pin.sha).put("sampleBytes",pin.bytes)))
+        val reopened=JSONObject(NexusSymbolicRequest.encodeComponent(request,emptySet()).toString(Charsets.UTF_8))
+        val signedGraph=reopened.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
+        assertArrayEquals(NexusSymbolicRequest.value(original),NexusSymbolicRequest.value(signedGraph))
+        // Unrelated historical component serialization is deliberately unchanged.
+        reopened.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").remove("voiceCapacityEdition")
+        assertArrayEquals(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(reopened)),NexusSymbolicRequest.encodeComponent(reopened,emptySet()))
     }
     @Test fun selectedPairsCoverNewAcousticPatternsInsteadOfOnlyHighLevel(){
         // Deterministic nonmusical numeric observation, no recorded work.
