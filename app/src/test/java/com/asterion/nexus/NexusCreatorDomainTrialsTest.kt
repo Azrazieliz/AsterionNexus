@@ -100,6 +100,7 @@ class NexusCreatorDomainTrialsTest {
         val p=NexusCorpusProtocol
         val workByFamily=mutableMapOf<Boolean,MutableSet<String>>()
         val sourceByFamily=mutableMapOf<Boolean,MutableSet<String>>()
+        val sectionTargets=mutableMapOf<Pair<String,Boolean>,MutableSet<String>>()
         for(i in 0 until packages.length()){
             val packageRow=packages.getJSONObject(i);val chunks=packageRow.getJSONArray("chunks")
             val stream=java.io.SequenceInputStream(java.util.Collections.enumeration((0 until chunks.length()).map{j->
@@ -145,6 +146,8 @@ class NexusCreatorDomainTrialsTest {
                 assertFalse(localReceipt.getBoolean("independentOriginal"));assertFalse(localReceipt.getBoolean("operationalQualityAccepted"))
                 assertEquals(lesson.getString("workSha256"),local.getString("workSha256"))
                 assertEquals(lesson.getString("sourceSha256"),localReceipt.getString("originalSourceSemanticSha256"))
+                val targetDigest=localReceipt.getString("targetSemanticSha256");assertTrue(p.sha.matches(targetDigest))
+                sectionTargets.getOrPut(role to family){mutableSetOf()}+=targetDigest
                 assertTrue(sectionSources.add(local.getString("sourceSha256")));assertNotEquals(lesson.getString("sourceSha256"),local.getString("sourceSha256"))
                 val localPair=JSONObject(local.getString("pair"));val localTask=localPair.getJSONObject("context").getJSONObject("task")
                 val scope=localTask.getJSONObject("structuredConstructionScope");assertEquals(role,scope.getString("observedRole"))
@@ -167,6 +170,11 @@ class NexusCreatorDomainTrialsTest {
         assertEquals(9,workByFamily.values.sumOf{it.size});assertEquals(9,sourceByFamily.values.sumOf{it.size})
         assertTrue(workByFamily.getValue(true).intersect(workByFamily.getValue(false)).isEmpty())
         assertTrue(sourceByFamily.getValue(true).intersect(sourceByFamily.getValue(false)).isEmpty())
+        val commonIntegration=sectionTargets.getValue("integration" to false)
+        assertEquals(1,commonIntegration.size);assertEquals(commonIntegration,sectionTargets.getValue("integration" to true))
+        assertFalse(NexusCreatorMethodologyLessons.independentSectionTarget(commonIntegration.single(),sectionTargets.getValue("integration" to true)))
+        for(role in listOf("controls","selectionPolicy"))assertTrue(sectionTargets.getValue(role to false).any{
+            NexusCreatorMethodologyLessons.independentSectionTarget(it,sectionTargets.getValue(role to true))})
     }
 
     @Test fun noParentExperimentIsSeparateFromRealNumericalParentAndDisabledRetry() {

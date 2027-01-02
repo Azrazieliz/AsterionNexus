@@ -75,11 +75,14 @@ pub(super) fn section_schema(schema:&Value,context:&Value,b:&mut Budget,c:&Atomi
     let row=task["evidence"].as_array().filter(|v|v.len()==1).and_then(|v|v.first()).ok_or("E_EVIDENCE: structured section source")?;
     let observation=row["observations"].as_array().filter(|v|v.len()==1).and_then(|v|v.first()).ok_or("E_EVIDENCE: structured section observation")?;
     let role=observation["observedRole"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: structured section role")?;
+    let root=row["root"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')))
+        .ok_or("E_EVIDENCE: exact structured section source root")?;
+    if observation.as_object().is_none_or(|m|m.len()!=2||!m.contains_key("value")){return Err("E_EVIDENCE: exact structured section observation field".into())}
     let index=scope["originalObservationIndex"].as_u64().ok_or("E_EVIDENCE: structured section ordinal")?;
     let count=scope["originalObservationCount"].as_u64().ok_or("E_EVIDENCE: structured section count")?;
     if scope["mode"]!="exact-read-only-section-projection"||scope["observedRole"]!=role||count<2||index>=count||
         scope["completeOriginalRetainedForGrounding"]!=true||scope["canonicalWrite"]!=false||constraints["ownerWrite"]!=false||constraints["canonicalWrite"]!=false||
-        row["sourceKind"]!="authorized-read-only-structured-source"||row["root"]!=row["sha256"]||row["root"]!=row["sourceRoot"]||
+        row["sourceKind"]!="authorized-read-only-structured-source"||row["sha256"]!=root||row["sourceRoot"]!=root||
         schema["semanticBlueprintTree"]!=true||schema["properties"]["derivative"]["const"]!=objective["goals"]["profile"]{
         return Err("E_EVIDENCE: exact read-only structured section scope".into())
     }

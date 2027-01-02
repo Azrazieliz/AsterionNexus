@@ -24,7 +24,7 @@ def run(export,library):
     section_role=identities["construction"].get("sectionRole")
     need(section_role==identities["held"].get("sectionRole") and (section_role is None or section_role in ("controls","selectionPolicy","integration")),
          "Independent study and evaluation scope must match")
-    original_roots=[]
+    original_roots=[];section_targets=[]
     for key in ("construction","held"):
         receipt=identities[key];namespace=receipt["namespace"]
         need(receipt["schema"]=="nexus.test-owner-compiled-methodology-source/1" and not receipt["ownerSignedCarrierClaim"] and not receipt["ownerWrite"],"Test source must not manufacture owner authority")
@@ -47,6 +47,8 @@ def run(export,library):
         need(evidence["sourceRoot"]==evidence["root"]==evidence["sha256"]==original,"Original source pin changed")
         original_roots.append(original)
         if section_role is not None:
+            section_targets.append(canonical(fields))
+            need(isinstance(receipt.get("targetSemanticSha256"),str) and len(receipt["targetSemanticSha256"])==64,"Missing exact section target identity")
             scope=task["structuredConstructionScope"]
             need(receipt["independentOriginal"] is False and source==sha(("creator-methodology-section-pair/1:"+original+":"+section_role).encode()),"Invalid original-family section pin")
             need(scope=={"observedRole":section_role,"originalObservationIndex":("controls","selectionPolicy","integration").index(section_role),
@@ -63,6 +65,7 @@ def run(export,library):
         if key=="held":need(source.encode() not in request_raw and original.encode() not in request_raw,"Held original family leaked into acquisition")
         else:need(original.encode() in request_raw,"Exact original source absent from acquired request")
     need(len(set(original_roots))==2,"Original methodology source overlap")
+    if section_role is not None:need(len(set(section_targets))==2,"Identical exact section target cannot be independent semantic qualification")
     plan=request["proposal"]["acquisition"];maximum=request["authority"]["maximumStorageBytes"]
     steps,stride=plan["steps"],plan["checkpoint_every"]
     need(steps>0 and stride>0 and steps%stride==0 and len(request["samples"])==len(hold["samples"])==8,"Incomplete eight-role acquisition")

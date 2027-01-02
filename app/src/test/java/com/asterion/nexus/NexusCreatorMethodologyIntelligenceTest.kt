@@ -47,7 +47,7 @@ class NexusCreatorMethodologyIntelligenceTest {
             .put("namespace",namespace).put("compiledSha256",digest).put("sourceSemanticSha256",projection.source)
             .put("ownerSignedCarrierClaim",false).put("ownerWrite",false).put("operationalQualityAccepted",false)
         if(sectionRole!=null)receipt.put("sectionRole",sectionRole).put("originalSourceSemanticSha256",projection.originalSource)
-            .put("independentOriginal",false)
+            .put("independentOriginal",false).put("targetSemanticSha256",projection.targetSha256)
         return NexusCreatorFullPair.wrap(projection.raw,projection.source,projection.work,p.digest(receipt)).put("hostSourceReceipt",receipt)
     }
     private fun slides(held:Boolean)=List(4){i->IntArray(graph.side*graph.side){j->
@@ -95,9 +95,12 @@ class NexusCreatorMethodologyIntelligenceTest {
         assertTrue(roots(construction).intersect(roots(independent)).isEmpty())
         assertFalse(construction.toString().contains(held.getString("sourceSha256")))
         if(sectionRole!=null){
-            val trainOriginal=train.getJSONObject("hostSourceReceipt").getString("originalSourceSemanticSha256")
-            val heldOriginal=held.getJSONObject("hostSourceReceipt").getString("originalSourceSemanticSha256")
+            val trainReceipt=train.getJSONObject("hostSourceReceipt");val heldReceipt=held.getJSONObject("hostSourceReceipt")
+            val trainOriginal=trainReceipt.getString("originalSourceSemanticSha256");val heldOriginal=heldReceipt.getString("originalSourceSemanticSha256")
             assertNotEquals(trainOriginal,heldOriginal);assertFalse(construction.toString().contains(heldOriginal))
+            require(trainReceipt.getString("targetSemanticSha256")!=heldReceipt.getString("targetSemanticSha256")){
+                "A distinct original methodology family contains the identical section target; this is not an independent semantic qualification."
+            }
         }
         assertEquals(8,construction.getJSONArray("samples").length())
         assertEquals(16,construction.getJSONObject("proposal").getJSONObject("acquisition").getInt("steps"))
