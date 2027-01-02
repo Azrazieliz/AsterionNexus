@@ -22,12 +22,19 @@ internal object NexusWritingNarrativeLesson {
     const val EXPANDED_BOUNDARY="Source-derived exact full transition spans and masked studies v4;"
     const val EXPANDED_SCENE="nexus.writing-library-derived-course/5"
     const val EXPANDED_SCENE_BOUNDARY="Source-derived exact full cross-scene spans and masked studies v5;"
-    fun expanded(schema:String?)=schema==EXPANDED_SCHEMA||schema==EXPANDED_SCENE
-    fun crossScene(schema:String?)=schema==SCENE_SCHEMA||schema==EXPANDED_SCENE
+    const val CONTRAST_SCHEMA="nexus.writing-library-derived-course/6"
+    const val CONTRAST_BOUNDARY="Source-derived balanced exact span contrasts and masked studies v6;"
+    const val CONTRAST_SCENE="nexus.writing-library-derived-course/7"
+    const val CONTRAST_SCENE_BOUNDARY="Source-derived balanced exact cross-scene contrasts and masked studies v7;"
+    const val ENTAILMENT_ARGUMENT="Judge the statement using only the explicitly shown observed complete spans."
+    fun contrasted(schema:String?)=schema==CONTRAST_SCHEMA||schema==CONTRAST_SCENE
+    fun contrastBoundary(value:String)=value.startsWith(CONTRAST_BOUNDARY)||value.startsWith(CONTRAST_SCENE_BOUNDARY)
+    fun expanded(schema:String?)=schema==EXPANDED_SCHEMA||schema==EXPANDED_SCENE||contrasted(schema)
+    fun crossScene(schema:String?)=schema==SCENE_SCHEMA||schema==EXPANDED_SCENE||schema==CONTRAST_SCENE
     fun masked(schema:String?)=schema==SCHEMA||schema==SCENE_SCHEMA||expanded(schema)
     fun boundary(schema:String?)=when(schema){SCHEMA->BOUNDARY;SCENE_SCHEMA->SCENE_BOUNDARY;
-        EXPANDED_SCHEMA->EXPANDED_BOUNDARY;EXPANDED_SCENE->EXPANDED_SCENE_BOUNDARY;else->null}
-    fun maskedBoundary(value:String)=listOf(BOUNDARY,SCENE_BOUNDARY,EXPANDED_BOUNDARY,EXPANDED_SCENE_BOUNDARY).any{value.startsWith(it)}
+        EXPANDED_SCHEMA->EXPANDED_BOUNDARY;EXPANDED_SCENE->EXPANDED_SCENE_BOUNDARY;CONTRAST_SCHEMA->CONTRAST_BOUNDARY;CONTRAST_SCENE->CONTRAST_SCENE_BOUNDARY;else->null}
+    fun maskedBoundary(value:String)=listOf(BOUNDARY,SCENE_BOUNDARY,EXPANDED_BOUNDARY,EXPANDED_SCENE_BOUNDARY,CONTRAST_BOUNDARY,CONTRAST_SCENE_BOUNDARY).any{value.startsWith(it)}
     /** A later literal need not immediately follow an earlier observed
      * region. It is not a claim about story time or a causal event. The
      * source projection proves only presentation order. */
@@ -175,9 +182,36 @@ internal object NexusWritingNarrativeLesson {
             roles[3].addAll(listOf(damaged(z,a,i,expanded),z,"[$a] then [$z]"))
         return roles
     }
-    fun documents(rows:List<JSONObject>,crossScene:Boolean=false,expanded:Boolean=false):List<String>{
+    /** A whole contrast group shares exact premise, creative role record
+     * and judge argument. The only class-varying input is its actual claim.
+     * A third complete observed span, when available, is withheld from the
+     * shown pair, so an unknown claim has the same relational wording as a
+     * supported or reversed comparison. No source-derived plan can reveal
+     * the withheld span to the judge. */
+    internal fun contrastRoleRows(row:JSONObject,earlier:JSONObject?,third:String?,i:Int,label:Int):List<List<String>>{
+        val a=earlier?.getString("second")?:row.getString("first")
+        val z=if(earlier!=null)row.getString("first") else row.getString("second")
+        val base=roleRows(row,earlier,i,expanded=true).toMutableList()
+        val premise="Observed complete earlier span [$a], later span [$z]; other complete spans are unspecified."
+        val statement=when(label){
+            0->"Complete span [$a] precedes complete span [$z]."
+            1->"Complete span [$z] precedes complete span [$a]."
+            else->if(third!=null&&third!=a&&third!=z)"Complete span [$a] precedes complete span [$third]."
+                else "Complete span [$z] precedes a later occurrence of complete span [$a]."
+        }
+        base[2]=listOf(premise,statement,listOf("entailed","contradicted","unknown")[label])
+        return base
+    }
+    fun documents(rows:List<JSONObject>,crossScene:Boolean=false,expanded:Boolean=false,contrast:Boolean=false):List<String>{
         val roles=List(4){mutableListOf<String>()}
-        rows.forEachIndexed{i,row->
+        if(contrast){
+            for(round in 0..2)rows.forEachIndexed{i,row->
+                val earlier=if(crossScene)earlierScene(rows,i)else null
+                val a=earlier?.getString("second")?:row.getString("first");val z=if(earlier!=null)row.getString("first") else row.getString("second")
+                val third=rows.asSequence().map{it.getString("second")}.firstOrNull{it!=a&&it!=z}
+                contrastRoleRows(row,earlier,third,i,(round+i)%3).forEachIndexed{role,fields->roles[role].addAll(fields)}
+            }
+        }else rows.forEachIndexed{i,row->
             val earlier=if(crossScene)earlierScene(rows,i)else null
             roleRows(row,earlier,i,expanded).forEachIndexed{role,fields->roles[role].addAll(fields)}
         }

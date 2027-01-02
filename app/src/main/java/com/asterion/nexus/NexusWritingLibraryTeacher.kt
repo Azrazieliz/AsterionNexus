@@ -197,15 +197,23 @@ internal object NexusWritingLibraryTeacher {
             val sourceBudget=NexusWritingIntake.sourceAllowance().toLong()
             val rt=Runtime.getRuntime();val working=rt.maxMemory()-(rt.totalMemory()-rt.freeMemory())
             val request=NexusJournalWire.request.toLong()
-            if(!NexusWritingIntake.courseFits(1,256,working,request))return@use emptyList()
+            if(!NexusWritingIntake.courseFits(3,256,working,request))return@use emptyList()
             fun accept(row:JSONObject):Boolean{
                 val source=row.getJSONObject("source")
                 val earlier=if(result.isEmpty())null else NexusWritingNarrativeLesson.earlierScene(result+row,result.size)
-                val generated=NexusWritingNarrativeLesson.roleRows(row,earlier,result.size,expanded=true)
+                // Third withheld literal can be any exact target window in this
+                // course. Reserve its genuine source-window maximum while
+                // selecting, never use these budget placeholders for training.
+                val plannedThird="x".repeat(NexusWritingLibrarySamples.TARGET-2)
+                val generated=List(4){role->(0..2).flatMap{label->
+                    val withThird=NexusWritingNarrativeLesson.contrastRoleRows(row,earlier,plannedThird,result.size,label)[role]
+                    val without=NexusWritingNarrativeLesson.contrastRoleRows(row,earlier,null,result.size,label)[role]
+                    if(withThird.sumOf{p.utf8(it).size.toLong()}>=without.sumOf{p.utf8(it).size.toLong()})withThird else without}}
+
                 val extent=NexusWritingIntake.extentForByteCount(generated.maxOf{fields->fields.maxOf{p.utf8(it).size}})
                 val next=maxOf(largest,extent)
                 val combined=LongArray(4){i->Math.addExact(retainedBytes[i],generated[i].sumOf{p.utf8(it).size.toLong()+1})}
-                if(combined.any{it>sourceBudget}||!NexusWritingIntake.courseFits(result.size+1,next,working,request))return false
+                if(combined.any{it>sourceBudget}||!NexusWritingIntake.courseFits(Math.multiplyExact(result.size+1,3),next,working,request))return false
                 combined.copyInto(retainedBytes)
                 largest=next;selectedWorks.add(source.getString("originalSha256"));selectedPairs.add(pair(row));result.add(row)
                 return true
@@ -232,7 +240,7 @@ internal object NexusWritingLibraryTeacher {
                         if(!accept(row)&&result.isNotEmpty()){full=true;break}
                     }
                 }
-                if(full||!NexusWritingIntake.courseFits(result.size+1,largest,working,request))break
+                if(full||!NexusWritingIntake.courseFits(Math.multiplyExact(result.size+1,3),largest,working,request))break
             }
             result
         }
@@ -281,7 +289,7 @@ internal object NexusWritingLibraryTeacher {
         }
         val cross=NexusWritingNarrativeLesson.crossScene(schema)
         require(!cross||rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})
-        return NexusWritingNarrativeLesson.documents(rows,cross,expanded)
+        return NexusWritingNarrativeLesson.documents(rows,cross,expanded,NexusWritingNarrativeLesson.contrasted(schema))
     }
     internal fun requireLive(c:Context,proof:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled();verify(proof)
@@ -322,7 +330,7 @@ internal object NexusWritingLibraryTeacher {
                 rows=rows(c,account)
             }
             if(rows.isEmpty())return NexusWritingTraining.Status("Library language and available derived Writing exercises are current. Professional qualification remains independent.")
-            val schema=if(rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})NexusWritingNarrativeLesson.EXPANDED_SCENE else NexusWritingNarrativeLesson.EXPANDED_SCHEMA
+            val schema=if(rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})NexusWritingNarrativeLesson.CONTRAST_SCENE else NexusWritingNarrativeLesson.CONTRAST_SCHEMA
             val proof=JSONObject().put("schema",schema).put("account",account).put("approval",p.digest(consent))
                 .put("foundation",foundation).put("rows",JSONArray(rows))
             val texts=verify(proof)

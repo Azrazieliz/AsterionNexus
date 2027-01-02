@@ -472,8 +472,7 @@ pub(super) fn verify(
     {
         let raw = read(work, row, b)?;
         if super::bootstrap_lower::writing_library_teacher::selected(request){
-            let records=request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["rows"].as_array()
-                .filter(|r|!r.is_empty()).ok_or("E_EVIDENCE: exact narrative source records")?.len();
+            let records=super::bootstrap_lower::writing_library_teacher::record_count(request)?;
             let memory=b.limits.memory_bytes.saturating_sub(raw.len()as u64);
             b.with_memory_cap(memory,|b|{
                 let sample=parse(&raw,b)?;

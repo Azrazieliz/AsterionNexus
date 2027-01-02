@@ -119,6 +119,7 @@ jobs:
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
                                   includeTestsMatching '*NexusCreatorLargeProfileTest'
                                   includeTestsMatching '*NexusNeutralWritingSourceTest'
+                                  includeTestsMatching '*NexusWritingBalancedLessonTest'
                                   includeTestsMatching '*NexusNeutralVisualDatasetTest'
                                   includeTestsMatching '*NexusAstraTrainingStateTest'
                                   includeTestsMatching '*NexusLocalLearningPolicyTest'
@@ -164,7 +165,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusNeutralVisualDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusStructuredFieldEvidenceTest', 'NexusControlRoutePolicyTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusArtworkVisitCoverageTest', 'NexusArtworkTrainingSetupTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusWritingBalancedLessonTest', 'NexusNeutralVisualDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
               names.add('CoreE08InferredImageObservationsTest')
           ran = set()
           executed = 0
@@ -301,6 +302,7 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == 'dot/nexus-final-consolidation-20270101' ]]; then
             extra_native=(
               document_literal_readback_is_opt_in_and_bound_to_exact_acquired_observation
+              balanced_source_pair_reconstructs_all_claims_without_plan_leakage
               native_dispatch_composes_signed_observed_japanese_fragments_without_numerical_score
               novel_japanese_fragment_composition_uses_only_exact_observed_phones
               conflicting_observed_fragment_never_manufactures_pronunciation

@@ -92,7 +92,7 @@ internal object NexusWritingIntake {
     /** Complete teacher forcing, not next-byte component study. Every
      * supervised target is an observed field; truth is never guessed. */
     private fun pages(records: List<List<List<String>>>, hashes: List<String>, validateOnly: Boolean = false,
-                      narrative: Boolean = false,extent:Int=EXTENT): JSONArray {
+                      narrative: Boolean = false,extent:Int=EXTENT,contrast:Boolean=false): JSONArray {
         val samples = JSONArray()
         fun emit(i: Int, role: Int, roots: List<Int>, answer: String, vararg context: Pair<String, String>, partialTarget:Boolean=false) {
             valid(context.none { it.second == answer },
@@ -133,7 +133,7 @@ internal object NexusWritingIntake {
                 5 -> emit(i, role, listOf(0, 1), if(narrative)plan[3] else plan[2],
                     "source_text" to language[1], partialTarget=narrative)
                 6 -> emit(i, role, listOf(1, 2), witness[2], "brief_tokens" to witness[0],
-                    "plan_tokens" to plan[2], "statement_tokens" to witness[1])
+                    "plan_tokens" to (if(contrast)NexusWritingNarrativeLesson.ENTAILMENT_ARGUMENT else plan[2]), "statement_tokens" to witness[1])
             }
         }
         return samples
@@ -214,7 +214,7 @@ internal object NexusWritingIntake {
         valid(courseFits(records[0].size,extent,working,NexusJournalWire.request.toLong()),
             "This complete course exceeds the present request workspace. Use a larger available device; no records were omitted.")
         return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph,extent), texts,
-            pages(records, hashes,validateOnly=validateOnly,narrative=narrative,extent=extent))
+            pages(records, hashes,validateOnly=validateOnly,narrative=narrative,extent=extent,contrast=NexusWritingNarrativeLesson.contrastBoundary(boundaries)))
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, boundaries: String,
