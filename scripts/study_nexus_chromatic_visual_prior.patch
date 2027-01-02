@@ -1,0 +1,107 @@
+diff --git a/app/src/main/java/com/asterion/nexus/NexusLearnedVisualPrior.kt b/app/src/main/java/com/asterion/nexus/NexusLearnedVisualPrior.kt
+index ef37368..0328eb2 100644
+--- a/app/src/main/java/com/asterion/nexus/NexusLearnedVisualPrior.kt
++++ b/app/src/main/java/com/asterion/nexus/NexusLearnedVisualPrior.kt
+@@ -88,6 +88,47 @@ internal object NexusLearnedVisualPrior {
+         }}
+         return out
+     }
++    /** Shared intensity versus opponent-color representation. Both
++     * components are fitted from actual coarse/fine relations; neither
++     * assumes channel edges are interchangeable. The same physical
++     * conservation projection is applied to the eventual inference. */
++    data class ChromaticStats(val intensity:Stats=Stats(),val opponent:Stats=Stats()){
++        fun add(other:ChromaticStats){intensity.add(other.intensity);opponent.add(other.opponent)}
++    }
++    data class ChromaticModel(val intensity:Model,val opponent:Model){
++        fun wire()=JSONObject().put("schema","nexus.learned-chromatic-visual-prior/1")
++            .put("intensity",intensity.wire()).put("opponent",opponent.wire()).put("fineTargetAtInference",false)
++        companion object{fun open(row:JSONObject):ChromaticModel{
++            require(row.getString("schema")=="nexus.learned-chromatic-visual-prior/1"&&!row.getBoolean("fineTargetAtInference"))
++            return ChromaticModel(Model.open(row.getJSONObject("intensity")),Model.open(row.getJSONObject("opponent")))
++        }}
++    }
++    private fun accumulate(stats:Stats,features:DoubleArray,residual:Double){
++        for(a in 0 until DIM){stats.rhs[a]+=features[a]*residual;val p=a*DIM
++            for(z in a until DIM)stats.gram[p+z]+=features[a]*features[z]}
++        stats.observations++
++    }
++    fun observeChromatic(reference:ByteArray,w:Int,h:Int,cellStride:Int=1,check:()->Unit={}):ChromaticStats{
++        require(cellStride>0);val c=coarse(reference,w,h,check);val out=ChromaticStats()
++        val byChannel=Array(3){DoubleArray(DIM)};val mean=DoubleArray(DIM);val centered=DoubleArray(DIM);val residual=DoubleArray(3)
++        for(cy in 0 until c.ch step cellStride){check();for(cx in 0 until c.cw step cellStride){
++            for(y in cy*2 until min(h,cy*2+2))for(x in cx*2 until min(w,cx*2+2)){
++                val i=(y*w+x)*4
++                for(k in 0..2){val value=base(c,x,y,k);residual[k]=actual(reference,i,k)-value;features(c,x,y,k,MAX_RADIUS,value,byChannel[k])}
++                val average=(residual[0]+residual[1]+residual[2])/3
++                for(j in 0 until DIM)mean[j]=(byChannel[0][j]+byChannel[1][j]+byChannel[2][j])/3
++                accumulate(out.intensity,mean,average)
++                for(k in 0..2){for(j in 0 until DIM)centered[j]=byChannel[k][j]-mean[j]
++                    accumulate(out.opponent,centered,residual[k]-average)}
++            }
++        }}
++        return out
++    }
++    fun fitChromatic(families:List<ChromaticStats>,check:()->Unit={}):ChromaticModel?{
++        val intensity=fit(families.map{it.intensity},check)?:return null
++        val opponent=fit(families.map{it.opponent},check)?:return null
++        return ChromaticModel(intensity,opponent)
++    }
+     private fun slots(radius:Int)=buildList{for(y in -radius..radius)for(x in -radius..radius)add((y+MAX_RADIUS)*SIDE+x+MAX_RADIUS)}
+     private fun combined(list:List<Stats>,slots:List<Int>):Pair<DoubleArray,DoubleArray>{
+         require(list.isNotEmpty()&&list.all{it.observations>0});val d=slots.size;val g=DoubleArray(d*d);val r=DoubleArray(d)
+@@ -146,12 +187,39 @@ internal object NexusLearnedVisualPrior {
+     }
+     /** No fine target can enter inference: this API accepts only Coarse. */
+     fun reconstruct(c:Coarse,model:Model?,check:()->Unit={}):DoubleArray{
++        val feature=DoubleArray(model?.weights?.size?:1)
++        return reconstructWith(c,check){x,y,k,b->
++            var v=b
++            if(k<3&&model!=null){features(c,x,y,k,model.radius,b,feature);for(j in feature.indices)v+=feature[j]*model.weights[j]}
++            v
++        }
++    }
++    fun reconstructChromatic(c:Coarse,model:ChromaticModel,check:()->Unit={}):DoubleArray{
++        val brightness=DoubleArray(model.intensity.weights.size);val chroma=DoubleArray(model.opponent.weights.size)
++        fun correction(x:Int,y:Int,k:Int,component:Model,destination:DoubleArray,intensity:Boolean):Double{
++            val lx=x/2;val ly=y/2;val sx=if(x%2==0)-1 else 1;val sy=if(y%2==0)-1 else 1
++            fun value(cx:Int,cy:Int):Double{
++                val mean=(c.value(cx,cy,0)+c.value(cx,cy,1)+c.value(cx,cy,2))/3
++                return if(intensity)mean else c.value(cx,cy,k)-mean
++            }
++            val baseMean=(base(c,x,y,0)+base(c,x,y,1)+base(c,x,y,2))/3
++            val b=if(intensity)baseMean else base(c,x,y,k)-baseMean
++            var j=0;var out=0.0
++            for(dy in -component.radius..component.radius)for(dx in -component.radius..component.radius){
++                destination[j]=value(lx+dx*sx,ly+dy*sy)-b;out+=destination[j]*component.weights[j];j++
++            }
++            return out
++        }
++        return reconstructWith(c,check){x,y,k,b->
++            if(k==3)b else b+correction(x,y,k,model.intensity,brightness,true)+correction(x,y,k,model.opponent,chroma,false)
++        }
++    }
++    private fun reconstructWith(c:Coarse,check:()->Unit,predict:(Int,Int,Int,Double)->Double):DoubleArray{
+         val out=DoubleArray(Math.multiplyExact(Math.multiplyExact(c.w,c.h),4));val values=DoubleArray(4);val upper=DoubleArray(4);val projected=DoubleArray(4)
+-        val indices=IntArray(4);val feature=DoubleArray(model?.weights?.size?:1)
++        val indices=IntArray(4)
+         for(cy in 0 until c.ch){check();for(cx in 0 until c.cw){var n=0
+             for(y in 2*cy until min(c.h,2*cy+2))for(x in 2*cx until min(c.w,2*cx+2)){indices[n++]=y*c.w+x}
+-            for(k in 3 downTo 0){for(i in 0 until n){val index=indices[i];val x=index%c.w;val y=index/c.w;val b=base(c,x,y,k);var v=b
+-                    if(k<3&&model!=null){features(c,x,y,k,model.radius,b,feature);for(j in feature.indices)v+=feature[j]*model.weights[j]}
++            for(k in 3 downTo 0){for(i in 0 until n){val index=indices[i];val x=index%c.w;val y=index/c.w;val v=predict(x,y,k,base(c,x,y,k))
+                     require(v.isFinite());values[i]=v;upper[i]=if(k==3)1.0 else out[index*4+3]
+                 }
+                 preserve(values,upper,n,c.value(cx,cy,k)*n,projected)
+@@ -176,6 +244,11 @@ internal object NexusLearnedVisualPrior {
+         val learned=errors(reference,c,reconstruct(c,model,check),check)
+         return Observation(baseline,learned,w.toLong()*h)
+     }
++    fun evaluateChromatic(reference:ByteArray,w:Int,h:Int,incumbent:Model,challenger:ChromaticModel,check:()->Unit={}):Observation{
++        val c=coarse(reference,w,h,check);val before=errors(reference,c,reconstruct(c,incumbent,check),check)
++        val after=errors(reference,c,reconstructChromatic(c,challenger,check),check)
++        return Observation(before,after,w.toLong()*h)
++    }
+     /** Convert the learned area-preserving premultiplied result to the
+      * producer's existing straight-RGBA8 texture evidence wire. */
+     fun rgba(c:Coarse,model:Model,check:()->Unit={}):ByteArray{

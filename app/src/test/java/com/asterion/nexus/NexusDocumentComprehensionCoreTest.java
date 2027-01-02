@@ -79,6 +79,40 @@ public class NexusDocumentComprehensionCoreTest {
         var answer=read(List.of("North district mass is 123456789012345678901234567890123456789.5 kg.","South district mass is 0.5 kg."),"Average district mass?",null,"detailed",1<<20);
         assertTrue(answer.text(),answer.text().contains("61728394506172839450617283945061728395 kg"));
     }
+    @Test public void exactScientificNotationAndDistinctCellCoordinates()throws Exception{
+        var scientific=read(List.of("North sample mass is 3e3 g.","South sample mass is 2.5e-1 kg."),"Total sample mass?",null,"detailed",1<<20);
+        assertTrue(scientific.text(),scientific.text().contains("Sum: 3250 g"));
+        var result=NexusDocumentComprehensionCore.analyze(target->{
+            for(int row:new int[]{2,3,2}){
+                String literal=row==2?"1.25e2":"2.75e2";
+                var anchor=new NexusDocumentComprehensionCore.Anchor(row,"Costs · B"+row,literal,0,literal.length(),"native_text");
+                target.accept(new NexusDocumentComprehensionCore.Evidence(anchor,new NexusDocumentComprehensionCore.Cell("Costs",row,2,"value","Expense USD","Same repeated display label","USD")));
+            }
+        },"Sum expense?",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,null,()->{});
+        assertTrue(result.text(),result.text().contains("Sum: 400 USD"));assertTrue(result.text().contains("2 matching distinct source values"));
+    }
+    @Test public void pressureCannotTurnUnretainedRepeatedCellsIntoNewAddends()throws Exception{
+        var result=NexusDocumentComprehensionCore.analyze(target->{
+            for(int repetition=0;repetition<2;repetition++)for(int row=0;row<300;row++){
+                var a=new NexusDocumentComprehensionCore.Anchor(row,"Costs · B"+row,"1",0,1,"native_text");
+                target.accept(new NexusDocumentComprehensionCore.Evidence(a,new NexusDocumentComprehensionCore.Cell("Costs",row,2,"value","Expense USD","Row "+row,"USD")));
+            }
+        },"Sum expense?",null,NexusDocumentComprehensionCore.Detail.DETAILED,32768,null,()->{});
+        assertTrue(result.text(),result.text().contains("resource grant cannot retain all exact distinct measures"));assertFalse(result.text().contains("Sum:"));
+        var extreme=read(List.of("North sample mass is 1e1000000000 kg.","South sample mass is 1 kg."),"Total sample mass?",null,"detailed",32768);
+        assertTrue(extreme.text(),extreme.text().contains("resource grant"));assertFalse(extreme.text().contains("Sum:"));
+    }
+    @Test public void missingWorksheetContextCannotSilentlyCalculateOnlyTheKnownSubset()throws Exception{
+        var result=NexusDocumentComprehensionCore.analyze(target->{
+            for(int row=2;row<=4;row++){
+                String coverage=row==4?"unconfirmed_grid_headers":"native_text";
+                var a=new NexusDocumentComprehensionCore.Anchor(row,"Costs · B"+row,"10",0,2,coverage);
+                target.accept(new NexusDocumentComprehensionCore.Evidence(a,new NexusDocumentComprehensionCore.Cell("Costs",row,2,"value","Expense USD","Row "+row,"USD")));
+            }
+        },"Sum expense?",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,null,()->{});
+        assertTrue(result.text(),result.text().contains("selected worksheet contexts could not be verified completely"));
+        assertFalse(result.text().contains("Sum: 20"));
+    }
     @Test public void exactGridArithmeticKeepsCellReferencesAndIgnoresFormula()throws Exception{
         var answer=NexusDocumentComprehensionCore.analyze(target->{
             var a=new NexusDocumentComprehensionCore.Anchor(0,"Accounts · B2","53.20",0,5,"native_text");

@@ -115,11 +115,12 @@ final class NexusDocumentComprehensionCore {
     private static final Pattern TIME=Pattern.compile("(?i)\\b(before|after|during|until|since|then|subsequently|previously|later|earlier|by \\d|on \\d|in (?:19|20)\\d{2})\\b");
     private static final Pattern COPULA=Pattern.compile("(?i)^(.+?)\\s+(is|are|was|were|has|have|had|contains|contain|includes|include|equals|equal|requires|require|means|mean|depends on|consists of|belongs to|reports to|works for|works with|must|shall)\\s+(.+)$");
     private static final Pattern DECLARATIVE=Pattern.compile("(?i)^(.+?)\\s+(increased|decreased|rose|fell|declined|grew|dropped|changed|recorded|reported|received|reached|began|ended|started|completed|approved|rejected|remained|became|occurred|failed|succeeded|requires|produces|supports|prevents|allows|allows for)\\s+(.+)$");
-    private static final Pattern VALUE=Pattern.compile("(?<![\\p{L}\\p{N}.])([+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?:\\s*(%|USD|EUR|GBP|JPY|€|\\$|£|kg|mg|g|km|cm|mm|m|ms|seconds?|minutes?|hours?|days?|years?|items?|units?|people|patients?|participants?|cases?|samples?|kWh|MWh|GB|MB|million|billion|thousand))?(?![\\p{L}\\p{N}.])",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
-    private static final Pattern SIMPLE_QUANTITY=Pattern.compile("(?i)^\\s*([$€£])?\\s*([+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(%|[\\p{L}]+)?\\s*$");
+    private static final String DECIMAL_LITERAL="[+−-]?(?:(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?|\\.\\d+)(?:[eE][+−-]?\\d+)?";
+    private static final Pattern VALUE=Pattern.compile("(?<![\\p{L}\\p{N}.])("+DECIMAL_LITERAL+")(?:\\s*(%|USD|EUR|GBP|JPY|€|\\$|£|kg|mg|g|km|cm|mm|m|ms|seconds?|minutes?|hours?|days?|years?|items?|units?|people|patients?|participants?|cases?|samples?|kWh|MWh|GB|MB|million|billion|thousand))?(?![\\p{L}\\p{N}.])",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    private static final Pattern SIMPLE_QUANTITY=Pattern.compile("(?i)^\\s*([$€£])?\\s*("+DECIMAL_LITERAL+")\\s*(%|[\\p{L}]+)?\\s*$");
     private static final Pattern LEADING_IF=Pattern.compile("(?i)^(if|unless|provided that|although|when|while)\\s+(.+?),\\s+(.+)$");
-    private static final Pattern COMPARISON=Pattern.compile("(?i)\\b(from)\\s+([+−-]?[\\d,.]+)(?:\\s+([\\p{L}%]+))?\\s+to\\s+([+−-]?[\\d,.]+)(?:\\s+([\\p{L}%]+))?\\b");
-    private static final String TRANSITION_NUMBER="[+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+    private static final Pattern COMPARISON=Pattern.compile("(?i)\\b(from)\\s+("+DECIMAL_LITERAL+")(?:\\s+([\\p{L}%]+))?\\s+to\\s+("+DECIMAL_LITERAL+")(?:\\s+([\\p{L}%]+))?(?![\\p{L}\\p{N}]|\\.\\d)");
+    private static final String TRANSITION_NUMBER=DECIMAL_LITERAL;
     private static final String TRANSITION_UNIT="%|USD|EUR|GBP|JPY|€|\\$|£|kg|mg|g|km|cm|mm|m|ms|seconds?|minutes?|hours?|days?|years?|items?|units?|people|patients?|participants?|cases?|samples?|kWh|MWh|GB|MB|million|billion|thousand|M|K|B";
     private static final Pattern TRANSITION=Pattern.compile("(?iu)(?<![\\p{L}\\p{N}.])(?:(from)\\s+)?("+TRANSITION_NUMBER+")\\s*("+TRANSITION_UNIT+")?\\s*(→|->|to)\\s*("+TRANSITION_NUMBER+")\\s*("+TRANSITION_UNIT+")?(?![\\p{L}\\p{N}]|\\.\\d)");
     private static String transitionUnit(String value){
@@ -146,8 +147,9 @@ final class NexusDocumentComprehensionCore {
                 long a=Math.addExact(origin.startCodePoint(),literal.codePointCount(0,start)),z=Math.addExact(origin.startCodePoint(),literal.codePointCount(0,end));
                 Anchor witness=new Anchor(origin.section(),origin.title(),literal.substring(start,end),a,z,origin.coverage());
                 String metric="source transition / "+folded(label);
-                result.add(new Quantity(number(matches.group(2)),first,witness,label+" (before)",metric,!fact.qualification().isEmpty(),List.of(origin)));
-                result.add(new Quantity(number(matches.group(5)),second,witness,label+" (after)",metric,!fact.qualification().isEmpty(),List.of(origin)));
+                BigDecimal before=number(matches.group(2)),after=number(matches.group(5));
+                result.add(new Quantity(before,first,witness,label+" (before)",metric,!fact.qualification().isEmpty(),List.of(origin)));
+                result.add(new Quantity(after,second,witness,label+" (after)",metric,!fact.qualification().isEmpty(),List.of(origin)));
             }
             priorEnd=matches.end();
         }
@@ -166,7 +168,12 @@ final class NexusDocumentComprehensionCore {
             return anchor.source().strip();
         }
     }
-    private record Quantity(BigDecimal number,String unit,Anchor anchor,String label,String metric,boolean qualified,List<Anchor> context) {}
+    private record CellIdentity(String table,long row,long column){}
+    private record Quantity(BigDecimal number,String unit,Anchor anchor,String label,String metric,boolean qualified,List<Anchor> context,CellIdentity cell) {
+        Quantity(BigDecimal number,String unit,Anchor anchor,String label,String metric,boolean qualified,List<Anchor> context){
+            this(number,unit,anchor,label,metric,qualified,context,null);
+        }
+    }
     private record Candidate(Fact fact,double score) {}
     private static String folded(String text){return Normalizer.normalize(text,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);}
     private static Set<String> terms(String text){
@@ -321,7 +328,7 @@ final class NexusDocumentComprehensionCore {
         if(q.matches("(?s).*\\b(when|timeline|chronology|sequence)\\b.*"))return "when";
         return "fact";
     }
-    private static BigDecimal number(String literal){return new BigDecimal(literal.replace(",", "").replace('−','-'));}
+    private static BigDecimal number(String literal){try{return new BigDecimal(literal.replace(",", "").replace('−','-'));}catch(NumberFormatException unsupported){return null;}}
     private static String normalizedUnit(String unit){if(unit==null||unit.isBlank())return "";return switch(folded(unit)){case "$", "usd"->"USD";case "€", "eur"->"EUR";case "£", "gbp"->"GBP";case "jpy"->"JPY";case "seconds"->"second";case "minutes"->"minute";case "hours"->"hour";case "days"->"day";case "years"->"year";case "items"->"item";case "units"->"unit";case "cases"->"case";case "patients"->"patient";case "participants"->"participant";case "samples"->"sample";default->folded(unit);};}
     /** Exact dimensional transformations only. Currency, ambiguous storage
      * conventions, calendar periods and unrelated measures cannot be converted.
@@ -354,7 +361,8 @@ final class NexusDocumentComprehensionCore {
             Matcher m=SIMPLE_QUANTITY.matcher(item.anchor().source());if(!m.matches())return List.of();
             String explicit=m.group(1)!=null?m.group(1):m.group(3);String unit=normalizedUnit(explicit!=null?explicit:c.unit());
             ArrayList<Anchor> context=new ArrayList<>();if(c.headerWitness()!=null)context.add(c.headerWitness());if(c.rowWitness()!=null)context.add(c.rowWitness());
-            return List.of(new Quantity(number(m.group(2)),unit,item.anchor(),c.table()+" / "+c.header()+" / "+c.row(),c.table()+" / "+c.column()+" / "+c.header(),false,List.copyOf(context)));}
+            BigDecimal measured=number(m.group(2));
+            return List.of(new Quantity(measured,unit,item.anchor(),c.table()+" / "+c.header()+" / "+c.row(),c.table()+" / "+c.column()+" / "+c.header(),false,List.copyOf(context),new CellIdentity(c.table(),c.row(),c.column())));}
         if(desired.isEmpty()||relevance(desired,fact.words())<0.6)return List.of();
         if(Set.of("difference","percent","compare").contains(mode)){
             List<Quantity> transitions=labelledTransitions(fact,desired);if(!transitions.isEmpty())return transitions;
@@ -365,41 +373,89 @@ final class NexusDocumentComprehensionCore {
         String value=fact.value();if(fact.subject().isBlank()||value.isBlank())return List.of();
         Matcher change=COMPARISON.matcher(value);if(change.find()){
             String first=normalizedUnit(change.group(3)),second=normalizedUnit(change.group(5));if(first.isEmpty())first=second;if(second.isEmpty())second=first;
-            if(!compatible(first,second))return List.of();return List.of(new Quantity(number(change.group(2)),first,item.anchor(),fact.subject()+" (before)","",!fact.qualification().isEmpty(),List.of()),new Quantity(number(change.group(4)),second,item.anchor(),fact.subject()+" (after)","",!fact.qualification().isEmpty(),List.of()));}
+            BigDecimal before=number(change.group(2)),after=number(change.group(4));
+            if(!compatible(first,second))return List.of();
+            return List.of(new Quantity(before,first,item.anchor(),fact.subject()+" (before)","",!fact.qualification().isEmpty(),List.of()),new Quantity(after,second,item.anchor(),fact.subject()+" (after)","",!fact.qualification().isEmpty(),List.of()));}
         Matcher exact=SIMPLE_QUANTITY.matcher(value.replaceFirst("[.!?]$", ""));if(exact.matches()){
             String which=exact.group(1)!=null?exact.group(1):exact.group(3);String unit=normalizedUnit(which);
-            if(unit.isEmpty()&&number(exact.group(2)).scale()==0&&number(exact.group(2)).compareTo(BigDecimal.valueOf(1900))>=0&&number(exact.group(2)).compareTo(BigDecimal.valueOf(2100))<=0)return List.of();
-            return List.of(new Quantity(number(exact.group(2)),unit,item.anchor(),fact.subject(),"",!fact.qualification().isEmpty(),List.of()));}
+            BigDecimal measured=number(exact.group(2));
+            if(measured!=null&&unit.isEmpty()&&measured.scale()==0&&measured.compareTo(BigDecimal.valueOf(1900))>=0&&measured.compareTo(BigDecimal.valueOf(2100))<=0)return List.of();
+            return List.of(new Quantity(measured,unit,item.anchor(),fact.subject(),"",!fact.qualification().isEmpty(),List.of()));}
         return List.of();
     }
     private static final class Amounts {
-        long count;BigDecimal sum=BigDecimal.ZERO;String unit,tableMetric,firstUnit;boolean conflict,qualified,duplicates,converted;
-        Quantity first,last,min,max;final LinkedHashMap<String,Quantity> proofs=new LinkedHashMap<>();final long limit;long retained;
+        long count;BigDecimal sum=BigDecimal.ZERO;String unit,tableMetric,firstUnit;boolean conflict,qualified,duplicates,converted,resourceLimited,incompleteGrid;
+        private record Key(CellIdentity cell,String statement){}
+        private record Seen(BigDecimal base,String dimension){}
+        Quantity first,last,min,max;
+        final LinkedHashMap<Key,Quantity> proofs=new LinkedHashMap<>();
+        final Map<Key,Seen> seen=new HashMap<>();
+        final long limit;long retained;
         Amounts(long grant){limit=Math.max(4096,grant);}
+        private static long proofCost(Key key,Quantity value){
+            return 512L+2L*(value.label().length()+value.anchor().source().length()+value.anchor().title().length())+
+                value.context().stream().mapToLong(a->256L+2L*(a.source().length()+a.title().length())).sum();
+        }
+        private boolean reserve(long required){
+            // Exact distinct-measure custody takes precedence over optional
+            // reference display. Condensing references must never silently
+            // turn repeated or conflicting source cells into new addends.
+            while(required>limit-retained&&!proofs.isEmpty()){
+                var it=proofs.entrySet().iterator();var entry=it.next();
+                retained-=proofCost(entry.getKey(),entry.getValue());it.remove();
+            }
+            if(required>limit-retained){resourceLimited=true;return false;}
+            retained+=required;return true;
+        }
+        private static long alignedDigits(BigDecimal a,BigDecimal b){
+            long scale=Math.max(a.scale(),b.scale());
+            return Math.max((long)a.precision()+scale-a.scale(),(long)b.precision()+scale-b.scale());
+        }
         void add(Quantity value){
             if(value.qualified()){qualified=true;return;}
+            if(resourceLimited)return;
+            if(value.number()==null){resourceLimited=true;return;}
             if(!value.metric().isBlank()){
                 if(tableMetric==null)tableMetric=value.metric();else if(!tableMetric.equals(value.metric())){conflict=true;return;}
             }
-            // Distinct repeated statements of the same subject and quantity
-            // are not distinct addends. Spreadsheet rows retain their label.
-            String key=folded(value.label());if(proofs.containsKey(key)){Quantity prior=proofs.get(key);duplicates=true;
-                if(!compatible(prior.unit(),value.unit())||baseValue(prior).compareTo(baseValue(value))!=0)conflict=true;return;}
-            long cost=512L+2L*(key.length()+value.label().length()+value.anchor().source().length()+value.anchor().title().length())+value.context().stream().mapToLong(a->256L+2L*(a.source().length()+a.title().length())).sum();
-            if(cost<=limit-retained){proofs.put(key,value);retained+=cost;}else if(value.metric().isBlank()){conflict=true;return;}
+            Key key=new Key(value.cell(),value.cell()==null?folded(value.label()):"");
+            BigDecimal base;
+            try{base=baseValue(value);}catch(ArithmeticException unsupported){resourceLimited=true;return;}
+            String dimension=scale(value.unit()).dimension();
+            Seen prior=seen.get(key);
+            if(prior!=null){duplicates=true;if(!prior.dimension().equals(dimension)||prior.base().compareTo(base)!=0)conflict=true;return;}
+            // One exact coordinate is one cell, even when two distinct rows
+            // have the same visible label; repeated prose uses its subject.
+            long identityCost=224L+2L*(key.statement().length()+dimension.length()+
+                (key.cell()==null?0:key.cell().table().length()))+(long)base.precision();
+            if(!reserve(identityCost))return;
+            seen.put(key,new Seen(base,dimension));
+            long cost=proofCost(key,value);
+            if(cost<=limit-retained){proofs.put(key,value);retained+=cost;}
             if(firstUnit==null){firstUnit=value.unit();unit=firstUnit;}
             else if(!compatible(firstUnit,value.unit())){conflict=true;return;}
             else if(!firstUnit.equals(value.unit())){converted=true;unit=scale(firstUnit).base();}
-            BigDecimal base=baseValue(value);
-            if(first==null)first=value;last=value;count++;sum=sum.add(base);
+            // Exact decimal addition can allocate by exponent distance,
+            // not merely input length. Bound its actual working extent by
+            // the same resource grant, and withhold the result on pressure.
+            if(first!=null&&alignedDigits(sum,base)>limit/2){resourceLimited=true;return;}
+            try{sum=first==null?base:sum.add(base);}catch(ArithmeticException unsupported){resourceLimited=true;return;}
+            if(first==null)first=value;last=value;count++;
             if(min==null||base.compareTo(baseValue(min))<0)min=value;if(max==null||base.compareTo(baseValue(max))>0)max=value;
         }
         BigDecimal displayBase(BigDecimal base){return divide(base,scale(unit==null?"":unit).factor());}
         String fmt(BigDecimal base){return literal(displayBase(base),unit);}
         String original(Quantity q){return literal(q.number(),q.unit());}
         String mean(){return literal(divide(displayBase(sum),BigDecimal.valueOf(count)),unit);}
-        private String literal(BigDecimal n,String u){String shown=n.stripTrailingZeros().toPlainString();return shown+(u==null||u.isEmpty()?"":u.equals("%")?"%":" "+u);}
-        List<Anchor> cite(){LinkedHashSet<Anchor> out=new LinkedHashSet<>();for(Quantity row:proofs.values()){out.addAll(row.context());out.add(row.anchor());}if(last!=null){out.addAll(last.context());out.add(last.anchor());}return List.copyOf(out);}
+        String decimal(BigDecimal value){
+            BigDecimal n;
+            try{n=value.stripTrailingZeros();}catch(ArithmeticException unsupported){return value.toString();}
+            long extent=Math.max((long)n.precision(),Math.abs((long)n.scale())+n.precision()+2L);
+            return extent<=limit/4?n.toPlainString():n.toString();
+        }
+        private String literal(BigDecimal n,String u){String shown=decimal(n);return shown+(u==null||u.isEmpty()?"":u.equals("%")?"%":" "+u);}
+        List<Anchor> cite(){LinkedHashSet<Anchor> out=new LinkedHashSet<>();if(first!=null){out.addAll(first.context());out.add(first.anchor());}
+            for(Quantity row:proofs.values()){out.addAll(row.context());out.add(row.anchor());}if(last!=null){out.addAll(last.context());out.add(last.anchor());}return List.copyOf(out);}
     }
     private static final class Reading {
         final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;
@@ -442,6 +498,7 @@ final class NexusDocumentComprehensionCore {
         void consume(Evidence row){Anchor a=row.anchor();if(a.section()!=previousSection){closeSection();previousSection=a.section();}
             points=Math.addExact(points,a.endCodePoint()-a.startCodePoint());
             if(!Set.of("native_text","certified_rendered_text","empty").contains(a.coverage()))sectionUncertain=true;
+            if(a.coverage().equals("unconfirmed_grid_headers"))amounts.incompleteGrid=true;
             boolean explicitBlank=row.cell()!=null&&Set.of("structured_empty","structured_whitespace","empty_value").contains(row.cell().field());
             if(a.source().isBlank()&&!explicitBlank)return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
             context(fact,row.cell()!=null);
@@ -480,8 +537,19 @@ final class NexusDocumentComprehensionCore {
         out.append(phrase(f.rendering()));anchor(out,citations,f.anchor());
     }
     private static boolean arithmetic(Reading r,StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
+        int start=out.length();var prior=new LinkedHashMap<>(refs);
+        try{return arithmeticExact(r,out,refs);}catch(ArithmeticException unsupported){
+            out.setLength(start);refs.clear();refs.putAll(prior);
+            out.append("Calculation not established: the exact decimal operation exceeds representable working precision. Source values remain available.\n");
+            return false;
+        }
+    }
+    private static boolean arithmeticExact(Reading r,StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
         Amounts a=r.amounts;String m=r.mode;
-        if(!Set.of("sum","average","min","max","difference","percent","compare").contains(m)||a.count==0)return false;
+        if(!Set.of("sum","average","min","max","difference","percent","compare").contains(m))return false;
+        if(a.incompleteGrid){out.append("Calculation not established: one or more selected worksheet contexts could not be verified completely.\n");return false;}
+        if(a.resourceLimited){out.append("Calculation not established: the resource grant cannot retain all exact distinct measures or decimal working values. Source statements remain available.\n");return false;}
+        if(a.count==0)return false;
         if(a.conflict){out.append("Calculation not established: matching figures do not share an unambiguous unit or distinct measure.\n");return false;}
         if(a.qualified){out.append("Conditional or approximate figures were withheld from arithmetic.\n");}
         if(Set.of("difference","percent","compare").contains(m)){
@@ -490,10 +558,10 @@ final class NexusDocumentComprehensionCore {
             out.append("Calculated from source figures:\n").append(first.label()).append(": ").append(a.original(first));for(Anchor context:first.context())anchor(out,refs,context);anchor(out,refs,first.anchor());
             out.append("\n").append(last.label()).append(": ").append(a.original(last));for(Anchor context:last.context())anchor(out,refs,context);anchor(out,refs,last.anchor());
             out.append("\nDifference (second minus first): ").append(a.unit!=null&&a.unit.equals("%")?
-                diff.stripTrailingZeros().toPlainString()+" percentage points":a.fmt(diff)).append('.');
+                a.decimal(diff)+" percentage points":a.fmt(diff)).append('.');
             if(m.equals("percent")){
                 if(oldBase.signum()==0)out.append(" Relative percentage change is undefined because the first value is zero.");
-                else out.append(" Relative change: ").append(divide(diff.multiply(BigDecimal.valueOf(100)),oldBase).stripTrailingZeros().toPlainString()).append("% (rounded only if division is nonterminating).");
+                else out.append(" Relative change: ").append(a.decimal(divide(diff.multiply(BigDecimal.valueOf(100)),oldBase))).append("% (rounded only if division is nonterminating).");
             }
             if(a.converted)out.append(" Compatible physical units converted exactly to ").append(a.unit).append('.');
             return true;
@@ -625,7 +693,10 @@ final class NexusDocumentComprehensionCore {
         Quantity amount=null;
         if(!neg&&Set.of("is","are","was","were","equals","equal").contains(folded(fact.predicate()))){Matcher exact=SIMPLE_QUANTITY.matcher(trimmed);
             if(exact.matches()){String explicit=exact.group(1)!=null?exact.group(1):exact.group(3);String unit=normalizedUnit(explicit);
-                if(!unit.isBlank())amount=new Quantity(number(exact.group(2)),unit,fact.anchor(),fact.subject(),"",false,List.of());}}
+                BigDecimal measured=number(exact.group(2));
+                if(!unit.isBlank()&&measured!=null)try{
+                    Quantity candidate=new Quantity(measured,unit,fact.anchor(),fact.subject(),"",false,List.of());baseValue(candidate);amount=candidate;
+                }catch(ArithmeticException unsupported){/* no numeric opposition asserted */}}}
         return new StatedPosition(fact,folded(trimmed),neg,amount);
     }
     /** Query-relevant distinct stated positions are retained during the full

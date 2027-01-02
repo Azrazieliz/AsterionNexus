@@ -75,14 +75,19 @@ internal object NexusPdfTextEdition {
     /** A normal Gallery question must examine the actual rendered page,
      * even if its native layer contains selectable text. Reuse strict hybrid
      * geometry admission without publishing or modifying the PDF. */
+    data class IndexedEvidence(val text:String,val coverage:String,val model:String,val version:String)
     @JvmStatic fun readerEvidence(context:Context,page:PdfRenderer.Page,index:Int,language:String?,stop:()->Boolean):NexusPdfSession.TextEvidence{
+        val evidence=indexedEvidence(context,page,index,language,stop)
+        return NexusPdfSession.TextEvidence(evidence.text,evidence.coverage)
+    }
+    @JvmStatic fun indexedEvidence(context:Context,page:PdfRenderer.Page,index:Int,language:String?,stop:()->Boolean):IndexedEvidence{
         active(stop)
         var observed:NexusBookOcr.Result?=null
         val native=try{nativeBlocks(page,stop)}catch(e:Exception){
             active(stop);if(e is android.os.OperationCanceledException||e is InterruptedException||e is InterruptedIOException)throw e
             val raw=scan(context,page,language,stop)
             val partial=checkNotNull(NexusPdfDocumentEvidence.fallback("",raw.text,raw.boxesDetected,raw.linesRecognized))
-            return NexusPdfSession.TextEvidence(partial.text,partial.coverage)
+            return IndexedEvidence(partial.text,partial.coverage,raw.modelId,raw.modelVersion)
         }
         val result=try{NexusPdfDocumentEvidence.reconciled(hybrid(context,page,index,language,stop,native){observed=it}.confirmed)}
         catch(e:Exception){
@@ -90,7 +95,7 @@ internal object NexusPdfTextEdition {
             val raw=observed
             NexusPdfDocumentEvidence.fallback(native.joinToString("\n"){it.text},raw?.text,raw?.boxesDetected,raw?.linesRecognized)?:throw e
         }
-        return NexusPdfSession.TextEvidence(result.text,result.coverage)
+        return IndexedEvidence(result.text,result.coverage,observed?.modelId.orEmpty(),observed?.modelVersion.orEmpty())
     }
 
     /** The private index shares the same actual scan, not the translation

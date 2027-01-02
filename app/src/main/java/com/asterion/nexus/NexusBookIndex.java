@@ -348,6 +348,13 @@ public final class NexusBookIndex {
                     "EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text'))",
                     new Object[]{System.currentTimeMillis(),item.sha256,item.locationId});
             }
+            if("application/pdf".equalsIgnoreCase(item.mime)){
+                // Upgrade the exact selected PDF's old native-first index
+                // one page at a time. Old searchable rows survive until a
+                // new source observation replaces each; no other copy or
+                // unrelated source is reset by this migration.
+                db.execSQL(NexusPdfIndexPolicy.UPGRADE,new Object[]{System.currentTimeMillis(),item.sha256,item.locationId});
+            }
             // Recover only historical MIME rejection for the exact copy.
             // An archive already inspected and found to contain no pages
             // keeps its unsupported result instead of looping on every open.
@@ -1067,14 +1074,18 @@ public final class NexusBookIndex {
             for(int i=p.next;i<count;i++){
                 if(yieldPage(turn,p,i,count,stop))return;
                 try(android.graphics.pdf.PdfRenderer.Page page=pdf.openPage(i)){
-                    boolean indexed=android.os.Build.VERSION.SDK_INT>=35&&indexPageText(p,item,i,"Page "+(i+1),count,stop,"native_text","","",null,null,true,consumer->{
-                        for(android.graphics.pdf.content.PdfPageTextContent part:page.getTextContents()){
-                            if(interrupted(stop))throw new InterruptedIOException("PDF indexing stopped");
-                            consumer.append(part.getText());consumer.append("\n");
-                        }
-                    });
-                    if(!indexed)recordOcr(p,item,i,"Page "+(i+1),count,stop,language->
-                        NexusPdfTextEdition.scan(app,page,language,()->interrupted(stop)));
+                    // Native text alone does not establish visual-source
+                    // coverage. Reuse the same verified source projection
+                    // as the opened PDF's Ask/Summarise route; recorded OCR
+                    // model identity remains provenance rather than a claim
+                    // of independent semantic correctness.
+                    NexusPhoneBudget.INSTANCE.ready(app,new android.os.CancellationSignal());
+                    NexusTranslationQueue queue=new NexusTranslationQueue(app);String language=queue.ownerOcrLanguage(p.sha);
+                    NexusPdfTextEdition.IndexedEvidence evidence=NexusPdfTextEdition.indexedEvidence(app,page,i,language,()->interrupted(stop));
+                    if(interrupted(stop))throw new InterruptedIOException("PDF indexing stopped");
+                    if(!Objects.equals(language,queue.ownerOcrLanguage(p.sha)))throw new IOException("OCR language changed during PDF recognition");
+                    indexPageText(p,item,i,"Page "+(i+1),count,stop,NexusPdfIndexPolicy.METHOD,evidence.getModel(),evidence.getVersion(),
+                        evidence.getCoverage(),language,false,consumer->consumer.append(evidence.getText()));
                 }
             }
             finishCoverage(item,count,stop);
@@ -1504,7 +1515,8 @@ public final class NexusBookIndex {
     }
     public void retryBlocked(){
         DB helper=new DB(app);
-        try{helper.getWritableDatabase().execSQL("UPDATE books SET state='queued',error=NULL WHERE state='blocked_ocr'");}
+        try{SQLiteDatabase db=helper.getWritableDatabase();db.execSQL("UPDATE books SET state='queued',error=NULL WHERE state='blocked_ocr'");
+            db.execSQL(NexusPdfIndexPolicy.RETRY_UNRECONCILED,new Object[]{System.currentTimeMillis()});}
         finally{helper.close();}
         schedule();
     }
@@ -1562,7 +1574,7 @@ public final class NexusBookIndex {
                 db.execSQL(
                     "UPDATE books SET state='queued',error=NULL,translation_checked=0,source_location=COALESCE(source_location,?),"+
                     "next_chapter=CASE WHEN state='partial' OR (? IS NOT NULL AND EXISTS("+
-                    "SELECT 1 FROM chapters c WHERE c.sha=books.sha AND c.source_method='native_ocr' "+
+                    "SELECT 1 FROM chapters c WHERE c.sha=books.sha AND c.source_method IN ('native_ocr','pdf_native_rendered_v1') "+
                     "AND c.ocr_language IS NOT ?)) THEN 0 ELSE next_chapter END WHERE sha=? "+
                     "AND state IN ('blocked_ocr','waiting_remote','failed','partial','unsupported')",new Object[]{item.locationId,language,language,sha});
                 db.setTransactionSuccessful();
