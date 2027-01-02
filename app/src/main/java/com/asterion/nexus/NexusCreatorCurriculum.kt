@@ -227,7 +227,11 @@ internal class NexusCreatorCurriculum(
     private fun architecture(): JSONObject {
         studioAcoustic?.let {
             require(profile=="E06")
-            return p.copy(it.getJSONObject("architecture")).also{arch->
+            // Exact signed native graph admission distinguishes integer from
+            // floating-point literal kinds (e.g. spectral scale 1000.0).
+            // JSONObject.toString() normalizes integral doubles and would
+            // corrupt the authored graph before the first optimizer step.
+            return JSONObject(NexusSymbolicRequest.value(it.getJSONObject("architecture")).toString(Charsets.UTF_8)).also{arch->
                 val source=arch.getJSONObject("source").put("approvalBinding",approvalBinding)
                 checkNotNull(acoustic).bindStudio(samples,source,it)
             }

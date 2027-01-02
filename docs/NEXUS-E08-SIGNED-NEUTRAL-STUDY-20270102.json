@@ -1,0 +1,576 @@
+{
+  "conclusion": "12 candidate modes, zero admitted. All 44 fresh external queries abstained; 32 false negatives and no true positives, precision undefined, recall zero. 12 unknowns abstained. Identical metadata-free/conflicting observations are vacuous with an empty bank. Actual native acquisition and projection operate; semantic competence did not qualify. No model or source promotion.",
+  "date": "2027-01-02",
+  "external": {
+    "checkpointSha256": "fff63701eccfa4327f76a2f319230ed88f8feb26a93be9845d6440dfbc2ec70c",
+    "externalMetrics": {
+      "abstained": 44,
+      "fn": 32,
+      "fp": 0,
+      "metadataChanged": 0,
+      "tp": 0
+    },
+    "fits": [
+      {
+        "accepted": 0,
+        "candidateCount": 3,
+        "concept": "anvil",
+        "qualification": [],
+        "resultSha256": "6b94a92d20cb209c850ac6090caf7a446e3257c27eafaceca793c1cda0403d9c"
+      },
+      {
+        "accepted": 0,
+        "candidateCount": 3,
+        "concept": "harp",
+        "qualification": [],
+        "resultSha256": "cadd4e6d2422df4016e83d3fea358d78a4087f49ddb2a61ba91c48421646779e"
+      },
+      {
+        "accepted": 0,
+        "candidateCount": 3,
+        "concept": "lighthouse",
+        "qualification": [],
+        "resultSha256": "62e91e9845e73b242d2b9d348ab4f43a658e3e8e33a4d65ad668006d48898a92"
+      },
+      {
+        "accepted": 0,
+        "candidateCount": 3,
+        "concept": "windmill",
+        "qualification": [],
+        "resultSha256": "4462a4d5943154a37016e48b2c97e458c35b1ce6c40ac1194c9324f3e8e5456c"
+      }
+    ],
+    "fittedModes": 0,
+    "frames": 116,
+    "hostElapsedSeconds": 121.82111583099913,
+    "librarySha256": "eed2f38b370921ee69c4d92180e2c7571f012f6896e9255bb99355fe8fe85327",
+    "maxRequestSeconds": 22.56529800899989,
+    "perConcept": {
+      "anvil": {
+        "fn": 8,
+        "fp": 0,
+        "tp": 0
+      },
+      "harp": {
+        "fn": 8,
+        "fp": 0,
+        "tp": 0
+      },
+      "lighthouse": {
+        "fn": 8,
+        "fp": 0,
+        "tp": 0
+      },
+      "windmill": {
+        "fn": 8,
+        "fp": 0,
+        "tp": 0
+      }
+    },
+    "precision": null,
+    "promoted": false,
+    "recall": 0.0,
+    "requestSha256": "09a15d3e6c4dd3d059bee7298207a36bb7fc80b3f4c6b54ea01836cb38cab4de",
+    "rosterSha256": "1b3b60f18e1bbb64a38c366d4cf8f4aa2c4b6e3d87ec47fa5b2f0829a665b749",
+    "scope": "exact historical cf71 signed native raw E08 acquired projection plus semantic fit/observe on public independent bitmap families; 1 raw original only, no professional illustration or independent artists",
+    "unknownAccepted": 0,
+    "unknownQueries": 12
+  },
+  "methodology": {
+    "candidateAdmission": "unchanged native held conservative lift, independent source custody, joint-bank gate; no relaxation",
+    "encoder": "exact historic app raw masked-visual graph; 4 actual mask phases, 16 steps in 4 signed slices, AdamW lr .001 weight decay .01 clip1; no class labels in encoder acquisition",
+    "externalUsedToFit": false,
+    "fitScope": "image+local/discriminative, context and relative disabled, density disabled (existing resource-compatible study mode); source labels are publisher record, missing labels never proven negatives",
+    "heldUsedToFit": false,
+    "license": "Google Quick, Draw! CC BY 4.0",
+    "metadataPair": "same acquired field and pin plus misleading topics/description/filename; no inferred label accepted",
+    "nativeOperations": "InitialAcquisition.advanceStored/evaluateLaboratory -> e08-raw-ordinary-project/1, semantic-fit/1, semantic-observe/1; exact actual signed parameter and immutable source/checkpoint validation",
+    "nearFamilyGuard": "all contributed bitmaps, exact source and 8x8 mean-centered cosine >=.99 plus raw 128-bit exact rational-luma Hamming <=4; mixed families excluded before selection",
+    "notQualified": [
+      "independent artists/publishers unavailable in bitmap export",
+      "real illustrations/anatomy or region ground truth",
+      "phone-native training",
+      "general-purpose semantic precision and recall",
+      "improvement versus current live E08 learned bank (not available)"
+    ],
+    "npyOriginalRows": "complete 28x28 uint8 source rows only",
+    "rangeInclusive": [
+      0,
+      160000
+    ],
+    "selection": "sort stable SHA256(fresh native neutral v1: + family); first 8 each target class frozen external then exact e08-weak-held/1 modulo4 cohort; 12 study/6 held each; toaster 12 external only; cactus one encoder-only source",
+    "sourceRendering": "observed public bitmap converted losslessly to white-background RGB; host PIL bilinear 64x64 channel-first overview, not Android decoder claim",
+    "sourceURLTemplate": "https://storage.googleapis.com/quickdraw_dataset/full/numpy_bitmap/{class}.npy"
+  },
+  "schema": "nexus.e08.signed-neutral-study-rejected/1",
+  "semanticFit": [
+    {
+      "candidates": [
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 2,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 0
+          },
+          "heldAdjustedConservativeLift": -0.6629699009861703,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 0
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 4,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 1
+          },
+          "heldAdjustedConservativeLift": -0.38519212320839247,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "image-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 10,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 0
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 3,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 5
+          },
+          "heldAdjustedConservativeLift": -0.803578455180985,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 6
+          }
+        }
+      ],
+      "concept": "anvil",
+      "heldUsedByFit": false,
+      "responseSha256": "6b94a92d20cb209c850ac6090caf7a446e3257c27eafaceca793c1cda0403d9c"
+    },
+    {
+      "candidates": [
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 3,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 4
+          },
+          "heldAdjustedConservativeLift": -0.7185254565417257,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 3
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 1,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 1
+          },
+          "heldAdjustedConservativeLift": -0.8851921232083924,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "image-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 9,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 6
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 6,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 6
+          },
+          "heldAdjustedConservativeLift": -0.35913401073654055,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 8
+          }
+        }
+      ],
+      "concept": "harp",
+      "heldUsedByFit": false,
+      "responseSha256": "cadd4e6d2422df4016e83d3fea358d78a4087f49ddb2a61ba91c48421646779e"
+    },
+    {
+      "candidates": [
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 2,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 8
+          },
+          "heldAdjustedConservativeLift": -1.1074143454306147,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 11,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 4
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 2,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 6
+          },
+          "heldAdjustedConservativeLift": -0.9963032343195035,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 8
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 4,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 7
+          },
+          "heldAdjustedConservativeLift": -0.7480228996254296,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 11,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 10
+          }
+        }
+      ],
+      "concept": "lighthouse",
+      "heldUsedByFit": false,
+      "responseSha256": "62e91e9845e73b242d2b9d348ab4f43a658e3e8e33a4d65ad668006d48898a92"
+    },
+    {
+      "candidates": [
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 1,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 5
+          },
+          "heldAdjustedConservativeLift": -1.1074143454306147,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 11,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 1
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 4,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 5
+          },
+          "heldAdjustedConservativeLift": -0.6074143454306147,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 5
+          }
+        },
+        {
+          "admitted": false,
+          "held": {
+            "positiveGroups": 6,
+            "positiveMatches": 6,
+            "unlabeledGroups": 18,
+            "unlabeledMatches": 8
+          },
+          "heldAdjustedConservativeLift": -0.4702451218476517,
+          "heldArtistGroupsIndependentlyWitnessed": false,
+          "heldCrossPublisherWitness": false,
+          "heldSourceGroupsIndependent": true,
+          "localizedRegionGroundTruth": false,
+          "scope": "local-candidate",
+          "semanticAccuracyEstablished": false,
+          "study": {
+            "positiveGroups": 12,
+            "positiveMatches": 12,
+            "unlabeledGroups": 36,
+            "unlabeledMatches": 11
+          }
+        }
+      ],
+      "concept": "windmill",
+      "heldUsedByFit": false,
+      "responseSha256": "4462a4d5943154a37016e48b2c97e458c35b1ce6c40ac1194c9324f3e8e5456c"
+    }
+  ],
+  "sourceArtifact": {
+    "historicalBuild": "cf71",
+    "hostAbi": "Linux x86_64 exact ELF under Debian signed glibc2.44-7; no current-tip/Android qualification",
+    "librarySha256": "eed2f38b370921ee69c4d92180e2c7571f012f6896e9255bb99355fe8fe85327",
+    "nativeSourceTree": "ba085f149acf398ab7ef6ceb9d89672384399d16",
+    "referenceSourceSha256": {
+      "vendor/asterion-format/native/src/initial_raw_recognition_apertures.rs": "dcf4bf15d1d0a535e43cde699131dbe8aa309f4fdc5ec318399150f2890f55d3",
+      "vendor/asterion-format/native/src/initial_visual_pretraining.json": "4c2cea31b07b8d4f67f2ab98e1b503b1f72e4e487dc2e7076e16fb4eedd639b6",
+      "vendor/asterion-format/native/src/initial_visual_pretraining.rs": "58e315d570b7efd2e322463f9f328e569b90ae8418660bd611aab53283d7e39c",
+      "vendor/asterion-format/native/src/native_ordinary_motifs.rs": "1fb2e7f19c1547ef1784c934f1747effaf84c3f3ee84bd6a37c8bc32fd73c08e"
+    }
+  },
+  "sourceRoster": {
+    "assetSHA256": "4c2cea31b07b8d4f67f2ab98e1b503b1f72e4e487dc2e7076e16fb4eedd639b6",
+    "inputs": {
+      "anvil": {
+        "sha256": "8586ec0b6adf17c6228f51422a4326fcc5660b996fd35bf2305ee47886c53389",
+        "size": 160001
+      },
+      "cactus": {
+        "sha256": "05bda4294e8accf38d0823e9fc56848d1a56f89933d12b954b0c4b01abfd1504",
+        "size": 160001
+      },
+      "harp": {
+        "sha256": "70cfd1e6eceb0d5b64ad7e079f6a832d0ec9643530e612bda336ee1ec664a058",
+        "size": 160001
+      },
+      "lighthouse": {
+        "sha256": "0dc4f54eab30c6c5d33166286414d41aa28d5b6d5a24e4ccabdba176261e9004",
+        "size": 160001
+      },
+      "toaster": {
+        "sha256": "e8202a3786a7e616768891275d9c02d9ede260f6a8fa0ac27cc9af07105c0914",
+        "size": 160001
+      },
+      "windmill": {
+        "sha256": "10043997a8189d5d3932aef9c55bfae6acd910cb77f7555d0dbe7cdef8b1ac09",
+        "size": 160001
+      }
+    },
+    "nearFamilies": 1218,
+    "rawRows": 1218,
+    "requestSHA256": "09a15d3e6c4dd3d059bee7298207a36bb7fc80b3f4c6b54ea01836cb38cab4de",
+    "rosterCounts": {
+      "anvil": {
+        "encoder-study": 0,
+        "external-query": 8,
+        "held": 6,
+        "study": 12
+      },
+      "cactus": {
+        "encoder-study": 1,
+        "external-query": 0,
+        "held": 0,
+        "study": 0
+      },
+      "harp": {
+        "encoder-study": 0,
+        "external-query": 8,
+        "held": 6,
+        "study": 12
+      },
+      "lighthouse": {
+        "encoder-study": 0,
+        "external-query": 8,
+        "held": 6,
+        "study": 12
+      },
+      "toaster": {
+        "encoder-study": 0,
+        "external-query": 12,
+        "held": 0,
+        "study": 0
+      },
+      "windmill": {
+        "encoder-study": 0,
+        "external-query": 8,
+        "held": 6,
+        "study": 12
+      }
+    },
+    "rosterSHA256": "1b3b60f18e1bbb64a38c366d4cf8f4aa2c4b6e3d87ec47fa5b2f0829a665b749",
+    "scope": "public CC BY 4.0 neutral actual human bitmap contributions; no artist identifiers, no locality or independent publisher qualification",
+    "source": "https://github.com/googlecreativelab/quickdraw-dataset",
+    "trainingBudget": 67108864,
+    "uniqueUnmixedFamilies": 1218
+  },
+  "training": {
+    "canonicalWrite": false,
+    "firstSliceWallSeconds": 13.472,
+    "nativeSpanBytes": 1778928,
+    "packageCreated": false,
+    "privateComponentFirstEditionRefusal": "E_INCOMPLETE: private component studies cannot become first editions",
+    "privateRequestSha256": "09a15d3e6c4dd3d059bee7298207a36bb7fc80b3f4c6b54ea01836cb38cab4de",
+    "promotion": false,
+    "resumeWallSeconds": 33.599,
+    "slices": [
+      {
+        "accepted": false,
+        "actualOptimizerUpdates": {
+          "competenceVerified": false,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "updatedDistinctParameterElements": 19901
+        },
+        "changedTensors": 26,
+        "gradientMovement": true,
+        "loss": 0.3165283033356735,
+        "parameterElements": 19901,
+        "peakBytes": 39527681,
+        "qualityVerified": false,
+        "receiptSha256": "8ca655f2ddb3c57e1dba44d54bc1cb1deff2dbd025ff4b72f6eb273ef8d7b35a",
+        "step": 4,
+        "terminal": false,
+        "work": 666954837
+      },
+      {
+        "accepted": false,
+        "actualOptimizerUpdates": {
+          "competenceVerified": false,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "updatedDistinctParameterElements": 19901
+        },
+        "changedTensors": 26,
+        "gradientMovement": true,
+        "loss": 0.20585393474108707,
+        "parameterElements": 19901,
+        "peakBytes": 40082455,
+        "qualityVerified": false,
+        "receiptSha256": "0592ce1e674a76b4029c12ddee9d8223dbcf33c68ddad9bd283c101858bcb1bf",
+        "step": 8,
+        "terminal": false,
+        "work": 661424051
+      },
+      {
+        "accepted": false,
+        "actualOptimizerUpdates": {
+          "competenceVerified": false,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "updatedDistinctParameterElements": 19901
+        },
+        "changedTensors": 26,
+        "gradientMovement": true,
+        "loss": 0.13102787287899442,
+        "parameterElements": 19901,
+        "peakBytes": 40082511,
+        "qualityVerified": false,
+        "receiptSha256": "078d4b364b2b8da031a55398eb05ea919839c99313e8408ee7a5418483eab64a",
+        "step": 12,
+        "terminal": false,
+        "work": 656331037
+      },
+      {
+        "accepted": false,
+        "actualOptimizerUpdates": {
+          "competenceVerified": false,
+          "optimizerElementSteps": 79604,
+          "optimizerStepsExecuted": 4,
+          "updatedDistinctParameterElements": 19901
+        },
+        "changedTensors": 26,
+        "gradientMovement": true,
+        "loss": 0.0904813252885112,
+        "parameterElements": 19901,
+        "peakBytes": 40082511,
+        "qualityVerified": false,
+        "receiptSha256": "fff63701eccfa4327f76a2f319230ed88f8feb26a93be9845d6440dfbc2ec70c",
+        "step": 16,
+        "terminal": true,
+        "work": 656331236
+      }
+    ],
+    "terminalSha256": "fff63701eccfa4327f76a2f319230ed88f8feb26a93be9845d6440dfbc2ec70c"
+  }
+}

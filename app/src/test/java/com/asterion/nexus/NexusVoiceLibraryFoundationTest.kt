@@ -18,6 +18,20 @@ class NexusVoiceLibraryFoundationTest{
         assertEquals(32L,base.requiredAcousticFrames())
         assertEquals(2L*4096+2,studio.requiredAcousticFrames())
     }
+    @Test fun studioCourseRetainsTheExactGraphTypedNumericKinds() {
+        val root=listOf(java.io.File("src/main/assets"),java.io.File("app/src/main/assets")).first{it.exists()}
+        val template=JSONObject(java.io.File(root,"asterion/voice-studio-spectral-lab.json").readText())
+        val original=template.getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
+        val scale=original.getJSONArray("nodes").getJSONObject(102).getJSONObject("attrs").get("scale")
+        assertTrue(scale is Number && scale.toString()=="1000.0")
+        val sha="a".repeat(64);val frames=16384L
+        val course=NexusCreatorCurriculum("4b9b7801-45f1-4851-b2aa-e9fb6befa260","E06","b".repeat(64),1,template)
+        val projection=JSONObject().put("originalSha256",sha).put("observedFrames",frames).put("observedRate",48000)
+        // Numerical fixture checks only the exact signed graph reproduction.
+        course.add(sha){count,emit->course.voiceObserved(sha,frames,projection,count,{}, {i->((i%31)-15)/32f},emit)}
+        val graph=course.request().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
+        assertArrayEquals(NexusSymbolicRequest.value(original),NexusSymbolicRequest.value(graph))
+    }
     @Test fun selectedPairsCoverNewAcousticPatternsInsteadOfOnlyHighLevel(){
         // Deterministic nonmusical numeric observation, no recorded work.
         val read:(Long)->Float={at->if(at<4000L){if(at%2L==0L)0.8f else -0.8f}
