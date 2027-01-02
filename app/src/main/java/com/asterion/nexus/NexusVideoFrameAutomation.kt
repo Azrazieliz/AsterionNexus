@@ -997,9 +997,11 @@ internal object NexusVideoFrameAutomation {
                     // Only the acknowledged last semantic page may move
                     // the temporal anchor. An interrupted or superseded
                     // page cannot publish a correspondence twice.
-                    require(anchor!=null&&anchor.ordinal==prior.next&&
+                    if(anchor!=null)require(anchor.ordinal==prior.next&&
                         temporalAnchor(account,member,producer)?.digest==previousAnchor)
-                    if(finished)db.execSQL("DELETE FROM raw_video_temporal_anchor WHERE account=? AND producer=? AND fs_id=? AND source_key=?",
+                    // A completed ordinary frame outside the learning window
+                    // breaks temporal adjacency, but never blocks its receipt.
+                    if(finished||anchor==null)db.execSQL("DELETE FROM raw_video_temporal_anchor WHERE account=? AND producer=? AND fs_id=? AND source_key=?",
                         arrayOf(account,producer,member.id,rawSourceKey(member)))
                     else db.execSQL("INSERT OR REPLACE INTO raw_video_temporal_anchor VALUES(?,?,?,?,?,?,?)",
                         arrayOf(account,producer,member.id,rawSourceKey(member),anchor.ordinal,anchor.body.toString(),anchor.digest))
@@ -2018,12 +2020,30 @@ internal object NexusVideoFrameAutomation {
                                     require(projection.getJSONArray("sourceExtent").getLong(0)==raster.height.toLong()&&
                                         projection.getJSONArray("sourceExtent").getLong(1)==raster.width.toLong())
                                     val partial=page?.optBoolean("finished")==false
-                                    val anchor=if(partial)null else NexusE08TemporalApertures.anchor(raster.sha,raster.bytes,raster.clock,raster.track,
-                                        raster.ordinal,raster.position,raster.pixel,actual.getString("basis"),projection)
-                                    val previous=if(anchor==null)null else store.temporalAnchor(account,member,producer)
-                                    val temporal=if(anchor==null||previous==null)null else
-                                        NexusE08TemporalApertures.observe(previous,anchor,NexusResidentBudget.unclaimed(c)/8,
-                                            NexusNativeTaskOptions.defaultResources().getLong("work")){signal.throwIfCanceled();active()}
+                                    // Provisional correspondence has not qualified for ordinary
+                                    // inference. Spend learning resources only during the established
+                                    // charging/idle window, independently of ordinary frame receipts.
+                                    val memory=NexusResidentBudget.unclaimed(c)/8
+                                    val work=NexusNativeTaskOptions.defaultResources().getLong("work")
+                                    fun learningReady()=NexusInitiativePower.intensiveReady(c)&&memory>0&&work>0
+                                    var anchor:NexusE08TemporalApertures.Anchor?=null
+                                    var previous:NexusE08TemporalApertures.Anchor?=null
+                                    var temporal:JSONObject?=null
+                                    if(!partial&&learningReady()){
+                                        try{
+                                            val candidate=NexusE08TemporalApertures.anchor(raster.sha,raster.bytes,raster.clock,raster.track,
+                                                raster.ordinal,raster.position,raster.pixel,actual.getString("basis"),projection)
+                                            val priorAnchor=store.temporalAnchor(account,member,producer)
+                                            val observed=priorAnchor?.let{NexusE08TemporalApertures.observe(it,candidate,memory,work){
+                                                signal.throwIfCanceled();active()&&learningReady()}}
+                                            if(learningReady()){
+                                                anchor=candidate;previous=priorAnchor;temporal=observed
+                                            }
+                                        }catch(_:java.io.InterruptedIOException){
+                                            signal.throwIfCanceled();check(exactCurrent())
+                                            // Loss of the optional learning window does not retry the ordinary frame.
+                                        }
+                                    }
                                     val data=JSONObject().put("schema","nexus.e08-ordinary-video-presentation-candidate/1")
                                         .put("originalSha256",raster.sha).put("originalBytes",raster.bytes).put("track",raster.track).put("frameClockDigest",raster.clock)
                                         .put("frameCount",raster.count).put("ordinal",raster.ordinal).put("presentationTime",raster.position)

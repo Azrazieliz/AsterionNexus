@@ -497,7 +497,11 @@ impl NativeSession{
             if q.get("goalFormMemory").is_some(){
                 b.charge((previous.len()as u64).checked_mul(64).and_then(|n|n.checked_add(1800)).ok_or("E_LIMIT: original direction history")?,0)?;
             }
-            let form_memory=form_memory::Memory::open(q,&previous,original_draw.is_some())?;
+            let adaptive_work=(previous.len()as u64).checked_mul(form_memory::ADAPTIVE_WORK_PER_OBSERVATION);
+            let admit_adaptation=q.get("goalFormMemory").is_some()&&form_memory::ADAPTIVE_MEMORY<=b.limits.memory_bytes/8&&
+                adaptive_work.is_some_and(|w|w<=b.limits.work.saturating_sub(b.work)/4);
+            if admit_adaptation{b.charge(adaptive_work.unwrap_or(0),0)?;}
+            let form_memory=form_memory::Memory::open_with_adaptive(q,&previous,original_draw.is_some(),admit_adaptation,&||b.check())?;
             let companion=ensemble_goal::Companion::open(q,previous.len())?;
             let lookahead=phrase_lookahead::Request::open(q,rate as u64,previous.len())?;
             if lookahead.is_some()&&(!harmonic||original_draw.is_none()){return Err("E_SCOPE: acquired whole-form original phrase lookahead".into());}

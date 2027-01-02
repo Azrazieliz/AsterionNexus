@@ -411,6 +411,7 @@ jobs:
               known_publication_aliases_never_split_study_and_held_or_leak_target_family
               aggregate_gain_cannot_hide_held_family_regression
               known_repeat_junk_families_remove_all_label_votes_and_block_serving_alias
+              adaptive_evidence_is_causal_optional_and_retains_previous_prediction
               cepstral_gain_and_offset_invariance_never_fabricates_silent_structure
               fit_rejects_repeated_decoded_audio_and_crossed_known_source_family
               learned_covariance_downweights_repeated_within_class_variation_and_reopens

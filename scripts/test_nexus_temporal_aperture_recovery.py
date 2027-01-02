@@ -43,6 +43,23 @@ class TemporalAnchor(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM raw_video_temporal_anchor').fetchone()[0],0)
             self.assertEqual(db.execute('SELECT count(*) FROM raw_video_sample').fetchone()[0],5)
             db.close()
+    def test_completed_nonlearning_frame_clears_adjacency_without_erasing_receipts(self):
+        self.assertIn('if(finished||anchor==null)db.execSQL',SOURCE)
+        self.assertIn('if(!partial&&learningReady())',SOURCE)
+        self.assertIn('NexusInitiativePower.intensiveReady(c)',SOURCE)
+        with sqlite3.connect(':memory:') as db:
+            self.initialize(db)
+            save=stmt('INSERT OR REPLACE INTO raw_video_temporal_anchor VALUES')
+            sample=stmt('INSERT OR REPLACE INTO raw_video_sample VALUES')
+            db.execute(save,('acct','producer',21,'revision-a',0,'a','digest-a'))
+            db.execute(sample,('acct','producer',21,'revision-a',3,'page1','ordinary partial'))
+            self.assertEqual(db.execute('SELECT ordinal FROM raw_video_temporal_anchor').fetchone(),(0,))
+            db.execute(sample,('acct','producer',21,'revision-a',3,'page2','ordinary complete'))
+            db.execute(stmt('DELETE FROM raw_video_temporal_anchor WHERE account=? AND producer=? AND fs_id=? AND source_key=?'),
+                       ('acct','producer',21,'revision-a'))
+            db.execute(save,('acct','producer',21,'revision-a',6,'new initial learning anchor','digest-b'))
+            self.assertEqual(db.execute('SELECT ordinal FROM raw_video_temporal_anchor').fetchone(),(6,))
+            self.assertEqual(db.execute('SELECT count(*) FROM raw_video_sample').fetchone(),(2,))
     def test_source_revision_replacement_retires_only_old_anchor(self):
         with sqlite3.connect(':memory:') as db:
             self.initialize(db)
