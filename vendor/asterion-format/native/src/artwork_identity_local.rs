@@ -259,13 +259,36 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
         work=work.checked_add(visible.checked_mul(views)?.checked_mul(c.checked_mul(32)?.checked_add(16)?)?)?.checked_add(bytes.checked_mul(3)?)?;
         Some((work,bytes))
     })();
-    if estimate.is_none_or(|(work,bytes)|work>b.limits.work.saturating_sub(b.work)||bytes>b.limits.output_bytes||bytes>b.limits.memory_bytes){
-        return Ok(envelope("resource-deferred",Vec::new()));
-    }
-    let mut correspondence=Vec::new();for r in references{b.check()?;correspondence.push(reciprocal(parent,r,b)?);}
-    let original=perspective.then(||correspondence.clone());
-    let mut recovered=BTreeMap::<(usize,usize),Recovered>::new();let mut recovery_deferred=false;let mut perspective_deferred=false;let mut curved_deferred=false;
-    if recovery{
+    let dense=estimate.is_some_and(|(work,bytes)|work<=b.limits.work.saturating_sub(b.work)&&bytes<=b.limits.output_bytes&&bytes<=b.limits.memory_bytes);
+    // Large acquired grids often cannot admit a complete quadratic search,
+    // even though the exact globally unique ordinal index and all subsequent
+    // calibrated directions fit. Do not lose that genuinely observed local
+    // evidence just because the independent dense mechanism is unaffordable.
+    // It uses the same source rings and destination brackets, never approximate
+    // nearest points, a subset search, fabricated coordinates or raw tones.
+    let mut ordinal_context=BTreeSet::new();
+    let (mut correspondence,estimate)=if dense{
+        let mut rows=Vec::new();for r in references{b.check()?;rows.push(reciprocal(parent,r,b)?);}(rows,estimate)
+    }else{
+        let base=(||->Option<u64>{visible.checked_mul(c.checked_mul(40)?.checked_add(views.checked_mul(32)?)?.checked_add(128)?)?.checked_add(1024)})();
+        let core=base.and_then(|bytes|visible.checked_mul(views)?.checked_mul(c.checked_mul(32)?.checked_add(16)?)?.checked_add(bytes.checked_mul(3)?));
+        let calibration=visible.checked_mul(views.saturating_add(1)).and_then(|n|n.checked_mul(c)).and_then(|n|n.checked_mul(256));
+        let scan=(parent.support.len()as u64).checked_mul(views).and_then(|v|v.checked_mul(16));
+        let reserve=core.zip(calibration).zip(scan).and_then(|((v,r),scan)|v.checked_add(r)?.checked_add(scan));
+        let (Some(base),Some(core),Some(reserve),Some(scan))=(base,core,reserve,scan)else{return Ok(envelope("resource-deferred",Vec::new()));};
+        if base>b.limits.output_bytes||base>=b.limits.memory_bytes||reserve>=b.limits.work.saturating_sub(b.work){return Ok(envelope("resource-deferred",Vec::new()));}
+        let work_limit=b.limits.work;let memory_limit=b.limits.memory_bytes;
+        b.limits.work=work_limit-reserve;b.limits.memory_bytes=memory_limit-base;
+        let measured=context::ordinal_consensus(parent,references,b);
+        b.limits.work=work_limit;b.limits.memory_bytes=memory_limit;
+        let Some(rows)=measured? else{return Ok(envelope("resource-deferred",Vec::new()));};
+        b.charge(scan,0)?;
+        for i in 0..parent.support.len(){if i%parent.w==0{b.check()?;}if rows.iter().filter(|r|r[i].is_some()).count()>=2{ordinal_context.insert(i);}}
+        (rows,Some((core,base)))
+    };
+    let original=(perspective&&dense).then(||correspondence.clone());
+    let mut recovered=BTreeMap::<(usize,usize),Recovered>::new();let mut recovery_deferred=recovery&&!dense;let mut perspective_deferred=perspective&&!dense;let mut curved_deferred=perspective&&!dense;
+    if recovery&&dense{
         // A complete independently supported intervention must fit its real
         // transport allowance. No partially searched claim or fixed count.
         let census=(parent.support.len()as u64).checked_mul(views).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: affine neighborhood census")?;
@@ -332,8 +355,8 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
     let core=visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?))
         .and_then(|n|n.checked_add(base.checked_mul(3)?));
     let available=b.limits.work.saturating_sub(b.work);
-    let mut contextual=BTreeSet::new();let mut ordinal_context=BTreeSet::new();
-    if let Some(core)=core.filter(|n|*n<=available){
+    let mut contextual=BTreeSet::new();
+    if let Some(core)=core.filter(|n|dense&&*n<=available){
         let evaluation=if recovery{core}else{estimate.unwrap().0};
         let reserve=if assess{evaluation.checked_add(visible.saturating_mul(1024)).filter(|n|*n<=available).unwrap_or(core).max(core)}else{core};
         let limit=b.limits.work;b.limits.work=limit-reserve;
@@ -376,10 +399,15 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
     }
     let mut cells=Vec::new();let mut intervals=Vec::new();let mut recovery_proof=Vec::new();
     let recovery_bytes=if recovery{(recovered.len()as u64).saturating_mul(512)}else{0};
+    // When the indexed-only mechanism is selected, keep enough work for
+    // its actual appearance calibration before optional diagnostic records.
+    // Otherwise an affordable exact correspondence could be found, then
+    // silently lose all its directions just because an assessment fit alone.
+    let indexed_calibration=if dense{Some(0)}else{(ordinal_context.len()as u64).checked_mul(views.saturating_add(1)).and_then(|n|n.checked_mul(c)).and_then(|n|n.checked_mul(256))};
     let retain=assess&&if recovery{
-        estimate.is_some_and(|(_,bytes)|visible.checked_mul(views.saturating_mul(32).saturating_add(768)).and_then(|n|bytes.checked_add(n)).and_then(|n|n.checked_add(recovery_bytes)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?)).and_then(|n|n.checked_add(bytes.checked_mul(3)?)).and_then(|n|n.checked_add(visible.saturating_mul(1024))).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)))
+        estimate.is_some_and(|(_,bytes)|visible.checked_mul(views.saturating_mul(32).saturating_add(768)).and_then(|n|bytes.checked_add(n)).and_then(|n|n.checked_add(recovery_bytes)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&visible.checked_mul(views).and_then(|n|n.checked_mul(c.checked_mul(32)?.checked_add(16)?)).and_then(|n|n.checked_add(bytes.checked_mul(3)?)).and_then(|n|n.checked_add(visible.saturating_mul(1024))).and_then(|n|n.checked_add(indexed_calibration?)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)))
     }else{
-        estimate.is_some_and(|(work,bytes)|visible.checked_mul(768).and_then(|n|bytes.checked_add(n)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&work.checked_add(visible.saturating_mul(1024)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)))
+        estimate.is_some_and(|(work,bytes)|visible.checked_mul(768).and_then(|n|bytes.checked_add(n)).is_some_and(|n|n<=b.limits.output_bytes&&n<=b.limits.memory_bytes)&&work.checked_add(visible.saturating_mul(1024)).and_then(|n|n.checked_add(indexed_calibration?)).is_some_and(|n|n<=b.limits.work.saturating_sub(b.work)))
     };
     // Source-relative appearance is an additional material observation,
     // available only after independent context cycles close. Admit its
@@ -416,7 +444,8 @@ fn plan_mode(references:&[LocalMap],parent:&LocalMap,assess:bool,recovery:bool,p
                 d=0.;interval=None;
                 if ordinal_enabled{
                 b.charge((agreed.len()as u64+1).checked_mul(256).ok_or("E_LIMIT: local ordinal calibration work")?,0)?;
-                if let Some((lo,hi,parent_scale))=context::ordinal_envelope(parent,k,i,references,&agreed){
+                let bracket=if dense{context::ordinal_envelope(parent,k,i,references,&agreed)}else{context::ordinal_envelope_resilient(parent,k,i,references,&agreed)};
+                if let Some((lo,hi,parent_scale))=bracket{
                     d=(p.clamp(lo,hi)-p).clamp(-parent_scale,parent_scale)*0.35*(1.-(hi-lo)/parent_scale)*confidence;
                     interval=Some((lo,hi,parent_scale,false));
                 }
@@ -688,6 +717,27 @@ mod tests{
         let a=observed(vec![0.,1.,2.,3.],vec![1.;4]);let z=observed(vec![3.,0.,2.,1.],vec![1.;4]);
         let q=plan(&[a,z],&parent,&mut b)?;
         assert_eq!(q["status"],"resource-deferred");assert!(q["cells"].as_array().unwrap().is_empty());Field::parse(&q,1,2)?;Ok(())
+    }
+
+    #[test]fn indexed_local_appearance_retains_exact_large_grid_observations_when_dense_search_is_unaffordable()->Result<()>{
+        let w=65usize;let n=w*w;let center=(w/2)*w+w/2;
+        let values=(0..n).map(|i|{let v=(i as u64+1).wrapping_mul(0x9e3779b97f4a7c15);0.1+((v^(v>>23)).rotate_left(17)%65519)as f64/65519.}).collect::<Vec<_>>();
+        let map=|values:Vec<f64>|{let mut result=observed(values,vec![1.;n]);result.w=w;result.h=w;result};
+        let exact=values[center];let mut changed=values.clone();changed[center]+=0.4;
+        let parent=map(changed);let first=map(values.iter().map(|v|v.powf(3.2)).collect());let second=map(values.iter().map(|v|v.powf(0.31)).collect());
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:75_000_000,memory_bytes:128<<20,output_bytes:16<<20,..Default::default()},&stop);
+        let plan=plan_perspective(&[first.clone(),second.clone()],&parent,true,&mut b)?;
+        assert_eq!(plan["status"],"measured");assert_eq!(plan["recovery"]["status"],"resource-deferred");assert_eq!(plan["recovery"]["curvedStatus"],"resource-deferred");
+        assert!(plan["recovery"]["witnesses"].as_array().unwrap().is_empty());
+        let field=Field::parse(&plan,1,2)?;let mut weights=BTreeMap::new();field.accumulate((w/2)as f64/w as f64+0.5/w as f64,(w/2)as f64/w as f64+0.5/w as f64,1.,&mut weights);
+        let (direction,mass)=field.direction(0,&weights);assert!(mass>0.&&direction<0.);
+        assert!(((parent.value(0,center)+direction)-exact).abs()<(parent.value(0,center)-exact).abs());
+        let row=plan["cells"].as_array().unwrap().iter().find(|r|r["index"]==json!(center)).unwrap();assert_eq!(row["witnesses"],json!([[0,center],[1,center]]));
+        let unrelated=map((0..n).map(|i|{let v=(i as u64+47).wrapping_mul(i as u64+101).wrapping_mul(0xbf58476d1ce4e5b9);0.1+((v^(v>>21)).rotate_right(11)%65521)as f64/65521.}).collect());
+        let mut b=Budget::new(crate::operative::Limits{work:75_000_000,memory_bytes:128<<20,output_bytes:16<<20,..Default::default()},&stop);
+        let negative=plan_perspective(&[first,unrelated],&parent,true,&mut b)?;
+        assert!(negative["cells"].as_array().unwrap().iter().all(|r|r["index"]!=json!(center)));
+        Ok(())
     }
 
 }

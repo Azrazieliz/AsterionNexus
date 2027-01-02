@@ -332,6 +332,9 @@ jobs:
               mixed_motion_generalizes_across_independent_rotation_scale_and_morph_changes
               indexed_ordinal_cycles_keep_nonlinear_tone_correspondence_and_abstain_on_ambiguous_support
               ordinal_calibration_learns_monotone_brackets_from_neighbors_without_target_leakage
+              ordinary_plan_carries_independently_calibrated_directions_and_reopenable_evidence
+              indexed_local_appearance_retains_exact_large_grid_observations_when_dense_search_is_unaffordable
+              indexed_only_calibration_keeps_a_correct_center_under_a_rank_preserving_neighbor_intervention
               ordinary_reference_plan_produces_local_direction_for_curved_cross_source_pose
               same_feature_regions_transfer_only_to_unprotected_cells
               support_conditioning_is_invariant_to_hidden_source_and_protected_parent_codes

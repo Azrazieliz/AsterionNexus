@@ -327,6 +327,18 @@ fn ordinal_key(map:&LocalMap,i:usize)->Option<Vec<u8>>{
 /// view's light/material envelope instead of copying a differently lit
 /// source or assuming an affine calibration across different pictures.
 pub(super) fn ordinal_envelope(parent:&LocalMap,k:usize,i:usize,references:&[LocalMap],seen:&[(usize,usize,f64)])->Option<(f64,f64,f64)>{
+    ordinal_envelope_mode(parent,k,i,references,seen,false)
+}
+/// In the indexed-only route there was no affordable independent dense
+/// context search. A changed neighboring observation can retain its rank
+/// while shifting a bracket across an otherwise correct held center. Keep
+/// the union of rank brackets that admit one omitted surrounding sample in
+/// each direction. This is conservative under that contamination, not a
+/// recovered unseen value or a claimed physical material estimate.
+pub(super) fn ordinal_envelope_resilient(parent:&LocalMap,k:usize,i:usize,references:&[LocalMap],seen:&[(usize,usize,f64)])->Option<(f64,f64,f64)>{
+    ordinal_envelope_mode(parent,k,i,references,seen,true)
+}
+fn ordinal_envelope_mode(parent:&LocalMap,k:usize,i:usize,references:&[LocalMap],seen:&[(usize,usize,f64)],resilient:bool)->Option<(f64,f64,f64)>{
     let collect=|map:&LocalMap,index:usize|->Option<Vec<f64>>{
         let (x,y)=(index%map.w,index/map.w);let border=ORDER_SIDE/2;
         if x<border||y<border||x+border>=map.w||y+border>=map.h{return None;}
@@ -353,7 +365,9 @@ pub(super) fn ordinal_envelope(parent:&LocalMap,k:usize,i:usize,references:&[Loc
         if p.windows(2).zip(z.windows(2)).any(|(a,b)|(a[0]==a[1])!=(b[0]==b[1])){return None;}
         let l=z.partition_point(|&x|x<=v).checked_sub(1)?;
         let r=z.partition_point(|&x|x<v);
-        low=low.max(p[l.min(r)]);high=high.min(p[l.max(r)]);
+        let left=l.min(r);let right=l.max(r);
+        let (left,right)=if resilient{(left.saturating_sub(1),right.saturating_add(1).min(p.len()-1))}else{(left,right)};
+        low=low.max(p[left]);high=high.min(p[right]);
     }
     (low.is_finite()&&high.is_finite()&&low<=high&&high-low<scale).then_some((low,high,scale))
 }
@@ -757,6 +771,16 @@ mod tests{
         assert_eq!(before["sourceCells"],after["sourceCells"]);
         assert!(changed>0&&next_error<error,"ordinary calibrated directions: {changed}, true error {error}->{next_error}");
         println!("ordinary calibrated directions: {changed}, true held-center squared error {error}->{next_error}");Ok(())
+    }
+
+    #[test]fn indexed_only_calibration_keeps_a_correct_center_under_a_rank_preserving_neighbor_intervention(){
+        let values=(0..25).map(|i|i as f64).collect::<Vec<_>>();
+        let map=|values:Vec<f64>|LocalMap{c:1,w:5,h:5,values,support:vec![1.;25],moments:super::super::Moments{mean:vec![12.],spread:vec![7.]}};
+        let references=[map(values.iter().map(|v|(v+1.).powf(3.2)).collect()),map(values.iter().map(|v|(v+1.).powf(0.31)).collect())];
+        let mut parent=map(values);parent.values[11]=12.3;let seen=[(0,12,1.),(1,12,1.)];
+        let narrow=ordinal_envelope(&parent,0,12,&references,&seen).unwrap();assert!(narrow.0>12.);
+        let robust=ordinal_envelope_resilient(&parent,0,12,&references,&seen).unwrap();assert!(robust.0<=12.&&robust.1>=12.);
+        let mut hidden=parent.clone();hidden.support[11]=0.;assert!(ordinal_envelope_resilient(&hidden,0,12,&references,&seen).is_none());
     }
 
 }
