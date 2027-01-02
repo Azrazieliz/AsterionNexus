@@ -7,4 +7,8 @@ package com.asterion.nexus
 internal object NexusLocalLearningPolicy {
     const val initialContinuation=true
     fun initialEligible(hasRetainedCourse:Boolean,hasExplicitSchedule:Boolean)=!hasRetainedCourse&&!hasExplicitSchedule
+    /** Native corpus specialists prepare their own exact source FFI and
+     * learned private candidate; historical InitialAcquisition Genesis is
+     * only required for the independent signed journal lowering route. */
+    fun sourcePreparationAvailable(profile:String,genesis:Boolean)=genesis||profile in setOf("E01","E02","E03","E04","E05")
 }

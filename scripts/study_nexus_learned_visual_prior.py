@@ -18,13 +18,27 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "app/src/main/assets/asterion/neutral-visual"
 MANIFEST_SHA = "bdad7589312e29e52a9afae207051b3184e64fb86387071ec39056ba84326f23"
+# Optional independent publisher-held evaluation originals; these assets are
+# not bundled, never enter coefficient/radius selection, and are not required
+# by any application path. Exact received Met public rendition, not a claim
+# of the complete museum master/painting native resolution.
+EXTERNAL = (
+    {"profile": "E01", "family": "Winslow Homer", "file": "homer.jpg",
+     "sha256": "e932d2bb8eccaeede0f9ff050ae8c76d23f7d20f174e6993e771d756f35dfd2c",
+     "source": "https://collectionapi.metmuseum.org/api/collection/v1/iiif/11121/2030417/main-image",
+     "sourcePage": "https://www.metmuseum.org/art/collection/search/11121", "license": "Public Domain"},
+    {"profile": "E02", "family": "Z3lvs", "file": "facade.jpg",
+     "sha256": "280108407f7b71e204565e8de5a829037d93e2467e0d5a0ecb4cd6a080419d52",
+     "source": "https://upload.wikimedia.org/wikipedia/commons/2/26/A_red_brick_facade%2C_Baltimore%2C_Maryland.jpg",
+     "sourcePage": "https://commons.wikimedia.org/wiki/File:A_red_brick_facade,_Baltimore,_Maryland.jpg", "license": "CC0-1.0"},
+)
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def observations(row):
+def verified_original(row):
     chunks = []
     for part in row["parts"]:
         chunk = (ASSETS / part["file"]).read_bytes()
@@ -32,6 +46,10 @@ def observations(row):
         chunks.append(chunk)
     raw = b"".join(chunks)
     assert len(raw) == row["bytes"] and sha(raw) == row["sha256"]
+    return raw
+
+
+def observations(raw):
     with Image.open(io.BytesIO(raw)) as opened:
         image = opened.convert("RGBA")
         w, h = image.size
@@ -51,6 +69,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler-classpath", required=True, help="Local Kotlin 2.x compiler and its dependencies")
     parser.add_argument("--runtime-classpath", required=True, help="Local Kotlin stdlib and org.json implementation")
+    parser.add_argument("--external-public-root", type=Path,
+                        help="Optional directory containing the exact independently licensed homer.jpg and facade.jpg; no retrieval or shipping")
     args = parser.parse_args()
     manifest = (ASSETS / "manifest.json").read_bytes()
     assert sha(manifest) == MANIFEST_SHA
@@ -66,12 +86,26 @@ def main():
                          "role": ("construction" if i < len(selected)-2 else
                                   "development" if i == len(selected)-2 else "sealed"),
                          "images": []}
-                for j, (scale, image) in enumerate(observations(row)):
+                for j, (scale, image) in enumerate(observations(verified_original(row))):
                     w, h = image.size
                     raw = image.tobytes()
                     name = f"{profile}-{i}-{j}.rgba"
                     (out / name).write_bytes(raw)
                     group["images"].append({"file": name, "w": w, "h": h, "scale": scale, "sha256": sha(raw)})
+                rows.append(group)
+        if args.external_public_root is not None:
+            for index, row in enumerate(EXTERNAL):
+                assert row["family"] not in {r["family"] for r in rows}
+                assert row["sha256"] not in {r["sha256"] for r in rows}
+                raw = (args.external_public_root / row["file"]).read_bytes()
+                assert sha(raw) == row["sha256"]
+                group = dict(row, role="external-held", images=[])
+                for j, (scale, image) in enumerate(observations(raw)):
+                    w, h = image.size
+                    pixels = image.tobytes()
+                    name = f"external-{index}-{j}.rgba"
+                    (out / name).write_bytes(pixels)
+                    group["images"].append({"file": name, "w": w, "h": h, "scale": scale, "sha256": sha(pixels)})
                 rows.append(group)
         (out / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
         classes = out / "classes"

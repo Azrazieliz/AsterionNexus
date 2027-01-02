@@ -143,6 +143,7 @@ jobs:
                                   includeTestsMatching '*NexusNeutralSoundDatasetTest'
                                   includeTestsMatching '*NexusAstraTrainingStateTest'
                                   includeTestsMatching '*NexusLocalLearningPolicyTest'
+                                  includeTestsMatching '*NexusLocalSourceReadinessPolicyTest'
                                   includeTestsMatching '*NexusLocalCourseFenceTest'
                                   includeTestsMatching '*NexusSourceScheduleDefaultTest'
                                   includeTestsMatching '*NexusVoiceLanguageTest'
