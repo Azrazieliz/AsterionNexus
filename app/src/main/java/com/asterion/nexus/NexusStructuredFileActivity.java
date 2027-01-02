@@ -158,6 +158,7 @@ public final class NexusStructuredFileActivity extends Activity {
                 }
             }
             public String text(int section)throws Exception{StringBuilder b=new StringBuilder();read(section,b::append);return b.toString();}
+            public boolean passageAddresses(){return (format!=Format.CSV&&format!=Format.TSV)||!coverage.equals("source_structure");}
             public boolean structuredEvidence(int first,int last,java.util.function.Consumer<NexusDocumentComprehensionCore.Evidence> target,android.os.CancellationSignal stop)throws Exception{
                 if((format!=Format.CSV&&format!=Format.TSV)||!coverage.equals("source_structure"))return false;
                 NexusStructuredTableEvidence.scan(s::page,first,last,target,stop::throwIfCanceled,

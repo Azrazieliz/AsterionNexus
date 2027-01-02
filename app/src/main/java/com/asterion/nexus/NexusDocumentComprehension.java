@@ -28,6 +28,7 @@ public final class NexusDocumentComprehension {
                 if(end<value.length()&&Character.isHighSurrogate(value.charAt(end-1)))end--;target.accept(value.substring(start,end));start=end;}
         }
         default boolean structuredEvidence(int first,int last,Consumer<NexusDocumentComprehensionCore.Evidence> target,CancellationSignal stop)throws Exception{return false;}
+        default boolean passageAddresses(){return true;}
         default void verify()throws Exception{}
     }
     private static long grant(){Runtime rt=Runtime.getRuntime();long free=rt.maxMemory()-(rt.totalMemory()-rt.freeMemory());return Math.max(16384L,Math.min(free/12,rt.maxMemory()/24));}

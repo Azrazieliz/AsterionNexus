@@ -101,6 +101,8 @@ jobs:
                                   includeTestsMatching '*NexusProseTermEvidenceTest'
                                   includeTestsMatching '*NexusOwnerFeatureRegionsTest'
                                   includeTestsMatching '*NexusDownloadPreferenceIdentityTest'
+                                  includeTestsMatching '*NexusDownloadSourceReviewIdentityTest'
+                                  includeTestsMatching '*NexusE08OrdinarySemanticTest'
                                   includeTestsMatching '*NexusE08SubjectAssociationTest'
                                   includeTestsMatching '*NexusCreatorMethodologyIntelligenceTest'
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
@@ -141,7 +143,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
           ran = set()
           executed = 0
           skipped = 0
@@ -173,6 +175,8 @@ jobs:
           python3 scripts/test_nexus_banner_adoption_integrity.py
           python3 scripts/test_nexus_prose_independent_evidence.py
           python3 scripts/test_nexus_offline_html_kinetic.py
+          python3 scripts/test_nexus_document_report_context.py
+          python3 scripts/test_nexus_e08_hard_control_nomination.py
       - name: Verify all exact owner methodology source inventories
         if: always()
         run: python3 scripts/check_owner_k02_bundles.py

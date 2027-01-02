@@ -11,8 +11,9 @@ internal object NexusDownloadV11SourceReview {
     data class Recommendation(val key:String,val label:String,val module:String,val kind:String,
                               val poorlyRated:Int,val rated:Int,val evidenceIds:List<String>,
                               val followSource:String?=null,val followProfile:String?=null,val followId:String?=null,
-                              val suggestedCohorts:Int=0)
-    private data class Target(val key:String,val label:String,val module:String,val kind:String,val followSource:String?=null,val followProfile:String?=null,val followId:String?=null)
+                              val suggestedCohorts:Int=0,val sourceId:String?=null,val relationshipAccount:String?=null)
+    private data class Target(val key:String,val label:String,val module:String,val kind:String,val followSource:String?=null,val followProfile:String?=null,val followId:String?=null,
+                              val sourceId:String?=null,val relationshipAccount:String?=null)
     private data class Rating(val sha:String,val score:Int,val personal:Boolean,val evidence:List<String>)
     private data class Ratings(val seen:MutableSet<String> = hashSetOf(),
                                val cohorts:MutableMap<String,MutableList<Rating>> = linkedMapOf())
@@ -48,7 +49,8 @@ internal object NexusDownloadV11SourceReview {
                         val source=row.source
                         if(!source.enabled)continue
                         if(NexusDownloadV11SourceFrontier.registered(source))
-                            remember(Target("site:"+source.module+":"+source.id,source.title,source.module,"Website"),row.workIdentity,rating)
+                            remember(Target(NexusDownloadSourceReviewIdentity.websiteKey(source.module,source.id),
+                                source.title,source.module,"Website",sourceId=source.id),row.workIdentity,rating)
                         val facts=meta(row.metadata)
                         val artistId=facts.optString("artistId")
                         val platform=facts.optString("site")
@@ -62,10 +64,16 @@ internal object NexusDownloadV11SourceReview {
                                 if(accountCurrent){
                                     val following=roster.hasArtist(source.id,owner,artistId)
                                     val name=if(platform=="Pixiv"&&artist==artistId) "Pixiv artist "+artistId else artist
-                                    if(following)remember(Target("artist:$platform:$artistId",name,source.module,"Artist"),row.workIdentity,rating)
-                                    else{
-                                        val exact=if(platform=="Pixiv")artistId else artist.takeIf{it.matches(Regex("[A-Za-z0-9_]{1,15}"))}
-                                        if(exact!=null)remember(Target("follow:$platform:$artistId",name,source.module,"Artist",source.id,exact,artistId),row.workIdentity,rating)
+                                    val handle=if(following&&platform=="X")roster.head(source.id,owner)?.let{
+                                        roster.artistById(source.id,owner,it,artistId)?.handle
+                                    }else artist
+                                    val exact=if(platform=="Pixiv")artistId else handle?.takeIf{it.matches(Regex("[A-Za-z0-9_]{1,15}"))}
+                                    if(exact!=null){
+                                        // A recommendation follows the actual authenticated account and
+                                        // exact registration, never whichever source happens to be first.
+                                        val key=if(following)"artist:$platform:$artistId" else "follow:$platform:$artistId"
+                                        remember(Target(key,name,source.module,"Artist",if(following)null else source.id,
+                                            exact,artistId,source.id,owner),row.workIdentity,rating)
                                     }
                                 }
                             }
@@ -136,7 +144,7 @@ internal object NexusDownloadV11SourceReview {
             }
             if(!clearlyPredominant(consistent,ratings.cohorts.size))null
             else Recommendation(target.key,target.label,target.module,target.kind,consistent,ratings.cohorts.size,
-                effective.flatten().flatMap{it.evidence}.distinct(),target.followSource,target.followProfile,target.followId,suggested)
+                effective.flatten().flatMap{it.evidence}.distinct(),target.followSource,target.followProfile,target.followId,suggested,target.sourceId,target.relationshipAccount)
         }.sortedWith(compareByDescending<Recommendation>{it.poorlyRated.toDouble()/it.rated}.thenByDescending{it.rated}.thenBy{it.key})
         cached=Cached(account,revision,now,result)
         return result

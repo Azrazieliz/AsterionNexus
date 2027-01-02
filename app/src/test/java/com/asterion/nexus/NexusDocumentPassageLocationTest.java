@@ -22,6 +22,12 @@ public class NexusDocumentPassageLocationTest {
         assertEquals(source.codePointCount(0,source.lastIndexOf(literal)),selected.result().codePointOffset());
         var moved=new NexusDocumentPassageLocation(literal,1L);moved.accept(source);assertNull(moved.result());
     }
+    @Test public void codePointCitationUsesExactDuplicateOccurrence(){
+        String text="😀Repeated quote.\nRepeated quote.";String quote="Repeated quote.";
+        int utf16=text.lastIndexOf(quote);var locator=NexusDocumentPassageLocation.atCodePoint(quote,text.codePointCount(0,utf16));
+        locator.accept(text.substring(0,1));locator.accept(text.substring(1));assertEquals(utf16,locator.result().utf16Offset());
+        var wrong=NexusDocumentPassageLocation.atCodePoint(quote,2);wrong.accept(text);assertNull(wrong.result());
+    }
     @Test public void overlappingOccurrencesAreNotSilentlyCollapsed(){
         var location=new NexusDocumentPassageLocation("aba",null);location.accept("ab");location.accept("aba");
         assertTrue(location.ambiguous());assertNull(location.result());

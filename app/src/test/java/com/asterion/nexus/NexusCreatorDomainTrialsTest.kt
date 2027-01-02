@@ -119,7 +119,13 @@ class NexusCreatorDomainTrialsTest {
             val receipt=lesson.getJSONObject("methodologyStudyReceipt")
             assertFalse(receipt.getBoolean("ownerWrite"));assertFalse(receipt.getBoolean("operationExecuted"))
             assertFalse(receipt.getBoolean("operationalQualityAccepted"));assertEquals(p.digest(receipt),lesson.getString("receiptSha256"))
-            val tree=JSONObject(lesson.getString("pair")).getJSONObject("tree");val nodes=tree.getJSONArray("nodes")
+            val typed=JSONObject(lesson.getString("pair"));val context=typed.getJSONObject("context")
+            assertEquals(setOf("availableAssets","availableResources","fittedKnowledge","fittedResources","nativeKernels","observedMechanisms","retainedVocalKnowledge","semanticReferences","task"),context.keys().asSequence().toSet())
+            val task=context.getJSONObject("task");assertEquals(namespace,task.getJSONObject("objective").getString("identity"))
+            assertFalse(task.getJSONObject("objective").getJSONObject("constraints").getBoolean("canonicalWrite"))
+            assertEquals(0,context.getJSONArray("nativeKernels").length())
+            assertEquals(3,task.getJSONArray("evidence").getJSONObject(0).getJSONArray("observations").length())
+            val tree=typed.getJSONObject("tree");val nodes=tree.getJSONArray("nodes")
             fun decode(index:Int):Any?{val node=nodes.getJSONObject(index);assertEquals(index,node.getInt("id"));return when(node.getString("kind")){
                 "object"->JSONObject().apply{val entries=node.getJSONArray("entries");for(j in 0 until entries.length()){
                     val entry=entries.getJSONObject(j);put(entry.getString("key"),decode(entry.getInt("value")))} }

@@ -181,6 +181,14 @@ public final class NexusStructuredProjectionTest {
         assertEquals("2",get(valid,"/options/\"a\"/y",Kind.NUMBER).value());
         assertEquals("a.x",get(valid,"/options/a/x",Kind.FIELD).value());
     }
+    @Test public void explicitYamlComplexKeysRemainPairedWithTheirOwnValues()throws Exception{
+        String raw="? [Detroit, Chicago]\n: 234\n?\n  name: west\n  region: north\n:\n  amount: 18.5\nordinary: true\n";
+        var rows=parse(Format.YAML,raw);
+        assertEquals("Detroit",get(rows,"/entry@1/key/0",Kind.EXPRESSION).value());
+        var number=get(rows,"/entry@1/value",Kind.NUMBER);assertEquals("234",number.value());assertEquals(raw.indexOf("234"),number.source().offset());
+        assertEquals("west",get(rows,"/entry@3/key/name",Kind.EXPRESSION).value());
+        assertEquals("18.5",get(rows,"/entry@3/value/amount",Kind.NUMBER).value());assertEquals("true",get(rows,"/ordinary",Kind.BOOLEAN).value());
+    }
     @Test public void largeMultilineValueExactSourceRemainsReadable()throws Exception{
         String body="line = [ignored] 😀\r\n".repeat(220000);
         String raw="body = \'\'\'\n"+body+"\'\'\'\nnext = 4\n";

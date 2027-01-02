@@ -129,6 +129,10 @@ public final class NexusDocumentReaderActions {
                             TextView line=new TextView(host);line.setTextColor(NexusViewRoles.ACCENT);line.setText("\n"+ref.title()+" · characters "+(ref.startCodePoint()+1)+"–"+ref.endCodePoint()+"\n"+ref.source()+"\n");line.setTextIsSelectable(true);references.addView(line);
                             boolean cell=from==-1&&fullGridCitation!=null;
                             IntConsumer destination=cell?fullGridCitation:citation;
+                            if(!cell&&direct!=null&&(excerpt!=null||direct.passageAddresses())&&location>=0&&location<count&&!ref.source().isBlank()){
+                                TextView inspect=new TextView(host);inspect.setText("Inspect exact cited passage");inspect.setTextColor(NexusViewRoles.ACCENT);inspect.setPadding(0,pad/2,0,pad/2);
+                                inspect.setOnClickListener(x->NexusDocumentPassageSelector.inspect(host,direct,ref));references.addView(inspect);
+                            }
                             if(destination!=null&&location>=0&&(cell||location<count)){TextView go=new TextView(host);go.setText(cell?"Open source cell":"Open source section "+(location+1));go.setTextColor(NexusViewRoles.ACCENT);go.setPadding(0,pad/2,0,pad/2);go.setOnClickListener(x->{dialog.dismiss();destination.accept(location);});references.addView(go);}
                         }
                     });

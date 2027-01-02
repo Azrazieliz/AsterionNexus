@@ -42,11 +42,10 @@ internal object NexusCreatorMethodologyLessons {
         val semantic=JSONObject().apply{sections.forEach{put(it,p.copy(observed.getJSONObject(it)))}}
         val work=p.digest("creator-methodology-source/1:$namespace")
         val source=p.digest(JSONObject().put("work",work).put("semantic",semantic))
-        val context=JSONObject().put("task",JSONObject().put("objective",JSONObject().put("profile","K02")
-            .put("purpose","Construct a typed methodology proposal preserving the exact observed controls and selection policy."))
-            .put("scope","Read-only source projection; no publication, execution, or inferred unobserved rules."))
-            .put("evidence",JSONArray().put(JSONObject().put("sourceRoot",source).put("observations",JSONArray(
-                sections.map{key->JSONObject().put("observedRole",key).put("value",semantic.getJSONObject(key))}))))
+        val context=NexusCreatorTaxonomyLessons.sourceOnlyContext("K02",namespace,
+            "Construct a typed methodology proposal preserving the exact observed controls and selection policy.",
+            "Read-only source projection; no publication, execution, or inferred unobserved rules.",source,JSONArray(
+                sections.map{key->JSONObject().put("observedRole",key).put("value",semantic.getJSONObject(key))}))
         val proposal=JSONObject().put("derivative","K02").put("data",JSONObject().put("methodology",semantic))
         for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())
         for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())

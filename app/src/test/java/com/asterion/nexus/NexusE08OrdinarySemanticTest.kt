@@ -134,4 +134,13 @@ class NexusE08OrdinarySemanticTest {
         assertFalse(NexusE08OrdinarySemantic.jointlyReplacesBank(prior,combined,ids))
     }
 
+    @Test fun outOfOrderHardControlCannotAdvanceOrdinarySweepOnResourceRetry(){
+        // A highly related source nominated far beyond the sequential
+        // cursor may be retained by the fit, but its ID is not a frontier.
+        assertEquals(40,NexusE08OrdinarySemantic.ordinaryFittedFrontier(listOf(10,40,70),listOf(10,40)))
+        assertNull(NexusE08OrdinarySemantic.ordinaryFittedFrontier(listOf(10,40),listOf(10,40)))
+        assertNull(NexusE08OrdinarySemantic.ordinaryFittedFrontier(emptyList(),emptyList()))
+        assertThrows(IllegalArgumentException::class.java){NexusE08OrdinarySemantic.ordinaryFittedFrontier(listOf(10,40),listOf(9000))}
+        assertThrows(IllegalArgumentException::class.java){NexusE08OrdinarySemantic.ordinaryFittedFrontier(listOf(10,40,70),listOf(10,70))}
+    }
 }

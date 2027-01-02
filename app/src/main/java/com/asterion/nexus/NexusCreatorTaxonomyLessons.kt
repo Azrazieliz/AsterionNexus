@@ -36,6 +36,22 @@ internal object NexusCreatorTaxonomyLessons {
         return JSONObject().put("derivative",profile).put("root",root).put("nodes",JSONArray(nodes))
     }
 
+    /** The native complete constructor validates this exact context roster.
+     * Read-only source projections declare only observed evidence, not
+     * fictitious fitted resources, executable kernels or writing authority. */
+    internal fun sourceOnlyContext(profile:String,identity:String,purpose:String,scope:String,source:String,observations:JSONArray):JSONObject{
+        require(profile.matches(Regex("K0[1-7]"))&&identity.isNotBlank()&&p.sha.matches(source)&&observations.length()>0)
+        val objective=JSONObject().put("identity",identity).put("goals",JSONObject().put("profile",profile).put("purpose",purpose))
+            .put("constraints",JSONObject().put("scope",scope).put("ownerWrite",false).put("canonicalWrite",false))
+        val evidence=JSONObject().put("root",source).put("sha256",source).put("sourceKind","authorized-read-only-structured-source")
+            .put("sourceRoot",source).put("observations",observations)
+        return JSONObject().apply{
+            for(key in listOf("availableAssets","availableResources","fittedKnowledge","fittedResources","retainedVocalKnowledge","semanticReferences"))put(key,JSONObject())
+            put("nativeKernels",JSONArray()).put("observedMechanisms",JSONArray())
+            put("task",JSONObject().put("objective",objective).put("evidence",JSONArray().put(evidence)))
+        }
+    }
+
     internal fun pair(pin:NexusPrivateReviewSource.Binding,family:JSONObject,entry:JSONObject,parents:List<JSONObject>):JSONObject?{
         val code=family.getString("canonicalNamespace")
         val def=family.getJSONObject("definition")
@@ -82,11 +98,9 @@ internal object NexusCreatorTaxonomyLessons {
         val receipt=JSONObject().put("schema",SCHEMA).put("namespace",pin.namespace).put("revision",pin.revision)
             .put("fileSha256",pin.sha).put("entryDigest",entry.getString("entryDigest")).put("parentDigests",parentProof)
             .put("family",code).put("sourceSemanticSha256",source).put("ownerWrite",false).put("canonicalIdentityAllocated",false)
-        val context=JSONObject().put("task",JSONObject().put("objective",JSONObject().put("profile","K07")
-            .put("purpose","Propose a noncanonical typed taxonomy term from the authorized original evidence.")
-            .put("scope","No canonical identities allocated; describe the observed semantic fields."))
-            .put("evidence",JSONArray().put(JSONObject().put("sourceRoot",source).put("observations",JSONArray(
-                semantic.keys().asSequence().sorted().map{key->JSONObject().put("observedRole",key).put("value",semantic.get(key))}.toList())))))
+        val context=sourceOnlyContext("K07",label,"Propose a noncanonical typed taxonomy term from the authorized original evidence.",
+            "No canonical identities allocated; describe the observed semantic fields.",source,JSONArray(
+                semantic.keys().asSequence().sorted().map{key->JSONObject().put("observedRole",key).put("value",semantic.get(key))}.toList()))
         val proposal=JSONObject().put("derivative","K07").put("data",JSONObject().put("taxonomy",JSONObject()
             .put("proposedTerm",semantic).put("canonicalWrite",false).put("canonicalIdentityAllocated",false)))
         for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())

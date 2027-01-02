@@ -53,6 +53,14 @@ internal object NexusE08OrdinarySemantic {
             PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_cohort_member(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,image INTEGER NOT NULL,
             digest TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(scope,basis,concept,image)) WITHOUT ROWID""")
+        // An optional study-only locality control is tied to its actual
+        // positive seed and frozen cohort. A restart resumes the indexed
+        // bucket cursor; it never skips the ordinary four-lane inventory.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_hard_seed(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
+            seed INTEGER NOT NULL,band INTEGER NOT NULL DEFAULT -1,bucket INTEGER NOT NULL DEFAULT -1,raw_lane INTEGER NOT NULL DEFAULT 0,
+            after_image INTEGER NOT NULL DEFAULT 0,seek_band INTEGER NOT NULL DEFAULT 1,last_turn INTEGER NOT NULL DEFAULT 0,member INTEGER NOT NULL DEFAULT 0,finished INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis,concept,seed)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_semantic_hard_member ON nx_e08_semantic_hard_seed(scope,basis,concept,member)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_semantic_work(scope TEXT NOT NULL,basis TEXT NOT NULL,concept TEXT NOT NULL,
             epoch INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,attempted INTEGER NOT NULL DEFAULT -1,
             PRIMARY KEY(scope,basis,concept)) WITHOUT ROWID""")
@@ -249,7 +257,7 @@ internal object NexusE08OrdinarySemantic {
         return exact&&(af.isBlank()||bf.isBlank()||af!=bf)&&!carriesAliasCustody(a,b)
     }
 
-    private data class Page(val image:Int,val digest:String,val pin:JSONObject,val extent:Long,val lane:Int)
+    private data class Page(val image:Int,val digest:String,val pin:JSONObject,val extent:Long,val lane:Int,val hard:Boolean=false)
     private fun Member.page(concept:String):Page{
         val size=p.utf8(wire.toString()).size.toLong()+256L
         val positive=wire.optJSONArray("topics")?.let{a->(0 until a.length()).any{a.getString(it)==concept}}==true
@@ -274,6 +282,76 @@ internal object NexusE08OrdinarySemantic {
     internal fun actualFitWindowRefusal(failure:Throwable):Boolean=generateSequence(failure){it.cause}.take(8).any{
         it is NexusResidentBudget.MemoryPressure||it.message in setOf("E_BUDGET: owned inference memory","E_BUDGET: owned inference work","E_RESOURCE_EXHAUSTED: partial recognition envelope",
             "E_RESOURCE_EXHAUSTED: semantic joint control envelope")
+    }
+    /** A locality collision is only a nomination of a potentially hard
+     * control. It does NOT assert the target absent, or generate/override a
+     * publisher tag. The actual live source custody and positive-only
+     * evidence are still rechecked before a candidate enters native fit.
+     * Held rows never drive the search or enter the extra study lane.
+     */
+    internal const val hardBucketSql="""SELECT image FROM nx_e08_raw_motif_source_band
+        WHERE scope=? AND basis=? AND partition=? AND band=? AND bucket=? AND image>? ORDER BY image LIMIT ?"""
+    internal const val hardEligibleSql="""SELECT 1 FROM nx_e08_semantic_source s
+        WHERE s.scope=? AND s.basis=? AND s.image=? AND s.partition='study'
+        AND EXISTS(SELECT 1 FROM nx_e08_semantic_topic e WHERE e.scope=s.scope AND e.basis=s.basis AND e.image=s.image)
+        AND NOT EXISTS(SELECT 1 FROM nx_e08_semantic_topic t WHERE t.scope=s.scope AND t.basis=s.basis AND t.image=s.image AND t.concept=?)"""
+    /** Optional control cursor cannot advance an ordinary source sweep. */
+    internal fun ordinaryFittedFrontier(ordinaryPlanned:List<Int>,ordinaryFitted:List<Int>):Int?{
+        val planned=ordinaryPlanned.sorted();val fitted=ordinaryFitted.sorted()
+        require(fitted==planned.take(fitted.size))
+        if(fitted.size==planned.size)return null
+        require(fitted.isNotEmpty())
+        return fitted.last()
+    }
+    private data class HardCursor(val band:Int,val bucket:Int,val lane:Int,val after:Int,val seekBand:Boolean)
+    private fun nextHardControl(c:Context,db:SQLiteDatabase,scope:String,basis:String,concept:String,selected:List<Page>,
+                                get:(Int)->Source?,signal:CancellationSignal,accept:(Page)->Boolean):Page?{
+        val turns=db.rawQuery("SELECT seed,last_turn,finished FROM nx_e08_semantic_hard_seed WHERE scope=? AND basis=? AND concept=?",
+            arrayOf(scope,basis,concept)).use{r->buildMap{while(r.moveToNext())put(r.getInt(0),r.getLong(1) to (r.getInt(2)!=0))}}
+        val seed=selected.asSequence().filter{it.lane==0&&!it.hard&&turns[it.image]?.second!=true}
+            .minWithOrNull(compareBy<Page>{turns[it.image]?.first?:0L}.thenBy{it.image})?:return null
+        val args=arrayOf(scope,basis,concept,seed.image.toString())
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_semantic_hard_seed(scope,basis,concept,seed) VALUES(?,?,?,?)",args)
+        val turn=Math.addExact(turns.values.maxOfOrNull{it.first}?:0L,1L)
+        db.execSQL("UPDATE nx_e08_semantic_hard_seed SET last_turn=? WHERE scope=? AND basis=? AND concept=? AND seed=?",arrayOf(turn,*args))
+        val old=db.rawQuery("SELECT band,bucket,raw_lane,after_image,seek_band FROM nx_e08_semantic_hard_seed WHERE scope=? AND basis=? AND concept=? AND seed=?",
+            args).use{r->check(r.moveToFirst());HardCursor(r.getInt(0),r.getInt(1),r.getInt(2),r.getInt(3),r.getInt(4)!=0)}
+        var cursor=old
+        if(cursor.seekBand){
+            val next=db.rawQuery("""SELECT DISTINCT band,bucket FROM nx_e08_raw_motif_source_band
+                WHERE scope=? AND basis=? AND image=? AND (band>? OR (band=? AND bucket>?))
+                ORDER BY band,bucket LIMIT 1""",arrayOf(scope,basis,seed.image.toString(),cursor.band.toString(),cursor.band.toString(),cursor.bucket.toString())).use{r->
+                if(r.moveToFirst())r.getInt(0) to r.getInt(1)else null}
+            if(next==null){db.execSQL("UPDATE nx_e08_semantic_hard_seed SET finished=1 WHERE scope=? AND basis=? AND concept=? AND seed=?",args);return null}
+            cursor=HardCursor(next.first,next.second,0,0,false)
+        }
+        val rawPartition=if(cursor.lane==0)"study" else "held"
+        // Bounded index window, not a population ceiling. The durable
+        // cursor visits later bucket pages on subsequent turns, while the
+        // underlying semantic partition (artist/publication aware) is
+        // checked independently of the raw locality index's old partition.
+        val candidates=db.rawQuery(hardBucketSql,arrayOf(scope,basis,rawPartition,cursor.band.toString(),cursor.bucket.toString(),cursor.after.toString(),"16"))
+            .use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+        for(image in candidates){
+            signal.throwIfCanceled()
+            if(image==seed.image||selected.any{it.image==image})continue
+            if(!db.rawQuery(hardEligibleSql,arrayOf(scope,basis,image.toString(),concept)).use{it.moveToFirst()})continue
+            val member=member(c,db,scope,basis,image,get,signal)?.page(concept)?:continue
+            if(member.lane!=2||selected.any{!independent(it.pin,member.pin)||carriesAliasCustody(it.pin,member.pin)})continue
+            val hard=member.copy(hard=true)
+            if(!accept(hard))return null // wait for a real grant, do not advance
+            db.beginTransactionNonExclusive();try{
+                db.execSQL("INSERT INTO nx_e08_semantic_cohort_member VALUES(?,?,?,?,?,?)",arrayOf(scope,basis,concept,hard.image,hard.digest,hard.extent))
+                db.execSQL("UPDATE nx_e08_semantic_hard_seed SET member=?,finished=1 WHERE scope=? AND basis=? AND concept=? AND seed=?",arrayOf(hard.image,*args))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            return hard
+        }
+        val next=if(candidates.isNotEmpty())cursor.copy(after=candidates.last())else if(cursor.lane==0)cursor.copy(lane=1,after=0)
+            else cursor.copy(lane=0,after=0,seekBand=true)
+        db.execSQL("UPDATE nx_e08_semantic_hard_seed SET band=?,bucket=?,raw_lane=?,after_image=?,seek_band=? WHERE scope=? AND basis=? AND concept=? AND seed=?",
+            arrayOf(next.band,next.bucket,next.lane,next.after,if(next.seekBand)1 else 0,*args))
+        return null
     }
     private data class Cohort(val epoch:Long,val members:List<Page>,val ready:Boolean)
     // Completing a resource-sized fit is not the same as exhausting the
@@ -315,15 +393,36 @@ internal object NexusE08OrdinarySemantic {
         }
         val selected=ArrayList<Page>()
         var used=0L;var descriptorUsed=0L
-        val saved=db.rawQuery("SELECT image,digest,bytes FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? ORDER BY image",arrayOf(scope,basis,concept))
-            .use{r->buildList{while(r.moveToNext())add(Triple(r.getInt(0),r.getString(1),r.getLong(2)))}}
-        require(saved.sumOf{it.third}<=budget){"The frozen semantic cohort awaits its original working-memory grant"}
-        for((image,digest,bytes) in saved){
+        data class Saved(val image:Int,val digest:String,val bytes:Long,val hard:Boolean)
+        var saved=db.rawQuery("""SELECT m.image,m.digest,m.bytes,EXISTS(SELECT 1 FROM nx_e08_semantic_hard_seed h
+            WHERE h.scope=m.scope AND h.basis=m.basis AND h.concept=m.concept AND h.member=m.image) AS hard
+            FROM nx_e08_semantic_cohort_member m WHERE m.scope=? AND m.basis=? AND m.concept=? ORDER BY hard,m.image""",arrayOf(scope,basis,concept))
+            .use{r->buildList{while(r.moveToNext())add(Saved(r.getInt(0),r.getString(1),r.getLong(2),r.getInt(3)!=0))}}
+        fun discardHard(image:Int){
+            db.beginTransactionNonExclusive();try{
+                db.execSQL("DELETE FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? AND image=?",arrayOf(scope,basis,concept,image))
+                db.execSQL("UPDATE nx_e08_semantic_hard_seed SET member=0 WHERE scope=? AND basis=? AND concept=? AND member=?",arrayOf(scope,basis,concept,image))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        if(saved.sumOf{it.bytes}>budget){
+            // A smaller measured grant may release optional controls but
+            // never discard the frozen ordinary source traversal.
+            saved.filter{it.hard}.forEach{discardHard(it.image)}
+            saved=saved.filter{!it.hard}
+        }
+        require(saved.sumOf{it.bytes}<=budget){"The frozen semantic cohort awaits its original working-memory grant"}
+        for((image,digest,bytes,hard) in saved){
             signal.throwIfCanceled()
             val m=member(c,db,scope,basis,image,get,signal)
             if(m==null||m.digest!=digest){
                 db.execSQL("DELETE FROM nx_e08_semantic_cohort_member WHERE scope=? AND basis=? AND concept=? AND image=?",arrayOf(scope,basis,concept,image))
-            }else{val page=m.page(concept);selected.add(page);used+=bytes;descriptorUsed+=descriptorExtent(page.pin);require(descriptorUsed<=descriptorBudget){"The frozen semantic manifests await working memory"}}
+                if(hard)db.execSQL("DELETE FROM nx_e08_semantic_hard_seed WHERE scope=? AND basis=? AND concept=? AND member=?",arrayOf(scope,basis,concept,image))
+            }else{
+                val page=m.page(concept).copy(hard=hard);val descriptor=descriptorExtent(page.pin)
+                if(hard&&descriptor>descriptorBudget-descriptorUsed){discardHard(image);continue}
+                selected.add(page);used+=bytes;descriptorUsed+=descriptor;require(descriptorUsed<=descriptorBudget){"The frozen semantic manifests await working memory"}
+            }
         }
         data class Lane(val id:Int,val after:Int,val finished:Boolean)
         val lanes=db.rawQuery("SELECT lane,after_image,finished FROM nx_e08_semantic_cohort_lane WHERE scope=? AND basis=? AND concept=? ORDER BY lane",arrayOf(scope,basis,concept))
@@ -351,7 +450,23 @@ internal object NexusE08OrdinarySemantic {
             for(image in batch){
                 signal.throwIfCanceled()
                 val next=member(c,db,scope,basis,image,get,signal)?.page(concept)
-                if(next==null||selected.any{!independent(it.pin,next.pin)}&&selected.none{carriesAliasCustody(it.pin,next.pin)}){after=image;continue}
+                val already=selected.indexOfFirst{it.image==image}
+                if(already>=0){
+                    after=image
+                    // If the ordinary lane later reaches a nominated
+                    // control, it becomes ordinary coverage without adding
+                    // another vote or retaining a misleading hard cursor.
+                    if(selected[already].hard&&next!=null&&next.digest==selected[already].digest&&next.lane==lane.id){
+                        selected[already]=next
+                        db.execSQL("UPDATE nx_e08_semantic_hard_seed SET member=0 WHERE scope=? AND basis=? AND concept=? AND member=?",arrayOf(scope,basis,concept,image))
+                        break
+                    }
+                    continue
+                }
+                // Optional out-of-order controls cannot suppress the
+                // ordinary source census; native must see any later alias
+                // bridge or shared publication from the normal cursor.
+                if(next==null||selected.any{!it.hard&&!independent(it.pin,next.pin)}&&selected.none{!it.hard&&carriesAliasCustody(it.pin,next.pin)}){after=image;continue}
                 val extent=next.extent
                 val descriptor=descriptorExtent(next.pin)
                 if(used+extent>ceiling||descriptorUsed+descriptor>descriptorBudget){end=2;break}
@@ -365,10 +480,25 @@ internal object NexusE08OrdinarySemantic {
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET after_image=?,finished=? WHERE scope=? AND basis=? AND concept=? AND lane=?",
                 arrayOf(after,end,scope,basis,concept,lane.id))
         }
+        // Add at most one optional control per worker turn, and only after
+        // ordinary positive/held/control lanes are already represented.
+        // Preserve room for another full ordinary round while any lane is
+        // unfinished, based on the actual retained page sizes, not a fixed
+        // media-count quota. A control never changes the sweep's cursor.
+        val ordinary=selected.filter{!it.hard}
+        if((0..3).all{lane->ordinary.any{it.lane==lane}}){
+            val reserve=if(finished==4)0L else ordinary.groupBy{it.lane}.values.sumOf{lane->lane.last().extent}
+            val reserveDescriptors=if(finished==4)0L else ordinary.groupBy{it.lane}.values.sumOf{lane->descriptorExtent(lane.last().pin)}
+            if(ceiling-used>reserve&&descriptorBudget-descriptorUsed>reserveDescriptors){
+                nextHardControl(c,db,scope,basis,concept,selected,get,signal){page->
+                    page.extent<=minOf(ceiling,budget)-used-reserve&&descriptorExtent(page.pin)<=descriptorBudget-descriptorUsed-reserveDescriptors
+                }?.let{page->selected.add(page);used+=page.extent}
+            }
+        }
         return Cohort(frozen,selected,finished==4||used>=ceiling)
     }
     private fun clearCohort(db:SQLiteDatabase,scope:String,basis:String,concept:String){
-        for(table in listOf("nx_e08_semantic_cohort","nx_e08_semantic_cohort_lane","nx_e08_semantic_cohort_member"))
+        for(table in listOf("nx_e08_semantic_cohort","nx_e08_semantic_cohort_lane","nx_e08_semantic_cohort_member","nx_e08_semantic_hard_seed"))
             db.execSQL("DELETE FROM $table WHERE scope=? AND basis=? AND concept=?",arrayOf(scope,basis,concept))
     }
     // Called inside the model-publication transaction, only after the fit's
@@ -457,15 +587,17 @@ internal object NexusE08OrdinarySemantic {
      * Version 4 schedules the new region-relative and disputed-provenance
      * fit exactly once, including previously swept cached cohorts. No
      * transition invalidates a current qualified bank merely for its age,
-     * changes encoder weights or restreams originals. */
+     * changes encoder weights or restreams originals. Version 5 also
+     * supplies optional independent hard controls from the retained
+     * locality index, without changing held qualification or originals. */
     private fun pagedTransport(db:SQLiteDatabase,scope:String,basis:String){
-        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=4",arrayOf(scope,basis)).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM nx_e08_semantic_transport WHERE scope=? AND basis=? AND version=5",arrayOf(scope,basis)).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
             db.execSQL("UPDATE nx_e08_semantic_work SET epoch=epoch+1,due=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort SET budget=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET finished=0 WHERE scope=? AND basis=?",arrayOf(scope,basis))
             db.execSQL("DELETE FROM nx_e08_semantic_sweep WHERE scope=? AND basis=?",arrayOf(scope,basis))
-            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,4)",arrayOf(scope,basis))
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_semantic_transport VALUES(?,?,5)",arrayOf(scope,basis))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -710,6 +842,10 @@ internal object NexusE08OrdinarySemantic {
                         // Learn/retain the fresh candidate without dropping
                         // any previous bank; a later cohort can join it.
                         if(priorWire.isNotEmpty()){priorWire=emptyList();continue}
+                        // Normal evidence takes priority on a measured
+                        // resource refusal. Optional local controls may
+                        // never hide an unvisited ordinary source suffix.
+                        members=members.sortedWith(compareBy<Page>{it.hard}.thenBy{it.image})
                         val indices=retryIndices(members.map{it.lane})
                         if(indices.isEmpty())throw failure
                         members=indices.map{members[it]}
@@ -800,12 +936,11 @@ internal object NexusE08OrdinarySemantic {
                     // suffix, rather than silently counting it as learned.
                     if(members.size<group.members.size){
                         for(lane in 0..3){
-                            val planned=group.members.filter{it.lane==lane}
-                            val fitted=members.filter{it.lane==lane}
-                            if(fitted.size<planned.size){
-                                require(fitted.isNotEmpty())
+                            val planned=group.members.filter{it.lane==lane&&!it.hard}.map{it.image}
+                            val fitted=members.filter{it.lane==lane&&!it.hard}.map{it.image}
+                            ordinaryFittedFrontier(planned,fitted)?.let{after->
                                 db.execSQL("UPDATE nx_e08_semantic_cohort_lane SET after_image=?,finished=2 WHERE scope=? AND basis=? AND concept=? AND lane=?",
-                                    arrayOf(fitted.maxOf{it.image},scope,basis,concept,lane))
+                                    arrayOf(after,scope,basis,concept,lane))
                             }
                         }
                     }

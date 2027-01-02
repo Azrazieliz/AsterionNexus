@@ -36,9 +36,9 @@ def run(export,library):
             if n["kind"]=="array":return [decode(j) for j in n["items"]]
             return None if n["kind"]=="null" else n["value"]
         need(decode(tree["root"])["data"]["methodology"]==fields,"Projection modified authored data")
-        need({r["observedRole"]:r["value"] for r in pair["context"]["evidence"][0]["observations"]}==fields,"Actual source context changed")
+        need({r["observedRole"]:r["value"] for r in pair["context"]["task"]["evidence"][0]["observations"]}==fields,"Actual source context changed")
         source=receipt["sourceSemanticSha256"]
-        need(pair["context"]["evidence"][0]["sourceRoot"]==source,"Source pin changed")
+        need(pair["context"]["task"]["evidence"][0]["sourceRoot"]==source,"Source pin changed")
         if key=="held":need(source.encode() not in request_raw,"Held source leaked into acquisition")
         else:need(source.encode() in request_raw,"Actual source absent from acquired request")
     plan=request["proposal"]["acquisition"];maximum=request["authority"]["maximumStorageBytes"]
@@ -62,10 +62,30 @@ def run(export,library):
         classes=work/"classes";classes.mkdir();source=work/"NeutralWritingAcquire.java"
         source.write_bytes((ROOT/"scripts/neutral_writing_acquire.java.txt").read_bytes())
         subprocess.run([javac,"-d",str(classes),str(FILES/"native/android/src/org/asterion/runtime/InitialAcquisition.java"),str(source)],check=True)
+        # Android automatically establishes a process admission. The host
+        # does not: unconfigured compatibility JNI is limited to 128 MiB.
+        # Configure the actual supported C ABI inside each new JVM process
+        # with a conservative real host grant, leaving memory for the JVM
+        # and other work. No admission check is removed or spoofed.
+        cc=shutil.which("cc");need(cc,"Host C compiler required for supported native memory admission")
+        preload=work/"host-grant.so"
+        subprocess.run([cc,"-shared","-fPIC","-O2",str(ROOT/"scripts/neutral_acquisition_host_grant.c"),"-ldl","-o",str(preload)],check=True)
+        pages=os.sysconf("SC_PHYS_PAGES");available=os.sysconf("SC_AVPHYS_PAGES");page=os.sysconf("SC_PAGE_SIZE")
+        memory=min(pages*page//4,available*page//2)
+        # In a constrained CI cgroup the host sysconf view can overstate
+        # process headroom. Honor the smaller actual visible resource.
+        for limit,current in (("/sys/fs/cgroup/memory.max","/sys/fs/cgroup/memory.current"),("/sys/fs/cgroup/memory/memory.limit_in_bytes","/sys/fs/cgroup/memory/memory.usage_in_bytes")):
+            try:
+                cap=Path(limit).read_text().strip();used=int(Path(current).read_text())
+                if cap!="max":memory=min(memory,max(0,int(cap)-used)//2)
+            except (OSError,ValueError):pass
+        need(memory>=16<<20,"No actual host resource grant available")
+        env=dict(os.environ,NEXUS_TEST_NATIVE_ELF=str(provider.path),NEXUS_TEST_NATIVE_MEMORY=str(memory),
+            LD_PRELOAD=str(preload)+(":"+os.environ["LD_PRELOAD"] if os.environ.get("LD_PRELOAD") else ""))
         elapsed=[]
         for phase in ("first","resume"):
             started=time.monotonic()
-            subprocess.run([java,"-Xmx2g",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(steps//stride),str(maximum)],check=True)
+            subprocess.run([java,"-Xmx512m",f"-Djava.library.path={libs}","-cp",str(classes),"NeutralWritingAcquire",str(work),phase,str(steps//stride),str(maximum)],env=env,check=True)
             elapsed.append(time.monotonic()-started)
         previous=None;total_work=0
         for index in range(1,steps//stride+1):
@@ -84,7 +104,7 @@ def run(export,library):
         print(json.dumps({"scope":"actual owner-compiled K02 control/selection source plus seven analytic roles","androidJNIQualified":False,
             "generalCompetenceQualified":False,"modelRevision":registry["modelRevision"],"constructionSource":identities["construction"],"heldSource":identities["held"],
             "acquiredValues":parameters,"rawFloat32Bytes":parameters*4,"tensorCount":registry["parameterCount"],"numericalSteps":steps,"totalObservedWork":total_work,
-            "hostAcquisitionAndComparisonSeconds":sum(elapsed),"sourceWorkspaceBytes":sum(p.stat().st_size for p in (work/"spans").iterdir() if p.is_file()),
+            "hostProcessAdmissionBytes":memory,"hostAcquisitionAndComparisonSeconds":sum(elapsed),"sourceWorkspaceBytes":sum(p.stat().st_size for p in (work/"spans").iterdir() if p.is_file()),
             "roles":[{"stage":r,"before":a,"after":z,"improved":z<a} for r,a,z in zip(roles,before,after)],"loweredPlanProfile":load(work/"plan.json")["profile"]},sort_keys=True),flush=True)
 
 if __name__=="__main__":

@@ -377,14 +377,16 @@ private object DownloadSuggestions {
             NexusDownloadV11ArtCatalogue(c).use{roster->current.filterNot{row->
                 if(d.dismissed(key(row)))return@filterNot true
                 when{
-                    row.key.startsWith("site:")->store.source(row.key.substringAfterLast(':'),row.module)?.let{!it.enabled||NexusDownloadV11WebsitePolicy.removed(it)}?:true
+                    row.key.startsWith("site:")->NexusDownloadSourceReviewIdentity.websiteId(row.key,row.module)?.let{
+                        store.source(it,row.module)
+                    }?.let{!it.enabled||NexusDownloadV11WebsitePolicy.removed(it)}?:true
                     row.key.startsWith("subject:")->row.key.substringAfter(':') !in objectives
                     row.key.startsWith("artist:")||row.key.startsWith("follow:")->{
                         val parts=row.key.split(':')
-                        val source=if(row.followSource!=null)store.source(row.followSource,row.module)
-                            else store.sources(row.module).firstOrNull{NexusDownloadRoutes.sourceView(it)==parts.getOrNull(1)}
+                        val source=(row.sourceId?:row.followSource)?.let{store.source(it,row.module)}
                         val account=source?.let{roster.latestAccount(it.id)}
                         if(source==null||!source.enabled||NexusDownloadV11WebsitePolicy.removed(source))true
+                        else if(account!=null&&row.relationshipAccount!=account)true
                         else if(account==null||roster.head(source.id,account)==null)false // no verified new roster, retain recommendation
                         else if(parts.getOrNull(1)=="Pixiv"&&com.azrael.pixivdumpsync.SessionStore.verifiedAccount(c)!=account)true
                         else {

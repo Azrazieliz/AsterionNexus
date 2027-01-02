@@ -503,9 +503,11 @@ private fun downloadIssue(error:String):String{
             try{withContext(Dispatchers.IO){
                 if(positive){
                     val source=NexusDownloadV11Store(app).use{it.source(checkNotNull(item.followSource),item.module)}?:error("Source unavailable")
-                    NexusDownloadV11Artworks.changeFollowing(app,source,checkNotNull(item.followProfile),true,item.followId){Thread.currentThread().isInterrupted}
+                    NexusDownloadV11Artworks.changeFollowing(app,source,checkNotNull(item.followProfile),true,item.followId,
+                        checkNotNull(item.relationshipAccount)){Thread.currentThread().isInterrupted}
                 }else when{
-                    item.key.startsWith("site:")->check(NexusDownloadV11Runtime.removeWebsite(app,item.key.substringAfterLast(':'),item.module)){"Website registration is no longer available"}
+                    item.key.startsWith("site:")->check(NexusDownloadV11Runtime.removeWebsite(app,
+                        checkNotNull(NexusDownloadSourceReviewIdentity.websiteId(item.key,item.module)),item.module)){"Website registration is no longer available"}
                     item.key.startsWith("subject:")->{
                         val objective=NexusDownloadV11Store(app).use{store->store.objectives(item.module).firstOrNull{it.id==item.key.substringAfter(':')}}?:error("Subject unavailable")
                         val changed=objective.copy(enabled=false)
@@ -513,10 +515,10 @@ private fun downloadIssue(error:String):String{
                         NexusDownloadV11Runtime.objectiveChanged(app,changed)
                     }
                     item.key.startsWith("artist:")->{
-                        val parts=item.key.split(':');require(parts.size==3)
-                        val source=NexusDownloadV11Store(app).use{store->store.sources("Artworks").firstOrNull{NexusDownloadRoutes.sourceView(it)==parts[1]}}?:error("Account unavailable")
-                        val profile=if(parts[1]=="Pixiv")parts[2] else item.label.removePrefix("@")
-                        NexusDownloadV11Artworks.changeFollowing(app,source,profile,false,parts[2]){Thread.currentThread().isInterrupted}
+                        val source=NexusDownloadV11Store(app).use{store->store.source(checkNotNull(item.sourceId),item.module)}
+                            ?:error("Account unavailable")
+                        NexusDownloadV11Artworks.changeFollowing(app,source,checkNotNull(item.followProfile),
+                            false,checkNotNull(item.followId),checkNotNull(item.relationshipAccount)){Thread.currentThread().isInterrupted}
                     }
                     else->error("The exact relationship is not available.")
                 }
@@ -686,7 +688,8 @@ private fun downloadIssue(error:String):String{
                         if(source.module!=fixedModule){settings=null;onRoute(NexusDownloadRoutes.sourceRoute(source))}
                         else{entry=source.id;if(fixedModule=="Artworks")view=NexusDownloadRoutes.sourceView(source)?:"Other" else NexusDownloadRoutes.sourceView(source)?.let{view=it};settings=null;selectedPerson=null;selectedSeriesKey=null;feed=if(NexusDownloadRoutes.sourceView(source) in setOf("Pixiv","X"))"Recommended" else "Catalogue"}
                     },onAll={entry=null;settings=null;if(fixedModule=="Artworks")feed="Recommended"},onAdd={addWebsite=true},onConnect=::connect,
-                    onRemove={source->pendingRemove=NexusDownloadV11SourceReview.Recommendation("site:"+source.module+":"+source.id,source.title,source.module,"Website",0,0,emptyList())},
+                    onRemove={source->pendingRemove=NexusDownloadV11SourceReview.Recommendation(NexusDownloadSourceReviewIdentity.websiteKey(source.module,source.id),source.title,source.module,
+                        "Website",0,0,emptyList(),sourceId=source.id)},
                     onDestination={folderModule=it},onNewModule={custom=true},onRequest={directLink=true})
             }
         }

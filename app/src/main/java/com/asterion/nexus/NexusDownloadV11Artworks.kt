@@ -48,13 +48,15 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
      * account never masquerades as a verified empty Following snapshot. */
     /** Follow and unfollow are account mutations, not local monitor changes.
      * This method is called only from the owner's named UI actions. */
-    fun changeFollowing(c:Context,source:NexusDownloadV11Contract.Source,profile:String,desired:Boolean,expectedArtistId:String?=null,stop:()->Boolean){
+    fun changeFollowing(c:Context,source:NexusDownloadV11Contract.Source,profile:String,desired:Boolean,expectedArtistId:String?=null,expectedAccount:String?=null,stop:()->Boolean){
         require(supports(source));active(stop)
         if(pixiv(source)){
             val id=profile.trim().let{value->Regex("[1-9][0-9]*").matchEntire(value)?.value
                 ?:Regex("https://(?:www\\.)?pixiv\\.net/(?:en/)?users/([1-9][0-9]*)(?:[/?#].*)?").matchEntire(value)?.groupValues?.get(1)}
                 ?:throw IOException("Enter an exact Pixiv user ID or profile URL")
-            val account=owner(c);val session=api(c,account)
+            val account=owner(c)
+            require(expectedAccount==null||expectedAccount==account){"The authenticated Pixiv account changed"}
+            val session=api(c,account)
             require((expectedArtistId==null||expectedArtistId==id)&&session.userProfile(id).userId==id&&id!=account)
             NexusDownloadV11PixivFollowSession(c,account,session,stop).use{it.change(id,desired)}
         }else{
@@ -67,7 +69,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 (expectedArtistId==null||expectedArtistId==id)){"X handle no longer belongs to the selected artist"}
             NexusDownloadV11XSession(c,stop).use{session->
                 val own=session.followingPage(null)
-                require(own.account!=id)
+                require(own.account!=id&&(expectedAccount==null||expectedAccount==own.account)){"The authenticated X account changed"}
                 session.setFollowing(handle,id,desired,own.account)
             }
         }

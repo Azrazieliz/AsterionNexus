@@ -332,11 +332,13 @@ final class NexusStructuredProjection {
 
     private record Level(int indent,String path){}
     private record LiteralBlock(int parentIndent,String path){}
+    private record ExplicitYamlKey(int indent,String entry){}
     private static void lines(Input in,Sink out,Format format)throws IOException{
         Deque<Level> levels=new ArrayDeque<>();
         String section="";LiteralBlock block=null;
         Map<List<String>,String> tableInstances=new LinkedHashMap<>();
         Map<String,Anchor> anchors=new LinkedHashMap<>();
+        Map<String,ExplicitYamlKey> explicitKeys=new HashMap<>();
         // Non-JSON syntaxes are not assigned types unless their source form
         // is unambiguous. Tags, references, multiline/flow expressions and
         // unknown grammar remain exact source expressions, not fabricated values.
@@ -403,7 +405,7 @@ final class NexusStructuredProjection {
                 one(out,"/line/"+pos.line(),"Comment",Kind.COMMENT,raw,pos);continue;
             }
             if(format==Format.YAML&&(trim.matches("---(?:\\s+#.*)?")||trim.matches("\\.\\.\\.(?:\\s+#.*)?"))){
-                levels.clear();anchors.clear();one(out,"/line/"+pos.line(),"Document boundary",Kind.EXPRESSION,trim,pos);continue;
+                levels.clear();anchors.clear();explicitKeys.clear();one(out,"/line/"+pos.line(),"Document boundary",Kind.EXPRESSION,trim,pos);continue;
             }
             String table=trim;
             if(format==Format.TOML&&trim.startsWith("[")){
@@ -449,6 +451,38 @@ final class NexusStructuredProjection {
                 }
             }
             int trimOffset=raw.indexOf(trim,indent);if(trimOffset<0)trimOffset=indent;
+            if(format==Format.YAML){
+                // YAML representation graphs permit sequence/mapping keys.
+                // Keep an explicit key node and its value together without
+                // coercing the key to a string or expanding alias graphs.
+                int entryIndent=sequence?indent+2:indent;
+                explicitKeys.entrySet().removeIf(x->x.getValue().indent()>entryIndent);
+                String slot=parent+"\u0000"+entryIndent;
+                boolean keyMark=trim.equals("?")||trim.startsWith("? ");
+                boolean valueMark=trim.equals(":")||trim.startsWith(": ");
+                if(keyMark){
+                    String entry=child(parent,"entry@"+pos.line()),keyPath=child(entry,"key");
+                    explicitKeys.put(slot,new ExplicitYamlKey(entryIndent,entry));
+                    one(out,entry,"Explicit mapping entry",Kind.OBJECT,"",pos);
+                    String key=trim.substring(1).stripLeading();Position keyPos=at(pos,trimOffset+trim.length()-key.length());
+                    if(key.isEmpty()){one(out,keyPath,"Explicit key",Kind.EXPRESSION,"",keyPos);levels.push(new Level(entryIndent,keyPath));}
+                    else if(key.matches("[|>](?:[1-9][+-]?|[+-][1-9]?|)(?:\\s+#.*)?")){
+                        one(out,keyPath,"Explicit key",Kind.EXPRESSION,key,keyPos);block=new LiteralBlock(entryIndent,keyPath);
+                    }else{configValue(format,in,out,anchors,keyPath,"Explicit key",key,keyPos,eol);
+                        if(key.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(entryIndent,keyPath));}
+                    continue;
+                }
+                ExplicitYamlKey pending=explicitKeys.remove(slot);
+                if(valueMark&&pending!=null){
+                    String valuePath=child(pending.entry(),"value"),value=trim.substring(1).stripLeading();Position valuePos=at(pos,trimOffset+trim.length()-value.length());
+                    if(value.isEmpty()){one(out,valuePath,"Explicit value",Kind.EXPRESSION,"",valuePos);levels.push(new Level(entryIndent,valuePath));}
+                    else if(value.matches("[|>](?:[1-9][+-]?|[+-][1-9]?|)(?:\\s+#.*)?")){
+                        one(out,valuePath,"Explicit value",Kind.EXPRESSION,value,valuePos);block=new LiteralBlock(entryIndent,valuePath);
+                    }else{configValue(format,in,out,anchors,valuePath,"Explicit value",value,valuePos,eol);
+                        if(value.matches("&[^\\s,\\[\\]{}]+(?:\\s+#.*)?"))levels.push(new Level(entryIndent,valuePath));}
+                    continue;
+                }
+            }
             int sep=separator(trim,format==Format.YAML?':':'=');
             if(sep<0&&format==Format.INI)sep=separator(trim,':');
             // Block scalars, advanced YAML tags, flow syntax and unknown
