@@ -184,6 +184,18 @@ pub(crate) fn compose_document_bridges(fragments:&Value,expected:&Value,context:
         document_windows::compose_document_bridges(fragments,expected,context,b,c)
     }else{compose_grounded_frontier(fragments,expected,context,b,c)}
 }
+#[path="native_creator_structured_sections.rs"]mod structured_sections;
+pub(crate) fn structured_section_schema(schema:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    structured_sections::section_schema(schema,context,b,c)
+}
+pub(crate) fn partition_structured_sections(context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if let Some(plan)=structured_sections::partition_structured(context,tokenizer,trained,b,c)?{Ok(plan)}else{partition_documents(context,tokenizer,trained,b,c)}
+}
+pub(crate) fn compose_structured_sections(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if fragments.as_array().is_some_and(|rows|rows.iter().any(|row|row["partitionReceipt"]["schema"]=="asterion.creator-structured-section/1")){
+        structured_sections::compose_structured(fragments,expected,context,b,c)
+    }else{compose_document_frontier(fragments,expected,context,b,c)}
+}
 pub(crate) fn compose_document_frontier(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if fragments.as_array().is_some_and(|rows|rows.iter().any(|row|row["partitionReceipt"]["schema"]=="asterion.creator-document-window/1")){
         frontier_join::compose_document_grounded(fragments,expected,context,b,c)

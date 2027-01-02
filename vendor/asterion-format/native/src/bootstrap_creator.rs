@@ -409,7 +409,7 @@ fn creator_grounding_context(base:Value,observation:Value)->Value{
     }));
     merge(base,record(json!({"task":merge(task,record(json!({"sourceGroundingDiagnostics":diagnostic})))})))
 }
-fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
+fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, structured_sections:bool, lex:&Value, trained:usize, b: &mut Budget<'_>) -> Result<()> {
     use std::io::Read;
     let routed_heads=routing::declarations(em,ids,b)?;
     let compilers: [(&str, &[u8]);6] = [
@@ -458,10 +458,13 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
         let record=|fields:Value|json!({"op":"record","fields":fields});
         let call=|name:&str,args:Vec<Value>|json!({"op":"call","name":name,"args":args});
         let merge=|a:Value,z:Value|json!({"op":"merge","replace":true,"args":[a,z]});
-        let one=|context:Value|json!({"op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({"captured_context":context}))}],
-            "body":invocation("construction-window",json!({
-                "context_tensor":get(variable("encoded"),"/context"),"context_mask":get(variable("encoded"),"/mask"),
-                "value_schema":constant(schema.clone())}))});
+        let one=|context:Value|{
+            let value_schema=if structured_sections{json!({"op":"creator.structured-section-schema-v1","schema":constant(schema.clone()),"context":context.clone()})}
+                else{constant(schema.clone())};
+            json!({"op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({"captured_context":context}))}],
+             "body":invocation("construction-window",json!({"context_tensor":get(variable("encoded"),"/context"),"context_mask":get(variable("encoded"),"/mask"),
+                 "value_schema":value_schema}))})
+        };
         // Retained qualification paths or legacy full-tree teachers keep
         // their exact old mechanism. New operational semantic Blueprint
         // editions may compose independently decoded source groups when
@@ -492,11 +495,11 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     "then":actual_recovery,"else":whole_fallback}});
             json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "functions":{"decode-one":{"parameters":["context"],"body":one(variable("context"))}},
-                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context-v3","context":input,
+                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":if structured_sections{"creator.partition-context-v4"}else{"creator.partition-context-v3"},"context":input,
                     "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                     "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
                         "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
-                            {"name":"composed","value":{"op":"creator.compose-proposals-v8","fragments":variable("fragments"),"context":input.clone(),
+                            {"name":"composed","value":{"op":if structured_sections{"creator.compose-proposals-v9"}else{"creator.compose-proposals-v8"},"fragments":variable("fragments"),"context":input.clone(),
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})
@@ -783,7 +786,7 @@ pub(super) fn compile(
     let mut ids = heads(&mut em, arch, &lex, b)?;
     ids["owner"] = json!(namespace);
     let catalog = production(&mut em, arch, namespace, &ids, &mut templates, false,b)?;
-    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,&lex,usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?,b)?;
+    knowledge_compilers(&mut em, &ids, semantic_blueprint_training(target.request,b)?,false,&lex,usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?,b)?;
     let (studies, roots) = retain(&mut em, observed, &ids, b)?;
     finish::paired(
         em,
@@ -823,9 +826,9 @@ pub(super) fn compile_direct(
     ids["owner"]=json!(namespace);
     let blueprint=semantic_blueprint_training(target.request,b)?;
     let trained=usize::try_from(dimension(&source["creatorProfile"]["context_capacity"])?)?;
-    if blueprint {knowledge_compilers(&mut em,&ids,true,&lex,trained,b)?;}
+    if blueprint {knowledge_compilers(&mut em,&ids,true,true,&lex,trained,b)?;}
     let catalog=production(&mut em,arch,namespace,&ids,&mut templates,blueprint,b)?;
-    if !blueprint {knowledge_compilers(&mut em,&ids,false,&lex,trained,b)?;}
+    if !blueprint {knowledge_compilers(&mut em,&ids,false,false,&lex,trained,b)?;}
     let (studies,roots)=retain(&mut em,observed,&ids,b)?;
     finish::direct_creator(em,epoch,&catalog,&pin,studies,roots,&assets["initialCreator"]["declaredBoundaries"],b,c)
 }

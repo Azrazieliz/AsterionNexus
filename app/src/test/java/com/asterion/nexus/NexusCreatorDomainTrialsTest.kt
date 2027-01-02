@@ -126,15 +126,37 @@ class NexusCreatorDomainTrialsTest {
             assertEquals(0,context.getJSONArray("nativeKernels").length())
             assertEquals(3,task.getJSONArray("evidence").getJSONObject(0).getJSONArray("observations").length())
             val tree=typed.getJSONObject("tree");val nodes=tree.getJSONArray("nodes")
-            fun decode(index:Int):Any?{val node=nodes.getJSONObject(index);assertEquals(index,node.getInt("id"));return when(node.getString("kind")){
+            fun decode(index:Int,table:JSONArray=nodes):Any?{val node=table.getJSONObject(index);assertEquals(index,node.getInt("id"));return when(node.getString("kind")){
                 "object"->JSONObject().apply{val entries=node.getJSONArray("entries");for(j in 0 until entries.length()){
-                    val entry=entries.getJSONObject(j);put(entry.getString("key"),decode(entry.getInt("value")))} }
-                "array"->JSONArray().apply{val items=node.getJSONArray("items");for(j in 0 until items.length())put(decode(items.getInt(j)))}
+                    val entry=entries.getJSONObject(j);put(entry.getString("key"),decode(entry.getInt("value"),table))} }
+                "array"->JSONArray().apply{val items=node.getJSONArray("items");for(j in 0 until items.length())put(decode(items.getInt(j),table))}
                 "null"->JSONObject.NULL
                 else->node.get("value")
             }}
             val reconstructed=(decode(tree.getInt("root")) as JSONObject).getJSONObject("data").getJSONObject("methodology")
             assertTrue(p.same(observed,reconstructed));assertEquals("K02",tree.getString("derivative"))
+            // Every one of the 27 real authored sections remains attached to
+            // its original nine-source family, and only its actual structured
+            // value is a target. Scope metadata is input, not a second answer.
+            val reassembled=JSONObject();val sectionSources=mutableSetOf<String>()
+            for((ordinal,role) in listOf("controls","selectionPolicy","integration").withIndex()){
+                val local=NexusCreatorMethodologyLessons.pair(namespace,pin,file,packageRow.getString("sha256"),observed,role)
+                val localReceipt=local.getJSONObject("methodologyStudyReceipt")
+                assertFalse(localReceipt.getBoolean("independentOriginal"));assertFalse(localReceipt.getBoolean("operationalQualityAccepted"))
+                assertEquals(lesson.getString("workSha256"),local.getString("workSha256"))
+                assertEquals(lesson.getString("sourceSha256"),localReceipt.getString("originalSourceSemanticSha256"))
+                assertTrue(sectionSources.add(local.getString("sourceSha256")));assertNotEquals(lesson.getString("sourceSha256"),local.getString("sourceSha256"))
+                val localPair=JSONObject(local.getString("pair"));val localTask=localPair.getJSONObject("context").getJSONObject("task")
+                val scope=localTask.getJSONObject("structuredConstructionScope");assertEquals(role,scope.getString("observedRole"))
+                assertEquals(ordinal,scope.getInt("originalObservationIndex"));assertEquals(3,scope.getInt("originalObservationCount"))
+                val original=localTask.getJSONArray("evidence").getJSONObject(0);assertEquals(lesson.getString("sourceSha256"),original.getString("root"))
+                assertEquals(1,original.getJSONArray("observations").length())
+                val localTree=localPair.getJSONObject("tree");val localValue=(decode(localTree.getInt("root"),localTree.getJSONArray("nodes")) as JSONObject)
+                    .getJSONObject("data").getJSONObject("methodology")
+                assertEquals(setOf(role),localValue.keys().asSequence().toSet());assertTrue(p.same(observed.getJSONObject(role),localValue.getJSONObject(role)))
+                reassembled.put(role,localValue.getJSONObject(role))
+            }
+            assertTrue(p.same(observed,reassembled))
             workByFamily.getOrPut(family){mutableSetOf()}+=lesson.getString("workSha256")
             sourceByFamily.getOrPut(family){mutableSetOf()}+=lesson.getString("sourceSha256")
             val changed=p.copy(observed);changed.getJSONObject("selectionPolicy").put("testOnlyCorrection",false)

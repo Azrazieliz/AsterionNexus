@@ -351,6 +351,8 @@ jobs:
               balanced_source_pair_reconstructs_all_claims_without_plan_leakage
               independently_sourced_assertion_polarity_reconstructs_and_rejects_forged_truth
               direct_blueprint_reuses_all_signed_typed_decoders_and_preserves_review
+              structured_sections_preserve_types_scope_and_complete_actual_roster
+              actual_tokenizer_reduces_same_original_structured_context_without_losing_observations
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
               original_nonjoint_cubic_scene_pose_reaches_actual_skinned_hierarchy_at_subframe_times
