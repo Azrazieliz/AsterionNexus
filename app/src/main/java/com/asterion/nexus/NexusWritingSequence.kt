@@ -134,6 +134,13 @@ internal object NexusWritingSequence {
                 require(row.getInt("section")==position+1&&row.getString("changeSha256")==change&&
                     row.getString("originalSha256")==originals.getJSONObject(position).getString("literalSha256")&&
                     row.getString("priorEffectiveSha256")==output[position-1].getString("literalSha256"))
+                val impact=row.optJSONObject("impact")
+                if(impact?.optString("schema")=="nexus.writing-impact/2"){
+                    require(impact.getString("decision")=="unresolved"&&!impact.getBoolean("independentlyVerified")&&
+                        p.same(row.getJSONObject("result"),originals.getJSONObject(position)))
+                    if(row.has("pendingDraft"))require(impact.getBoolean("draftEligible")&&
+                        p.sha.matches(row.getJSONObject("pendingDraft").getString("literalSha256")))
+                }
                 output[position]=row.getJSONObject("result")
             }
         }
@@ -1083,6 +1090,11 @@ internal object NexusWritingSequence {
                     val changes=JSONArray()
                     val effective=mutableMapOf(section to revision)
                     var previous=revision
+                    // An independent observation must name the exact signed
+                    // producer; a previous Writer's performance does not
+                    // grant authority to a newly acquired revision.
+                    val discrimination=NexusWritingImpact.discrimination(
+                        NexusSelfTraining.status(c,"E07")?.optJSONObject("neutralWriterObservation"),pin.revision)
                     val opening=if(section==1)revision else original.getJSONObject(0)
                     for(number in section+1..last){
                         progress("Rechecking continuity in section $number of ${original.length()}")
@@ -1101,22 +1113,27 @@ internal object NexusWritingSequence {
                                     NexusWritingImpact.Prediction.fromNative(JSONObject(native.request(q.toString())),pin.revision)
                                 }catch(e:Exception){signal.throwIfCanceled();if(e.message.orEmpty().contains("E_CAPACITY")||e.message.orEmpty().contains("E_BUDGET"))null else throw e}
                             }
-                            NexusWritingImpact.evidence(predict(literal(draft),literal(original.getJSONObject(number-2))),predict(literal(revision),literal(previous)))
+                            NexusWritingImpact.evidence(predict(literal(draft),literal(original.getJSONObject(number-2))),predict(literal(revision),literal(previous)),discrimination)
                         }
-                        val changed=if(impact!=null&&impact.getString("decision")!="affected")before else{
+                        val candidate=if(impact==null||impact.optBoolean("draftEligible")){
                             val preceding=literal(previous)
                             val resolved:(Int)->JSONObject={effective[it]?:original.getJSONObject(it-1)}
                             val memory=earlier(number-1,direction,preceding,resolved,learnedRecall)
                             render("revise-context",number-1,direction,literal(opening),preceding,
                                 literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved),
                                 stateHistory=if(stateHistoryPolicy!=null&&stateHistoryPolicy!=NexusWritingStateFrontier.POLICY)stateHistory(number-1,memory,resolved)else null,rangeSource=resolved)
-                        }
+                        }else null
+                        // The explicit structured qualification route keeps
+                        // its existing carried-consequence execution. A
+                        // model-only prose proposal is retained as a private
+                        // draft and cannot replace the original section.
+                        val changed=if(impact==null)checkNotNull(candidate)else before
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)
                             .put("originalSha256",before.getString("literalSha256"))
                             .put("changeSha256",revision.getString("literalSha256"))
                             .put("priorEffectiveSha256",previous.getString("literalSha256"))
-                            .apply{if(impact!=null)put("impact",impact)})
+                            .apply{if(impact!=null){put("impact",impact);if(candidate!=null)put("pendingDraft",candidate)}})
                         previous=changed
                     }
                     receipt.put("propagatedSections",changes)

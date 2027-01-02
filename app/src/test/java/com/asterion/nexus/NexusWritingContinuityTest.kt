@@ -24,6 +24,21 @@ class NexusWritingContinuityTest{
         proof.put("priorEffectiveSha256","b".repeat(64))
         assertThrows(IllegalArgumentException::class.java){NexusWritingSequence.effectiveSections(receipt)}
     }
+    @Test fun unverifiedProposalCannotReplaceAnyDownstreamLiteralOnReopen(){
+        val first=section("a");val original=section("b");val next=section("c");val revised=section("d");val draft=section("e")
+        val impact=JSONObject().put("schema","nexus.writing-impact/2").put("decision","unresolved")
+            .put("independentlyVerified",false).put("draftEligible",true)
+        val row=JSONObject().put("section",3).put("originalSha256","c".repeat(64))
+            .put("changeSha256","d".repeat(64)).put("priorEffectiveSha256","d".repeat(64))
+            .put("result",next).put("pendingDraft",draft).put("impact",impact)
+        val receipt=JSONObject().put("sections",JSONArray(listOf(first,original,next)))
+            .put("revisedSection",2).put("revisionResult",revised).put("propagatedSections",JSONArray().put(row))
+        assertEquals(listOf(first,revised,next),NexusWritingSequence.effectiveSections(receipt))
+        row.put("result",draft)
+        assertThrows(IllegalArgumentException::class.java){NexusWritingSequence.effectiveSections(receipt)}
+        row.put("result",next);impact.put("draftEligible",false)
+        assertThrows(IllegalArgumentException::class.java){NexusWritingSequence.effectiveSections(receipt)}
+    }
     @Test fun selectedRevisionDoesNotImplicitlyCarryItsEffects(){
         val plan=NexusWritingSequence.Plan("A",listOf("B","C"),1,"Change it")
         assertFalse(plan.body().has("carryThrough"))

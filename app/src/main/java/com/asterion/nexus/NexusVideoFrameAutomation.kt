@@ -857,6 +857,38 @@ internal object NexusVideoFrameAutomation {
                 source_key TEXT NOT NULL,ordinal INTEGER NOT NULL,page_key TEXT NOT NULL,evidence TEXT NOT NULL,
                 PRIMARY KEY(account,producer,fs_id,source_key,ordinal,page_key)) WITHOUT ROWID""")
         }
+        // The current small raster derivative has a separate durable lifetime
+        // from the original-video lease and already committed observation pages.
+        fun pendingRasterSchema(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE IF NOT EXISTS raw_video_pending_raster(account TEXT NOT NULL,producer TEXT NOT NULL,fs_id INTEGER NOT NULL,
+                source_key TEXT NOT NULL,ordinal INTEGER NOT NULL,metadata TEXT NOT NULL,digest TEXT NOT NULL,rgb BLOB NOT NULL,
+                PRIMARY KEY(account,producer,fs_id)) WITHOUT ROWID""")
+        }
+        fun pendingRaster(account:String,member:Member,producer:String,prior:RawPosition):NexusRawVideoCheckpoint?{
+            val db=readableDatabase
+            return db.rawQuery("""SELECT metadata,digest,rgb FROM raw_video_pending_raster
+                WHERE account=? AND producer=? AND fs_id=? AND source_key=? AND ordinal=?""",
+                arrayOf(account,producer,member.id.toString(),rawSourceKey(member),prior.next.toString())).use{r->
+                if(!r.moveToFirst())null else runCatching{
+                    NexusRawVideoCheckpoint.restore(JSONObject(r.getString(0)),r.getBlob(2),r.getString(1))
+                        .also{require(it.samePosition(member.bytes,prior.next,prior.sha,prior.clock,prior.track,prior.frames))}
+                }.getOrNull()
+            }
+        }
+        fun retainPendingRaster(account:String,member:Member,producer:String,prior:RawPosition,raster:NexusRawVideoCheckpoint,current:()->Boolean){
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                check(current())
+                val position=checkNotNull(rawPosition(account,member,producer))
+                require(position.next==prior.next&&position.sha==prior.sha&&position.clock==prior.clock&&
+                    position.track==prior.track&&position.frames==prior.frames&&position.resume?.toString()==prior.resume?.toString())
+                require(raster.samePosition(member.bytes,position.next,position.sha,position.clock,position.track,position.frames))
+                pendingRaster(account,member,producer,position)?.let{require(it.digest==raster.digest)}
+                db.execSQL("INSERT OR REPLACE INTO raw_video_pending_raster VALUES(?,?,?,?,?,?,?,?)",
+                    arrayOf(account,producer,member.id,rawSourceKey(member),raster.ordinal,raster.meta.toString(),raster.digest,raster.rgb))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
         fun rawEdge(account:String,generation:Int,policy:String,producer:String)=readableDatabase.rawQuery(
             "SELECT generation,revision,path,policy FROM raw_video_frontier WHERE account=? AND producer=?",arrayOf(account,producer)).use{
             if(it.moveToFirst()&&it.getInt(0)==generation&&it.getString(3)==policy)Edge(generation,it.getLong(1),it.getString(2),policy,producer)
@@ -875,6 +907,8 @@ internal object NexusVideoFrameAutomation {
                     ON CONFLICT(account,producer,fs_id) DO UPDATE SET member=excluded.member,source_key=excluded.source_key,
                     next_ordinal=0,retry=0,complete=0,original_sha=NULL,clock=NULL,track=NULL,frame_count=NULL,resume=NULL
                     WHERE source_key<>excluded.source_key""",arrayOf(account,edge.producer,member.id,member.json().toString(),rawSourceKey(member)))
+                    db.execSQL("DELETE FROM raw_video_pending_raster WHERE account=? AND producer=? AND fs_id=? AND source_key<>?",
+                        arrayOf(account,edge.producer,member.id,rawSourceKey(member)))
                 }
                 check(current())
                 db.execSQL("INSERT OR REPLACE INTO raw_video_frontier VALUES(?,?,?,?,?,?)",
@@ -895,8 +929,14 @@ internal object NexusVideoFrameAutomation {
                     if(r.isNull(4))null else r.getLong(4),if(r.isNull(5))null else JSONObject(r.getString(5)))
             }
         fun rawRetry(account:String,member:Member,producer:String,retry:Long,retired:Boolean=false){
-            writableDatabase.execSQL("UPDATE raw_video_work SET retry=?,complete=? WHERE account=? AND producer=? AND fs_id=? AND source_key=?",
-                arrayOf(retry,if(retired)1 else 0,account,producer,member.id,rawSourceKey(member)))
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("UPDATE raw_video_work SET retry=?,complete=? WHERE account=? AND producer=? AND fs_id=? AND source_key=?",
+                    arrayOf(retry,if(retired)1 else 0,account,producer,member.id,rawSourceKey(member)))
+                if(retired)db.execSQL("DELETE FROM raw_video_pending_raster WHERE account=? AND producer=? AND fs_id=? AND source_key=?",
+                    arrayOf(account,producer,member.id,rawSourceKey(member)))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
         fun rawEarliest(account:String,producer:String):Long?=readableDatabase.rawQuery(
             "SELECT MIN(retry) FROM raw_video_work WHERE account=? AND producer=? AND complete=0",arrayOf(account,producer)).use{
@@ -923,6 +963,8 @@ internal object NexusVideoFrameAutomation {
                     arrayOf<Any?>(advanced,if(resume!=null)System.currentTimeMillis()+60_000L else 0L,
                         if(finished&&resume==null)1 else 0,sha,clock,track,frames,resume?.toString(),
                         account,producer,member.id,rawSourceKey(member)))
+                if(resume==null)db.execSQL("DELETE FROM raw_video_pending_raster WHERE account=? AND producer=? AND fs_id=? AND source_key=? AND ordinal=?",
+                    arrayOf(account,producer,member.id,rawSourceKey(member),prior.next))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -1832,6 +1874,7 @@ internal object NexusVideoFrameAutomation {
         fun retry(value:Long){if(value>0)retryAt=if(retryAt==0L)value else minOf(retryAt,value)}
         Store(c).use{store->
             store.rawSchema()
+            store.pendingRasterSchema(store.writableDatabase)
             for(account in accounts){
                 if(!producerCurrent())break
                 try{
@@ -1869,6 +1912,25 @@ internal object NexusVideoFrameAutomation {
                                     com.ailm.android.runtime.NexusAutomationActivityJournal.Source(member.uri(account).toString(),
                                         member.path,"video",account,member.id,member.bytes,member.modified,member.md5),
                                     "Video analysis","Observing actual decoded presentation frames with the ordinary raw encoder")
+                                fun consume(prior:Store.RawPosition,raster:NexusRawVideoCheckpoint):Boolean{
+                                    signal.throwIfCanceled();check(exactCurrent())
+                                    require(raster.samePosition(member.bytes,prior.next,prior.sha,prior.clock,prior.track,prior.frames))
+                                    val actual=checkNotNull(NexusRawOrdinaryE08Motifs.semanticVideoFrame(c,raster.sha,raster.bytes,raster.track,
+                                        raster.clock,raster.ordinal,raster.width,raster.height,raster.rgb,signal,prior.resume))
+                                    require(actual.getString("originalVideoSha256")==raster.sha&&actual.getLong("frameOrdinal")==raster.ordinal&&
+                                        actual.getString("sampledRasterSha256")==raster.pixel&&actual.opt("canonicalWrite")==false&&actual.opt("wholeVideoClassification")==false)
+                                    val page=actual.optJSONObject("externalRetrievalPage")
+                                    val data=JSONObject().put("schema","nexus.e08-ordinary-video-presentation-candidate/1")
+                                        .put("originalSha256",raster.sha).put("originalBytes",raster.bytes).put("track",raster.track).put("frameClockDigest",raster.clock)
+                                        .put("frameCount",raster.count).put("ordinal",raster.ordinal).put("presentationTime",raster.position)
+                                        .put("sourceExtent",JSONArray(listOf(raster.height,raster.width))).put("actualSampledFrameCandidates",actual)
+                                        .put("semanticRosterDigest",roster).put("publisherLabelsAssignedToFrame",false).put("wholeVideoClassification",false).put("canonicalWrite",false)
+                                    store.rawSave(account,member,producer,prior,raster.sha,raster.clock,raster.track,raster.count,raster.next,data,page,raster.finished,::exactCurrent)
+                                    receipt?.stage("Observed presentation frame "+(raster.ordinal+1)+" / "+raster.count,
+                                        com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=
+                                            "Actual pixels; "+(actual.optJSONArray("observations")?.length()?:0)+" provisional associations, no whole-video classification."))
+                                    return page?.optBoolean("finished")==false||raster.finished
+                                }
                                 fun observe(file:File,sha:String){
                                     val memory=NexusResidentBudget.unclaimed(c)/3L
                                     require(memory>0)
@@ -1899,39 +1961,36 @@ internal object NexusVideoFrameAutomation {
                                         require(p.canonical(window.getJSONArray("positions").getJSONObject(0))==
                                             p.canonical(positions.getJSONObject(ordinal.toInt())))
                                         val rgb=rawFrameRgb(window,ordinal,sha,clock)
-                                        val actual=checkNotNull(NexusRawOrdinaryE08Motifs.semanticVideoFrame(c,sha,member.bytes,track,clock,ordinal,width,height,rgb,signal,prior.resume))
-                                        require(actual.getString("originalVideoSha256")==sha&&actual.getLong("frameOrdinal")==ordinal&&
-                                            actual.opt("canonicalWrite")==false&&actual.opt("wholeVideoClassification")==false)
-                                        val page=actual.optJSONObject("externalRetrievalPage")
-                                        val data=JSONObject().put("schema","nexus.e08-ordinary-video-presentation-candidate/1")
-                                            .put("originalSha256",sha).put("originalBytes",member.bytes).put("track",track).put("frameClockDigest",clock)
-                                            .put("frameCount",frames).put("ordinal",ordinal).put("presentationTime",positions.getJSONObject(ordinal.toInt()))
-                                            .put("sourceExtent",JSONArray(listOf(height,width))).put("actualSampledFrameCandidates",actual)
-                                            .put("semanticRosterDigest",roster).put("publisherLabelsAssignedToFrame",false).put("wholeVideoClassification",false).put("canonicalWrite",false)
-                                        val last=ordinal==frames-1
                                         val target=seconds(positions.getJSONObject(ordinal.toInt()))+EXPLORATION_SECONDS
                                         var low=ordinal+1;var high=frames-1
                                         while(low<high){val mid=(low+high)/2;if(seconds(positions.getJSONObject(mid.toInt()))<target)low=mid+1 else high=mid}
-                                        val next=if(last)frames else low
-                                        store.rawSave(account,member,producer,prior,sha,clock,track,frames,next,data,page,last,::exactCurrent)
-                                        val partial=page?.optBoolean("finished")==false
-                                        receipt?.stage("Observed presentation frame "+(ordinal+1)+" / "+frames,
-                                            com.ailm.android.runtime.NexusAutomationActivityJournal.Detail(note=
-                                                "Actual pixels; "+(actual.optJSONArray("observations")?.length()?:0)+" provisional associations, no whole-video classification."))
-                                        if(partial||last)break
+                                        val next=if(ordinal==frames-1)frames else low
+                                        val raster=NexusRawVideoCheckpoint.create(sha,member.bytes,clock,track,ordinal,frames,next,width,height,
+                                            positions.getJSONObject(ordinal.toInt()),rgb)
+                                        store.retainPendingRaster(account,member,producer,prior,raster,::exactCurrent)
+                                        if(consume(prior,raster))break
                                     }while(android.os.SystemClock.elapsedRealtime()-started<SLICE_MS&&exactCurrent())
                                 }
-                                val existing=NexusCloudIdentity.verifiedRegistration(c,live)
-                                if(existing!=null){
-                                    NexusCloudRetention.processingFile(c,existing){!active()}.use{source->observe(source.file,existing.sha256)}
-                                }else NexusProcessingScratch.obtain(c,{!active()}){
-                                    require(member.bytes<=NexusPhoneBudget.spendable(c.cacheDir)/2L)
-                                }.use{lease->
-                                    val verified=FileOutputStream(lease.file).use{out->
-                                        NexusCloudIdentity.verifySelectedTo(c,member.uri(account),member.path.substringAfterLast('/'),
-                                            FgTeraboxClient.mime(member.path),live,out,{!active()}){_,_->}.also{out.fd.sync()}
+                                val prior=checkNotNull(store.rawPosition(account,member,producer))
+                                val pendingRaster=store.pendingRaster(account,member,producer,prior)
+                                if(pendingRaster!=null){
+                                    // A committed exact raster is sufficient to finish a semantic
+                                    // page even when full remote transport is currently unavailable.
+                                    // No video original or decoder is opened for this recovery.
+                                    consume(prior,pendingRaster)
+                                }else{
+                                    val existing=NexusCloudIdentity.verifiedRegistration(c,live)
+                                    if(existing!=null){
+                                        NexusCloudRetention.processingFile(c,existing){!active()}.use{source->observe(source.file,existing.sha256)}
+                                    }else NexusProcessingScratch.obtain(c,{!active()}){
+                                        require(member.bytes<=NexusPhoneBudget.spendable(c.cacheDir)/2L)
+                                    }.use{lease->
+                                        val verified=FileOutputStream(lease.file).use{out->
+                                            NexusCloudIdentity.verifySelectedTo(c,member.uri(account),member.path.substringAfterLast('/'),
+                                                FgTeraboxClient.mime(member.path),live,out,{!active()}){_,_->}.also{out.fd.sync()}
+                                        }
+                                        observe(lease.file,verified.sha256)
                                     }
-                                    observe(lease.file,verified.sha256)
                                 }
                                 val pending=store.rawPosition(account,member,producer)
                                 receipt?.finish(if(pending==null)"Ordinary sampled video evidence saved"else "Ordinary video checkpoint saved","unresolved")
