@@ -117,6 +117,8 @@ jobs:
                                   includeTestsMatching '*NexusArtworkCoherenceTest'
                                   includeTestsMatching '*NexusArtworkMatchedCompositionTest'
                                   includeTestsMatching '*NexusVoiceWindowCoverageTest'
+                                  includeTestsMatching '*NexusVoiceLibraryFoundationTest'
+                                  includeTestsMatching '*NexusAdaptiveLearningWorkTest'
                                   includeTestsMatching '*NexusOwnerMethodologyRecoveryTest'
                                   includeTestsMatching '*NexusNeutralVisualAdmissionTest'
                                   includeTestsMatching '*NexusE08TaxonomyReviewScopeTest'
