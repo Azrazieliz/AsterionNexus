@@ -355,6 +355,7 @@ jobs:
               actual_tokenizer_reduces_same_original_structured_context_without_losing_observations
               arbitrary_scene_cubic_retime_preserves_original_subframe_law
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
+              ordinary_optional_continuous_translation_rejects_actual_hidden_stage_crossing
               original_nonjoint_cubic_scene_pose_reaches_actual_skinned_hierarchy_at_subframe_times
               semantic_page_exposure_marker_is_exact_paged_custody
               calibration_requires_agreement_and_rejects_bad_cohort_without_losing_old_acceptances

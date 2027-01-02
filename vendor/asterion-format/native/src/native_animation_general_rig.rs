@@ -1849,6 +1849,28 @@ mod tests{
         assert!(produce_signed_k06(&raw,&bad,3,2,false,&mut b,&cancelled).is_err());
         Ok(())
     }
+    #[test]fn ordinary_optional_continuous_translation_rejects_actual_hidden_stage_crossing()->Result<()>{
+        let c=AtomicBool::new(false);let raw=original()?;let source=gltf::binary::Glb::from_slice(&raw)?;let mut j:Value=serde_json::from_slice(&source.json)?;let mut bin=source.bin.as_deref().unwrap().to_vec();
+        // Independent vertical stage triangle, with positions from this
+        // controlled fixture. The bound actor's actual decoded original
+        // triangle moves entirely past it before the quarter-frame probe.
+        let points=[0f32,0.15,-0.2,0.,0.7,-0.1,0.,0.3,0.3];let offset=bin.len();for v in points{bin.extend(v.to_le_bytes());}
+        let view=j["bufferViews"].as_array().unwrap().len();j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+        let accessor=j["accessors"].as_array().unwrap().len();j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0.15,-0.2],"max":[0,0.7,0.3]}));
+        let mesh=j["meshes"].as_array().unwrap().len();j["meshes"].as_array_mut().unwrap().push(json!({"primitives":[{"attributes":{"POSITION":accessor},"mode":4}]}));
+        let obstacle=j["nodes"].as_array().unwrap().len();j["nodes"].as_array_mut().unwrap().push(json!({"mesh":mesh}));j["scenes"][0]["nodes"].as_array_mut().unwrap().push(json!(obstacle));j["buffers"][0]["byteLength"]=json!(bin.len());
+        for (height,expect) in [(0.,false),(3.,true)]{let mut b=Numeric::new(1<<28,1<<32);let mut scene=j.clone();scene["nodes"][obstacle]["translation"]=json!([0.,height,0.]);let model=crate::owned_codec::pack_glb(&scene,&bin,&mut b,&c)?;let glb=gltf::binary::Glb::from_slice(&model)?;let actual_bin=glb.bin.as_deref().unwrap();let (doc,meta,_)=crate::scene_asset::reopen_editable_glb_document(&model,&glb.json,actual_bin,None,&mut b,&c)?;let rig=Rig::read(&doc,&meta,actual_bin,&mut b,&c)?;
+            let root=doc.nodes().find(|n|n.name()==Some("root")).unwrap().index();let rest=rig.animated[root].unwrap().translation;
+            let a=add(rest,[-1.3,0.,0.]);let z=add(rest,[10.7,0.,0.]);let track=Track{node:root,path:"translation",width:3,times:vec![0.,1.],values:a.into_iter().chain(z).map(|v|v as f32).collect()};
+            // Physically verify endpoint/quarter poses are all clear before
+            // relying on the new event nomination to discover the miss.
+            let stage=contact_stage::Stage::read_complete(&rig,&doc,actual_bin,None,&mut b,&c)?.ok_or("actual test scene faces")?;
+            let mut first=rig.clone();first.animated[root]=Some(Local{translation:a,..rig.animated[root].unwrap()});
+            let pose=vec![QID;rig.joints.len()];for t in [0.25,0.5,0.75,1.]{let mut later=rig.clone();later.animated[root]=Some(Local{translation:add(a,scale(sub(z,a),t)),..rig.animated[root].unwrap()});assert!(stage.same_incidence(&first,&pose,&later,&pose,&mut b,&c)?);}
+            let result=interpolated_rig::attempt_selected(&rig,&doc,actual_bin,&[track],&BTreeSet::from([(root,"translation")]),2,1,None,Some(&stage),&mut b,&c)?;
+            assert_eq!(result.is_some(),expect);if let Some(result)=result{assert_eq!(result.report["sweptTranslationResourceDeferredIntervals"],0);}
+        }Ok(())
+    }
     #[test]fn ordinary_original_plus_signed_motion_emits_one_reopenable_combined_clip()->Result<()>{
         let signal=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<29,1<<34);
         let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();

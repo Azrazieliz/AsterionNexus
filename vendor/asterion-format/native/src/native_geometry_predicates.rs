@@ -798,6 +798,14 @@ fn transverse(first:Triangle,_fi:[usize;3],second:Triangle,_si:[usize;3],a:&mut 
     }}Ok(false)
 }
 
+/// Exact transverse incidence only, using the same dyadic predicate as
+/// complete source-scene BVH comparison. Useful for geometric event
+/// nomination without representing coplanar contact as penetration.
+pub(crate) fn singleton_transverse_contact(first:Triangle,second:Triangle,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if first.iter().chain(&second).flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite actual transverse pair coordinates".into());}
+    b.reserve(EXACT_SCRATCH)?;let result=transverse(first,[0,1,2],second,[3,4,5],&mut Arithmetic{budget:b,cancel:c});b.release(EXACT_SCRATCH);result
+}
+
 /// Reuse exact dyadic predicates for a retained singleton surface state.
 /// This is an intersection/contact observation, not a penetration conclusion.
 pub(crate) fn singleton_boundary_contact(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{

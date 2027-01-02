@@ -6,6 +6,7 @@
 //! representation. The old discrete native clip remains the fallback.
 use super::*;
 use crate::native_geometry::{Bvh,Triangle};
+#[path="native_animation_swept_translation.rs"]mod swept_translation;
 
 pub(super) struct Candidate{pub tracks:Vec<Track>,pub report:Value,pub bytes:u64}
 pub(super) fn sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
@@ -82,7 +83,7 @@ fn surface_admits(a:&[Triangle],z:&[Triangle],v:&[Triangle],b:&mut Numeric,c:&At
     }
     Ok(true)
 }
-fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track],linear:&BTreeSet<(usize,&'static str)>,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize)>>{
+fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track],linear:&BTreeSet<(usize,&'static str)>,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize,usize,usize)>>{
     let discrete=BTreeSet::new();
     let faces=stage.face_roster();
     // Distinct per-face domains deliberately include same-component
@@ -90,7 +91,7 @@ fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track]
     // The exact predicate rejects ordinary coplanar/tangent contacts.
     b.reserve((faces.len()as u64).checked_mul(384).and_then(|n|n.checked_add((rig.locals.len()as u64).checked_mul(2048)?)).ok_or("E_LIMIT: complete interpolated source geometry")?)?;
     let domains=(0..faces.len()).collect::<Vec<_>>();
-    let mut checked=0usize;let mut held=0usize;
+    let mut checked=0usize;let mut held=0usize;let mut nominated_checked=0usize;let mut nomination_deferred=0usize;
     for frame in 0..frames{
         let at=frame as f64/fps as f64;let end=(frame+1)as f64/fps as f64;
         // Exact held local coefficients imply identical posed surfaces
@@ -135,11 +136,49 @@ fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track]
                 if changed["sameExactFaceContactIncidence"]!=true{return Ok(false);}
                 checked=checked.checked_add(1).ok_or("E_LIMIT: actual intermediate pose incidence")?;
             }
+            // A fast, small translated element may cross another actual face
+            // entirely between quarter-frame probes. Partition the actual
+            // authored portable clock before nominating swept translation
+            // events. Never assume a varying rotation or STEP jump affine.
+            let mut cells=vec![at,end];for t in candidate.iter().filter(|t|t.node!=usize::MAX){
+                let from=t.times.partition_point(|v|f64::from(*v)<=at);let to=t.times.partition_point(|v|f64::from(*v)<end);
+                for &clock in &t.times[from..to]{b.charge(4,c)?;b.reserve(8)?;cells.push(f64::from(clock));}}
+            b.charge((cells.len()as u64).saturating_mul(1+cells.len().ilog2()as u64),c)?;cells.sort_unstable_by(f64::total_cmp);cells.dedup();
+            for times in cells.windows(2){let(lo,hi)=(times[0],times[1]);let mut affine=true;let mut translation=false;
+                for track in candidate.iter().filter(|t|t.node!=usize::MAX){b.charge(64,c)?;let lerp=linear.contains(&(track.node,track.path));let mode=if lerp{"LINEAR"}else{"STEP"};
+                    let first=sample(track,mode,lo)?;let last=sample(track,mode,hi)?;
+                    if track.path=="rotation"{if !identical_rotation(&first,&last)?{affine=false;break;}}
+                    else if first!=last{if !lerp{affine=false;break;}translation=true;}
+                }
+                if !affine||!translation{continue;}
+                // This new optional contact nomination may not exhaust the
+                // existing presentation proof or force unrelated source
+                // scenes into a new low-quality default. Divide remaining
+                // work across the unprocessed picture intervals; resource
+                // deferral is explicit and never claimed as separation.
+                let work_limit=b.max_work;let grant=work_limit.saturating_sub(b.work)/(frames-frame).max(1) as u64/4;
+                b.max_work=b.work.saturating_add(grant);
+                let observation=b.with_live_scope(|b|->Result<bool>{
+                    let start=triangles(stage,rig,candidate,linear,lo,b,c)?;let finish=triangles(stage,rig,candidate,linear,hi,b,c)?;
+                    let (_,rejected)=swept_translation::visit_events(&start,&finish,b,c,|phase,b|{
+                        let t=lo+(hi-lo)*phase;if !(at..end).contains(&t){return Ok(false);}
+                        let v=triangles(stage,rig,candidate,linear,t,b,c)?;
+                        if !surface_admits(&a,&z,&v,b,c)?{return Ok(true);}
+                        probe_tree.refit(|i|Ok(v[i]),b,c)?;
+                        let changed=first.cross_transverse_delta(&probe_tree,faces,&domains,b,c)?;
+                        if changed["sameExactFaceContactIncidence"]!=true{return Ok(true);}
+                        checked=checked.checked_add(1).ok_or("E_LIMIT: actual intermediate pose incidence")?;
+                        nominated_checked=nominated_checked.checked_add(1).ok_or("E_LIMIT: actual swept nominated scene probes")?;
+                        Ok(false)
+                    })?;Ok(!rejected)
+                });b.max_work=work_limit;
+                match observation{Ok(true)=>{},Ok(false)=>return Ok(false),Err(e)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|code|e.to_string().contains(code))=>{nomination_deferred=nomination_deferred.checked_add(1).ok_or("E_LIMIT: actual deferred sweep intervals")?;},Err(e)=>return Err(e)}
+            }
             Ok(true)
         })?;
         if !passed{return Ok(None);}
     }
-    Ok((checked>0||held==frames).then_some((checked,held)))
+    Ok((checked>0||held==frames).then_some((checked,held,nominated_checked,nomination_deferred)))
 }
 pub(super) fn attempt(rig:&Rig,doc:&gltf::Document,bin:&[u8],source:&[Track],frames:usize,fps:usize,
     subjects:Option<&subject_roots::Roots>,retained_stage:Option<&contact_stage::Stage>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Candidate>>{
@@ -171,9 +210,9 @@ pub(super) fn attempt_selected(rig:&Rig,doc:&gltf::Document,bin:&[u8],source:&[T
                 candidate.push(t);
             }else{candidate.push(t.clone());}
         }
-        let Some((samples,held))=proof(stage,rig,source,&candidate,linear,frames,fps,b,c)?else{return Ok(None)};
+        let Some((samples,held,nominated,deferred))=proof(stage,rig,source,&candidate,linear,frames,fps,b,c)?else{return Ok(None)};
         Ok(Some(Candidate{tracks:candidate,bytes,report:json!({"schema":"asterion.e04-qualified-portable-interpolation/1",
-            "sourcePresentationSamples":frames,"observedIntermediatePoseProbes":samples,"exactUnchangedLocalPoseIntervals":held,"originalSceneTriangleFaces":stage.face_roster().len(),
+            "sourcePresentationSamples":frames,"observedIntermediatePoseProbes":samples,"sweptTranslationNominatedActualPoseProbes":nominated,"sweptTranslationResourceDeferredIntervals":deferred,"exactUnchangedLocalPoseIntervals":held,"originalSceneTriangleFaces":stage.face_roster().len(),
             "unchangedPresentationSamples":true,"exactOriginalMeshAndSkinPreserved":true,"sameFaceTransverseIncidenceAtProbes":true,
             "allSourceTriangleAreasChecked":true,"sampledPoseInterpolationNotIndependentMotionCapture":true,
             "continuousSweptContactEstablished":false,"penetrationClassified":false,"independentMotionQualityEstablished":false})}))
