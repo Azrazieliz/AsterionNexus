@@ -241,6 +241,7 @@ jobs:
           python3 scripts/test_nexus_prose_independent_evidence.py
           python3 scripts/test_nexus_offline_html_kinetic.py
           python3 scripts/test_nexus_document_report_context.py
+          python3 scripts/test_nexus_document_numeric_transitions.py
           python3 scripts/test_nexus_e08_hard_control_nomination.py
           python3 scripts/test_nexus_download_alias_index.py
           python3 scripts/test_nexus_structured_actual_ledger.py

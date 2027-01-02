@@ -17,6 +17,19 @@ public class NexusDocumentComprehensionCoreTest {
             }
         },question,prior,NexusDocumentComprehensionCore.Detail.parse(detail),budget,null,()->{});
     }
+    @Test public void pairedMetricTransitionsRemainSeparateAndUsePercentagePoints()throws Exception{
+        String literal="Precision 82.4%→82.2%, recall 47.9%→48.5%.";
+        var recall=read(List.of(literal),"What is the difference in recall?",null,"detailed",1<<20);
+        assertTrue(recall.text(),recall.text().contains("Difference (second minus first): 0.6 percentage points"));
+        assertTrue(recall.citations().stream().anyMatch(a->a.source().equals("recall 47.9%→48.5%")));
+        for(var a:recall.citations())assertEquals(a.source(),literal.substring(literal.offsetByCodePoints(0,(int)a.startCodePoint()),literal.offsetByCodePoints(0,(int)a.endCodePoint())));
+        var both=read(List.of(literal),"Difference in precision and recall?",null,"detailed",1<<20);
+        assertFalse(both.text(),both.text().contains("Difference (second minus first):"));
+        var from=read(List.of("Completion increased from 20% to 30%."),"Percentage change in completion?",null,"detailed",1<<20);
+        assertTrue(from.text(),from.text().contains("10 percentage points"));assertTrue(from.text(),from.text().contains("Relative change: 50%"));
+        var range=read(List.of("Usual temperature 2 to 5 degrees."),"Difference in temperature?",null,"detailed",1<<20);
+        assertFalse(range.text(),range.text().contains("Difference (second minus first):"));
+    }
     @Test public void statedCausalChainCarriesIndependentWitnesses()throws Exception{
         var answer=read(List.of("The coastal workshop closed because the main pump stopped.","The main pump stopped because the motor overheated.","The storage shed is painted green."),"Why did the coastal workshop close?",null,"detailed",1<<20);
         assertTrue(answer.text(),answer.text().contains("source-linked explanation"));assertTrue(answer.text(),answer.text().contains("motor overheated"));

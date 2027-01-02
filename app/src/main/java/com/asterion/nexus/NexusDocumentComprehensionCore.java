@@ -113,6 +113,41 @@ final class NexusDocumentComprehensionCore {
     private static final Pattern SIMPLE_QUANTITY=Pattern.compile("(?i)^\\s*([$€£])?\\s*([+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(%|[\\p{L}]+)?\\s*$");
     private static final Pattern LEADING_IF=Pattern.compile("(?i)^(if|unless|provided that|although|when|while)\\s+(.+?),\\s+(.+)$");
     private static final Pattern COMPARISON=Pattern.compile("(?i)\\b(from)\\s+([+−-]?[\\d,.]+)(?:\\s+([\\p{L}%]+))?\\s+to\\s+([+−-]?[\\d,.]+)(?:\\s+([\\p{L}%]+))?\\b");
+    private static final String TRANSITION_NUMBER="[+−-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+    private static final String TRANSITION_UNIT="%|USD|EUR|GBP|JPY|€|\\$|£|kg|mg|g|km|cm|mm|m|ms|seconds?|minutes?|hours?|days?|years?|items?|units?|people|patients?|participants?|cases?|samples?|kWh|MWh|GB|MB|million|billion|thousand|M|K|B";
+    private static final Pattern TRANSITION=Pattern.compile("(?iu)(?<![\\p{L}\\p{N}.])(?:(from)\\s+)?("+TRANSITION_NUMBER+")\\s*("+TRANSITION_UNIT+")?\\s*(→|->|to)\\s*("+TRANSITION_NUMBER+")\\s*("+TRANSITION_UNIT+")?(?![\\p{L}\\p{N}]|\\.\\d)");
+    private static String transitionUnit(String value){
+        // A compact capital M/K/B is a source literal unless an unambiguous
+        // surrounding unit was provided; never silently convert M to metres.
+        if(Set.of("M","K","B").contains(value==null?"":value))return value;
+        return normalizedUnit(value);
+    }
+    private static List<Quantity> labelledTransitions(Fact fact,Set<String> desired){
+        Anchor origin=fact.anchor();String literal=origin.source();Matcher matches=TRANSITION.matcher(literal);
+        ArrayList<Quantity> result=new ArrayList<>();int priorEnd=0;
+        while(matches.find()){
+            if(matches.group(4).equalsIgnoreCase("to")&&matches.group(1)==null){priorEnd=matches.end();continue;}
+            // Every pair keeps its own immediate metric name, so adjacent
+            // precision and recall or unrelated before/after figures cannot
+            // be silently combined. Delimiter boundaries are source-exact.
+            int start=matches.start();while(start>priorEnd&&",;:.\n".indexOf(literal.charAt(start-1))<0)start--;
+            while(start<matches.start()&&Character.isWhitespace(literal.charAt(start)))start++;
+            String label=literal.substring(start,matches.start()).strip().replaceFirst("^[-•*]+\\s*", "");
+            String first=transitionUnit(matches.group(3)),second=transitionUnit(matches.group(6));
+            if(first.isEmpty())first=second;if(second.isEmpty())second=first;
+            if(!label.isBlank()&&relevance(desired,terms(label))>0&&compatible(first,second)){
+                int end=matches.end();while(end>start&&Character.isWhitespace(literal.charAt(end-1)))end--;
+                long a=Math.addExact(origin.startCodePoint(),literal.codePointCount(0,start)),z=Math.addExact(origin.startCodePoint(),literal.codePointCount(0,end));
+                Anchor witness=new Anchor(origin.section(),origin.title(),literal.substring(start,end),a,z,origin.coverage());
+                String metric="source transition / "+folded(label);
+                result.add(new Quantity(number(matches.group(2)),first,witness,label+" (before)",metric,!fact.qualification().isEmpty(),List.of(origin)));
+                result.add(new Quantity(number(matches.group(5)),second,witness,label+" (after)",metric,!fact.qualification().isEmpty(),List.of(origin)));
+            }
+            priorEnd=matches.end();
+        }
+        return result;
+    }
+
     private enum Kind { DIRECT, RELATION, CAUSE, CONDITION, CHRONOLOGY, QUANTITY, TEXT }
     private record Fact(Anchor anchor,String subject,String predicate,String value,String qualification,Kind kind,Set<String> words) {
         String rendering(){
@@ -307,7 +342,7 @@ final class NexusDocumentComprehensionCore {
     private static BigDecimal divide(BigDecimal numerator,BigDecimal denominator){
         try{return numerator.divide(denominator);}catch(ArithmeticException repeating){return numerator.divide(denominator,MathContext.DECIMAL128);}
     }
-    private static List<Quantity> quantities(Evidence item,Fact fact,Set<String> desired){
+    private static List<Quantity> quantities(Evidence item,Fact fact,Set<String> desired,String mode){
         if(!Set.of("native_text","certified_rendered_text").contains(item.anchor().coverage()))return List.of();
         if(item.cell()!=null){Cell c=item.cell();if(!c.field().equals("value")||c.header().isBlank()||relevance(desired,terms(c.header()))==0)return List.of();
             Matcher m=SIMPLE_QUANTITY.matcher(item.anchor().source());if(!m.matches())return List.of();
@@ -315,6 +350,9 @@ final class NexusDocumentComprehensionCore {
             ArrayList<Anchor> context=new ArrayList<>();if(c.headerWitness()!=null)context.add(c.headerWitness());if(c.rowWitness()!=null)context.add(c.rowWitness());
             return List.of(new Quantity(number(m.group(2)),unit,item.anchor(),c.table()+" / "+c.header()+" / "+c.row(),c.table()+" / "+c.column()+" / "+c.header(),false,List.copyOf(context)));}
         if(desired.isEmpty()||relevance(desired,fact.words())<0.6)return List.of();
+        if(Set.of("difference","percent","compare").contains(mode)){
+            List<Quantity> transitions=labelledTransitions(fact,desired);if(!transitions.isEmpty())return transitions;
+        }
         // Date years, measurement labels and negated/estimated amounts must
         // not be silently treated as a measured value. Bare numeric prose is
         // only eligible when the whole value slot is a number, not a date.
@@ -407,7 +445,7 @@ final class NexusDocumentComprehensionCore {
             else if(evidence>0||wanted.isEmpty()){
                 double boost=mode.equals("why")&&fact.kind()==Kind.CAUSE?3.5:mode.equals("when")&&fact.kind()==Kind.CHRONOLOGY?2.5:0.0;
                 relevant.add(fact,evidence*15+Math.min(w,4)+boost);
-                if(Set.of("sum","average","min","max","difference","percent","compare").contains(mode))for(Quantity q:quantities(row,fact,wanted))amounts.add(q);
+                if(Set.of("sum","average","min","max","difference","percent","compare").contains(mode))for(Quantity q:quantities(row,fact,wanted,mode))amounts.add(q);
             }
         }
     }
@@ -444,7 +482,8 @@ final class NexusDocumentComprehensionCore {
             Quantity first=a.first,last=a.last;BigDecimal oldBase=baseValue(first),diff=baseValue(last).subtract(oldBase);
             out.append("Calculated from source figures:\n").append(first.label()).append(": ").append(a.original(first));for(Anchor context:first.context())anchor(out,refs,context);anchor(out,refs,first.anchor());
             out.append("\n").append(last.label()).append(": ").append(a.original(last));for(Anchor context:last.context())anchor(out,refs,context);anchor(out,refs,last.anchor());
-            out.append("\nDifference (second minus first): ").append(a.fmt(diff)).append('.');
+            out.append("\nDifference (second minus first): ").append(a.unit!=null&&a.unit.equals("%")?
+                diff.stripTrailingZeros().toPlainString()+" percentage points":a.fmt(diff)).append('.');
             if(m.equals("percent")){
                 if(oldBase.signum()==0)out.append(" Relative percentage change is undefined because the first value is zero.");
                 else out.append(" Relative change: ").append(divide(diff.multiply(BigDecimal.valueOf(100)),oldBase).stripTrailingZeros().toPlainString()).append("% (rounded only if division is nonterminating).");
