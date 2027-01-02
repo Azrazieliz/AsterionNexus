@@ -244,6 +244,10 @@ class NexusDownloadV11SpecialistTest {
         assertEquals(2048L,dependency.bytes)
         assertEquals(dependency.id,normalize(texture).members.last().id)
         assertNotNull(NexusDownloadV11SharedResource.proof(actual,dependency))
+        val malformed=normalize(JSONObject(texture.toString()).put("compatibility","unknown schema"))
+        assertTrue(malformed.completeInventory) // ordinary exact acquisition still works
+        assertEquals("unknown schema",JSONObject(malformed.members.last().metadata).getString("compatibility"))
+        assertNull(NexusDownloadV11SharedResource.proof(malformed,malformed.members.last()))
         val required=normalize(JSONObject(texture.toString()).put("requiredRelativePath",true))
         assertNull(NexusDownloadV11SharedResource.proof(required,required.members.last()))
         assertFalse(normalize(JSONObject(texture.toString()).put("url","http://cdn.invalid/cloth.png")).completeInventory)

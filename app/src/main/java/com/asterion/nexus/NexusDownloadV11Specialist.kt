@@ -1076,7 +1076,10 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             .put("resourceIdentity",identity).put("version",version).put("requiredRelativePath",dep.optBoolean("requiredRelativePath",true))
             .put("publisherRelativePath",relative).put("externalDependency",true).put("referer",referer)
             .put("sourcePage",referer).put("sourceDependency",JSONObject(dep.toString()))
-        dep.optJSONObject("compatibility")?.let{data.put("compatibility",it)}
+        // Preserve the actual declaration even when malformed. The common
+        // resource reuse gate cannot treat an invalid assertion as an
+        // absent compatibility scope; ordinary exact retrieval stays usable.
+        if(dep.has("compatibility"))data.put("compatibility",dep.get("compatibility"))
         return Member(key(work.id+"\u0000dependency\u0000"+identity+"\u0000"+version+"\u0000"+relative+"\u0000"+sha),
             locator,relative.substringAfterLast('/'),mime,bytes,sha,"exact-package-dependency",data.toString(),relative)
     }
@@ -1831,7 +1834,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                     member.sha256?.let{put("declaredSha256",it)}
                     authored.optString("resourceIdentity").takeIf{it.isNotBlank()}?.let{put("identity",it)}
                     authored.optString("version").takeIf{it.isNotBlank()}?.let{put("version",it)}
-                    authored.optJSONObject("compatibility")?.let{put("compatibility",it)}
+                    if(authored.has("compatibility"))put("compatibility",authored.get("compatibility"))
                     put("requiredRelativePath",authored.optBoolean("requiredRelativePath",true))
                 })
             if(ext(relative) in setOf("zip","apk","jar","xapk","apks"))verifyPackageZip(exact,stop)

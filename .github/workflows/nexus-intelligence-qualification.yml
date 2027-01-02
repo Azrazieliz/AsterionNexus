@@ -130,6 +130,8 @@ jobs:
                                   includeTestsMatching '*NexusNeutralVoiceDatasetTest'
                                   includeTestsMatching '*NexusDownloadV11AgentHttpTest'
                                   includeTestsMatching '*NexusDownloadV11AdaptiveBookTest'
+                                  includeTestsMatching '*NexusDownloadSharedResourceTest'
+                                  includeTestsMatching '*NexusDownloadV11SpecialistTest'
                                   includeTestsMatching '*NexusDownloadV11BookCoverageTest'
                                   includeTestsMatching '*NexusDownloadV11BookLanguageTest'
                                   includeTestsMatching '*NexusVideoEditionPolicyTest'
