@@ -14,7 +14,8 @@ import java.util.function.Consumer;
 final class NexusDocumentPassageSelector {
     private static final int VIEWPORT=16_384;
     private NexusDocumentPassageSelector(){}
-    static void open(Activity host,NexusDocumentComprehension.SectionProvider provider,int section,Consumer<String> selected){
+    record Selection(String text,long utf16Offset){}
+    static void open(Activity host,NexusDocumentComprehension.SectionProvider provider,int section,Consumer<Selection> selected){
         if(host.isFinishing()||host.isDestroyed())return;
         ExecutorService worker=Executors.newSingleThreadExecutor();CancellationSignal stop=new CancellationSignal();
         LinearLayout root=new LinearLayout(host);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,12,16,12);
@@ -47,7 +48,7 @@ final class NexusDocumentPassageSelector {
             worker.submit(()->{if(state.scratch!=null)try{state.scratch.close();}catch(IOException ignoredClose){}});worker.shutdown();});
         dialog.setOnShowListener(ignored->{viewport.buttons();prev.setOnClickListener(v->viewport.render(Math.max(0,state.offset-VIEWPORT)));next.setOnClickListener(v->{if(state.window!=null)viewport.render(state.window.end());});
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{int a=text.getSelectionStart(),b=text.getSelectionEnd();if(a<0||b<0||a==b){status.setText("Long-press and select the source words first.");return;}
-                String value=text.getText().subSequence(Math.min(a,b),Math.max(a,b)).toString();if(value.isBlank())return;selected.accept(value);dialog.dismiss();});
+                String value=text.getText().subSequence(Math.min(a,b),Math.max(a,b)).toString();if(value.isBlank())return;selected.accept(new Selection(value,state.window.start()+Math.min(a,b)));dialog.dismiss();});
             worker.submit(()->{try{
                 provider.verify();stop.throwIfCanceled();state.scratch=new NexusSpreadsheetStream.Scratch(host.getApplicationContext(),"document-passages");
                 state.source=new File(state.scratch.directory,"section.utf16");long[] chars={0};

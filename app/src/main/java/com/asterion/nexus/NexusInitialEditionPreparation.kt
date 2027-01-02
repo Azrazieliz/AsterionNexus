@@ -12,8 +12,17 @@ internal object NexusInitialEditionPreparation {
     private val store=NexusIntegratedExecutables
     private val neutralLocal=setOf("E03","E04","E06","E07","E09")
     fun advance(c:Context,signal:CancellationSignal):Boolean {
-        if(!NexusInitiativePower.intensiveReady(c)||!NexusGenesisInput.available())return false
-        var progressed=NexusSourceTrainingRecovery.adoptApprovedDefaults(c)
+        if(!NexusInitiativePower.intensiveReady(c))return false
+        // The authorized K02 source files are independent of every learned
+        // Executable and the historical Genesis input availability check.
+        // Their signed installation also enables ordinary downstream use
+        // before any Gallery or Astra interaction has occurred.
+        var progressed=try{NexusBundledMethodologies.prepareInitial(c,signal)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();false}
+            catch(_:LinkageError){signal.throwIfCanceled();false}
+        if(!NexusGenesisInput.available())return progressed
+        progressed=NexusSourceTrainingRecovery.adoptApprovedDefaults(c)||progressed
         for(profile in NexusExecutableInitialReadiness.templates.keys){
             signal.throwIfCanceled()
             if(!NexusInitiativePower.intensiveReady(c))break

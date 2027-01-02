@@ -90,4 +90,27 @@ class NexusMixedReadablePassagesTest {
         assertNull(NexusMixedReadablePassages.plan(history+"학교 도서관과 図書館을 봤다。"+held,null,"mul",emptyMap()))
         assertNull(NexusMixedReadablePassages.plan(history+held,null,"mul",mapOf("図書館市場" to "locked")))
     }
+    @Test fun exactAdjacentOriginalsDisambiguateUnseenNodeWithoutChangingItsCoordinates(){
+        val history=listOf("学校へ行く。新しい学校だ。", "図書館で読む。静かな図書館です。", "오늘은 市場에 간다。큰 市場을 보았다。")
+        val held="あ学校図書館市場을 찾았다。"
+        assertNull(NexusMixedReadablePassages.plan(held,null,"mul",emptyMap()))
+        val spans=checkNotNull(NexusMixedReadablePassages.plan(held,null,"mul",emptyMap(),history))
+        assertEquals(held,spans.joinToString(""){held.substring(it.start,it.end)})
+        assertEquals(listOf("あ学校図書館","市場을 찾았다。"),spans.map{held.substring(it.start,it.end)})
+        // A contradictory original anywhere in the admitted source context
+        // blocks a previously possible cut; repetition is not independent.
+        assertNull(NexusMixedReadablePassages.plan(held,null,"mul",emptyMap(),history+"학교 도서관과 図書館을 봤다。"))
+        assertNull(NexusMixedReadablePassages.plan(held,null,"mul",emptyMap(),List(2){"学校へ行く。図書館で読む。오늘은 市場에 간다。"}))
+        assertNull(NexusMixedReadablePassages.plan(held,null,"mul",mapOf("図書館市場" to "locked"),history))
+    }
+    @Test fun englishPartitionKeepsOriginalContextWithoutFeedingEnglishPredictionBack(){
+        val history=listOf("学校へ行く。新しい学校だ。図書館で読む。静かな図書館です。","오늘은 市場에 간다。큰 市場을 보았다。")
+        val english="This exact English sentence is retained. "
+        val text="あ学校図書館市場을 찾았다。"+english+"雪が降る。"
+        val spans=checkNotNull(NexusMixedReadablePassages.planReading(text,null,"mul",emptyMap(),history){
+            if(it==english)NexusMixedReadablePassages.LatinDecision.PRESERVE else NexusMixedReadablePassages.LatinDecision.UNKNOWN
+        })
+        assertEquals(text,spans.joinToString(""){text.substring(it.start,it.end)})
+        assertEquals(listOf("ja","ko",null,"ja"),spans.map{it.language})
+    }
 }

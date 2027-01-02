@@ -67,7 +67,8 @@ public final class NexusDocumentReaderActions {
         EditText passage=new EditText(host);passage.setHint("Exact passage from current section");passage.setMinLines(2);passage.setVisibility(View.GONE);panel.addView(passage);
         TextView passageNote=new TextView(host);passageNote.setText("Select or paste exact source text. It is checked against the current section before analysis.");passageNote.setTextColor(NexusViewRoles.MUTED);passageNote.setVisibility(View.GONE);panel.addView(passageNote);
         TextView choose=new TextView(host);choose.setText("Select from this source section");choose.setTextColor(NexusViewRoles.ACCENT);NexusViewRoles.action(choose);choose.setVisibility(View.GONE);panel.addView(choose);
-        if(direct!=null)choose.setOnClickListener(v->NexusDocumentPassageSelector.open(host,direct,current,passage::setText));
+        NexusDocumentPassageSelector.Selection[] selectedPassage={null};
+        if(direct!=null)choose.setOnClickListener(v->NexusDocumentPassageSelector.open(host,direct,current,selection->{selectedPassage[0]=selection;passage.setText(selection.text());}));
         scope.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> v,View item,int option,long id){range.setVisibility(option==2?View.VISIBLE:View.GONE);passage.setVisibility(option==3?View.VISIBLE:View.GONE);passageNote.setVisibility(option==3?View.VISIBLE:View.GONE);choose.setVisibility(option==3?View.VISIBLE:View.GONE);}
             public void onNothingSelected(AdapterView<?> v){}
@@ -91,6 +92,7 @@ public final class NexusDocumentReaderActions {
             if(ask&&prompt.isBlank()){question.setError("Enter a question");return;}
             String excerpt=selected==3?passage.getText().toString():null;
             if(excerpt!=null&&excerpt.isBlank()){passage.setError("Enter the exact selected passage");return;}
+            Long selectedOffset=excerpt!=null&&selectedPassage[0]!=null&&excerpt.equals(selectedPassage[0].text())?selectedPassage[0].utf16Offset():null;
             String depth=new String[]{"brief","detailed","comprehensive"}[detail.getSelectedItemPosition()];
             int from=start,to=end;String prior=previous[0];CancellationSignal stop=new CancellationSignal();active[0]=stop;
             references.removeAllViews();answer.setText("");status.setText("Reading and analysing the selected source…");submit.setEnabled(false);
@@ -102,14 +104,20 @@ public final class NexusDocumentReaderActions {
                         // Exact matching may span streamed chunks. Never invent
                         // a selected passage or identify an approximate match.
                         direct.verify();
-                        if(!contains(direct,current,excerpt,stop))throw new IOException("Selected passage was not found verbatim in this source section.");
+                        var locator=new NexusDocumentPassageLocation(excerpt,selectedOffset);
+                        direct.read(current,chunk->{stop.throwIfCanceled();locator.accept(chunk);});
+                        var located=locator.result();
+                        if(located==null)throw new IOException(locator.ambiguous()?"This passage occurs more than once. Select the intended occurrence from the source section.":"Selected passage was not found at its exact source location.");
                         direct.verify();String sectionTitle=direct.title(current);String sourceCoverage=direct.coverage(current);
                         var selectedProvider=new NexusDocumentComprehension.SectionProvider(){
                             public int count(){return 1;} public String title(int ignored){return sectionTitle;} public String text(int ignored){return excerpt;}
                             public String coverage(int ignored){return sourceCoverage;}
                             public void verify()throws Exception{direct.verify();}
                         };
-                        result=NexusDocumentComprehension.analyze(host.getApplicationContext(),selectedProvider,0,0,prompt,prior,depth,stop);
+                        var local=NexusDocumentComprehension.analyze(host.getApplicationContext(),selectedProvider,0,0,prompt,prior,depth,stop);
+                        var citations=local.citations().stream().map(c->new NexusDocumentComprehension.Citation(current,c.title(),c.source(),
+                            located.codePointOffset()+c.startCodePoint(),located.codePointOffset()+c.endCodePoint(),c.coverage())).toList();
+                        result=new NexusDocumentComprehension.Result(local.text(),citations,local.coverage(),local.method());
                     }
                     stop.throwIfCanceled();
                     host.runOnUiThread(()->{
@@ -118,7 +126,7 @@ public final class NexusDocumentReaderActions {
                         if(ask){previous[0]=prompt;question.setText("");question.setHint("Ask a follow-up question");}
                         for(var ref:result.citations()){
                             int location=excerpt==null?ref.section():current;
-                            TextView line=new TextView(host);line.setTextColor(NexusViewRoles.ACCENT);line.setText("\n"+ref.title()+"\n"+ref.source()+"\n");line.setTextIsSelectable(true);references.addView(line);
+                            TextView line=new TextView(host);line.setTextColor(NexusViewRoles.ACCENT);line.setText("\n"+ref.title()+" · characters "+(ref.startCodePoint()+1)+"–"+ref.endCodePoint()+"\n"+ref.source()+"\n");line.setTextIsSelectable(true);references.addView(line);
                             boolean cell=from==-1&&fullGridCitation!=null;
                             IntConsumer destination=cell?fullGridCitation:citation;
                             if(destination!=null&&location>=0&&(cell||location<count)){TextView go=new TextView(host);go.setText(cell?"Open source cell":"Open source section "+(location+1));go.setTextColor(NexusViewRoles.ACCENT);go.setPadding(0,pad/2,0,pad/2);go.setOnClickListener(x->{dialog.dismiss();destination.accept(location);});references.addView(go);}

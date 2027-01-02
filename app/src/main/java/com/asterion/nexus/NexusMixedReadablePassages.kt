@@ -45,7 +45,7 @@ internal object NexusMixedReadablePassages {
      * unqualified Latin atoms remain part of the ordinary source context;
      * an independently bounded foreign/ambiguous prose sentence is held. */
     fun planReading(text:String,inline:String?,edition:String?,terms:Map<String,String>,
-                    assess:(String)->LatinDecision):List<Span>?{
+                    originalContext:List<String> = emptyList(),assess:(String)->LatinDecision):List<Span>?{
         if(!NexusTranslationQueue.hasCjk(text))return null
         val mixed=NexusTranslationQueue.scriptEvidence(text).mixed
         // Page-level publisher language is useful prior information, not
@@ -92,13 +92,13 @@ internal object NexusMixedReadablePassages {
             cursor+=Character.charCount(cp)
         }
         consider(text.length)
-        if(english.isEmpty())return plan(text,inline,localEdition,terms)
+        if(english.isEmpty())return plan(text,inline,localEdition,terms,originalContext)
         val out=ArrayList<Span>();var offset=0
         fun append(end:Int){
             if(end<=offset)return
             val literal=text.substring(offset,end)
             if(NexusTranslationQueue.scriptEvidence(literal).mixed){
-                val spans=plan(literal,inline,localEdition,terms)
+                val spans=plan(literal,inline,localEdition,terms,originalContext+text)
                     ?:throw NexusBookEnglishStaging.Incomplete("An original-language interval has unresolved script-transition boundaries")
                 out.addAll(spans.map{it.copy(start=it.start+offset,end=it.end+offset)})
             }else{
@@ -118,14 +118,19 @@ internal object NexusMixedReadablePassages {
      * clause cannot teach itself. Distinct original clauses must support
      * the same anchored fragment, and contradictory assignments abstain.
      * The vocabulary is derived from the current source, not a token list. */
-    private class BoundaryEvidence(text:String){
+    private class BoundaryEvidence(text:String,originalContext:List<String>){
         private val clauses=linkedMapOf<String,MutableSet<String>>()
         // Phrase custody from distinct, unmixed source clauses. These are
         // actual contiguous Han runs bracketed by independently decisive
         // script or separators, not a generic list of Chinese/Japanese words.
         private val runSupport=linkedMapOf<String,MutableMap<String,Int>>()
         init{
-            for(clause in text.split(Regex("[。！？!?；;\\r\\n]+"))){
+            // The caller supplies only exact original neighbours from the same
+            // admitted reading edition, never an English target or a guessed
+            // language label. Deduplication below counts each clause once even
+            // when it is present in the current node and its retained context.
+            val boundaries=Regex("[。！？!?；;\\r\\n]+")
+            for(clause in (sequenceOf(text)+originalContext.asSequence()).flatMap{boundaries.splitToSequence(it)}){
                 if(Thread.currentThread().isInterrupted)throw InterruptedException()
                 val scripts=mutableSetOf<String>()
                 val points=clause.codePoints().iterator()
@@ -234,12 +239,12 @@ internal object NexusMixedReadablePassages {
         }
     }
 
-    fun plan(text:String,inline:String?,edition:String?,terms:Map<String,String>):List<Span>? {
+    fun plan(text:String,inline:String?,edition:String?,terms:Map<String,String>,originalContext:List<String> = emptyList()):List<Span>? {
         if(!NexusTranslationQueue.scriptEvidence(text).mixed)return null
         val protected=BitSet()
         NexusLorePolicy.occurrences(text,terms){start,end,_->protected.set(start+1,end)}
         val spans=ArrayList<Span>()
-        val evidence by lazy{BoundaryEvidence(text)}
+        val evidence by lazy{BoundaryEvidence(text,originalContext)}
         var start=0
         fun emit(end:Int):Boolean {
             if(end<=start)return true

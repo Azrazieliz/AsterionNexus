@@ -414,7 +414,7 @@ final class NexusStructuredProjection {
                 section=child("",table);
                 if(format==Format.TOML){
                     boolean array=table.startsWith("[[")&&table.endsWith("]]");
-                    List<String> key=dotted(table.substring(array?2:1,table.length()-(array?2:1)));
+                    List<String> key=semanticTomlKey(table.substring(array?2:1,table.length()-(array?2:1)));
                     if(key!=null){
                         String ancestor="";
                         for(int n=key.size()-1;n>0;n--){
@@ -457,7 +457,7 @@ final class NexusStructuredProjection {
                 String label=trim.substring(0,sep).trim(),value=trim.substring(sep+1).stripLeading();
                 String path=child(parent,label);
                 if(format==Format.TOML){
-                    List<String> keys=dotted(label);
+                    List<String> keys=semanticTomlKey(label)==null?null:dotted(label);
                     if(keys!=null&&keys.size()>1){
                         path=parent;
                         for(String key:keys)path=child(path,key);
@@ -513,6 +513,44 @@ final class NexusStructuredProjection {
         }
         String finalKey=key.substring(start).strip();if(quote!=0||escape||finalKey.isEmpty())return null;
         result.add(finalKey);return result;
+    }
+    /** Decode TOML key spelling only, not the presented source. Quoted and
+     * bare spellings can identify the same table; literal dots remain inside
+     * one segment. Invalid escape sequences cannot bind to a valid table. */
+    private static List<String> semanticTomlKey(String key){
+        List<String> segments=dotted(key);if(segments==null)return null;
+        ArrayList<String> decoded=new ArrayList<>(segments.size());
+        for(String segment:segments){
+            String value=decodeTomlKeySegment(segment);if(value==null)return null;decoded.add(value);
+        }
+        return decoded;
+    }
+    private static String decodeTomlKeySegment(String segment){
+        if(segment.matches("[A-Za-z0-9_-]+"))return segment;
+        if(segment.length()<2)return null;
+        char quote=segment.charAt(0);
+        if((quote!='\''&&quote!='"')||segment.charAt(segment.length()-1)!=quote)return null;
+        StringBuilder value=new StringBuilder();
+        for(int i=1;i<segment.length()-1;i++){
+            char c=segment.charAt(i);
+            if(c==quote||c<0x20&&c!='\t'||c==0x7f)return null;
+            if(c!='\\'||quote=='\''){value.append(c);continue;}
+            if(++i>=segment.length()-1)return null;
+            switch(segment.charAt(i)){
+                case 'b' -> value.append('\b');case 't' -> value.append('\t');case 'n' -> value.append('\n');
+                case 'f' -> value.append('\f');case 'r' -> value.append('\r');case '"' -> value.append('"');case '\\' -> value.append('\\');
+                case 'u','U' -> {
+                    int count=segment.charAt(i)=='u'?4:8;
+                    if(i+count>=segment.length()-1)return null;
+                    long cp=0;
+                    for(int j=0;j<count;j++){char digit=segment.charAt(++i);int hex=Character.digit(digit,16);if(hex<0||digit>127)return null;cp=(cp<<4)|hex;}
+                    if(cp>Character.MAX_CODE_POINT||cp>=0xd800&&cp<=0xdfff)return null;
+                    value.appendCodePoint((int)cp);
+                }
+                default -> {return null;}
+            }
+        }
+        return value.toString();
     }
     /** Position within a multiline expression; offsets count original UTF-16. */
     private static Position within(Position start,String text,int end){
@@ -738,7 +776,13 @@ final class NexusStructuredProjection {
                         char delimiter=format==Format.YAML?':':'=';
                         if(cursor>=text.length()||text.charAt(cursor++)!=delimiter)throw new IllegalArgumentException();
                     }
-                    value(child(path,key),key,depth+1);space();
+                    String memberPath=child(path,key);
+                    if(!array&&format==Format.TOML){
+                        List<String> keys=semanticTomlKey(key)==null?null:dotted(key);
+                        if(keys==null)throw new IllegalArgumentException();
+                        memberPath=path;for(String segment:keys)memberPath=child(memberPath,segment);
+                    }
+                    value(memberPath,key,depth+1);space();
                     if(cursor>=text.length())throw new IllegalArgumentException();char next=text.charAt(cursor++);
                     if(next==close){fact(path,label,Kind.END,"",cursor-1);return;}
                     if(next!=',')throw new IllegalArgumentException();space();

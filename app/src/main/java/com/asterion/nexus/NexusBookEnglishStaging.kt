@@ -232,14 +232,20 @@ internal object NexusBookEnglishStaging {
          * independently bounded multilingual sentences in one source node.
          * Complete every span or do not issue an edition. A whole approved
          * reading has precedence over all automatic segmentation. */
-        fun languagePlan(text:String,inline:String?,edition:String?,sourceAttestation:String?)=
-            NexusMixedReadablePassages.planReading(text,inline,edition,terms.terms){literal->
+        fun languagePlan(text:String,inline:String?,edition:String?,sourceAttestation:String?,originalContext:List<String> = emptyList())=
+            NexusMixedReadablePassages.planReading(text,inline,edition,terms.terms,originalContext){literal->
                 authority.independentLatin(literal,inline,sourceAttestation)
             }
         fun translateReading(text:String,inline:String?,edition:String?,address:String,nextSource:String?=null,
                              sourceAttestation:String?=null,label:Boolean=false,legacyStreamContext:Boolean=false):String{
             approvedReading(text,{sourceLanguage(text,inline,edition)},address,contextual=!label,actualNode=false)?.let{return it}
-            val spans=languagePlan(text,inline,edition,sourceAttestation)
+            // The existing edition-bound translation window contains exact
+            // original occurrences that remain available after resume. These
+            // are independent script witnesses; previous English renderings
+            // never participate in assigning source-language boundaries.
+            // Labels are not narrative neighbours and receive no context.
+            val boundaryContext=if(label)emptyList()else earlier.map{it.original}+listOfNotNull(prior?.original,nextSource)
+            val spans=languagePlan(text,inline,edition,sourceAttestation,boundaryContext)
             if(spans==null){
                 if(NexusTranslationQueue.scriptEvidence(text).mixed)throw Incomplete("A readable source passage combines scripts without independently resolved language-transition boundaries")
                 val lang=sourceLanguage(text,inline,edition)

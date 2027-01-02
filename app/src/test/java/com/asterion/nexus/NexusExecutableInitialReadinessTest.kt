@@ -28,6 +28,22 @@ class NexusExecutableInitialReadinessTest {
         assertEquals(120L,inventory.logicalBytes)
         assertEquals(30L,inventory.values)
     }
+    @Test fun ownerMethodologyPreparationOnlyCommitsCompleteExactBundleAndRetriesInterruption() {
+        val first="a".repeat(64);val revised="b".repeat(64)
+        var retained:String?=null;var attempts=0
+        fun prepare(pin:String,fail:Boolean=false)=NexusBundledMethodologies.prepareManifest(pin,retained,{
+            attempts++
+            if(fail)error("interrupted owner bundle reconciliation")
+        },{retained=it})
+        assertThrows(IllegalStateException::class.java){prepare(first,true)}
+        assertNull(retained)
+        assertTrue(prepare(first));assertEquals(first,retained)
+        assertFalse(prepare(first));assertEquals(2,attempts)
+        assertThrows(IllegalStateException::class.java){prepare(revised,true)}
+        assertEquals(first,retained)
+        assertTrue(prepare(revised));assertEquals(revised,retained)
+        assertFalse(prepare(revised));assertEquals(4,attempts)
+    }
     @Test fun contradictoryAndIncompleteAcquisitionDescriptorsNeverCount() {
         val inventory=NexusExecutableParameterInventory()
         val model="a".repeat(64);val sha="b".repeat(64)

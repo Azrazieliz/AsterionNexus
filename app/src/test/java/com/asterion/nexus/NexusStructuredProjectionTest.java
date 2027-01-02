@@ -154,6 +154,21 @@ public final class NexusStructuredProjectionTest {
         assertEquals("3.0",get(rows,"/[other]/limits/max",Kind.NUMBER).value());
         assertEquals("true",get(rows,"/[other]/limits/\"literal.dot\"",Kind.BOOLEAN).value());
     }
+    @Test public void equivalentTomlKeySpellingsBindToCurrentArrayMember()throws Exception{
+        String toml="[[entry]]\nid=1\n[\"entry\".detail]\nname='one'\n[[\"entr\\u0079\"]]\nid=2\n[entry.detail]\nname='two'\n[\"entry.detail\"]\nname='unrelated'\n";
+        var rows=parse(Format.TOML,toml);
+        assertEquals("'one'",get(rows,"/[[entry]]/item@1/[\"entry\".detail]/name",Kind.EXPRESSION).value());
+        assertEquals("'two'",get(rows,"/[[\"entr\\u0079\"]]/item@5/[entry.detail]/name",Kind.EXPRESSION).value());
+        assertEquals("'unrelated'",get(rows,"/[\"entry.detail\"]/name",Kind.EXPRESSION).value());
+    }
+    @Test public void inlineTomlDottedKeysRetainExactSpellingAndHierarchy()throws Exception{
+        String raw="options = { window.size=4, window.\"literal.dot\"=true }\n";
+        var rows=parse(Format.TOML,raw);
+        var size=get(rows,"/options/window/size",Kind.NUMBER);
+        assertEquals("4",size.value());
+        assertEquals(raw.indexOf("4"),size.source().offset());
+        assertEquals("true",get(rows,"/options/window/\"literal.dot\"",Kind.BOOLEAN).value());
+    }
     @Test public void largeMultilineValueExactSourceRemainsReadable()throws Exception{
         String body="line = [ignored] 😀\r\n".repeat(220000);
         String raw="body = \'\'\'\n"+body+"\'\'\'\nnext = 4\n";

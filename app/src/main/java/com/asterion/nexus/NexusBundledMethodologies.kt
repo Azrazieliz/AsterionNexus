@@ -24,6 +24,28 @@ internal object NexusBundledMethodologies {
     private const val ASSETS="nexus-owner-methodologies"
     private const val STAGING="nexus-owner-methodology-stage"
 
+    /** First-use preparation must not depend on visiting Astra. Commit this
+     * exact bundled manifest only after every independent package has been
+     * installed/reconciled or is intentionally absent. The existing per-package
+     * receipts preserve evolved heads and deliberate removals on recovery.
+     * A changed bundle is reconsidered without resetting any owner history. */
+    @Synchronized fun prepareInitial(c:Context,signal:CancellationSignal):Boolean{
+        signal.throwIfCanceled()
+        val raw=c.assets.open("$ASSETS/manifest.json").use{it.readBytes()}
+        val pin=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+        val prefs=c.getSharedPreferences("nexus-owner-methodologies",Context.MODE_PRIVATE)
+        return prepareManifest(pin,prefs.getString("prepared-manifest-sha256",null),
+            reconcile={ensure(c,signal);signal.throwIfCanceled()},
+            commit={check(prefs.edit().putString("prepared-manifest-sha256",it).commit())})
+    }
+    internal fun prepareManifest(exact:String,prior:String?,reconcile:()->Unit,commit:(String)->Unit):Boolean{
+        require(p.sha.matches(exact))
+        if(prior==exact)return false
+        reconcile()
+        commit(exact)
+        return true
+    }
+
     @Synchronized fun ensure(c:Context,signal:CancellationSignal):List<JSONObject>{
         signal.throwIfCanceled()
         val manifest=c.assets.open("$ASSETS/manifest.json").bufferedReader(Charsets.UTF_8).use{JSONObject(it.readText())}
