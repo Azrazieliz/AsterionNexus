@@ -55,14 +55,14 @@ internal object NexusNeutralVisualPriorCourse {
      * reconstruction or exhaustive professional detail claim. Identical
      * windows of small originals are learned once. */
     @Suppress("DEPRECATION")
-    private fun study(file:File,signal:CancellationSignal,consume:(ByteArray,Int,Int)->Unit){
+    private fun study(file:File,signal:CancellationSignal,consume:(String,ByteArray,Int,Int)->Unit){
         val decoder=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false))
         val w=decoder.width;val h=decoder.height
         try{
             val dw=minOf(w,APERTURE);val dh=minOf(h,APERTURE)
             for(y in listOf(0,(h-dh)/2,h-dh).distinct())for(x in listOf(0,(w-dw)/2,w-dw).distinct()){
                 signal.throwIfCanceled();val bm=checkNotNull(decoder.decodeRegion(Rect(x,y,x+dw,y+dh),BitmapFactory.Options().apply{inScaled=false;inPremultiplied=false;inPreferredConfig=Bitmap.Config.ARGB_8888}))
-                try{require(bm.width==dw&&bm.height==dh);consume(raster(bm,signal),dw,dh)}finally{bm.recycle()}
+                try{require(bm.width==dw&&bm.height==dh);consume(if(w==dw&&h==dh)"whole-native" else "detail",raster(bm,signal),dw,dh)}finally{bm.recycle()}
             }
         }finally{decoder.recycle()}
         if(w<=APERTURE&&h<=APERTURE)return
@@ -70,7 +70,7 @@ internal object NexusNeutralVisualPriorCourse {
         val sample=Integer.highestOneBit(maxOf(1,w/ow,h/oh))
         val bm=checkNotNull(BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply{inScaled=false;inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888}))
         var scaled:Bitmap?=null
-        try{val image=if(bm.width==ow&&bm.height==oh)bm else Bitmap.createScaledBitmap(bm,ow,oh,true).also{scaled=it};consume(raster(image,signal),ow,oh)}
+        try{val image=if(bm.width==ow&&bm.height==oh)bm else Bitmap.createScaledBitmap(bm,ow,oh,true).also{scaled=it};consume("overview",raster(image,signal),ow,oh)}
         finally{scaled?.takeIf{it!==bm}?.recycle();bm.recycle()}
     }
     private fun exact(c:Context,source:NexusNeutralVisualDataset.Source):File{
@@ -99,7 +99,7 @@ internal object NexusNeutralVisualPriorCourse {
             if(now-lastCheck>=500){current();lastCheck=now}}
         if(stats.length()<fitting.size){
             val member=fitting[stats.length()];val total=NexusLearnedVisualPrior.Stats()
-            study(exact(c,member.source),signal){rgba,w,h->total.add(NexusLearnedVisualPrior.observe(rgba,w,h,2,::check))}
+            study(exact(c,member.source),signal){_,rgba,w,h->total.add(NexusLearnedVisualPrior.observe(rgba,w,h,2,::check))}
             current();stats.put(member.wire().put("sourceStatistics",total.wire()));record("preparing","Learned the local visual source statistics from "+member.source.work);return true
         }
         val model=state.optJSONObject("model")?.let{NexusLearnedVisualPrior.Model.open(it)}?:run{
@@ -110,10 +110,22 @@ internal object NexusNeutralVisualPriorCourse {
         }
         if(observations.length()<held.size){
             val member=held[observations.length()];val total=NexusLearnedVisualPrior.Observation()
-            study(exact(c,member.source),signal){rgba,w,h->total.add(NexusLearnedVisualPrior.evaluate(rgba,w,h,model,::check))}
-            current();observations.put(member.wire().put("observation",total.wire()));record("preparing","Evaluated learned local reconstruction on independent "+member.role+" original.");return true
+            val scales=linkedMapOf<String,NexusLearnedVisualPrior.Observation>()
+            study(exact(c,member.source),signal){scale,rgba,w,h->
+                val observed=NexusLearnedVisualPrior.evaluate(rgba,w,h,model,::check)
+                total.add(observed);scales.getOrPut(scale){NexusLearnedVisualPrior.Observation()}.add(observed)}
+            val byScale=JSONObject();for((scale,observed) in scales)byScale.put(scale,observed.wire())
+            current();observations.put(member.wire().put("observation",total.wire()).put("scales",byScale));record("preparing","Evaluated learned local reconstruction on independent "+member.role+" original.");return true
         }
-        val qualified=observations.length()>0&&(0 until observations.length()).all{NexusLearnedVisualPrior.Observation.open(observations.getJSONObject(it).getJSONObject("observation")).qualified()}
+        // Preserve historical aggregate-only observations, but do not
+        // allow a new cross-scale qualification to be inferred from them.
+        // A genuine independent gain on one scale cannot conceal a loss on
+        // another (e.g. native small detail vs the whole composition).
+        val qualified=observations.length()>0&&(0 until observations.length()).all{i->
+            val original=observations.getJSONObject(i);val scales=original.optJSONObject("scales")
+            scales!=null&&NexusLearnedVisualPrior.qualifiedScales(NexusLearnedVisualPrior.Observation.open(original.getJSONObject("observation")),
+                scales.keys().asSequence().associateWith{NexusLearnedVisualPrior.Observation.open(scales.getJSONObject(it))})
+        }
         finish(if(qualified)"Independent source originals improved local reconstruction. Full native creation and artistic qualification remain separate." else "Independent local visual prior did not pass all sources. No regression was admitted.",qualified)
         return false
     }

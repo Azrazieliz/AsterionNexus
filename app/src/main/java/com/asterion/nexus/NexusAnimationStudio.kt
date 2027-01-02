@@ -168,7 +168,8 @@ import org.json.JSONObject
             val (donor,clips)=withContext(Dispatchers.IO){
                 val source=E04OriginalModel.capture(app,uri,signal)
                 val pin=NexusOrdinaryVisualEdition.open(app,"E04",signal)
-                val rows=NexusAnimationGeneralRig.inspectOriginal(app,pin,source,signal).getJSONArray("authoredClips")
+                val inspection=NexusAnimationGeneralRig.inspectOriginal(app,pin,source,signal)
+                val rows=inspection.optJSONArray("originalSceneClips")?:inspection.getJSONArray("authoredClips")
                 source to List(rows.length()){i->rows.getJSONObject(i).let{it.getInt("ordinal") to it.optString("name").ifBlank{"Clip ${i+1}"}}}
             }
             require(clips.isNotEmpty()){"The selected GLB contains no authored animation"}

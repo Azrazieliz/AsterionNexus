@@ -44,11 +44,16 @@ internal object NexusLearnedVisualPrior {
     }
     data class Observation(val baseline:Errors=Errors(),val learned:Errors=Errors(),var pixels:Long=0){
         fun add(other:Observation){baseline.add(other.baseline);learned.add(other.learned);pixels=Math.addExact(pixels,other.pixels)}
-        fun qualified()=pixels>0&&baseline.pixels>learned.pixels&&baseline.edges>=learned.edges&&learned.conservation<=1e-10
+        fun nonRegression()=pixels>0&&baseline.pixels>=learned.pixels&&baseline.edges>=learned.edges&&learned.conservation<=1e-10
+        fun qualified()=nonRegression()&&baseline.pixels>learned.pixels
         fun wire()=JSONObject().put("baseline",baseline.wire()).put("learned",learned.wire()).put("observedPixels",pixels)
             .put("independentLocalGain",qualified()).put("artisticCompetenceEstablished",false)
         companion object{fun open(row:JSONObject)=Observation(Errors.open(row.getJSONObject("baseline")),Errors.open(row.getJSONObject("learned")),row.getLong("observedPixels"))}
     }
+    /** Whole-source gain does not establish independent scale preservation. */
+    fun qualifiedScales(total:Observation,scales:Map<String,Observation>):Boolean=
+        total.qualified()&&(scales.keys==setOf("whole-native")||scales.keys==setOf("detail","overview"))&&
+            scales.values.all{it.nonRegression()}&&scales.values.fold(0L){n,v->Math.addExact(n,v.pixels)}==total.pixels
     private fun checkExtent(rgba:ByteArray,w:Int,h:Int){require(w>0&&h>0&&rgba.size==Math.multiplyExact(Math.multiplyExact(w,h),4))}
     private fun actual(rgba:ByteArray,i:Int,k:Int):Double{val a=(rgba[i+3].toInt() and 255)/255.0;return if(k==3)a else linear[rgba[i+k].toInt() and 255]*a}
     fun coarse(rgba:ByteArray,w:Int,h:Int,check:()->Unit={}):Coarse{

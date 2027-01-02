@@ -9,6 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 #[path="vocal_acoustic_metric.rs"]mod metric;
+#[path="vocal_acoustic_coverage.rs"]mod coverage;
 pub(super) const POLICY:&str="asterion.voice-acoustic-phone-observer/1";
 const D:usize=36;
 const FILTERS:usize=30;
@@ -154,6 +155,17 @@ fn evaluate(test:&[Example],train:&[Example],scale:&Feature,metric:Option<&metri
     // is an error, never silently excluded from held-out precision/recall.
     Ok(result)
 }
+fn evaluate_agreement(test:&[Example],raw_train:&[Example],prepared:&[Example],scale:&Feature,selected:&metric::Metric,b:&mut Budget,c:&AtomicBool)->Result<Vec<coverage::Observation>>{
+    b.reserve(test.len()as u64*40)?;
+    let unit=[1.;D];let mut out=Vec::new();for row in test{
+        let z=selected.apply(&row.features,scale,&mut |w|b.charge(w,c))?;
+        let next=predict(&z,prepared,&unit,b,c)?;let prior=predict(&row.features,raw_train,scale,b,c)?;
+        if let Some((phone,margin))=next{out.push(coverage::Observation{phone,margin,agrees:prior.is_some_and(|(p,_)|p==phone),correct:phone==row.phone});}
+    }Ok(out)
+}
+fn coverage_scores(rows:&[coverage::Observation],rule:&coverage::Coverage,threshold:f64)->Vec<(f64,bool)>{
+    rows.iter().map(|r|(if rule.accepts(r.phone,r.margin,r.agrees){r.margin.max(threshold)}else{r.margin},r.correct)).collect()
+}
 fn precision_lower(correct:usize,accepted:usize)->f64{
     if accepted==0{return 0.}
     // Wilson 95% one-sided lower bound. A handful of perfect examples
@@ -269,13 +281,26 @@ pub(super) fn fit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let threshold=chosen.0;let applied=threshold.unwrap_or(f64::INFINITY);let scores=chosen.2.iter().flat_map(|v|v.iter().copied()).collect::<Vec<_>>();
     let prepared;if let Some(m)=selected.as_ref(){prepared=prepare_metric(&train,&scale,m,b,c)?;}else{prepared=Vec::new();}
     let current_train=if selected.is_some(){prepared.as_slice()}else{train.as_slice()};
-    let mut validation_scores=BTreeMap::<String,Vec<(f64,bool)>>::new();let tested=if cohort_mode{
+    let requested_coverage=input.get("agreementCoveragePolicy");
+    if requested_coverage.is_some_and(|v|v!=coverage::POLICY){return Err("E_SCOPE: unknown acoustic coverage learning policy".into());}
+    let coverage_candidate=if requested_coverage.is_some()&&calibration_mode&&cohort_mode&&threshold.is_some(){
+        if let Some(m)=selected.as_ref(){
+            // Two independent predictions per region. Do not spend the
+            // actual held qualification grant on optional extra experiments.
+            let required=baseline_work.saturating_mul(7).saturating_add((train.len()as u64+validation.len()as u64).saturating_mul((D*D*8)as u64));
+            if b.max_work.saturating_sub(b.work)>=required{
+                let agreement=calibration_sets.iter().map(|rows|evaluate_agreement(rows,&train,current_train,&scale,m,b,c)).collect::<Result<Vec<_>>>()?;
+                coverage::Coverage::fit(&agreement,applied,precision,&mut |w|b.charge(w,c))?.map(|rule|(rule,agreement))
+            }else{None}
+        }else{None}
+    }else{None};
+    let mut validation_scores=BTreeMap::<String,Vec<(f64,bool)>>::new();let mut tested=if cohort_mode{
         if cohort_roots.len()<2{return Err("E_EVIDENCE: declared multi-cohort acoustic evaluation needs independent cohorts".into());}
         for id in cohort_roots.keys(){let measured=validation_cohorts.get(id).map(|v|v.as_slice()).unwrap_or(&[]);
             validation_scores.insert(id.clone(),evaluate(measured,current_train,&scale,selected.as_ref(),b,c)?);}
         validation_scores.values().flat_map(|v|v.iter().copied()).collect::<Vec<_>>()
     }else{evaluate(&validation,current_train,&scale,selected.as_ref(),b,c)?};
-    let fit_metrics=metrics(&scores,totals["calibration"],applied);let held=metrics(&tested,totals["validation"],applied);
+    let mut fit_metrics=metrics(&scores,totals["calibration"],applied);let mut held=metrics(&tested,totals["validation"],applied);
     let mut fitted_calibration_cohorts=BTreeMap::<String,Value>::new();if calibration_mode{
         for ((id,roster),rows) in calibration_roots.iter().zip(&chosen.2){fitted_calibration_cohorts.insert(id.clone(),json!({"roots":roster,"metrics":metrics(rows,calibration_totals[id],applied)}));}
     }
@@ -288,6 +313,29 @@ pub(super) fn fit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         cohorts_qualified&=measured["precisionLower95"].as_f64().is_some_and(|p|p>=precision)&&measured["accepted"].as_u64().unwrap_or(0)>0;
         cohort_metrics.insert(id.clone(),json!({"roots":roster,"metrics":measured}));
     }}
+    let mut admitted_coverage=None;let mut coverage_comparison=None;
+    if let Some((rule,agreement))=coverage_candidate{
+        let m=selected.as_ref().ok_or("E_MODEL: coverage needs calibrated metric")?;
+        let mut candidate_calibration=BTreeMap::<String,Value>::new();let mut candidate_calibration_scores=Vec::new();
+        for((id,roster),rows)in calibration_roots.iter().zip(&agreement){let scored=coverage_scores(rows,&rule,applied);let measured=metrics(&scored,calibration_totals[id],applied);
+            candidate_calibration.insert(id.clone(),json!({"roots":roster,"metrics":measured}));candidate_calibration_scores.extend(scored);}
+        let mut candidate_validation=BTreeMap::<String,Value>::new();let mut candidate_validation_scores=Vec::new();let mut accepted=true;
+        for(id,roster)in &cohort_roots{
+            let rows=validation_cohorts.get(id).map(|v|v.as_slice()).unwrap_or(&[]);
+            let observed=evaluate_agreement(rows,&train,current_train,&scale,m,b,c)?;let scored=coverage_scores(&observed,&rule,applied);let measured=metrics(&scored,cohort_totals[id],applied);
+            accepted&=measured["precisionLower95"].as_f64().is_some_and(|p|p>=precision)&&measured["correct"].as_u64().unwrap_or(0)>=cohort_metrics[id]["metrics"]["correct"].as_u64().unwrap_or(0);
+            candidate_validation.insert(id.clone(),json!({"roots":roster,"metrics":measured}));candidate_validation_scores.extend(scored);
+        }
+        let before=cohort_metrics.values().map(|v|v["metrics"]["correct"].as_u64().unwrap_or(0)).sum::<u64>();
+        let after=candidate_validation.values().map(|v|v["metrics"]["correct"].as_u64().unwrap_or(0)).sum::<u64>();accepted&=after>before;
+        coverage_comparison=Some(json!({"policy":"matched-held-acoustic-coverage-comparison/1","candidate":rule.value(),
+            "previousCalibration":fitted_calibration_cohorts,"previousValidation":cohort_metrics,"candidateCalibration":candidate_calibration,
+            "candidateValidation":candidate_validation,"candidateAccepted":accepted,"preservesPreviouslyAcceptedRegions":true,"claimsUniversalImprovement":false,"replacesPreviouslySignedObserver":false}));
+        if accepted{
+            tested=candidate_validation_scores;held=metrics(&tested,totals["validation"],applied);fit_metrics=metrics(&candidate_calibration_scores,totals["calibration"],applied);
+            cohorts_qualified=true;cohort_metrics=candidate_validation;fitted_calibration_cohorts=candidate_calibration;admitted_coverage=Some(rule);
+        }
+    }
     let compared=if selected.is_some()&&cohort_mode{
         // Evaluate the unchanged scaled-Euclidean geometry on exactly the
         // same fit examples and independent held originals. Neither held
@@ -313,6 +361,8 @@ pub(super) fn fit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if calibration_mode{model["calibrationCohorts"]=json!(fitted_calibration_cohorts);model["metricSelection"]=json!({"policy":"matched-independent-calibration-coverage/1","trials":trials,"selectedCorrectByCalibrationCohort":chosen.1,"usesValidationForSelection":false});}
     if let Some(m)=selected{model["acousticMetric"]=m.value();}
     if let Some(comparison)=compared{model["matchedBaselineValidation"]=comparison;}
+    if let Some(comparison)=coverage_comparison{model["agreementCoverageComparison"]=comparison;}
+    if let Some(rule)=admitted_coverage{model["agreementCoverage"]=rule.value();}
     model["mayAuthorizeNewSignedModel"]=json!(cohort_mode&&qualified);
     if cohort_mode{model["validationCohorts"]=json!(cohort_metrics);model["qualificationScope"]=json!("every-predeclared-independent-source-cohort");}
     else{model["qualificationScope"]=json!("single-cohort-limited-diagnostic");}
@@ -372,6 +422,21 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
 
     }
     if train.is_empty()||scale.iter().any(|x|*x<=0.){return Err("E_MODEL: actual acquired acoustic features".into())}
+    let expanded=model.get("agreementCoverage").map(|v|coverage::Coverage::read(v,threshold)).transpose()?;
+    if expanded.is_some(){
+        if selected.is_none(){return Err("E_EVIDENCE: acoustic agreement needs learned geometry".into());}
+        let proof=&model["agreementCoverageComparison"];
+        if proof["policy"]!="matched-held-acoustic-coverage-comparison/1"||proof["candidateAccepted"]!=true||proof["candidate"]!=model["agreementCoverage"]||
+            proof["preservesPreviouslyAcceptedRegions"]!=true||proof["claimsUniversalImprovement"]!=false||proof["replacesPreviouslySignedObserver"]!=false||
+            proof["candidateCalibration"]!=model["calibrationCohorts"]||proof["candidateValidation"]!=model["validationCohorts"]{
+            return Err("E_EVIDENCE: exact qualified agreement coverage comparison".into());}
+        let before=proof["previousValidation"].as_object().ok_or("E_EVIDENCE: previous acoustic held coverage")?;
+        let after=proof["candidateValidation"].as_object().ok_or("E_EVIDENCE: candidate acoustic held coverage")?;
+        let mut improvement=false;if before.len()!=after.len(){return Err("E_EVIDENCE: matched acoustic coverage cohorts".into());}
+        for(id,z)in after{let a=before.get(id).ok_or("E_EVIDENCE: previous acoustic held cohort")?;let old=a["metrics"]["correct"].as_u64().ok_or("E_EVIDENCE: previous acoustic count")?;let new=z["metrics"]["correct"].as_u64().ok_or("E_EVIDENCE: new acoustic count")?;
+            if a["roots"]!=z["roots"]||new<old{return Err("E_EVIDENCE: acoustic coverage cohort lost previously retained recognition".into());}improvement|=new>old;}
+        if !improvement{return Err("E_EVIDENCE: no qualified acoustic coverage gain".into());}
+    }
     let transformed=if let Some(m)=selected.as_ref(){Some(prepare_metric(&train,&scale,m,b,c)?)}else{None};
     let current_train=transformed.as_ref().map(|v|v.as_slice()).unwrap_or(&train);
     let unit=[1.;D];
@@ -381,9 +446,17 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut end=0;let mut out=Vec::new();for span in rows(&input["intervals"])?{
         if span.as_object().is_none_or(|v|v.len()!=2){return Err("E_SCOPE: acoustic probe receives region clocks only, not target phones".into())}
         let a=uint(&span["startSample"])?;let z=uint(&span["endSample"])?;if a<end||a>=z||z>count{return Err("E_CLOCK: exact observed phone region".into())}end=z;
-        let prediction=b.with_live_scope(|b|{b.reserve((z-a)as u64*8+128)?;let x=raw[a..z].iter().map(finite).collect::<Result<Vec<_>>>()?;if let Some(f)=project(&x,rate,b,c)?{if let Some(m)=selected.as_ref(){let z=m.apply(&f,&scale,&mut |w|b.charge(w,c))?;predict(&z,current_train,&unit,b,c)}else{predict(&f,current_train,&scale,b,c)}}else{Ok(None)}})?;
-        let best=prediction.filter(|(_,margin)|*margin>=threshold);b.reserve(512)?;
-        out.push(json!({"startSample":a,"endSample":z,"phone":best.map(|(id,_)|id),"margin":prediction.map(|(_,m)|m),"accepted":best.is_some()}));
+        let prediction=b.with_live_scope(|b|{b.reserve((z-a)as u64*8+128)?;let x=raw[a..z].iter().map(finite).collect::<Result<Vec<_>>>()?;
+            if let Some(f)=project(&x,rate,b,c)?{
+                if let Some(m)=selected.as_ref(){let z=m.apply(&f,&scale,&mut |w|b.charge(w,c))?;let proposed=predict(&z,current_train,&unit,b,c)?;
+                    let extra=if let Some((id,margin))=proposed{if margin<threshold&&expanded.as_ref().is_some_and(|r|r.needs_agreement(id,margin)){
+                        let prior=predict(&f,&train,&scale,b,c)?;expanded.as_ref().is_some_and(|r|r.accepts(id,margin,prior.is_some_and(|(p,_)|p==id)))
+                    }else{false}}else{false};Ok((proposed,extra))
+                }else{Ok((predict(&f,current_train,&scale,b,c)?,false))}
+            }else{Ok((None,false))}})?;
+        let (prediction,extra)=prediction;let best=prediction.filter(|(_,margin)|*margin>=threshold||extra);b.reserve(512)?;
+        let mut row=json!({"startSample":a,"endSample":z,"phone":best.map(|(id,_)|id),"margin":prediction.map(|(_,m)|m),"accepted":best.is_some()});
+        if expanded.is_some(){row["agreementCoverageApplied"]=json!(extra);}out.push(row);
     }
     Ok(json!({"policy":POLICY,"modelDigest":input["modelDigest"],"sampleRate":rate,"samples":count,"selectedChannel":strongest,"units":out,"sourceIndependent":independent,"usesLiteralText":false,"claimsIdentity":false,"claimsCanonicalPronunciation":false,"claimsIntelligibility":false}))
 }
@@ -442,6 +515,22 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let q=json!({"policy":POLICY,"mode":"observe","sourceRoot":source["sourceRoot"],"sampleRate":source["sampleRate"],"audio":source["audio"],"intervals":intervals,"model":r["model"],"modelDigest":r["modelDigest"]});let o=observe(&q,&mut crate::owned_inference::Budget::new(1<<24,1_000_000_000),&cancel)?;
         for(a,z)in o["units"].as_array().unwrap().iter().zip(source["intervals"].as_array().unwrap()){if a["accepted"]==true{accepted+=1;correct+=usize::from(a["phone"]==z["phone"]);}}}
     println!("Blind new held source regions: {correct}/{accepted} accepted correct");assert_eq!(correct,r["model"]["validation"]["correct"].as_u64().unwrap()as usize);assert_eq!(accepted,r["model"]["validation"]["accepted"].as_u64().unwrap()as usize);Ok(())
+ }
+
+ #[test]#[ignore = "requires 108 separately authorized local JSUT originals and labels; no corpus redistribution"]
+ fn independent_agreement_coverage_improves_both_fresh_actual_cohorts()->Result<()>{
+    let Some(path)=std::env::var_os("NEXUS_JSUT_LOCAL")else{return Err("local corpus path required".into())};let path=path.to_string_lossy();let mut inventory=BTreeMap::new();let mut sources=Vec::new();
+    for i in 1..=108{let partition=if i<=48{"fit"}else if i<=84{"calibration"}else{"validation"};let mut row=source(&format!("{path}/BASIC5000_{i:04}"),partition,&mut inventory)?;
+        if partition=="calibration"{row["calibrationCohort"]=json!(if i<=60{"a".repeat(64)}else if i<=72{"b".repeat(64)}else{"c".repeat(64)});}
+        if partition=="validation"{row["validationCohort"]=json!(if i<=96{"d".repeat(64)}else{"e".repeat(64)});}sources.push(row);}
+    let cancel=AtomicBool::new(false);let mut b=crate::owned_inference::Budget::new(1<<28,50_000_000_000);
+    let r=fit(&json!({"policy":POLICY,"mode":"fit","minimumPrecision":0.9,"agreementCoveragePolicy":coverage::POLICY,"sources":sources}),&mut b,&cancel)?;
+    let q=&r["model"]["agreementCoverageComparison"];println!("Actual learned coverage {:?} candidate accepted {}; prior A {}; prior B {}; new A {}; new B {}; state {}; work {}; peak {}",r["model"]["acousticMetric"]["shrinkage"],q["candidateAccepted"],q["previousValidation"]["d".repeat(64)]["metrics"],q["previousValidation"]["e".repeat(64)]["metrics"],q["candidateValidation"]["d".repeat(64)]["metrics"],q["candidateValidation"]["e".repeat(64)]["metrics"],r["state"],b.work,b.peak_bytes);
+    assert_eq!(q["candidateAccepted"],true);assert_eq!(r["model"]["mayAuthorizeNewSignedModel"],true);
+    let mut accepted=0;let mut correct=0;let mut expanded=0;for source in &sources[84..]{let intervals=source["intervals"].as_array().unwrap().iter().map(|r|json!({"startSample":r["startSample"],"endSample":r["endSample"]})).collect::<Vec<_>>();
+        let request=json!({"policy":POLICY,"mode":"observe","sourceRoot":source["sourceRoot"],"sampleRate":source["sampleRate"],"audio":source["audio"],"intervals":intervals,"model":r["model"],"modelDigest":r["modelDigest"]});let o=observe(&request,&mut crate::owned_inference::Budget::new(1<<24,1_000_000_000),&cancel)?;
+        for(a,z)in o["units"].as_array().unwrap().iter().zip(source["intervals"].as_array().unwrap()){if a["accepted"]==true{accepted+=1;correct+=usize::from(a["phone"]==z["phone"]);expanded+=usize::from(a["agreementCoverageApplied"]==true);}}}
+    println!("Actual blind independent extended coverage {correct}/{accepted}, extra {expanded}");assert!(expanded>0);assert_eq!(correct,r["model"]["validation"]["correct"].as_u64().unwrap()as usize);assert_eq!(accepted,r["model"]["validation"]["accepted"].as_u64().unwrap()as usize);Ok(())
  }
 
 }

@@ -40,11 +40,11 @@ def observations(row):
         positions = dict.fromkeys((round((w-cw)*x), round((h-ch)*y))
                                   for y in (0, .5, 1) for x in (0, .5, 1))
         for x, y in positions:
-            yield image.crop((x, y, x+cw, y+ch))
+            yield ("whole-native" if w==cw and h==ch else "detail"), image.crop((x, y, x+cw, y+ch))
         if w > d or h > d:
             ratio = min(1., d/w, d/h)
             aw, ah = max(2, int(w*ratio)//2*2), max(2, int(h*ratio)//2*2)
-            yield image.resize((aw, ah), Image.Resampling.LANCZOS)
+            yield "overview", image.resize((aw, ah), Image.Resampling.LANCZOS)
 
 
 def main():
@@ -66,12 +66,12 @@ def main():
                          "role": ("construction" if i < len(selected)-2 else
                                   "development" if i == len(selected)-2 else "sealed"),
                          "images": []}
-                for j, image in enumerate(observations(row)):
+                for j, (scale, image) in enumerate(observations(row)):
                     w, h = image.size
                     raw = image.tobytes()
                     name = f"{profile}-{i}-{j}.rgba"
                     (out / name).write_bytes(raw)
-                    group["images"].append({"file": name, "w": w, "h": h, "sha256": sha(raw)})
+                    group["images"].append({"file": name, "w": w, "h": h, "scale": scale, "sha256": sha(raw)})
                 rows.append(group)
         (out / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
         classes = out / "classes"

@@ -289,7 +289,7 @@ internal object NexusWritingLibraryTeacher {
         }
         val cross=NexusWritingNarrativeLesson.crossScene(schema)
         require(!cross||rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})
-        return NexusWritingNarrativeLesson.documents(rows,cross,expanded,NexusWritingNarrativeLesson.contrasted(schema))
+        return NexusWritingNarrativeLesson.documents(rows,cross,expanded,NexusWritingNarrativeLesson.contrasted(schema),NexusWritingNarrativeLesson.asserted(schema))
     }
     internal fun requireLive(c:Context,proof:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled();verify(proof)
@@ -330,7 +330,10 @@ internal object NexusWritingLibraryTeacher {
                 rows=rows(c,account)
             }
             if(rows.isEmpty())return NexusWritingTraining.Status("Library language and available derived Writing exercises are current. Professional qualification remains independent.")
-            val schema=if(rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})NexusWritingNarrativeLesson.CONTRAST_SCENE else NexusWritingNarrativeLesson.CONTRAST_SCHEMA
+            val cross=rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null}
+            val assertions=NexusWritingAssertionLesson.groups(rows,cross).isNotEmpty()
+            val schema=if(assertions){if(cross)NexusWritingNarrativeLesson.ASSERTION_SCENE else NexusWritingNarrativeLesson.ASSERTION_SCHEMA}
+                else if(cross)NexusWritingNarrativeLesson.CONTRAST_SCENE else NexusWritingNarrativeLesson.CONTRAST_SCHEMA
             val proof=JSONObject().put("schema",schema).put("account",account).put("approval",p.digest(consent))
                 .put("foundation",foundation).put("rows",JSONArray(rows))
             val texts=verify(proof)

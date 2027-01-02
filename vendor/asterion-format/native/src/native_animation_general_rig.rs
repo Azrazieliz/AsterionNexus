@@ -23,6 +23,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
 #[path="native_animation_retarget.rs"]mod retarget;
 #[path="native_animation_motion_composition.rs"]mod motion_composition;
+#[path="native_animation_original_scene.rs"]mod original_scene;
 #[path="native_animation_observed_cycle.rs"]mod observed_cycle;
 #[path="native_animation_surface_rig.rs"]mod surface_rig;
 #[path="native_animation_morph_transfer.rs"]mod morph_transfer;
@@ -1737,6 +1738,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                         "compositionChangesOverlappingCurves":true,"composedPresentationClock":true,
                         "independentMotionQualityVerified":false});
                     (combined,witness)
+                }else if sha==expected{original_scene::produce(&raw,clip,frames,fps,closed,&mut numeric,c)?
                 }else{retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?}
             }else if q.get("motionSourceFd").is_some(){return Err("E_BINDING: exact motion source metadata and descriptor".into());}
             else if let Some(plan)=q.get("signedK06Motion"){
@@ -1763,7 +1765,10 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
         if mode=="general-rig-inspect"{
             let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
             let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
-            let rig=Rig::read(&doc,&j,bin,&mut numeric,c)?;let mut description=rig.description();
+            let all_clips=json!(doc.animations().filter(|clip|clip.channels().count()>0&&j["animations"][clip.index()]["channels"].as_array().is_some_and(|r|r.len()==clip.channels().count())).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
+            let rig=match Rig::read(&doc,&j,bin,&mut numeric,c){Ok(r)=>r,Err(e)if e.to_string().starts_with("E_EVIDENCE: selected E03 model has no active editable skin")&&all_clips.as_array().is_some_and(|r|!r.is_empty())&&q.get("observedPeriodicCurve").is_none()&&q["includeSpatialTranslation"]!=true=>{
+                return Ok(json!({"schema":"asterion.e04-general-rig/1","joints":[],"authoredClips":[],"originalSceneClips":all_clips,"directJointContexts":[],"sourceGeometryUnmodified":true,"rigAvailable":false}));
+            },Err(e)=>return Err(e)};let mut description=rig.description();description["originalSceneClips"]=all_clips;
             description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
             description["authoredClips"]=json!(doc.animations().filter(|clip|clip.channels().any(|ch|rig.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&rig,&ch))).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
             description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);

@@ -26,15 +26,20 @@ internal object NexusWritingNarrativeLesson {
     const val CONTRAST_BOUNDARY="Source-derived balanced exact span contrasts and masked studies v6;"
     const val CONTRAST_SCENE="nexus.writing-library-derived-course/7"
     const val CONTRAST_SCENE_BOUNDARY="Source-derived balanced exact cross-scene contrasts and masked studies v7;"
+    const val ASSERTION_SCHEMA="nexus.writing-library-derived-course/8"
+    const val ASSERTION_BOUNDARY="Source-derived balanced explicit assertion and span contrasts v8;"
+    const val ASSERTION_SCENE="nexus.writing-library-derived-course/9"
+    const val ASSERTION_SCENE_BOUNDARY="Source-derived balanced explicit assertion and cross-scene contrasts v9;"
+    fun asserted(schema:String?)=schema==ASSERTION_SCHEMA||schema==ASSERTION_SCENE
     const val ENTAILMENT_ARGUMENT="Judge the statement using only the explicitly shown observed complete spans."
-    fun contrasted(schema:String?)=schema==CONTRAST_SCHEMA||schema==CONTRAST_SCENE
-    fun contrastBoundary(value:String)=value.startsWith(CONTRAST_BOUNDARY)||value.startsWith(CONTRAST_SCENE_BOUNDARY)
+    fun contrasted(schema:String?)=schema==CONTRAST_SCHEMA||schema==CONTRAST_SCENE||asserted(schema)
+    fun contrastBoundary(value:String)=value.startsWith(CONTRAST_BOUNDARY)||value.startsWith(CONTRAST_SCENE_BOUNDARY)||value.startsWith(ASSERTION_BOUNDARY)||value.startsWith(ASSERTION_SCENE_BOUNDARY)
     fun expanded(schema:String?)=schema==EXPANDED_SCHEMA||schema==EXPANDED_SCENE||contrasted(schema)
-    fun crossScene(schema:String?)=schema==SCENE_SCHEMA||schema==EXPANDED_SCENE||schema==CONTRAST_SCENE
+    fun crossScene(schema:String?)=schema==SCENE_SCHEMA||schema==EXPANDED_SCENE||schema==CONTRAST_SCENE||schema==ASSERTION_SCENE
     fun masked(schema:String?)=schema==SCHEMA||schema==SCENE_SCHEMA||expanded(schema)
     fun boundary(schema:String?)=when(schema){SCHEMA->BOUNDARY;SCENE_SCHEMA->SCENE_BOUNDARY;
-        EXPANDED_SCHEMA->EXPANDED_BOUNDARY;EXPANDED_SCENE->EXPANDED_SCENE_BOUNDARY;CONTRAST_SCHEMA->CONTRAST_BOUNDARY;CONTRAST_SCENE->CONTRAST_SCENE_BOUNDARY;else->null}
-    fun maskedBoundary(value:String)=listOf(BOUNDARY,SCENE_BOUNDARY,EXPANDED_BOUNDARY,EXPANDED_SCENE_BOUNDARY,CONTRAST_BOUNDARY,CONTRAST_SCENE_BOUNDARY).any{value.startsWith(it)}
+        EXPANDED_SCHEMA->EXPANDED_BOUNDARY;EXPANDED_SCENE->EXPANDED_SCENE_BOUNDARY;CONTRAST_SCHEMA->CONTRAST_BOUNDARY;CONTRAST_SCENE->CONTRAST_SCENE_BOUNDARY;ASSERTION_SCHEMA->ASSERTION_BOUNDARY;ASSERTION_SCENE->ASSERTION_SCENE_BOUNDARY;else->null}
+    fun maskedBoundary(value:String)=listOf(BOUNDARY,SCENE_BOUNDARY,EXPANDED_BOUNDARY,EXPANDED_SCENE_BOUNDARY,CONTRAST_BOUNDARY,CONTRAST_SCENE_BOUNDARY,ASSERTION_BOUNDARY,ASSERTION_SCENE_BOUNDARY).any{value.startsWith(it)}
     /** A later literal need not immediately follow an earlier observed
      * region. It is not a claim about story time or a causal event. The
      * source projection proves only presentation order. */
@@ -202,14 +207,17 @@ internal object NexusWritingNarrativeLesson {
         base[2]=listOf(premise,statement,listOf("entailed","contradicted","unknown")[label])
         return base
     }
-    fun documents(rows:List<JSONObject>,crossScene:Boolean=false,expanded:Boolean=false,contrast:Boolean=false):List<String>{
+    fun documents(rows:List<JSONObject>,crossScene:Boolean=false,expanded:Boolean=false,contrast:Boolean=false,asserted:Boolean=false):List<String>{
         val roles=List(4){mutableListOf<String>()}
         if(contrast){
+            val propositions=if(asserted)NexusWritingAssertionLesson.groups(rows,crossScene).also{require(it.isNotEmpty())}else emptyMap()
             for(round in 0..2)rows.forEachIndexed{i,row->
                 val earlier=if(crossScene)earlierScene(rows,i)else null
                 val a=earlier?.getString("second")?:row.getString("first");val z=if(earlier!=null)row.getString("first") else row.getString("second")
                 val third=rows.asSequence().map{it.getString("second")}.firstOrNull{it!=a&&it!=z}
-                contrastRoleRows(row,earlier,third,i,(round+i)%3).forEachIndexed{role,fields->roles[role].addAll(fields)}
+                val label=(round+i)%3
+                contrastRoleRows(row,earlier,third,i,label).forEachIndexed{role,fields->
+                    roles[role].addAll(if(role==2)propositions[i]?.fields(label)?:fields else fields)}
             }
         }else rows.forEachIndexed{i,row->
             val earlier=if(crossScene)earlierScene(rows,i)else null

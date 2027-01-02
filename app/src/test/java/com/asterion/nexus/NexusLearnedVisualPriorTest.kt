@@ -16,6 +16,18 @@ class NexusLearnedVisualPriorTest{
         val e=NexusLearnedVisualPrior.evaluate(target,31,35,model)
         assertTrue(e.baseline.conservation<=1e-10&&e.learned.conservation<=1e-10)
     }
+    @Test fun aggregateGainCannotConcealCompositionRegression(){
+        fun observed(before:Double,after:Double,n:Long)=NexusLearnedVisualPrior.Observation(
+            NexusLearnedVisualPrior.Errors(before,before,0.0),NexusLearnedVisualPrior.Errors(after,after,0.0),n)
+        val detail=observed(100.0,30.0,100);val badOverview=observed(1.0,3.0,10)
+        val aggregate=NexusLearnedVisualPrior.Observation().also{it.add(detail);it.add(badOverview)}
+        assertTrue(aggregate.qualified())
+        assertFalse(NexusLearnedVisualPrior.qualifiedScales(aggregate,mapOf("detail" to detail,"overview" to badOverview)))
+        val sameOverview=observed(1.0,1.0,10)
+        val good=NexusLearnedVisualPrior.Observation().also{it.add(detail);it.add(sameOverview)}
+        assertTrue(NexusLearnedVisualPrior.qualifiedScales(good,mapOf("detail" to detail,"overview" to sameOverview)))
+        assertFalse(NexusLearnedVisualPrior.qualifiedScales(good,mapOf("detail" to detail)))
+    }
     @Test fun hiddenRgbCannotTeachAndUniformSourcesDoNotInventCoefficients(){
         val a=ByteArray(12*12*4);val changed=a.copyOf();for(i in changed.indices step 4)changed[i]=255.toByte()
         val x=NexusLearnedVisualPrior.observe(a,12,12);val y=NexusLearnedVisualPrior.observe(changed,12,12)

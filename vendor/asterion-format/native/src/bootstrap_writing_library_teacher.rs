@@ -24,9 +24,65 @@ const CONTRAST:&str="nexus.writing-library-derived-course/6";
 const CONTRAST_BOUNDARY:&str="Source-derived balanced exact span contrasts and masked studies v6;";
 const CONTRAST_SCENE:&str="nexus.writing-library-derived-course/7";
 const CONTRAST_SCENE_BOUNDARY:&str="Source-derived balanced exact cross-scene contrasts and masked studies v7;";
+const ASSERTION:&str="nexus.writing-library-derived-course/8";
+const ASSERTION_BOUNDARY:&str="Source-derived balanced explicit assertion and span contrasts v8;";
+const ASSERTION_SCENE:&str="nexus.writing-library-derived-course/9";
+const ASSERTION_SCENE_BOUNDARY:&str="Source-derived balanced explicit assertion and cross-scene contrasts v9;";
+fn asserted(schema:Option<&str>)->bool{matches!(schema,Some(ASSERTION|ASSERTION_SCENE))}
 const ENTAILMENT_ARGUMENT:&str="Judge the statement using only the explicitly shown observed complete spans.";
-fn contrasted(schema:Option<&str>)->bool{matches!(schema,Some(CONTRAST|CONTRAST_SCENE))}
+fn contrasted(schema:Option<&str>)->bool{matches!(schema,Some(CONTRAST|CONTRAST_SCENE))||asserted(schema)}
 fn expanded(schema:Option<&str>)->bool{matches!(schema,Some(EXPANDED|EXPANDED_SCENE))||contrasted(schema)}
+#[derive(Clone,Copy)]
+struct Assertion<'a>{subject:&'a str,verb:&'a str,predicate:&'a str,negative:bool}
+impl Assertion<'_>{fn literal(&self,negative:bool,subject:&str)->String{format!("{subject} {} {}{}.",self.verb,if negative{"not "}else{""},self.predicate)}}
+const ASSERTION_SCOPE:&[&str]=&["if","unless","whether","suppose","perhaps","may","might","could","should","would","before","after","until","while","although","because","that","but","and","or","only","all","every","no","never","either","neither"];
+const ASSERTION_PRONOUNS:&[&str]=&["i","you","he","she","it","we","they","this","that","these","those","someone","something","anyone","anything","everyone","everything","nobody","nothing","former","latter","same"];
+fn assertion(source:&str)->Option<Assertion<'_>>{
+    let body=source.strip_suffix('.')?;
+    if source.len()<5||body!=body.trim()||body.contains("  ")||body.chars().any(|c|".,;:?!\"'“”‘’()[]{}<>\\/|\n\r\t".contains(c)){return None}
+    if body.split(' ').any(|w|ASSERTION_SCOPE.contains(&w.to_ascii_lowercase().as_str())){return None}
+    let mut matched=None;
+    for operator in [" is "," are "," was "," were "]{for(at,_)in body.match_indices(operator){
+        if matched.is_some(){return None}matched=Some((at,operator));
+    }}
+    let (at,operator)=matched?;let subject=&body[..at];let mut predicate=&body[at+operator.len()..];
+    if subject.trim().is_empty()||predicate.trim().is_empty()||!subject.chars().any(|c|c.is_ascii_alphabetic())||
+        subject.split(' ').any(|w|ASSERTION_PRONOUNS.contains(&w.to_ascii_lowercase().as_str())||w.eq_ignore_ascii_case("not")){return None}
+    let negative=predicate.starts_with("not ");if negative{predicate=&predicate[4..];}
+    if predicate.trim().is_empty()||predicate.split(' ').any(|w|w.eq_ignore_ascii_case("not")){return None}
+    let result=Assertion{subject,verb:operator.trim(),predicate,negative};
+    (result.literal(result.negative,result.subject)==source).then_some(result)
+}
+struct AssertionContrast{premise:String,entailed:String,contradicted:String,unknown:String}
+impl AssertionContrast{fn fields(&self,label:usize)->[String;3]{
+    [self.premise.clone(),[&self.entailed,&self.contradicted,&self.unknown][label].clone(),["entailed","contradicted","unknown"][label].to_owned()]
+}}
+fn assertion_groups(rows:&[Value],base:&[([Vec<String>;4],String,String)],b:&mut Budget<'_>)->Result<BTreeMap<usize,AssertionContrast>>{
+    let mut pool:BTreeMap<&str,Vec<(&str,Assertion<'_>)>>=BTreeMap::new();let mut seen=BTreeSet::new();
+    for row in rows{let root=operative::field(&row["source"],"originalSha256")?;
+        for field in ["first","second"]{let source=operative::field(row,field)?;b.charge(source.len() as u64+1,0)?;
+            if let Some(value)=assertion(source){if seen.insert((root,value.verb,value.subject.to_ascii_lowercase())){
+                pool.entry(value.verb).or_default().push((root,value));
+            }}
+        }
+    }
+    let mut groups=BTreeMap::new();let mut roots=BTreeSet::new();
+    for(i,(_,a,z))in base.iter().enumerate(){b.check()?;let root=operative::field(&rows[i]["source"],"originalSha256")?;
+        for source in [a.as_str(),z.as_str()]{b.charge(source.len() as u64+1,0)?;let Some(value)=assertion(source)else{continue};
+            let known=value.literal(value.negative,value.subject).to_ascii_lowercase();let known_subject=value.subject.to_ascii_lowercase();
+            let mut other=None;
+            for(candidate_root,candidate)in pool.get(value.verb).into_iter().flatten(){
+                b.charge(candidate.subject.len() as u64+1,0)?;let subject=candidate.subject.to_ascii_lowercase();
+                if root!=*candidate_root&&!known.contains(&subject)&&!subject.contains(&known_subject){other=Some(candidate.subject);break;}
+            }
+            let Some(other)=other else{continue};let shown_negative=groups.len()%2==1;let shown=value.literal(shown_negative,value.subject);
+            let group=AssertionContrast{premise:format!("Assume only this source-bound assertion for the exercise: {shown}"),
+                entailed:shown,contradicted:value.literal(!shown_negative,value.subject),unknown:value.literal(shown_negative,other)};
+            groups.insert(i,group);roots.insert(root);break;
+        }
+    }
+    if groups.len()<2||roots.len()<2{return Ok(BTreeMap::new());}Ok(groups)
+}
 fn cue(text:&str,tail:bool,full:bool)->&str{if full{text}else{clip(text,tail)}}
 const SEPARATORS:&str=" .,!?:;()[]{}<>\"'\\/|\t\r\n—–…、。！？：；「」『』（）";
 fn runs(text:&str)->Vec<&str>{text.split(|ch|SEPARATORS.contains(ch)).filter(|s|!s.is_empty()).collect()}
@@ -97,10 +153,10 @@ fn scene_row(earlier:&str,a:&str,z:&str,i:usize,role:&mut [Vec<String>;4],full:b
     role[3].extend([format!("Earlier [{a}]"),earlier.to_owned(),format!("Earlier [{earlier}]; later [{a}] [{z}].")]);
 }
 pub(crate) fn selected(request:&Value)->bool{
-    request["profile"]=="E07"&&matches!(request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["schema"].as_str(),Some(NARRATIVE|SCENE|EXPANDED|EXPANDED_SCENE|CONTRAST|CONTRAST_SCENE))
+    request["profile"]=="E07"&&matches!(request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["schema"].as_str(),Some(NARRATIVE|SCENE|EXPANDED|EXPANDED_SCENE|CONTRAST|CONTRAST_SCENE|ASSERTION|ASSERTION_SCENE))
 }
 pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let balance=contrasted(proof["schema"].as_str());let full=expanded(proof["schema"].as_str());let cross=proof["schema"]==SCENE||proof["schema"]==EXPANDED_SCENE||proof["schema"]==CONTRAST_SCENE;
+    let balance=contrasted(proof["schema"].as_str());let full=expanded(proof["schema"].as_str());let cross=proof["schema"]==SCENE||proof["schema"]==EXPANDED_SCENE||proof["schema"]==CONTRAST_SCENE||proof["schema"]==ASSERTION_SCENE;
     let narrative=proof["schema"]==NARRATIVE||proof["schema"]==EXPANDED||balance||cross;
     if !(narrative||proof["schema"]==LEGACY)||operative::field(proof,"account")?.parse::<crate::neutral::identity::NamespaceId>().is_err(){
         return Err("E_EVIDENCE: source-derived Writing course".into());
@@ -181,6 +237,10 @@ pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Valu
         role[2].extend([premise,statement,label.to_owned()]);
         role[3].extend([format!("{z} [inserted extra text]"),z.to_owned(),format!("[{a}] then [{z}]")]);
     }
+    let propositions=if asserted(proof["schema"].as_str()){
+        let groups=assertion_groups(rows,&contrast_base,b)?;
+        if groups.is_empty(){return Err("E_EVIDENCE: independently grounded explicit assertion contrasts unavailable".into())}groups
+    }else{BTreeMap::new()};
     if balance {
         for round in 0..3{for(i,(base,a,z))in contrast_base.iter().enumerate(){
             b.check()?;
@@ -192,7 +252,7 @@ pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Valu
                 _=>(if let Some(third)=third{format!("Complete span [{a}] precedes complete span [{third}].")}
                     else{format!("Complete span [{z}] precedes a later occurrence of complete span [{a}].")},"unknown")};
             role[0].extend(base[0].iter().cloned());role[1].extend(base[1].iter().cloned());
-            role[2].extend([premise,statement,label.to_owned()]);role[3].extend(base[3].iter().cloned());
+            role[2].extend(propositions.get(&i).map(|p|p.fields((round+i)%3)).unwrap_or_else(||[premise,statement,label.to_owned()]));role[3].extend(base[3].iter().cloned());
         }}
     }
     for (i,name) in ["language","narrative","continuity","revision"].iter().enumerate(){
@@ -208,6 +268,7 @@ pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Valu
             "unknownClaimsAndCommitmentMasked":true,"independentWorksEstablished":false});
         if cross{result["crossSceneRetentionExercises"]=json!(cross_scenes);}
         if balance{result["balancedEntailmentRecords"]=json!(rows.len()*3);result["judgeArgumentIndependentOfCreativePlan"]=json!(true);}
+        if asserted(proof["schema"].as_str()){result["explicitAssertionContrastGroups"]=json!(propositions.len());result["counterfactualPremisesAreExercises"]=json!(true);}
         return Ok(result)
     }
     Ok(json!({"originals":roots,"projections":projection,"authorRevision":false,"literaryTruth":false}))
@@ -222,10 +283,11 @@ pub(crate) fn admit(request:&Value,b:&mut Budget<'_>)->Result<()>{
     let study=&source["ownedAssets"]["initialWriting"];
     let boundary=study["declaredBoundaries"][0].as_str().unwrap_or("");
     let schema=source["libraryDerivedWriting"]["schema"].as_str();
-    if selected(request)!=(boundary.starts_with(BOUNDARY)||boundary.starts_with(SCENE_BOUNDARY)||boundary.starts_with(EXPANDED_BOUNDARY)||boundary.starts_with(EXPANDED_SCENE_BOUNDARY)||boundary.starts_with(CONTRAST_BOUNDARY)||boundary.starts_with(CONTRAST_SCENE_BOUNDARY))||
+    if selected(request)!=(boundary.starts_with(BOUNDARY)||boundary.starts_with(SCENE_BOUNDARY)||boundary.starts_with(EXPANDED_BOUNDARY)||boundary.starts_with(EXPANDED_SCENE_BOUNDARY)||boundary.starts_with(CONTRAST_BOUNDARY)||boundary.starts_with(CONTRAST_SCENE_BOUNDARY)||boundary.starts_with(ASSERTION_BOUNDARY)||boundary.starts_with(ASSERTION_SCENE_BOUNDARY))||
         (schema==Some(NARRATIVE)&&!boundary.starts_with(BOUNDARY))||(schema==Some(SCENE)&&!boundary.starts_with(SCENE_BOUNDARY))||
         (schema==Some(EXPANDED)&&!boundary.starts_with(EXPANDED_BOUNDARY))||(schema==Some(EXPANDED_SCENE)&&!boundary.starts_with(EXPANDED_SCENE_BOUNDARY))||
-        (schema==Some(CONTRAST)&&!boundary.starts_with(CONTRAST_BOUNDARY))||(schema==Some(CONTRAST_SCENE)&&!boundary.starts_with(CONTRAST_SCENE_BOUNDARY)){
+        (schema==Some(CONTRAST)&&!boundary.starts_with(CONTRAST_BOUNDARY))||(schema==Some(CONTRAST_SCENE)&&!boundary.starts_with(CONTRAST_SCENE_BOUNDARY))||
+        (schema==Some(ASSERTION)&&!boundary.starts_with(ASSERTION_BOUNDARY))||(schema==Some(ASSERTION_SCENE)&&!boundary.starts_with(ASSERTION_SCENE_BOUNDARY)){
         return Err("E_EVIDENCE: exact narrative study protocol".into())
     }
     if selected(request){
@@ -306,6 +368,48 @@ pub(crate) fn check_sample(request:&Value,ordinal:usize,sample:&Value,b:&mut Bud
 mod tests{
     use super::*;
     #[test]
+    fn independently_sourced_assertion_polarity_reconstructs_and_rejects_forged_truth()->Result<()>{
+        let earlier="The room is luxuriously and artistically furnished.";
+        let a="The sound of a piano is heard in the adjoining room.";
+        let z="The Garden is a mute Gospel.";let later="The Garden is a perpetual Gala.";
+        fn row(a:&str,z:&str)->Value{
+            let prefix=format!("{a} ");let mid=prefix.len()as u64;let end=mid+z.len()as u64;let root=hash(&format!("{prefix}{z}"));
+            json!({"source":{"originalSha256":root,"projectionSha256":root,"prefixStart":0,"targetStart":mid,"targetEnd":end,
+                "prefixSha256":hash(&prefix),"targetSha256":hash(z)},"prefix":prefix,"target":z,"first":a,"second":z,
+                "firstStart":0,"firstEnd":a.len(),"secondStart":mid,"secondEnd":end})
+        }
+        let proof=json!({"schema":ASSERTION,"account":"11111111-1111-4111-8111-111111111111","approval":"a".repeat(64),
+            "foundation":{"checkpointSha256":"b".repeat(64)},"rows":[row(earlier,a),row(z,later)]});
+        let expected=[
+            [a,"The sound of a piano is not heard in the adjoining room.","The Garden is heard in the adjoining room."],
+            ["The Garden is not a mute Gospel.",z,"The sound of a piano is not a mute Gospel."]];
+        let mut roles:[Vec<String>;4]=std::array::from_fn(|_|Vec::new());
+        let mut originals:Vec<[Vec<String>;4]>=Vec::new();
+        for(i,(first,second))in [(earlier,a),(z,later)].into_iter().enumerate(){
+            let mut fields=std::array::from_fn(|_|Vec::new());narrative_row(first,second,i,&mut fields,true);originals.push(fields);
+        }
+        for round in 0..3{for i in 0..2{let label=(round+i)%3;
+            roles[0].extend(originals[i][0].iter().cloned());roles[1].extend(originals[i][1].iter().cloned());roles[3].extend(originals[i][3].iter().cloned());
+            roles[2].extend([format!("Assume only this source-bound assertion for the exercise: {}",expected[i][0]),expected[i][label].to_owned(),["entailed","contradicted","unknown"][label].to_owned()]);
+        }}
+        let mut studies=json!({});for(i,name)in ["language","narrative","continuity","revision"].iter().enumerate(){studies[*name]=json!(roles[i].join("\n"));}
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000,read_bytes:10_000_000,memory_bytes:16<<20,output_bytes:10_000_000,depth:64,branches:100000},&cancel);
+        let qualified=verify(&proof,&studies,&mut b)?;assert_eq!(qualified["explicitAssertionContrastGroups"],2);assert_eq!(qualified["counterfactualPremisesAreExercises"],true);
+        let mut request=json!({"profile":"E07","proposal":{"architecture":{}},"samples":[]});
+        let arch=&mut request["proposal"]["architecture"];
+        arch["source"]=json!({"libraryDerivedWriting":proof,"ownedAssets":{"initialWriting":{"studies":studies,"declaredBoundaries":[ASSERTION_BOUNDARY]}}});
+        arch["programs"]=json!({"discourse-plan":{"inputs":{"brief_tokens":{"shape":[1,256]}}}});
+        let field=|literal:&str|{let mut bytes=vec![1];bytes.extend(token_bytes(literal));bytes.push(2);bytes.resize(256,0);json!({"shape":[1,256],"dtype":"int32","values":bytes})};
+        let sample=json!({"stage":"stage-6","fields":{"brief_tokens":field(&roles[2][0]),"plan_tokens":field(ENTAILMENT_ARGUMENT),"statement_tokens":field(&roles[2][1]),"truth":{"shape":[1],"dtype":"f32le","values":[0]}}});
+        let samples=request["samples"].as_array_mut().ok_or("test samples")?;
+        for stage in 0..7{for ordinal in 0..6{if stage==6&&ordinal==0{samples.push(sample.clone());}else{samples.push(json!({"stage":format!("stage-{stage}")}));}}}
+        assert_eq!(record_count(&request)?,6);admit(&request,&mut b)?;
+        let mut wrong=sample;wrong["fields"]["statement_tokens"]=field(expected[0][1]);assert!(check_sample(&request,0,&wrong,&mut b).is_err());
+        let mut forged=studies;forged["continuity"]=json!(roles[2].join("\n").replacen("entailed","unknown",1));
+        assert!(verify(&proof,&forged,&mut b).is_err());
+        assert!(assertion("The valve is open and hot.").is_none());Ok(())
+    }
+    #[test]
     fn balanced_source_pair_reconstructs_all_claims_without_plan_leakage()->Result<()>{
         let a="Le lac était calme.";let z="風が水面を渡った。";
         let mid=a.len()as u64;let end=mid+z.len()as u64;let root=hash(&format!("{a}{z}"));
@@ -327,7 +431,7 @@ mod tests{
         let limits=crate::operative::Limits{work:1<<20,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:1<<20,branches:1024,depth:32};
         let mut b=Budget::new(limits,&flag);
         let verified=verify(&proof,&studies,&mut b)?;assert_eq!(verified["balancedEntailmentRecords"],3);assert_eq!(verified["judgeArgumentIndependentOfCreativePlan"],true);
-        let request=json!({"profile":"E07","proposal":{"architecture":{"source":{"libraryDerivedWriting":proof,"ownedAssets":{"initialWriting":{"studies":studies}}},"programs":{"discourse-plan":{"inputs":{"brief_tokens":{"shape":[1,256]}}}}}});
+        let request=json!({"profile":"E07","proposal":{"architecture":{"source":{"libraryDerivedWriting":proof,"ownedAssets":{"initialWriting":{"studies":studies}}},"programs":{"discourse-plan":{"inputs":{"brief_tokens":{"shape":[1,256]}}}}}}});
         assert_eq!(record_count(&request)?,3);
         let field=|literal:&str|{let mut bytes=vec![1];bytes.extend(token_bytes(literal));bytes.push(2);bytes.resize(256,0);json!({"shape":[1,256],"dtype":"int32","values":bytes})};
         let mut sample=json!({"stage":"stage-6","fields":{"brief_tokens":field(&roles[2][6]),"plan_tokens":field(ENTAILMENT_ARGUMENT),"statement_tokens":field(&roles[2][7]),"truth":{"shape":[1],"dtype":"f32le","values":[2]}}});

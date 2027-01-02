@@ -48,5 +48,32 @@ class VocalAcousticAdmission(unittest.TestCase):
         model["calibrationCohorts"]["d"*64]["roots"]=["3"*64]
         with self.assertRaises(OwnedFault):fitted_acoustic_policy(value,evidence,{1})
 
+    def test_agreement_extension_requires_matched_coverage_nonregression_and_known_inventory(self):
+        value,evidence=self.fixture();model=value["model"]
+        model["roots"]["calibration"].append("9"*64);evidence.add("9"*64)
+        model["annotationRoots"]["calibration"].append("0"*64);evidence.add("0"*64)
+        model["acousticMetric"]={"policy":"asterion.voice-within-class-acoustic-covariance/1"}
+        model["metricSelection"]={"policy":"matched-independent-calibration-coverage/1","usesValidationForSelection":False}
+        metric={"accepted":100,"precisionLower95":0.91,"correct":95}
+        model["calibrationCohorts"]={"d"*64:{"roots":["2"*64],"metrics":copy.copy(metric)},"e"*64:{"roots":["9"*64],"metrics":copy.copy(metric)}}
+        for proof in model["validationCohorts"].values():proof["metrics"]["correct"]=97
+        model["matchedBaselineValidation"]={"policy":"matched-held-cohort-acoustic-metric-comparison/1","baseline":"scaled-euclidean",
+            "replacesPreviouslySignedObserver":False,"claimsUniversalImprovement":False,"cohorts":copy.deepcopy(model["validationCohorts"])}
+        model["threshold"]=0.2
+        extension={"policy":"asterion.voice-acoustic-calibrated-agreement-coverage/1","requiresBlindGeometryAgreement":True,
+            "preservesPreviouslyAcceptedRegions":True,"rules":[{"phone":1,"minimumMargin":0.1}]}
+        before=copy.deepcopy(model["validationCohorts"])
+        before["a"*64]["metrics"]["correct"]=96
+        model["agreementCoverage"]=extension
+        model["agreementCoverageComparison"]={"policy":"matched-held-acoustic-coverage-comparison/1","candidate":extension,"candidateAccepted":True,
+            "preservesPreviouslyAcceptedRegions":True,"claimsUniversalImprovement":False,"replacesPreviouslySignedObserver":False,
+            "candidateCalibration":model["calibrationCohorts"],"candidateValidation":model["validationCohorts"],"previousValidation":before}
+        self.assertIs(fitted_acoustic_policy(value,evidence,{1}),value)
+        before["b"*64]["metrics"]["correct"]=98
+        with self.assertRaises(OwnedFault):fitted_acoustic_policy(value,evidence,{1})
+        before["b"*64]["metrics"]["correct"]=97
+        extension["rules"][0]["phone"]=15
+        with self.assertRaises(OwnedFault):fitted_acoustic_policy(value,evidence,{1})
+
 
 if __name__=="__main__":unittest.main()

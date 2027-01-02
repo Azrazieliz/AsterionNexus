@@ -95,6 +95,38 @@ def fitted_acoustic_policy(value,evidence,phones):
             members.extend(roster)
         if len(set(members))!=len(members) or set(members)!=set(roots["calibration"]):
             raise OwnedFault("unavailable_alignment_calibration","Exact calibration cohort roster required for learned acoustic geometry")
+    if model.get("agreementCoverage") is not None:
+        coverage=model["agreementCoverage"]
+        proof=model.get("agreementCoverageComparison")
+        if (model.get("acousticMetric") is None or not isinstance(coverage,dict) or
+                coverage.get("policy")!="asterion.voice-acoustic-calibrated-agreement-coverage/1" or
+                coverage.get("requiresBlindGeometryAgreement") is not True or coverage.get("preservesPreviouslyAcceptedRegions") is not True or
+                not isinstance(proof,dict) or proof.get("policy")!="matched-held-acoustic-coverage-comparison/1" or
+                proof.get("candidateAccepted") is not True or proof.get("candidate")!=coverage or
+                proof.get("preservesPreviouslyAcceptedRegions") is not True or proof.get("claimsUniversalImprovement") is not False or
+                proof.get("replacesPreviouslySignedObserver") is not False or
+                proof.get("candidateCalibration")!=model.get("calibrationCohorts") or proof.get("candidateValidation")!=cohorts):
+            raise OwnedFault("unavailable_alignment_calibration","Acoustic coverage extension must preserve the matched prior acceptance law")
+        rules=coverage.get("rules");used=set();threshold=model.get("threshold")
+        if not isinstance(rules,list) or not rules or type(threshold) not in (int,float) or not isfinite(threshold):
+            raise OwnedFault("unavailable_alignment_calibration","Invalid learned agreement coverage roster")
+        for row in rules:
+            if (not isinstance(row,dict) or type(row.get("phone")) is not int or row["phone"] not in phones or row["phone"] in used or
+                    type(row.get("minimumMargin")) not in (int,float) or not isfinite(row["minimumMargin"]) or not 0<row["minimumMargin"]<threshold):
+                raise OwnedFault("unavailable_alignment_calibration","Acoustic coverage must use the exact learned phonetic inventory")
+            used.add(row["phone"])
+        earlier=proof.get("previousValidation")
+        if not isinstance(earlier,dict) or set(earlier)!=set(cohorts):
+            raise OwnedFault("unavailable_alignment_calibration","Acoustic coverage has no matched previous validation population")
+        improves=False
+        for cohort,previous in earlier.items():
+            if not isinstance(previous,dict) or previous.get("roots")!=cohorts[cohort].get("roots"):
+                raise OwnedFault("unavailable_alignment_calibration","Changed acoustic coverage validation roots")
+            a=previous.get("metrics",{}).get("correct");z=cohorts[cohort]["metrics"].get("correct")
+            if type(a) is not int or type(z) is not int or a<0 or z<a:
+                raise OwnedFault("unavailable_alignment_calibration","Acoustic agreement coverage may not erase independently retained observations")
+            improves|=z>a
+        if not improves:raise OwnedFault("unavailable_alignment_calibration","Acoustic agreement coverage has no independently held improvement")
     examples=model.get("examples")
     if not isinstance(examples,list) or not examples or any(not isinstance(row,dict) or type(row.get("phone")) is not int or row["phone"] not in phones for row in examples):
         raise OwnedFault("unavailable_alignment_calibration","Acoustic observer phone identities must match the signed owner inventory")
