@@ -35,6 +35,7 @@ internal object NexusSourceTrainingRecovery{
         return changed
     }
     internal fun sourceScheduled(c:Context,profile:String):Boolean{
+        if(profile in setOf("E01","E02"))return NexusInitialVisualCourse.sourceScheduled(c,profile)
         if(profile !in setOf("E03","E04","E06","E07"))return false
         val exact=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return false
         val account=exact.account

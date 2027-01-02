@@ -254,15 +254,23 @@ internal object NexusCorpusEvidence {
             P.sha.matches(test)&&P.sha.matches(approval))
         retainLaboratoryOriginal(c,item,work,test,approval,origin,signal)
     }
+    @Synchronized internal fun retainLaboratoryVisual(c:Context,item:NexusRegistry.Item,work:String,family:String,descriptor:JSONObject,test:String,
+        approval:String,signal:android.os.CancellationSignal){
+        require(item.sourceKind==NexusNeutralVisualDataset.KIND&&P.sha.matches(test)&&P.sha.matches(approval))
+        val expected=NexusNeutralVisualDataset.sources(c,descriptor.getString("profile")).single{it.sha==item.sha256}
+        require(P.same(expected.wire(),descriptor)&&work==expected.workGroup()&&family==expected.familyGroup()&&item.length==expected.bytes)
+        retainLaboratoryOriginal(c,item,work,test,approval,"independent-public-visual-original",signal,
+            listOf(family),JSONObject().put("publicOriginal",descriptor).put("independentDecodeExtent",test))
+    }
     private fun retainLaboratoryOriginal(c:Context,item:NexusRegistry.Item,work:String,test:String,
-        approval:String,origin:String,signal:android.os.CancellationSignal){
+        approval:String,origin:String,signal:android.os.CancellationSignal,extraGroups:List<String> = emptyList(),extraProvenance:JSONObject?=null){
         signal.throwIfCanceled()
         require(NexusRegistry(c).verifyOriginal(item))
         val id=NexusRegisteredSource.id(item.locationId);val rev=NexusRegisteredSource.revision(item.locationId,item.sha256,item.length)
         val row=JSONObject().put("assetId",id).put("assetRevision",rev).put("originalSha256",item.sha256)
             .put("provenance",JSONObject().put("sourceWork",work).put("origin",origin).put("independentStructuralTest",test)
-                .put("artisticAcceptance",false))
-            .put("groups",JSONArray().put(work))
+                .put("artisticAcceptance",false).also{value->extraProvenance?.keys()?.forEach{field->value.put(field,extraProvenance.get(field))}})
+            .put("groups",JSONArray(listOf(work)+extraGroups))
             .put("memoryRights",JSONObject().put("remember",true).put("learn",true).put("rightsReceipt",approval))
         val value=validate(row)
         Store(c).use{store->
@@ -277,6 +285,8 @@ internal object NexusCorpusEvidence {
                     require(prior.optJSONObject("memoryRights")?.optBoolean("learn")==true){
                         "This original does not have learning authority in its retained evidence."
                     }
+                    if(extraProvenance!=null)require(P.same(prior.getJSONObject("provenance"),value.getJSONObject("provenance"))&&
+                        P.canonical(prior.getJSONArray("groups"))==P.canonical(value.getJSONArray("groups"))){"The public source provenance changed; retained evidence was not replaced."}
                 }else{
                     val assertion=db.rawQuery("SELECT revision FROM evidence_epoch",null).use{r->require(r.moveToFirst());Math.addExact(r.getLong(0),1)}
                     val importId="lab-"+P.digest(row)

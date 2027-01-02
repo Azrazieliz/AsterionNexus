@@ -904,6 +904,49 @@ internal object NexusArtworkPartitions {
         }}
     }
 
+    data class NeutralVisualProgress(val message:String,val bindings:Map<String,JSONObject>?=null)
+    /** Public source groups are independently retained before any optimizer.
+     * The exact source-only selection filters every other registry original;
+     * general source-relation and duplicate checks remain mandatory. */
+    @Synchronized fun advanceNeutralVisual(c:Context,parentJob:JSONObject,signal:CancellationSignal):NeutralVisualProgress{
+        val population=parentJob.getJSONObject("neutralVisualPopulation")
+        require(parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole")&&NexusNeutralVisualDataset.matches(c,population))
+        val scope=NexusNativePreparation.requireLiveConnection(c,parentJob,true);require(scope.kind=="registry-all")
+        val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        val selection=NexusNeutralVisualDataset.selection(population)
+        fun bindings(planId:String)=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&
+            row.optString("state")=="prepared"&&row.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.optString("plan")==planId}
+            .associate{row->row.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(row)}.also{require(it.keys==roles.toSet())}
+        NexusNativeHost.initialize(c)
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
+            val parent=store.requireObservedAdmission(client,inventory,snapshot)
+            retained(c,parentJob,null,selection)?.let{frontiers->audit(c,client,store,frontiers,signal)
+                return NeutralVisualProgress("Public independent visual sources retained",bindings(frontiers.getJSONObject("construction").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")))}
+            val plan=build(c,store,inventory,snapshot,parent,null,selection,signal)
+            if(plan.phase<5)return NeutralVisualProgress("Grouping independently authored public visual originals")
+            current(c,plan);val targets=JSONObject()
+            try{for(role in roles){signal.throwIfCanceled();targets.put(role,NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,plan.requests.getString(role),null).getString("id"))}}
+            catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return NeutralVisualProgress("Retaining independent public visual partitions");throw e}
+            val admission=Database(c).use{helper->val db=helper.readableDatabase
+                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,null,selection,{asset->
+                    db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{q->require(q.moveToFirst());q.getString(0)}
+                },null,64,8,signal)}
+            if(!admission.getBoolean("complete"))return NeutralVisualProgress("Admitting the exact public visual populations")
+            current(c,plan);val frontiers=JSONObject()
+            for(role in roles){val selected=admission.getJSONObject("roles").getJSONObject(role)
+                require(selected.getLong("count")>0){"No independent public $role original is available; no visual learning granted."}
+                frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",plan.requests.getString(role)).put("snapshotId",targets.getString(role))
+                    .put("admission",selected).put("complete",true).put("stage","selection-admitted"))}
+            audit(c,client,store,frontiers,signal);current(c,plan)
+            Database(c).use{helper->val db=helper.writableDatabase;transaction(db){
+                val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND h.role<>c.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
+                require(!conflict);db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))
+            }}
+            NexusNativePreparation.retainArtworkPartitions(c,parentJob,plan.id,frontiers,visualLab=true)
+            return NeutralVisualProgress("Independent public visual partitions ready",bindings(plan.id))
+        }}
+    }
+
     /** A bounded activation advances actual metadata, no image pixels are
      * read again and no learning starts. Evaluation remains independently
      * audited by the already existing native acquisition gate. */

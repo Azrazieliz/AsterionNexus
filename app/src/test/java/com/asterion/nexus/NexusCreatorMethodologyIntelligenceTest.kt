@@ -74,6 +74,10 @@ class NexusCreatorMethodologyIntelligenceTest {
         val auth=NexusCreatorApproval.read(lesson.envelope(keys.public.encoded,signature),owner,recipe.start,NexusLocalCreatorGenesis.envelopeCapacity())
         val pin=NexusCreatorIntake.inspect(lesson.media,auth)
         val request=NexusCreatorIntake.request(File(assets,graph.asset).readBytes(),lesson.media,auth,pin)
+        // Match ordinary production's signed resource-derived numerical
+        // allowance. Host evidence uses reference CPU, not a fictional phone
+        // accelerator or the obsolete 16B unconfigured compatibility cap.
+        if(!held)NexusLearningExperiment.ensureTextCapacityWork(request,false)
         NexusFullAcquisition.admit(request,checkNotNull(NexusFullAcquisition.route("E09")),pin.job,false,pin.binding)
         return request
     }

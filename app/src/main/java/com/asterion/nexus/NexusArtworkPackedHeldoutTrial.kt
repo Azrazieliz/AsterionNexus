@@ -41,8 +41,10 @@ internal object NexusArtworkPackedHeldoutTrial {
             row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")!=true)return
         val old=status(c,id)?.optString("state")
         if(old=="complete"||old=="blocked"&&!retry)return
+        val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+        if(row.has("localLab"))constraints.setRequiresCharging(true).setRequiresDeviceIdle(true)else constraints.setRequiredNetworkType(NetworkType.CONNECTED)
         val work=OneTimeWorkRequestBuilder<NexusArtworkPackedHeldoutTrialWorker>().setInputData(workDataOf("job" to id))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            .setConstraints(constraints.build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-artwork-packed-heldout-$id",ExistingWorkPolicy.KEEP,work)
     }
     private fun sha(bytes:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -54,17 +56,18 @@ internal object NexusArtworkPackedHeldoutTrial {
         val target=AtomicFile(file);val out=target.startWrite()
         try{out.write(bytes);target.finishWrite(out)}catch(e:Throwable){target.failWrite(out);throw e}
     }
-    private data class Grid(val w:Int,val h:Int,val head:String,val scale:Int,val channels:Int,val route:Set<String>)
-    private fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,route:Set<String>,head:String?=null):Grid{
+    private data class Grid(val w:Int,val h:Int,val head:String,val scale:Int,val channels:Int,val route:Set<String>,val packed:Boolean)
+    private fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,route:Set<String>,head:String?=null,allowBase:Boolean=false):Grid{
         val q=JSONObject().put("method","nativeCanvas").put("mode","inspect").put("expected",pin.revision)
             .put("artworkStudio",true).put("artworkPackedSpecialistCatalog",true).put("maximumWireBytes",4L*1024*1024)
         head?.let{q.put("artworkHead",it)}
         val row=JSONObject(native.request(q.toString()))
-        require(row.getString("revision")==pin.revision&&row.getBoolean("artworkPackedTextureDetail"))
+        val packed=row.optBoolean("artworkPackedTextureDetail")
+        require(row.getString("revision")==pin.revision&&(packed||allowBase&&row.optBoolean("artworkTextureCodec")))
         val roster=row.optJSONObject("artworkPackedSpecialistCatalog")?.getJSONArray("declared")
         val available=if(roster==null)emptySet() else (0 until roster.length()).map{roster.getString(it)}.toSet()
         require(available.containsAll(route)){"The exact compared texture specialist is not supported on both editions"}
-        return Grid(row.getInt("width"),row.getInt("height"),row.getString("artworkHead"),row.getInt("artworkTextureScale"),row.getInt("channels"),route)
+        return Grid(row.getInt("width"),row.getInt("height"),row.getString("artworkHead"),row.getInt("artworkTextureScale"),row.getInt("channels"),route,packed)
     }
     private data class Source(val key:String,val proof:JSONObject,val reference:ByteArray,val condition:ByteArray)
     @Suppress("DEPRECATION")
@@ -89,32 +92,33 @@ internal object NexusArtworkPackedHeldoutTrial {
             return JSONObject().put("originalWidth",w).put("originalHeight",h).put("x",x).put("y",y).put("validWidth",actualW).put("validHeight",actualH) to data
         }finally{decoder.recycle()}
     }
-    private fun sources(c:Context,g:NexusNativeAcquisition.Grant,grid:Grid,signal:CancellationSignal):List<Source>{
-        val binding=g.evaluationBindings.getJSONObject("sealed").getJSONObject("artwork")
+    private fun sources(c:Context,g:NexusNativeAcquisition.Grant,grid:Grid,signal:CancellationSignal,partition:String="sealed",limit:Int?=2):List<Source>{
+        require(partition in setOf("sealed","development"))
+        val binding=g.evaluationBindings.getJSONObject(partition).getJSONObject("artwork")
         val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
         val selection=binding.getString("selectionDigest")
         val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")));NexusNativePreparation.requireLiveConnection(c,record,true)
         return NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
             val observed=store.requireObservedAdmission(client,inventory,snapshot)
             require(observed.getString("digest")==selection&&observed.getString("revision")==binding.getString("snapshotRevision")&&
-                observed.getLong("count")==binding.getLong("selectionCount")&&observed.getJSONObject("artworkPartition").getString("role")=="sealed")
+                observed.getLong("count")==binding.getLong("selectionCount")&&observed.getJSONObject("artworkPartition").getString("role")==partition)
             val count=binding.getLong("selectionCount");require(count>0)
             val start=p.digest("$selection/native-packed-heldout").take(15).toLong(16)%count
             val used=mutableSetOf<String>();val out=mutableListOf<Source>()
             var searched=0L
-            while(searched<count&&out.size<2){
+            while(searched<count&&(limit==null||out.size<limit)){
                 signal.throwIfCanceled();val ordinal=if(searched<count-start)start+searched else searched-(count-start);searched++
                 val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
                 val originalSha=asset.getString("originalSha256");val size=asset.getLong("originalBytes")
                 require(p.sha.matches(originalSha)&&size>0)
                 if(!used.add(originalSha))continue
-                val key=p.digest("$SCHEMA/$originalSha/$size/${grid.w}/${grid.h}/${grid.scale}")
+                val key=p.digest("$SCHEMA/$originalSha/$size/${grid.w}/${grid.h}/${grid.scale}"+(if(partition=="sealed")"" else "/$partition"))
                 val dir=directory(c,key);val sourceFile=File(dir,"reference.rgba");val proofFile=AtomicFile(File(dir,"source.signed"))
                 val bytes=Math.multiplyExact(Math.multiplyExact(grid.w,grid.h),4)
                 val old=NexusPhoneReview.load(proofFile)
                 val (proof,ref)=if(old!=null){
                     require(old.getString("key")==key&&old.getString("originalSha256")==originalSha&&old.getLong("originalBytes")==size&&
-                        old.getInt("gridWidth")==grid.w&&old.getInt("gridHeight")==grid.h&&old.getString("partition")=="sealed")
+                        old.getInt("gridWidth")==grid.w&&old.getInt("gridHeight")==grid.h&&old.getString("partition")==partition)
                     old to checkedBytes(sourceFile,bytes,old.getString("referenceSha256"),signal)
                 }else{
                     require(size<=NexusPhoneBudget.spendable(c.cacheDir))
@@ -131,7 +135,7 @@ internal object NexusArtworkPackedHeldoutTrial {
                             require(received==size&&p.hex(digest.digest())==originalSha);original.checkLive()
                         }
                         val (extent,data)=sample(c,tmp,grid,originalSha,signal)
-                        val proof=extent.put("schema",SCHEMA).put("key",key).put("partition","sealed").put("selectionDigest",selection).put("ordinal",ordinal)
+                        val proof=extent.put("schema",SCHEMA).put("key",key).put("partition",partition).put("selectionDigest",selection).put("ordinal",ordinal)
                             .put("originalSha256",originalSha).put("originalBytes",size).put("referenceSha256",sha(data)).put("gridWidth",grid.w).put("gridHeight",grid.h)
                         atomic(sourceFile,data);NexusPhoneReview.save(proofFile,proof);proof to data
                     }finally{tmp.delete()}
@@ -158,6 +162,7 @@ internal object NexusArtworkPackedHeldoutTrial {
         val scope=JSONObject().put("schema",SCHEMA).put("producer",pin.sha).put("revision",pin.revision).put("source",source.key)
             .put("condition",source.proof.getString("conditionSha256")).put("reference",source.proof.getString("referenceSha256"))
             .put("seed",seed).put("head",grid.head).put("channels",grid.channels).put("route",JSONArray(grid.route.sorted()))
+            .also{if(!grid.packed)it.put("nativeBaseTextureCodec",true)}
         val key=p.digest(scope);val file=AtomicFile(File(directory(c,source.key),"$key.arm.signed"))
         NexusPhoneReview.load(file)?.let{cached->
             require(p.same(cached.getJSONObject("scope"),scope)&&p.sha.matches(cached.getString("rasterSha256")))
@@ -166,23 +171,58 @@ internal object NexusArtworkPackedHeldoutTrial {
         signal.throwIfCanceled()
         val q=JSONObject().put("method","nativeCanvas").put("mode","refine").put("expected",pin.revision)
             .put("artworkStudio",true).put("artworkHead",grid.head).put("maximumWireBytes",4L*1024*1024)
-            .put("artworkPhase","enhancement").put("artworkCompositor","coverage-native/2").put("artworkTextureCodec",true).put("artworkTexturePacked",true)
-            .put("artworkTextureSpecialists",JSONArray(grid.route.sorted())).put("width",grid.w).put("height",grid.h).put("x",0).put("y",0)
+            .put("artworkPhase","enhancement").put("artworkCompositor","coverage-native/2").put("artworkTextureCodec",true)
+            .also{if(grid.packed)it.put("artworkTexturePacked",true).put("artworkTextureSpecialists",JSONArray(grid.route.sorted()))}.put("width",grid.w).put("height",grid.h).put("x",0).put("y",0)
             .put("seed",seed).put("instruction","Refine the coarse original artwork.").put("knowledge",JSONArray()).put("rgba",p.hex(source.condition))
         val r=JSONObject(native.request(q.toString()))
         require(r.getString("revision")==pin.revision&&r.getString("artworkHead")==grid.head&&r.getInt("width")==grid.w&&r.getInt("height")==grid.h&&
-            r.getBoolean("artworkTextureCodec")&&r.getBoolean("artworkTexturePacked")&&r.getInt("artworkSteps")==0)
-        val route=r.getJSONObject("artworkTextureSpecialistRouting");val active=route.getJSONArray("active")
-        require(route.getString("schema")=="asterion.explicit-specialist-route/1"&&(0 until active.length()).map{active.getString(it)}.toSet()==grid.route)
+            r.getBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==grid.packed&&r.getInt("artworkSteps")==0)
+        if(grid.packed){val route=r.getJSONObject("artworkTextureSpecialistRouting");val active=route.getJSONArray("active")
+            require(route.getString("schema")=="asterion.explicit-specialist-route/1"&&(0 until active.length()).map{active.getString(it)}.toSet()==grid.route)}
         val hex=r.getString("rgba");require(hex.length==source.reference.size*2)
         val output=ByteArray(source.reference.size){i->hex.substring(i*2,i*2+2).toInt(16).toByte()}
         val metrics=NexusArtworkPackedHeldoutMetrics.measure(source.reference,output,grid.w,grid.h,source.proof.getInt("validWidth"),source.proof.getInt("validHeight"),signal::throwIfCanceled)
         return JSONObject().put("scope",scope).put("metrics",metrics).put("rasterSha256",sha(output)).put("measurementCacheReused",false).also{NexusPhoneReview.save(file,it)}
     }
+    /** A first acquired visualization has no trained incumbent. Evaluate
+     * the real signed native reconstruction, without fine target pixels,
+     * against an independent area-reduced baseline on all public held works.
+     * This tests only a local reconstruction capability; an artistic, semantic
+     * or canonical identity qualification cannot be inferred. */
+    private fun neutral(c:Context,id:String,row:JSONObject,g:NexusNativeAcquisition.Grant,signal:CancellationSignal){
+        val stored=NexusArtworkTrainingSetup.stored(c,android.net.Uri.parse(row.getString("grantUri")).pathSegments.first())
+        val identity=stored.getJSONObject("identity")
+        require(identity.getString("neutralVisualCorpus")==NexusNeutralVisualDataset.SHA&&identity.getString("lab")==row.getString("localLab"))
+        val opener=NexusArtworkPrivateReview.open(c,id,signal)
+        save(c,id,"running","Testing the acquired native visual reconstruction on independent public originals")
+        val observed=NexusArtworkPrivateReview.read(c,opener,signal){native->
+            val grid=inspect(native,opener.pin,emptySet(),allowBase=true)
+            val all=listOf("development","sealed").flatMap{partition->sources(c,g,grid,signal,partition,limit=null)}
+            require(all.map{it.proof.getString("partition")}.toSet()==setOf("development","sealed")&&all.distinctBy{it.proof.getString("originalSha256")}.size==all.size)
+            val rows=JSONArray();var improved=true
+            for(source in all){signal.throwIfCanceled()
+                val baseline=NexusArtworkPackedHeldoutMetrics.measure(source.reference,source.condition,grid.w,grid.h,
+                    source.proof.getInt("validWidth"),source.proof.getInt("validHeight"),signal::throwIfCanceled)
+                val after=arm(c,opener.pin,grid,source,native,signal)
+                val comparison=NexusArtworkPackedHeldoutMetrics.compare(baseline,after.getJSONObject("metrics"))
+                rows.put(JSONObject().put("source",source.proof).put("before",baseline).put("after",after).put("change",comparison))
+                improved=improved&&comparison.getBoolean("clearlyBetter")
+            }
+            JSONObject().put("schema","nexus.initial-public-visual-observation/1").put("candidate",opener.pin.sha).put("revision",opener.pin.revision)
+                .put("corpusSha256",NexusNeutralVisualDataset.SHA).put("observations",rows).put("nativePackedTexture",grid.packed)
+                .put("localReconstructionNonRegression",improved).put("baseline","area-reduced-bilinear-original")
+                .put("generalArtisticQualityEstablished",false).put("semanticIdentityEstablished",false).put("activationAuthorized",false)
+        }
+        NexusArtworkPrivateReview.requireSame(c,opener,signal)
+        save(c,id,"complete",if(observed.getBoolean("localReconstructionNonRegression"))"Independent public-image reconstruction improved; general artistic quality remains unqualified."
+            else "Independent public-image reconstruction did not surpass the simple baseline on every held work. Candidate retained privately.",observed)
+    }
+
     fun run(c:Context,id:String,signal:CancellationSignal){
         if(status(c,id)?.optString("state")=="complete")return
         try{
             val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,id));val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+            if(row.has("localLab")&&g.sourceProfile in setOf("E01","E02")){neutral(c,id,row,g,signal);return}
             if(g.configuration.optJSONObject("artworkLocalizedReplay")?.optString("focus")!=FOCUS){
                 save(c,id,"complete","This is not a packed corrective course; ordinary independent qualification remains required.");return
             }

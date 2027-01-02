@@ -218,7 +218,7 @@ internal object NexusArtworkLearning {
     fun pendingCandidate(c:Context,profile:String="E01"):PendingCandidate?{
         val accepted=runCatching{NexusIntegratedExecutables.acceptedCorpusHead(c,profile)?.sha}.getOrNull()
         return NexusNativeAcquisitionJobs.records(c).asSequence()
-        .filter{it.optString("targetDerivative")==profile&&it.optString("state")=="boundary"&&it.has("materialization")}
+        .filter{it.optString("targetDerivative")==profile&&it.optString("state")=="boundary"&&it.has("materialization")&&!it.has("localLab")}
         .sortedByDescending{it.optLong("updated")}.mapNotNull{row->
             val receipt=row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?:return@mapNotNull null
             if(receipt.optString("protocol")!="nexus-private-acquired-candidate/1"||receipt.opt("signedCandidateReopened")!=true||
@@ -331,7 +331,11 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             // full native jobs already continue through their own journal.
             val active=NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("targetDerivative")==profile&&
                 it.optString("state") in setOf("queued","running","waiting")}
-            if(active!=null){NexusArtworkLearning.consumeTrain(c,profile);update(
+            if(active!=null&&active.has("localLab")&&NexusArtworkTrainingSetup.hasStandingSourceConsent(c,source,profile)){
+                // A source-approved owner course takes precedence over the
+                // neutral public cold-start experiment; retain its journal.
+                NexusNativeAcquisitionJobs.pause(c,active.getString("id"))
+            }else if(active!=null){NexusArtworkLearning.consumeTrain(c,profile);update(
                 NexusNativeAdvancePolicy.initializationText(active.optJSONObject("receipt"))?:"Training from Library");return Result.success()}
             if(NexusArtworkLearning.finishManualIfIdle(c,profile))return Result.success()
             // Only the exact owner-accepted Artwork edition can qualify its
@@ -378,7 +382,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             if(prepared.isEmpty()&&exactScope!=null&&exactCatalogue!=null){
                 // A manual stop is not a request for another competing run.
-                val paused=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("state")=="paused"}
+                val paused=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("state")=="paused"&&!it.has("localLab")}
                 if(!paused||NexusArtworkLearning.explicitTrain(c,profile)){
                     when(NexusArtworkTrainingSetup.advance(c,exactScope,exactCatalogue,signal,profile)){
                         NexusArtworkTrainingSetup.State.PREPARED->{

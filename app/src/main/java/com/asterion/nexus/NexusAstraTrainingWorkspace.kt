@@ -107,8 +107,8 @@ internal object NexusAstraTrainingState {
         // The local study may have a native child. Do not mistake unrelated
         // Library training for that selected independent course.
         val job=if(local)lab?.optString("nativeJob")?.takeIf{it.isNotBlank()}?.let{NexusNativeAcquisitionJobs.read(c,it)}
-            else rows.firstOrNull{it.optString("state") in setOf("running","queued","waiting","paused","blocked")}
-                ?:rows.firstOrNull()
+            else rows.filterNot{it.has("localLab")}.let{ordinary->ordinary.firstOrNull{it.optString("state") in setOf("running","queued","waiting","paused","blocked")}
+                ?:ordinary.firstOrNull()}
         val receipt=job?.optJSONObject("receipt")
         val sourceStatus=when{
             local->lab?.optString("message") to (lab?.optString("phase") in setOf("queued","preparing","learning","testing"))

@@ -27,6 +27,12 @@ internal object NexusCreatorTaxonomyLessons {
                 is String->row.put("kind","string").put("value",value)
                 is Boolean->row.put("kind","boolean").put("value",value)
                 is Int,is Long->row.put("kind","integer").put("value",value)
+                is java.math.BigInteger->{
+                    // serde's exact native integer wire is signed i64 or
+                    // unsigned u64. Never silently round a wider integer.
+                    require(value.bitLength()<=if(value.signum()<0)63 else 64)
+                    row.put("kind","integer").put("value",value)
+                }
                 is Number->row.put("kind","number").put("value",value)
                 else->error("Unknown exact taxonomy semantic scalar")
             }
@@ -50,6 +56,13 @@ internal object NexusCreatorTaxonomyLessons {
             put("nativeKernels",JSONArray()).put("observedMechanisms",JSONArray())
             put("task",JSONObject().put("objective",objective).put("evidence",JSONArray().put(evidence)))
         }
+    }
+
+    /** Vary which independent reserved family is observed across courses.
+     * Course IDs decide ordering without reading outcomes or target values. */
+    internal fun independentOrder(keys:List<String>,selectionKey:String):List<String>{
+        require(selectionKey.isNotBlank()&&keys.distinct()==keys&&keys.none(String::isBlank))
+        return keys.sortedWith(compareBy<String>{p.digest("creator-independent-family-order/1:$selectionKey:$it")}.thenBy{it})
     }
 
     internal fun pair(pin:NexusPrivateReviewSource.Binding,family:JSONObject,entry:JSONObject,parents:List<JSONObject>):JSONObject?{
@@ -105,7 +118,8 @@ internal object NexusCreatorTaxonomyLessons {
             .put("proposedTerm",semantic).put("canonicalWrite",false).put("canonicalIdentityAllocated",false)))
         for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())
         for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())
-        val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context).put("tree",tree("K07",proposal)).toString()
+        val raw=NexusSymbolicRequest.value(JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context)
+            .put("tree",tree("K07",proposal))).toString(Charsets.UTF_8)
         return NexusCreatorFullPair.wrap(raw,source,work,p.digest(receipt)).put("taxonomyStudyReceipt",receipt)
     }
 
@@ -124,7 +138,7 @@ internal object NexusCreatorTaxonomyLessons {
 
     private fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,held:Boolean,
                        excludedSources:Set<String>,excludedWorks:Set<String>,excluded:(String)->Boolean,
-                       fits:((JSONObject)->Boolean)?):JSONObject?=NexusKnowledgeQuestions.creatorTaxonomyStudy(c,pin,s){native->
+                       fits:((JSONObject)->Boolean)?,holdoutSelection:String?=null):JSONObject?=NexusKnowledgeQuestions.creatorTaxonomyStudy(c,pin,s){native->
         val defs=call(native,pin,"creator-study-families",s).getJSONArray("entries")
         val families=(0 until defs.length()).map(defs::getJSONObject).filter{row->
             row.optString("state")=="active"&&row.optJSONObject("definition")?.optString("kind")=="tag"&&row.optLong("count")>0
@@ -137,7 +151,12 @@ internal object NexusCreatorTaxonomyLessons {
         // if more entries later arrive in the current catalog.
         fun reserved(family:JSONObject)=p.digest("creator-taxonomy-reserved/1:"+family.getString("canonicalNamespace")).first() in "0123"
         if(families.none(::reserved)||families.all(::reserved))return@creatorTaxonomyStudy null
-        for(family in families.filter{reserved(it)==held}){
+        val selectedFamilies=families.filter{reserved(it)==held}
+        val ordered=if(held&&holdoutSelection!=null){
+            val byCode=selectedFamilies.associateBy{it.getString("canonicalNamespace")}
+            independentOrder(byCode.keys.toList(),holdoutSelection).map(byCode::getValue)
+        }else selectedFamilies
+        for(family in ordered){
             val code=family.getString("canonicalNamespace")
             var cursor:JSONObject?=null
             do{
@@ -213,13 +232,13 @@ internal object NexusCreatorTaxonomyLessons {
     }
 
     fun heldout(c:Context,s:CancellationSignal,training:JSONObject,excludedSources:Set<String> = emptySet(),
-                excludedWorks:Set<String> = emptySet()):JSONObject?{
+                excludedWorks:Set<String> = emptySet(),selectionKey:String=training.getString("sourceSha256")):JSONObject?{
         val proof=training.getJSONObject("taxonomyStudyReceipt")
         require(proof.getString("schema")==SCHEMA&&p.digest(proof)==training.getString("receiptSha256"))
         val row=NexusK07Transfer.resolve(c,proof.getString("namespace"),proof.getString("fileSha256"))
         val pin=NexusFirstFiles.binding(row)
         require(pin.revision==proof.getString("revision"))
         return choose(c,pin,s,true,excludedSources+training.getString("sourceSha256"),
-            excludedWorks+training.getString("workSha256"),{false},null)
+            excludedWorks+training.getString("workSha256"),{false},null,selectionKey)
     }
 }

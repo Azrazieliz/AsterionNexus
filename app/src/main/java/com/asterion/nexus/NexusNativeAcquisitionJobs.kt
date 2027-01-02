@@ -142,9 +142,11 @@ internal object NexusNativeAcquisitionJobs {
     }
     internal fun workerName(id:String,generation:Long)="nexus-native-continuation:$id:$generation"
     private fun schedule(c:Context,j:JSONObject,replaceWaiting:Boolean=false){
+        val constraints=Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true)
+        if(j.has("localLab")&&j.optString("targetDerivative") in setOf("E01","E02"))constraints.setRequiresCharging(true).setRequiresDeviceIdle(true)
         val request=OneTimeWorkRequestBuilder<NexusNativeAcquisitionWorker>()
             .setInputData(workDataOf("id" to j.getString("id"),"generation" to j.getLong("generation")))
-            .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build())
+            .setConstraints(constraints.build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
         // Every caller is on an IO or recovery thread. Await the actual
         // WorkManager enqueue transaction; a thrown or interrupted enqueue
@@ -205,11 +207,12 @@ internal object NexusNativeAcquisitionJobs {
         require((creatorGrantUri==null)==(creator==null))
         require((localMaterialization==null)==(localLab==null))
         if(localLab!=null){
-            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile in setOf("E03","E04"))
+            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile in setOf("E01","E02","E03","E04"))
             require(grantUri.authority==c.packageName+".artwork-training"&&grantUri.pathSegments.size==2)
             val setup=NexusArtworkTrainingSetup.stored(c,grantUri.pathSegments.first())
             val identity=setup.getJSONObject("identity")
             require(identity.optString("trainingSource")=="local-self-laboratory"&&identity.optString("lab")==localLab)
+            if(g.sourceProfile in setOf("E01","E02"))require(identity.optString("neutralVisualCorpus")==NexusNeutralVisualDataset.SHA)
             checkNotNull(localMaterialization).publicGrant(c,g,signal)
         }
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
@@ -976,7 +979,14 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
         if(!NexusNativeAcquisitionJobs.attach(c,id,generation,signal))return Result.success()
         val timer=Executors.newSingleThreadScheduledExecutor()
         val deadline=SystemClock.elapsedRealtime()+4*60*1000L
-        fun current()=NexusNativeAcquisitionJobs.active(NexusNativeAcquisitionJobs.read(c,id),generation)&&!isStopped
+        fun current():Boolean{
+            val row=NexusNativeAcquisitionJobs.read(c,id)?:return false
+            if(!NexusNativeAcquisitionJobs.active(row,generation)||isStopped)return false
+            if(row.has("localLab")&&row.optString("targetDerivative") in setOf("E01","E02")&&!NexusInitialVisualCourse.live(c,row.getString("targetDerivative"),row.getString("localLab"))){
+                NexusNativeAcquisitionJobs.pause(c,id);return false
+            }
+            return true
+        }
         var learning:NexusBackgroundLearningDemand.Watch?=null
         try{
             if(!NexusNativeAcquisitionJobs.update(c,id,generation,"running"))return Result.success()

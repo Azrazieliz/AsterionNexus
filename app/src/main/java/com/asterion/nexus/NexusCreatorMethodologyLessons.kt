@@ -39,9 +39,12 @@ internal object NexusCreatorMethodologyLessons {
         require(observed.keys().asSequence().toSet()==sections.toSet()&&sections.all{observed.optJSONObject(it)!=null})
         // Exact full observed controls and policies, including zero/X,
         // empty objects, booleans and range values. No taxonomy inference.
-        val semantic=JSONObject().apply{sections.forEach{put(it,p.copy(observed.getJSONObject(it)))}}
+        // Preserve actual JSON numeric kinds; JSONObject.toString() and a
+        // subsequent parse can turn an explicitly authored 1.0 into 1.
+        // Values are read-only and the typed wire independently hashes them.
+        val semantic=JSONObject().apply{sections.forEach{put(it,observed.getJSONObject(it))}}
         val work=p.digest("creator-methodology-source/1:$namespace")
-        val source=p.digest(JSONObject().put("work",work).put("semantic",semantic))
+        val source=NexusCreatorIntake.hash(NexusSymbolicRequest.value(JSONObject().put("work",work).put("semantic",semantic)))
         val context=NexusCreatorTaxonomyLessons.sourceOnlyContext("K02",namespace,
             "Construct a typed methodology proposal preserving the exact observed controls and selection policy.",
             "Read-only source projection; no publication, execution, or inferred unobserved rules.",source,JSONArray(
@@ -49,8 +52,8 @@ internal object NexusCreatorMethodologyLessons {
         val proposal=JSONObject().put("derivative","K02").put("data",JSONObject().put("methodology",semantic))
         for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())
         for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())
-        val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context)
-            .put("tree",NexusCreatorTaxonomyLessons.tree("K02",proposal)).toString()
+        val raw=NexusSymbolicRequest.value(JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context)
+            .put("tree",NexusCreatorTaxonomyLessons.tree("K02",proposal))).toString(Charsets.UTF_8)
         return Projection(raw,source,work)
     }
     internal fun pair(namespace:String,revision:String,fileSha:String,bundleSha:String,observed:JSONObject):JSONObject{
@@ -98,7 +101,8 @@ internal object NexusCreatorMethodologyLessons {
         catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(pressure:NexusPhoneBudget.NotReady){throw pressure}
         catch(_:Exception){s.throwIfCanceled();null}
-    fun heldout(c:Context,s:CancellationSignal,training:JSONObject,excludedSources:Set<String> = emptySet(),excludedWorks:Set<String> = emptySet()):JSONObject?{
+    fun heldout(c:Context,s:CancellationSignal,training:JSONObject,excludedSources:Set<String> = emptySet(),excludedWorks:Set<String> = emptySet(),
+                selectionKey:String=training.getString("sourceSha256")):JSONObject?{
         val receipt=training.getJSONObject("methodologyStudyReceipt")
         require(receipt.getString("schema")==SCHEMA&&p.digest(receipt)==training.getString("receiptSha256")&&
             !reserved(receipt.getString("namespace")))
@@ -107,8 +111,9 @@ internal object NexusCreatorMethodologyLessons {
         val exact=all.singleOrNull{it.namespace==receipt.getString("namespace")&&it.digest==receipt.getString("bundleSourceSha256")&&
             it.pin.revision==receipt.getString("revision")&&it.pin.sha==receipt.getString("fileSha256")}?:return null
         if(readAvailable(c,exact,s)?.getString("sourceSha256")!=training.getString("sourceSha256"))return null
-        for(source in all.filter{reserved(it.namespace)}){
-            val lesson=readAvailable(c,source,s)?:continue
+        val held=all.filter{reserved(it.namespace)}.associateBy{it.namespace}
+        for(namespace in NexusCreatorTaxonomyLessons.independentOrder(held.keys.toList(),selectionKey)){
+            val lesson=readAvailable(c,held.getValue(namespace),s)?:continue
             if(lesson.getString("sourceSha256") !in excludedSources&&lesson.getString("workSha256") !in excludedWorks&&
                 lesson.getString("sourceSha256")!=training.getString("sourceSha256")&&lesson.getString("workSha256")!=training.getString("workSha256"))return lesson
         }

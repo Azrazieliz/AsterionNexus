@@ -147,4 +147,49 @@ class NexusCreatorDomainTrialsTest {
         assertTrue(sourceByFamily.getValue(true).intersect(sourceByFamily.getValue(false)).isEmpty())
     }
 
+    @Test fun noParentExperimentIsSeparateFromRealNumericalParentAndDisabledRetry() {
+        val scope=NexusCreatorAutoStudy.unacquiredScope
+        assertTrue(NexusCorpusProtocol.sha.matches(scope))
+        assertEquals(scope,NexusCreatorAutoStudy.experimentScope(null,true))
+        assertNull(NexusCreatorAutoStudy.experimentScope(null,false))
+        assertNull(NexusCreatorAutoStudy.experimentScope("invalid",true))
+        val real="a".repeat(64)
+        assertNotEquals(scope,real)
+        assertEquals(real,NexusCreatorAutoStudy.experimentScope(real,false))
+        assertEquals(real,NexusCreatorAutoStudy.experimentScope(real,true))
+    }
+
+    @Test fun exactMethodologySourceDistinguishesIntegralFloatFromInteger() {
+        fun source(value:Number)=JSONObject().put("controls",JSONObject().put("value",value))
+            .put("selectionPolicy",JSONObject()).put("integration",JSONObject())
+        val namespace="526907ae-5640-49d5-94c1-10ae1cf28836"
+        val integer=NexusCreatorMethodologyLessons.sourceProjection(namespace,source(1))
+        val number=NexusCreatorMethodologyLessons.sourceProjection(namespace,source(1.0))
+        assertEquals(integer.work,number.work);assertNotEquals(integer.source,number.source)
+        fun typed(raw:String,kind:String,literal:String):Boolean{
+            val nodes=kotlinx.serialization.json.Json.parseToJsonElement(raw).let{it as kotlinx.serialization.json.JsonObject}
+                .getValue("tree").let{it as kotlinx.serialization.json.JsonObject}.getValue("nodes") as kotlinx.serialization.json.JsonArray
+            return nodes.any{node->val fields=node as kotlinx.serialization.json.JsonObject
+                fields["kind"]?.toString()==JSONObject.quote(kind)&&fields["value"]?.toString()==literal}
+        }
+        assertTrue(typed(integer.raw,"integer","1"))
+        assertTrue(typed(number.raw,"number","1.0"))
+    }
+
+    @Test fun reservedFamiliesHaveIndependentStableCourseOrderInsteadOfOneRepeatedHeldSource() {
+        val root=listOf(java.io.File("src/main/assets/nexus-owner-methodologies"),
+            java.io.File("app/src/main/assets/nexus-owner-methodologies")).first{it.isDirectory}
+        val packages=JSONObject(java.io.File(root,"manifest.json").readText()).getJSONArray("packages")
+        val held=(0 until packages.length()).map{packages.getJSONObject(it).getString("namespace")}
+            .filter(NexusCreatorMethodologyLessons::reserved)
+        assertTrue(held.size>=2)
+        val firsts=(0 until 32).map{i->
+            val key="independent-course-$i";val order=NexusCreatorTaxonomyLessons.independentOrder(held,key)
+            assertEquals(held.toSet(),order.toSet())
+            assertEquals(order,NexusCreatorTaxonomyLessons.independentOrder(held.reversed(),key))
+            order.first()
+        }.toSet()
+        assertEquals(held.toSet(),firsts)
+    }
+
 }

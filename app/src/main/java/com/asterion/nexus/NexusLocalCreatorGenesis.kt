@@ -25,6 +25,9 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         .put("job",job).put("binding",binding).put("population",population)
     override fun recheck(c:Context,signal:CancellationSignal){
         signal.throwIfCanceled()
+        if(population.optBoolean("freshVerifiedSourceCourse"))require(NexusSelfTraining.creatorFreshSourceStillUnacquired(c)){
+            "The Creator identity has acquired a different parent; retain this exact source for a new independently bound course."
+        }
         val actual=restore(population,signal)
         require(actual.job==job&&actual.binding==binding&&actual.approval.sheetSha==approval.sheetSha)
     }

@@ -87,7 +87,7 @@ internal object NexusNativePreparation {
         val job=read(c,id)
         if(job?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")||it.optBoolean("writingOriginalPreparation")}==true){
             conditions.setRequiresBatteryNotLow(true)
-            if(job?.has("animationLabPopulation")!=true)conditions.setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+            if(job?.has("animationLabPopulation")!=true&&job?.has("neutralVisualPopulation")!=true)conditions.setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
         }
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
@@ -143,16 +143,16 @@ internal object NexusNativePreparation {
     /** E01's standing Library learning switch also authorizes preparing the
      * actual verified image population. This never creates, expands or
      * replaces an acquisition/teaching grant. Do not resume a manual stop. */
-    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject,geometry:Boolean=false,animation:Boolean=false,sound:Boolean=false){
-        require(listOf(geometry,animation,sound).count{it}<=1)
-        require((if(geometry)parent.optBoolean("geometryOriginalPreparation") else if(animation)parent.optBoolean("animationOriginalPreparation") else if(sound)parent.optBoolean("soundOriginalPreparation") else NexusArtworkLearning.anyEnabled(c))&&NexusCorpusProtocol.sha.matches(plan))
+    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject,geometry:Boolean=false,animation:Boolean=false,sound:Boolean=false,visualLab:Boolean=false){
+        require(listOf(geometry,animation,sound,visualLab).count{it}<=1)
+        require((if(geometry)parent.optBoolean("geometryOriginalPreparation") else if(animation)parent.optBoolean("animationOriginalPreparation") else if(sound)parent.optBoolean("soundOriginalPreparation") else if(visualLab)parent.has("neutralVisualPopulation") else NexusArtworkLearning.anyEnabled(c))&&NexusCorpusProtocol.sha.matches(plan))
         val current=read(c,parent.getString("id"))?:error("Artwork preparation no longer retained")
         require(current.getString("state")=="prepared"&&NexusCorpusProtocol.same(current.getJSONObject("frontier"),parent.getJSONObject("frontier")))
         requireLiveConnection(c,current,true)
         for(role in listOf("construction","development","sealed")){
             val f=frontiers.getJSONObject(role);val proof=f.getJSONObject("admission").getJSONObject("artworkPartition")
             require(proof.getString("role")==role&&proof.getString("plan")==plan&&proof.getBoolean("complete")&&f.getBoolean("complete"))
-            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("${if(geometry)"E03" else if(animation)"E04" else if(sound)"E05" else "E01"}-native-partition/$plan/$role")).toString()
+            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("${if(geometry)"E03" else if(animation)"E04" else if(sound)"E05" else if(visualLab)parent.getJSONObject("neutralVisualPopulation").getString("profile") else "E01"}-native-partition/$plan/$role")).toString()
             val saved=read(c,id)
             if(saved!=null){require(NexusCorpusProtocol.same(saved.getJSONObject("frontier"),f));continue}
             val row=JSONObject(current.toString()).put("id",id).put("generation",1L).put("state","prepared")
@@ -185,6 +185,35 @@ internal object NexusNativePreparation {
         if(!row.optBoolean("automaticArtwork")||!row.optBoolean("automaticArtworkStopped")||row.optString("state")!="paused")return false
         row.remove("automaticArtworkStopped");write(c,row);resume(c,id,manual=false);return true
     }
+    /** Public original population carries exact independent source families.
+     * It never authorizes or selects the owner's Library for training. */
+    @Synchronized fun startNeutralVisualLab(c:Context,population:JSONObject):String{
+        require(NexusNeutralVisualDataset.matches(c,population)&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
+        val digest=NexusCorpusProtocol.digest(population)
+        records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("neutralVisualDigest")==digest&&
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
+        val id=UUID.randomUUID().toString()
+        val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("image/*"))
+            .put("inventoryKey","neutral-visual:$id").put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
+            .put("neutralVisualDigest",digest).put("neutralVisualPopulation",population)
+        write(c,job);schedule(c,id,1);return id
+    }
+
+    /** The inventory provider must never enumerate or verify unrelated
+     * personal originals for a neutral public source. A missing retained
+     * exact job is a failure, never a fallback to broad registry scanning. */
+    internal fun neutralVisualInventory(c:Context,key:String,collection:String):JSONObject?{
+        if(!key.startsWith("neutral-visual:"))return null
+        val id=key.removePrefix("neutral-visual:");require(NexusCorpusProtocol.uuid.matches(id))
+        val job=checkNotNull(read(c,id));require(job.getString("inventoryKey")==key&&job.getString("collection")==collection)
+        val population=job.getJSONObject("neutralVisualPopulation")
+        require(job.getString("neutralVisualDigest")==NexusCorpusProtocol.digest(population)&&NexusNeutralVisualDataset.matches(c,population))
+        return population
+    }
+
     /** Local test population uses ordinary same-app read transport but
      * an independent immutable selection. Never substitute TeraBox or an
      * existing unrestricted Library training job. */

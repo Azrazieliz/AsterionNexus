@@ -89,6 +89,16 @@ internal object NexusArtworkTrainingSetup {
                 autonomousBasis?.let{require(p.sha.matches(it));put("continuation","autonomous-observed-deficit").put("deficitBasis",it)}
             })
     }
+    /** A local initial learning authority over the pinned public corpus only.
+     * It is not a permission to learn any personal Library original, nor a
+     * fabricated owner annotation or artistic judgement. */
+    internal fun neutralVisualApproval(requestedAt:Long,lab:String,profile:String):JSONObject{
+        require(requestedAt>0&&p.uuid.matches(lab)&&profile in setOf("E01","E02"))
+        return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile",profile)
+            .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
+            .put("source","local-self-laboratory").put("lab",lab).put("neutralVisualCorpus",NexusNeutralVisualDataset.SHA))
+    }
+
     /** Same explicit owner Train consent as the other independently
      * acquired Library components. The E06 scope is distinct from Sound. */
     /** Scheduled work inherits only a previously signed owner Train scope. */
@@ -221,7 +231,8 @@ internal object NexusArtworkTrainingSetup {
             it.optString("targetDerivative")==profile&&it.optJSONObject("preparedLibrary")?.optString("account")==account&&
             (includeCurrent||it.optJSONObject("preparedLibrary")?.optString("capturePin")!=capturePin||!sameSelection(c,it,profile,account))&&it.optString("state")=="boundary"&&
             it.optJSONObject("receipt")?.optString("phase")=="complete"
-        }?:return if(profile=="E04")NexusSelfTraining.animationIncumbent(c)?.optString("nativeJob")?.takeIf{it.isNotBlank()}?.let{animationPriorForJob(c,it,signal)}else null
+        }?:return if(profile=="E04")NexusSelfTraining.animationIncumbent(c)?.optString("nativeJob")?.takeIf{it.isNotBlank()}?.let{animationPriorForJob(c,it,signal)}
+            else if(profile in setOf("E01","E02"))NexusInitialVisualCourse.numericalPrior(c,profile,signal)else null
         signal.throwIfCanceled()
         val row=if(profile=="E04")NexusAnimationReplayFocus.retainedParent(c,latest,signal)else latest
         val candidate=row.getJSONObject("receipt").optJSONObject("privateCandidate")?:error("The earlier Artwork learning is retained; finish its candidate recovery before adding more originals")
@@ -830,6 +841,48 @@ internal object NexusArtworkTrainingSetup {
         val parsed=NexusNativeAcquisition.parse(grant.toString());val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal);val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
         val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
         NexusLibraryPreparedTraining.save(c,seed.file,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        return State.PREPARED
+    }
+
+    /** The same actual source-only acquired graph used by ordinary visual
+     * Library learning, but with a separately frozen public local population
+     * and no owner Library authorization or invented image annotations. */
+    @Synchronized fun prepareNeutralVisual(c:Context,scope:NexusCorpusConsent.Scope,population:JSONObject,approved:JSONObject,
+                                           bound:Map<String,JSONObject>,seed:NexusIndependentArtworkSeed.Edition,signal:CancellationSignal):State{
+        val body=verified(approved);val profile=seed.profile;val lab=body.getString("lab")
+        require(profile in setOf("E01","E02")&&scope.kind=="registry-all"&&body.getString("source")=="local-self-laboratory"&&
+            body.getString("neutralVisualCorpus")==NexusNeutralVisualDataset.SHA&&body.getString("profile")==profile&&p.uuid.matches(lab)&&
+            population.getString("approval")==p.digest(body)&&population.getString("profile")==profile&&NexusNeutralVisualDataset.matches(c,population)&&bound.keys==roles.toSet())
+        val selection=NexusNeutralVisualDataset.selection(population)
+        for(role in roles){val pinned=bound.getValue(role);val retained=checkNotNull(NexusNativePreparation.read(c,pinned.getString("jobId")))
+            val observed=retained.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
+            require(NexusNativePreparation.requireLiveConnection(c,retained,true)==scope&&p.same(pinned,binding(retained))&&
+                observed.getString("role")==role&&p.same(observed.getJSONObject("sourceSelection"),selection)&&pinned.getLong("selectionCount")>0)
+        }
+        val signer=seed.publicKey;require(NexusExecutableKeys.retainedPublicKey(c)==signer)
+        val target=NexusIntegratedExecutables.identity(c,profile)
+        val identity=JSONObject().put("schema",RECORD).put("sourceProfile",profile).put("approval",p.digest(approved)).put("account","")
+            .put("capture",p.digest(population)).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
+            .put("construction",bound.getValue("construction")).put("development",bound.getValue("development")).put("sealed",bound.getValue("sealed"))
+            .put("trainingSource","local-self-laboratory").put("lab",lab).put("neutralVisualCorpus",NexusNeutralVisualDataset.SHA)
+        val id=p.digest(identity);val job="artwork-neutral-"+id
+        val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
+        if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
+        if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
+        val grant=plan(seed.source,trust(seed.admission),seed.namespace,seed.revision,target,job,p.digest(approved),body.getLong("requestedAt"),bound,
+            id.take(15).toLong(16),standalone=true)
+        val targetTrust=JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer)))
+        val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile",profile).put("trust",targetTrust)
+            .put("maximumCandidateBytes",seed.admission.maximumStoreBytes).put("authorityEpoch",body.getLong("requestedAt"))
+        val row=JSONObject().put("schema",RECORD).put("id",id).put("identity",identity).put("approval",approved)
+            .put("grant",grant).put("grantDigest",p.digest(grant)).put("target",material).put("targetDigest",p.digest(material))
+        val dir=directory(c,id);check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+        val previous=read(record(c,id));if(previous!=null)require(p.same(previous,row))
+        else{write(AtomicFile(partFile(c,id,"grant")),grant);write(AtomicFile(partFile(c,id,"target")),material);write(record(c,id),row)}
+        val parsed=NexusNativeAcquisition.parse(grant.toString());val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal)
+        val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
+        val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
+        NexusNativeAcquisitionJobs.enqueue(c,seed.file,parsed,grantUri,key,emptyList(),startInBackground=true,reviewed=roster,signal=signal,localMaterialization=candidate,localLab=lab)
         return State.PREPARED
     }
 

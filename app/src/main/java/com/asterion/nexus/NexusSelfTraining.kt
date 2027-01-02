@@ -20,10 +20,10 @@ import java.util.concurrent.TimeUnit
  * never become an optimizer's teaching bank. No network requirement. */
 internal object NexusSelfTraining {
     private val p=NexusCorpusProtocol
-    private val profiles=setOf("E03","E04","E06","E07","E09")
+    private val profiles=setOf("E01","E02","E03","E04","E06","E07","E09")
     private val active=setOf("queued","preparing","learning","testing")
     private val deficitProfiles=setOf("E03","E04","E06")
-    private val futureProfiles=deficitProfiles+"E07"
+    private val futureProfiles=deficitProfiles+setOf("E01","E02","E07")
     private fun automatic(row:JSONObject)=!row.optBoolean("ownerForegroundResume")&&(row.has("creatorAutoEvidenceSha")||row.has("failureStudy")||row.optBoolean("scheduledByOwner")||row.optBoolean("initialPreparation"))
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
@@ -112,6 +112,14 @@ internal object NexusSelfTraining {
             if(profile in futureProfiles)prior.put("localFutureEnabled",future)
             save(c,profile,prior);schedule(c,prior,replace=true);return prior.getString("id")
         }
+        if(profile in setOf("E01","E02")&&prior?.optString("phase")=="complete"&&prior.has("neutralVisualObservation")){
+            // This finite public source course cannot become a perpetual
+            // replay merely because local Train was pressed again. Preserve
+            // the measured observation and its exact acquired candidate.
+            prior.put("localFutureEnabled",future)
+            save(c,profile,prior)
+            return prior.getString("id")
+        }
         if(profile=="E09"&&prior?.optString("phase")=="complete")NexusCreatorAutoStudy.noteCompletion(c,prior)
         prior?.let{archiveCourse(c,it)}
         val id=UUID.randomUUID().toString();val at=System.currentTimeMillis()
@@ -175,7 +183,7 @@ internal object NexusSelfTraining {
         return true
     }
     @Synchronized fun startScheduled(c:Context,profile:String){
-        if(future(c,profile)&&status(c,profile)==null)begin(c,profile,true,true)
+        if(future(c,profile)&&status(c,profile)==null&&!NexusSourceTrainingRecovery.sourceScheduled(c,profile))begin(c,profile,true,true)
     }
     /** The exact owner-confirmed semantic objective opens an ordinary
      * independent local study, not a new Library or external source grant.
@@ -325,6 +333,16 @@ internal object NexusSelfTraining {
         status(c,"E09")?.takeIf{it.optBoolean("creatorFutureEnabled")&&it.optString("phase") in active&&it.has("creatorAutoEvidenceSha")}
             ?.let{schedule(c,it)}
     }
+    /** A failed first study is neither a numerical parent nor an instruction
+     * to wait forever for manual Train. Only an untouched serving identity
+     * with no current/pending candidate may begin a new exact source course. */
+    internal fun creatorFreshSourceStillUnacquired(c:Context):Boolean{
+        if(NexusIntegratedExecutables.acquisition(c,"E09")!=null)return false
+        val state=NexusIntegratedExecutables.firstUse(c,"E09")
+        return !state.edition&&!state.trial&&!state.checkpoint&&!state.pending
+    }
+    internal fun creatorFreshSourceAllowed(c:Context):Boolean=creatorFreshSourceStillUnacquired(c)&&
+        NexusIntegratedExecutables.firstUse(c,"E09").learning in setOf(null,"failed")
     @Synchronized fun startCreatorFromEvidence(c:Context,pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,
                                                  taxonomyFamily:String?=null,taxonomyTerm:String?=null,signal:CancellationSignal=CancellationSignal()):Boolean{
         require(p.sha.matches(pin.sha)&&p.sha.matches(source)&&
@@ -345,25 +363,31 @@ internal object NexusSelfTraining {
             save(c,"E09",prior)
             return false
         }
-        if(retained==null)return deferred("an acquired Creator parent is needed for isolated construction learning.","parent-unavailable")
+        val fresh=retained==null&&creatorFreshSourceAllowed(c)
+        if(retained==null&&!fresh)return deferred("the exact acquired or pending Creator must be recovered first.","parent-unavailable")
         if(NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null)
             return deferred("the selected architecture work must finish first.","architecture-work")
-        val parentRequest=retained.getString("requestSha256")
-        if(prior.optString("creatorAutoEvidenceSha")==source&&prior.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest")==parentRequest&&
+        val parentRequest=retained?.getString("requestSha256")
+        val parentJob=retained?.getString("job")
+        val scope=NexusCreatorAutoStudy.experimentScope(parentRequest,fresh)?:return false
+        val priorScope=NexusCreatorAutoStudy.experimentScope(prior.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest"),prior.optBoolean("creatorFreshSourceCourse"))
+        if(prior.optString("creatorAutoEvidenceSha")==source&&priorScope==scope&&
             prior.has("fullCreatorComparison")&&!prior.optBoolean("fullCreatorImproved"))return false
-        val parentJob=retained.getString("job")
-        val authority=NexusCreatorTraining.creatorRequest(c,parentJob,parentRequest,signal)
-        val roles=checkNotNull(NexusFullAcquisition.route("E09")).roles
-        if(!NexusCreatorLearningPriority.independent(authority,roles,"native-construction"))
-            return deferred("the retained Creator has no independent constructor parameters; ordinary Train can develop them.","constructor-incidence")
+        if(retained!=null){
+            val authority=NexusCreatorTraining.creatorRequest(c,checkNotNull(parentJob),checkNotNull(parentRequest),signal)
+            val roles=checkNotNull(NexusFullAcquisition.route("E09")).roles
+            if(!NexusCreatorLearningPriority.independent(authority,roles,"native-construction"))
+                return deferred("the retained Creator has no independent constructor parameters; ordinary Train can develop them.","constructor-incidence")
+        }
         val id=UUID.randomUUID().toString()
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E09")
             .put("requestedAt",prior.getLong("requestedAt")).put("creatorCampaign",id).put("structureCompleted",true)
             .put("phase","queued").put("message","Studying newly and independently verified Knowledge")
             .put("creatorFutureEnabled",true).put("creatorAutoEvidenceSha",source)
             .put("creatorAutoEvidenceNamespace",pin.namespace).put("creatorAutoEvidenceRevision",pin.revision)
-            .put("creatorAutoCourseFocus",JSONObject().put("schema","nexus.creator-exact-source-course/1")
-                .put("role","native-construction").put("sourceSha256",source).put("parentJob",parentJob).put("parentRequest",parentRequest))
+        if(fresh)row.put("creatorFreshSourceCourse",true).put("initialPreparation",true)
+        else row.put("creatorAutoCourseFocus",JSONObject().put("schema","nexus.creator-exact-source-course/1")
+            .put("role","native-construction").put("sourceSha256",source).put("parentJob",checkNotNull(parentJob)).put("parentRequest",checkNotNull(parentRequest)))
         if(taxonomyFamily!=null)row.put("creatorAutoTaxonomyFamily",taxonomyFamily).put("creatorAutoTaxonomyTerm",taxonomyTerm)
         NexusPhoneReview.loadLocal(accepted(c,"E09"))?.let{row.put("parent",it)}
         archiveCourse(c,prior)
@@ -450,7 +474,15 @@ internal object NexusSelfTraining {
         val row=status(c,profile)?:return false
         if(row.getString("id")!=id||row.getString("phase") !in active)return false
         current(c,row,s)
-        return when(profile){"E03"->geometry(c,row,s);"E04"->animation(c,row,s);"E07"->writer(c,row,s);"E09"->creator(c,row,s);else->voice(c,row,s)}
+        return when(profile){
+            "E01","E02"->NexusInitialVisualCourse.step(c,row,s,{current(c,row,s)},{phase,message->record(c,row,phase,message,s)})
+            "E03"->geometry(c,row,s)
+            "E04"->animation(c,row,s)
+            "E06"->voice(c,row,s)
+            "E07"->writer(c,row,s)
+            "E09"->creator(c,row,s)
+            else->error("Unknown local training profile")
+        }
     }
     /** First-use neutral writing is a complete native seven-role course,
      * not a synthetic signed shell. It is intentionally not repeated
@@ -771,6 +803,14 @@ internal object NexusSelfTraining {
                 (0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val frozen=row.optJSONObject("fullCreatorPopulation")?:run{
                 val sourceCourse=row.optJSONObject("creatorAutoCourseFocus")
+                if(row.optBoolean("creatorFreshSourceCourse")&&!creatorFreshSourceAllowed(c)){
+                    // A real acquired/pending parent arrived before the new
+                    // exact source was frozen. Leave its source queued for a
+                    // separate parent-bound course, never substitute state.
+                    row.put("creatorAutoCourseDeferred",true)
+                    record(c,row,"complete","Verified Knowledge remains queued; the unacquired Creator identity changed before enrollment.",s)
+                    return false
+                }
                 val replay=row.optJSONObject("creatorDiagnostic")?.takeIf{it.optBoolean("afterCurriculumExhaustion")}
                 if(replay!=null){
                     val current=NexusIntegratedExecutables.acquisition(c,profile)
@@ -866,6 +906,7 @@ internal object NexusSelfTraining {
                             it.put("correctiveFocus",diagnostic)
                         }
                     }
+                    if(row.optBoolean("creatorFreshSourceCourse"))it.put("freshVerifiedSourceCourse",true)
                     row.put("fullCreatorPopulation",it);record(c,row,"preparing","Preparing Creator roles against fresh construction evidence.",s)
                 }
             }
@@ -938,7 +979,8 @@ internal object NexusSelfTraining {
             }?:tested.getJSONArray("before")
             val after=tested.getJSONArray("after")
             val sourceCourse=frozen.optJSONObject("exactSourceCourse")
-            val exactRoleImprovement=if(sourceCourse==null)true else{
+            val freshSource=row.optBoolean("creatorFreshSourceCourse")
+            val exactRoleImprovement=if(sourceCourse==null&&!freshSource)true else{
                 // Match actual sealed native-construction observations, not
                 // incidental improvement in a different synthetic role.
                 val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
@@ -954,6 +996,12 @@ internal object NexusSelfTraining {
             val actualRequest=NexusCreatorTraining.creatorRequest(c,intake.job,tested.getString("requestSha256"),s)
             val actualAuthority=actualRequest.getJSONObject("authority")
             val componentFocus=actualAuthority.optString("refinementFocus").takeIf{it.isNotBlank()}
+            if(freshSource){
+                require(creatorFreshSourceStillUnacquired(c)&&previous==null&&componentFocus==null&&!actualAuthority.has("adapterFocus")){
+                    "A fresh exact source must not silently acquire a different parent or isolated adapter."
+                }
+                row.put("exactSourceConstructorHoldoutImproved",exactRoleImprovement)
+            }
             if(sourceCourse!=null){
                 require(componentFocus=="native-construction"&&!actualAuthority.has("adapterFocus")&&
                     previous?.getString("requestSha256")==sourceCourse.getString("parentRequest")){
@@ -978,7 +1026,7 @@ internal object NexusSelfTraining {
             // defect. Test it once with a changed isolated structure and a
             // disjoint sealed exercise, even when no novel source is pending.
             // The final replay itself cannot trigger an endless replay chain.
-            val finalDiagnosticCandidate=!novelRemaining&&!automaticCorrection&&sourceCourse==null&&!anyFocus
+            val finalDiagnosticCandidate=!novelRemaining&&!automaticCorrection&&sourceCourse==null&&!freshSource&&!anyFocus
             if(!improved&&(!anyFocus||automaticCorrection)&&previous!=null&&!exhaustedReplay&&
                 (novelRemaining||finalDiagnosticCandidate)&&NexusIntegratedExecutables.expansion(c,profile)==null){
                 val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
@@ -1184,7 +1232,7 @@ internal object NexusSelfTraining {
             .put("message","Continuing the full constructor with more independently verified Knowledge outputs.")
             .put("creatorFutureEnabled",status(c,"E09")?.optBoolean("creatorFutureEnabled")==true)
         inheritLocalPolicy(row,successor)
-        for(field in listOf("creatorAutoEvidenceSha","creatorAutoEvidenceNamespace","creatorAutoEvidenceRevision","creatorAutoTaxonomyFamily","creatorAutoTaxonomyTerm"))row.opt(field)?.let{successor.put(field,it)}
+        for(field in listOf("creatorAutoEvidenceSha","creatorAutoEvidenceNamespace","creatorAutoEvidenceRevision","creatorAutoTaxonomyFamily","creatorAutoTaxonomyTerm","creatorFreshSourceCourse"))row.opt(field)?.let{successor.put(field,it)}
         NexusPhoneReview.loadLocal(accepted(c,"E09"))?.let{successor.put("parent",it)}
         row.optJSONObject("nextCorrectiveFocus")?.let{successor.put("creatorDiagnostic",it)}
         NexusPhoneReview.saveLocal(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)

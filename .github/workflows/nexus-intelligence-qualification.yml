@@ -66,6 +66,7 @@ jobs:
         shell: bash
         env:
           NEXUS_NEUTRAL_WRITING_EXPORT: ${{ runner.temp }}/neutral-writing-source
+          NEXUS_CREATOR_METHOD_EXPORT: ${{ runner.temp }}/creator-methodology-source
         run: |
           set -euo pipefail
           # Gradle includes task-local --tests arguments in startParameter.taskNames.
@@ -113,6 +114,7 @@ jobs:
                                   includeTestsMatching '*NexusExecutableInitialReadinessTest'
                                   includeTestsMatching '*NexusCreatorLargeProfileTest'
                                   includeTestsMatching '*NexusNeutralWritingSourceTest'
+                                  includeTestsMatching '*NexusNeutralVisualDatasetTest'
                                   includeTestsMatching '*NexusAstraTrainingStateTest'
                                   includeTestsMatching '*NexusLocalLearningPolicyTest'
                                   includeTestsMatching '*NexusSourceScheduleDefaultTest'
@@ -157,7 +159,7 @@ jobs:
                    'NexusMethodologyCharacterReplayTest', 'NexusMethodologyOutputAuthorityTest'}
           import os
           if os.environ.get('GITHUB_REF_NAME') == 'dot/nexus-final-consolidation-20270101':
-              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
+              names.update({'NexusDocumentComprehensionCoreTest', 'NexusDocumentComprehensionNativeTest', 'NexusDocumentPassageSelectorTest', 'NexusDocumentPassageLocationTest', 'NexusDocumentUserRoutesTest', 'NexusOfflineHtmlTest', 'NexusStructuredProjectionTest', 'NexusStructuredTableEvidenceTest', 'NexusProseTermEvidenceTest', 'NexusOwnerFeatureRegionsTest', 'NexusDownloadPreferenceIdentityTest', 'NexusDownloadSourceReviewIdentityTest', 'NexusVoiceObservationsTest', 'NexusDownloadSearchAliasIndexTest', 'NexusDownloadV11WebTest', 'NexusDownloadSearchRelevanceTest', 'NexusDownloadSearchExpansionTest', 'NexusE08OrdinarySemanticTest', 'NexusE08SubjectAssociationTest', 'NexusCreatorMethodologyIntelligenceTest', 'NexusExecutableInitialReadinessTest', 'NexusCreatorLargeProfileTest', 'NexusNeutralWritingSourceTest', 'NexusNeutralVisualDatasetTest', 'NexusAstraTrainingStateTest', 'NexusLocalLearningPolicyTest', 'NexusSourceScheduleDefaultTest', 'NexusVoiceLanguageTest', 'NexusVoicePronunciationChoiceTest', 'NexusVoiceWorkflowTest', 'NexusVoiceDirectMaterializationTest', 'NexusE08OrdinarySourceEvidenceTest', 'NexusDeferredPreviewHintsTest', 'NexusDeferredBannerHintsTest', 'NexusDownloadV11ConcurrencyTest', 'NexusV11ReadbackTest', 'NexusCreatorDomainTrialsTest'})
               names.add('CoreE08InferredImageObservationsTest')
           ran = set()
           executed = 0
@@ -178,6 +180,14 @@ jobs:
         with:
           name: neutral-writing-source-${{ github.sha }}
           path: ${{ runner.temp }}/neutral-writing-source/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain exact independently held Creator course request
+        if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
+        uses: actions/upload-artifact@v4
+        with:
+          name: creator-methodology-source-${{ github.sha }}
+          path: ${{ runner.temp }}/creator-methodology-source/
           if-no-files-found: error
           retention-days: 7
       - name: Verify actual scoped recovery and signed teaching continuation
@@ -426,6 +436,19 @@ jobs:
           set -euo pipefail
           python3 scripts/check_neutral_writing_native.py --export "$RUNNER_TEMP/neutral-writing-source" --native-library "$ASTERION_NATIVE_LIBRARY" 2>&1 | tee "$RUNNER_TEMP/nexus-neutral-writing-native.log"
           echo 'PASS: signed neutral E07 native acquisition, restart, exact lowering and independent readback; competence measured, not assumed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retrieve exact independently held Creator source
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+        uses: actions/download-artifact@v4
+        with:
+          name: creator-methodology-source-${{ github.sha }}
+          path: ${{ runner.temp }}/creator-methodology-source
+      - name: Exercise actual signed full-detail Creator construction and independent heldout
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_creator_methodology_native.py --export "$RUNNER_TEMP/creator-methodology-source" --native-library "$ASTERION_NATIVE_LIBRARY" 2>&1 | tee "$RUNNER_TEMP/nexus-creator-methodology-native.log"
+          echo 'PASS: signed full-detail E09 numerical acquisition and heldout evaluation executed; losses and source authority are retained, not general intelligence certified.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -441,6 +464,7 @@ jobs:
             ${{ runner.temp }}/nexus-focused-native.log
             ${{ runner.temp }}/nexus-ffi-checks.log
             ${{ runner.temp }}/nexus-neutral-writing-native.log
+            ${{ runner.temp }}/nexus-creator-methodology-native.log
           if-no-files-found: ignore
           retention-days: 7
       - name: Keep source and device qualification distinct

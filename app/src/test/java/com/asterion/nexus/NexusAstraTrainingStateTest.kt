@@ -9,6 +9,11 @@ class NexusAstraTrainingStateTest {
         assertEquals(listOf("E01","E02","E03","E04","E05","E06","E07","E09"),NexusTrainingPresentationPolicy.profiles)
         assertFalse(NexusTrainingPresentationPolicy.hasLibrary("E09"))
         assertTrue(NexusTrainingPresentationPolicy.hasLocal("E09"))
+        for(profile in listOf("E01","E02")){
+            assertTrue(NexusTrainingPresentationPolicy.hasLocal(profile))
+            assertTrue(NexusTrainingPresentationPolicy.hasLibrary(profile))
+            assertFalse(NexusTrainingPresentationPolicy.localDefault(profile))
+        }
     }
     @Test fun studyUsesExactLastCommittedSampleNotAnUnrelatedImage(){
         val hash="ab".repeat(32)

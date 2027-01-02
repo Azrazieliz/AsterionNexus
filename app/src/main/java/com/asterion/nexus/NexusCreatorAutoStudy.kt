@@ -12,6 +12,12 @@ import org.json.JSONObject
  * or permission to rewrite Knowledge is implied by this queue. */
 internal object NexusCreatorAutoStudy {
     private val p=NexusCorpusProtocol
+    // Scheduling identity only, not a model or numerical parent's SHA. An
+    // unsuccessful exact source may be reconsidered once a real parent has
+    // subsequently acquired competence, never repeatedly from no parent.
+    internal val unacquiredScope=p.digest("nexus.creator-unacquired-source-experiment/1")
+    internal fun experimentScope(parent:String?,freshAllowed:Boolean):String?=
+        parent?.takeIf(p.sha::matches)?:unacquiredScope.takeIf{parent==null&&freshAllowed}
     private data class Entry(val sha:String,val namespace:String,val revision:String,val profile:String,val family:String?,val term:String?)
     private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
@@ -117,7 +123,8 @@ internal object NexusCreatorAutoStudy {
     fun noteCompletion(c:Context,status:JSONObject){
         if(status.optString("profile")!="E09"||status.optString("phase")!="complete")return
         val source=status.optString("creatorAutoEvidenceSha").takeIf(p.sha::matches)?:return
-        val parent=status.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest")?.takeIf(p.sha::matches)?:return
+        val parent=experimentScope(status.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest"),
+            status.optBoolean("creatorFreshSourceCourse"))?:return
         val id=status.optString("id").takeIf(p.uuid::matches)?:return
         val accepted=NexusSelfTraining.creatorAlreadyStudied(c,source)
         val outcome=when{
@@ -207,7 +214,9 @@ internal object NexusCreatorAutoStudy {
                 return false
             }
             s.throwIfCanceled()
-            val parent=NexusIntegratedExecutables.acquisition(c,"E09")?.optString("requestSha256")?.takeIf(p.sha::matches)?:return false
+            val acquired=NexusIntegratedExecutables.acquisition(c,"E09")?.optString("requestSha256")
+            val fresh=NexusSelfTraining.creatorFreshSourceAllowed(c)
+            val parent=experimentScope(acquired,fresh)?:return false
             if(NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null)return false
             // Missing independent constructor incidence is a property of the
             // exact retained request, not of each queued lesson. Wait for a

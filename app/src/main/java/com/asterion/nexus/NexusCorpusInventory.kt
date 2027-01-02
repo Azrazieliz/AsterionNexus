@@ -856,8 +856,48 @@ internal object NexusCorpusInventory{
             return true
         }finally{NexusRegistryInventoryDelta.drop(db)}
     }
+    private fun scanNeutralVisualRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
+                                              folder:Folder,population:JSONObject,stop:()->Boolean):Boolean{
+        P.require(s.kind=="registry-all"&&i.pkg==c.packageName,"PERMISSION","Public neutral inventory belongs to the embedded local source only")
+        val items=population.getJSONArray("items");val digest=P.digest(population)
+        db.beginTransactionNonExclusive()
+        try{
+            val current=get(db,i.id);scope(c,partner(i),current)
+            P.require(current.state in setOf("PENDING","SCANNING")&&current.count in 0L..items.length().toLong(),"STALE","Neutral inventory changed")
+            if(folder.boundary.isNotBlank()){val state=JSONObject(folder.boundary)
+                P.require(state.getString("population")==digest&&state.getLong("nextOrdinal")==current.count,"STALE","Public neutral source cursor changed")}
+            var ordinal=current.count
+            val end=minOf(items.length().toLong(),Math.addExact(ordinal,PROVIDER_PAGE.toLong()))
+            NexusRegistry(c).corpusReadDatabase().use{reg->
+                if(android.os.Build.VERSION.SDK_INT>=35)reg.beginTransactionReadOnly()else reg.beginTransactionNonExclusive()
+                try{
+                    while(ordinal<end){
+                        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException()
+                        val selected=items.getJSONObject(ordinal.toInt());val location=selected.getLong("location");val sha=selected.getString("sha256")
+                        val e=reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=? AND l.source_kind=?",
+                            arrayOf(location.toString(),sha,NexusNeutralVisualDataset.KIND)).use{r->
+                            P.require(r.moveToFirst(),"STALE","The exact neutral public original is unavailable");registeredEntry(r,0)}
+                        val expected=selected.getJSONObject("descriptor")
+                        P.require(e.bytes==expected.getLong("bytes")&&e.mime==expected.getString("mime"),"STALE","Neutral public original extent changed")
+                        db.execSQL("INSERT INTO inventory_entries(inventory_id,"+ENTRY_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor));ordinal++
+                    }
+                }finally{reg.endTransaction()}
+            }
+            val done=ordinal==items.length().toLong()
+            val next=JSONObject().put("population",digest).put("nextOrdinal",ordinal)
+            scope(c,partner(i),get(db,i.id))
+            db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",
+                arrayOf(folder.page+1,if(done)1 else 0,next.toString(),folder.id,i.id))
+            db.execSQL("UPDATE inventory SET state=?,next_ordinal=?,error='' WHERE id=?",
+                arrayOf(if(done)"READY" else "SCANNING",ordinal,i.id))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
     private fun scanRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
                                  folder:Folder,stop:()->Boolean):Boolean{
+        NexusNativePreparation.neutralVisualInventory(c,i.operationKey,i.collection)?.let{return scanNeutralVisualRegistryPage(c,db,i,s,folder,it,stop)}
         val state=folder.boundary.takeIf{it.isNotBlank()}?.let{JSONObject(it)}
         val after=state?.getLong("after")?:0L
         db.beginTransactionNonExclusive()
