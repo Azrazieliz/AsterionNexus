@@ -45,9 +45,9 @@ final class NexusStructuredTableEvidence {
                 boolean multipart=f.part()!=1||!f.last();var literal=anchor(page,f,row,col,multipart?"unconfirmed_grid_text":"native_text");
                 if(col==0&&!multipart){rowWitness=literal;labelKnown=true;}
                 if(!emit)continue;
+                if(!complete||row>0&&col>0&&!labelKnown)literal=anchor(page,f,row,col,"unconfirmed_grid_headers");
                 var header=complete&&row>0&&!multipart&&labelKnown?headers.get(col):null;
                 String rowLabel=rowWitness==null?"":rowWitness.source();
-                if(rowLabel.toLowerCase(Locale.ROOT).matches(".*\\b(total|subtotal|grand total|sum)\\b.*"))header=null;
                 String name=header==null?"":header.source();String symbol=name.matches("(?i).*\\(USD\\).*")?"USD":name.matches("(?i).*\\(EUR\\).*")?"EUR":name.matches("(?i).*\\(GBP\\).*")?"GBP":name.contains("%")?"%":"";
                 target.accept(new NexusDocumentComprehensionCore.Evidence(literal,new NexusDocumentComprehensionCore.Cell("Delimited table",row+1,col+1,literal.source().isEmpty()?"empty_value":literal.source().isBlank()?"structured_whitespace":"value",name,rowLabel,symbol,header,rowWitness)));
             }

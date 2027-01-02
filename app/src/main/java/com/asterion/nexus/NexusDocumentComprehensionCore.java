@@ -25,7 +25,31 @@ final class NexusDocumentComprehensionCore {
             if(section<0||startCodePoint<0||endCodePoint<startCodePoint||source.codePointCount(0,source.length())!=endCodePoint-startCodePoint)
                 throw new IllegalArgumentException("Unbound source anchor");}
     }
-    record Cell(String table,long row,long column,String field,String header,String rowLabel,String unit,Anchor headerWitness,Anchor rowWitness) {
+    enum AggregateRow { DETAIL, TOTAL, SUBTOTAL, GRAND_TOTAL, SUM, AMBIGUOUS;
+        private static final Pattern QUALIFIED=Pattern.compile("^(?:grand[- ]total|sub[- ]?total|total|sum)\\s+(.+)$");
+        static AggregateRow literal(String label,String header,String unit){
+            // Exact whole structural labels are definitive. A qualified
+            // prefix may be a summary or an ordinary entity name; an exact
+            // shared metric token warrants abstention, never promotion.
+            String normalized=folded(label==null?"":label).strip().replaceAll("\\s+"," ").replaceFirst("\\s*:$","");
+            AggregateRow whole=switch(normalized){case "total"->TOTAL;case "subtotal","sub-total","sub total"->SUBTOTAL;case "grand total","grand-total"->GRAND_TOTAL;case "sum"->SUM;default->DETAIL;};
+            if(whole!=DETAIL)return whole;
+            Matcher prefix=QUALIFIED.matcher(normalized);
+            if(!prefix.matches()||header==null||header.isBlank())return DETAIL;
+            Set<String> metric=literalWords(header);
+            if(unit!=null)metric.removeAll(literalWords(unit));
+            metric.retainAll(literalWords(prefix.group(1)));
+            return metric.isEmpty()?DETAIL:AMBIGUOUS;
+        }
+        private static Set<String> literalWords(String source){
+            Set<String> words=new HashSet<>();Matcher m=WORD.matcher(folded(source));
+            while(m.find())if(!STOP.contains(m.group()))words.add(m.group());return words;
+        }
+        String display(){return name().toLowerCase(Locale.ROOT).replace('_',' ');}
+    }
+    record Cell(String table,long row,long column,String field,String header,String rowLabel,String unit,Anchor headerWitness,Anchor rowWitness,AggregateRow aggregate) {
+        Cell {Objects.requireNonNull(aggregate);if(aggregate!=AggregateRow.literal(rowLabel,header,unit))throw new IllegalArgumentException("Unbound source aggregate label");}
+        Cell(String table,long row,long column,String field,String header,String rowLabel,String unit,Anchor headerWitness,Anchor rowWitness){this(table,row,column,field,header,rowLabel,unit,headerWitness,rowWitness,AggregateRow.literal(rowLabel,header,unit));}
         Cell(String table,long row,long column,String field,String header,String rowLabel,String unit){this(table,row,column,field,header,rowLabel,unit,null,null);}
     }
     record Evidence(Anchor anchor,Cell cell) {}
@@ -319,6 +343,12 @@ final class NexusDocumentComprehensionCore {
         return value;
     }
     private static String qmode(String query){String q=folded(query);
+        String aggregate="(?:grand total|total|subtotal|sub-total|sum)";
+        String stated="(?:reported|recorded|stated|shown|listed|declared)";
+        boolean explicitReported=q.matches("(?s).*\\b"+stated+"\\s+"+aggregate+"\\b.*")||
+            q.matches("(?s).*\\b"+aggregate+"\\b.*\\b(?:is|was|are|were|has been|have been)\\s+"+stated+"\\b.*")||
+            q.matches("(?s).*\\b(?:report|record|state|show|list|declare)\\s+(?:as\\s+)?(?:the\\s+)?"+aggregate+"\\b.*");
+        if(explicitReported&&!q.matches("(?s).*\\b(calculate|compute|recompute|recalculate|derive|add together|sum up)\\b.*"))return "reported_aggregate";
         if(q.matches("(?s).*\\b(percent|percentage)\\b.*\\b(change|increase|decrease|difference|growth)\\b.*")||q.matches("(?s).*\\b(change|increase|decrease|difference|growth)\\b.*\\b(percent|percentage)\\b.*"))return "percent";
         if(q.matches("(?s).*\\b(total|sum|add together)\\b.*")||q.matches("(?s).*\\bcombined\\b.*"))return "sum";
         if(q.matches("(?s).*\\b(average|mean)\\b.*"))return "average";
@@ -359,7 +389,7 @@ final class NexusDocumentComprehensionCore {
     }
     private static List<Quantity> quantities(Evidence item,Fact fact,Set<String> desired,String mode){
         if(!Set.of("native_text","certified_rendered_text").contains(item.anchor().coverage()))return List.of();
-        if(item.cell()!=null){Cell c=item.cell();if(!c.field().equals("value")||c.header().isBlank()||relevance(desired,terms(c.header()))==0)return List.of();
+        if(item.cell()!=null){Cell c=item.cell();if(c.aggregate()!=AggregateRow.DETAIL||!c.field().equals("value")||c.header().isBlank()||relevance(desired,terms(c.header()))==0)return List.of();
             Matcher m=SIMPLE_QUANTITY.matcher(item.anchor().source());if(!m.matches())return List.of();
             String explicit=m.group(1)!=null?m.group(1):m.group(3);String unit=normalizedUnit(explicit!=null?explicit:c.unit());
             ArrayList<Anchor> context=new ArrayList<>();if(c.headerWitness()!=null)context.add(c.headerWitness());if(c.rowWitness()!=null)context.add(c.rowWitness());
@@ -386,7 +416,7 @@ final class NexusDocumentComprehensionCore {
         return List.of();
     }
     private static final class Amounts implements AutoCloseable {
-        long count;BigDecimal sum=BigDecimal.ZERO;String unit,tableMetric,firstUnit;boolean conflict,qualified,duplicates,converted,resourceLimited,incompleteGrid;
+        long count;BigDecimal sum=BigDecimal.ZERO;String unit,tableMetric,firstUnit;boolean conflict,qualified,duplicates,converted,resourceLimited,incompleteGrid,ambiguousAggregate;
         private record Key(CellIdentity cell,String statement){}
         private record Seen(BigDecimal base,String dimension){}
         Quantity first,last,min,max;
@@ -490,8 +520,92 @@ final class NexusDocumentComprehensionCore {
         List<Anchor> cite(){LinkedHashSet<Anchor> out=new LinkedHashSet<>();if(first!=null){out.addAll(first.context());out.add(first.anchor());}
             for(Quantity row:proofs.values()){out.addAll(row.context());out.add(row.anchor());}if(last!=null){out.addAll(last.context());out.add(last.anchor());}return List.copyOf(out);}
     }
+    /** Exact source aggregate rows are a separate observation, not an
+     * operand in detail arithmetic or a promise that a total is correct. */
+    private static final class RecordedAggregates {
+        final long limit;final Set<String> metricWanted;final AggregateRow requested;
+        final List<Evidence> values=new ArrayList<>(),formulas=new ArrayList<>();
+        final Map<CellIdentity,Evidence> coordinates=new HashMap<>();final Map<Metric,Evidence> groups=new HashMap<>();
+        long retained,matched;boolean conflict,uncertain,reduced;
+        private record Metric(String table,long column,String header,AggregateRow kind){}
+        private static final Set<String> REQUEST=Set.of("reported","report","reports","recorded","record","records","stated","state","states","shown","show","shows","listed","list","lists","declared","declare","declares","total","totals","subtotal","subtotals","sub-total","sub-totals","grand","sum","sums","table","value","values","figure","figures","amount","amounts");
+        RecordedAggregates(String query,long grant){limit=Math.max(1024,grant);String q=folded(query);metricWanted=new LinkedHashSet<>(terms(query));metricWanted.removeAll(REQUEST);
+            requested=q.matches("(?s).*\\b(?:subtotal|sub-total)\\b.*")?AggregateRow.SUBTOTAL:q.matches("(?s).*\\bgrand\\s+total\\b.*")?AggregateRow.GRAND_TOTAL:AggregateRow.TOTAL;}
+        boolean applies(Cell c){
+            if(c.aggregate()==AggregateRow.DETAIL||c.aggregate()==AggregateRow.AMBIGUOUS||c.header().isBlank())return false;
+            if(requested==AggregateRow.SUBTOTAL&&c.aggregate()!=AggregateRow.SUBTOTAL||requested==AggregateRow.GRAND_TOTAL&&c.aggregate()!=AggregateRow.GRAND_TOTAL||requested==AggregateRow.TOTAL&&c.aggregate()==AggregateRow.SUBTOTAL)return false;
+            return metricWanted.isEmpty()||terms(c.header()).containsAll(metricWanted);
+        }
+        private static boolean sameValue(Evidence a,Evidence b){
+            String av=a.anchor().source(),bv=b.anchor().source();Cell ac=a.cell(),bc=b.cell();
+            if(av.equals(bv)&&normalizedUnit(ac.unit()).equals(normalizedUnit(bc.unit())))return true;
+            Matcher x=SIMPLE_QUANTITY.matcher(av),z=SIMPLE_QUANTITY.matcher(bv);if(!x.matches()||!z.matches())return false;
+            String xu=x.group(1)!=null?x.group(1):x.group(3),zu=z.group(1)!=null?z.group(1):z.group(3);
+            xu=normalizedUnit(xu==null?ac.unit():xu);zu=normalizedUnit(zu==null?bc.unit():zu);
+            BigDecimal first=number(x.group(2)),last=number(z.group(2));
+            if(first==null||last==null||!compatible(xu,zu))return false;
+            try{return first.multiply(scale(xu).factor()).compareTo(last.multiply(scale(zu).factor()))==0;}catch(ArithmeticException unavailable){return false;}
+        }
+        void observe(Evidence row){Cell c=row.cell();if(c==null||c.aggregate()==AggregateRow.DETAIL)return;Anchor a=row.anchor();
+            // A structural label cell is not itself an aggregate measurement.
+            if(c.rowWitness()!=null&&c.rowWitness().equals(a)||c.column()==1&&a.source().equals(c.rowLabel()))return;
+            if(c.aggregate()==AggregateRow.AMBIGUOUS){
+                if(metricWanted.isEmpty()||terms(c.header()).containsAll(metricWanted))uncertain=true;
+                return;
+            }
+            if(requested==AggregateRow.SUBTOTAL&&c.aggregate()!=AggregateRow.SUBTOTAL||requested==AggregateRow.GRAND_TOTAL&&c.aggregate()!=AggregateRow.GRAND_TOTAL||requested==AggregateRow.TOTAL&&c.aggregate()==AggregateRow.SUBTOTAL)return;
+            // An aggregate with an unavailable metric could be another
+            // matching column. A known neighboring aggregate is not proof
+            // of uniqueness when that source context is missing.
+            if(c.header().isBlank()){uncertain=true;return;}
+            if(!applies(c))return;
+            boolean formula=c.field().equals("formula");if(!formula&&!Set.of("value","empty_value","structured_empty","structured_whitespace").contains(c.field()))return;
+            if(!Set.of("native_text","certified_rendered_text").contains(a.coverage())||c.headerWitness()==null||c.rowWitness()==null)uncertain=true;
+            if(!formula){matched++;long cost=cost(row);CellIdentity key=new CellIdentity(c.table(),c.row(),c.column());Evidence sameCell=coordinates.get(key);
+                // An actually retained identical literal is cheap to verify.
+                // Never parse an unadmitted large decimal merely to compare
+                // it with a previous source witness.
+                boolean sameMetadata=sameCell!=null&&sameCell.cell().header().equals(c.header())&&sameCell.cell().rowLabel().equals(c.rowLabel())&&sameCell.cell().aggregate()==c.aggregate();
+                if(sameMetadata&&sameCell.anchor().source().equals(a.source())&&sameCell.cell().unit().equals(c.unit()))return;
+                if(cost>limit-retained){reduced=true;return;}
+                if(sameCell!=null){if(sameMetadata&&sameValue(sameCell,row))return;conflict=true;}
+                Metric metric=new Metric(c.table(),c.column(),folded(c.header()),c.aggregate());Evidence previous=groups.get(metric);
+                if(previous!=null&&c.aggregate()!=AggregateRow.SUBTOTAL&&!sameValue(previous,row))conflict=true;
+                retained+=cost;
+                coordinates.putIfAbsent(key,row);groups.putIfAbsent(metric,row);values.add(row);
+            }else{long cost=cost(row);if(cost>limit-retained){reduced=true;return;}retained+=cost;formulas.add(row);}
+        }
+        private static long cost(Evidence evidence){Cell c=evidence.cell();Anchor a=evidence.anchor();long size=768L+2L*(a.source().length()+a.title().length()+c.header().length()+c.rowLabel().length()+c.table().length()+c.unit().length());
+            if(c.headerWitness()!=null)size+=256L+2L*(c.headerWitness().source().length()+c.headerWitness().title().length());
+            if(c.rowWitness()!=null)size+=256L+2L*(c.rowWitness().source().length()+c.rowWitness().title().length());return size;}
+        private static void citeRecorded(StringBuilder out,LinkedHashMap<Anchor,Integer> refs,Evidence e){
+            Cell c=e.cell();out.append("• ").append(c.table()).append(" · ").append(c.rowLabel()).append(" · ").append(c.header()).append(": ");
+            if(e.anchor().source().isEmpty())out.append("explicitly empty");else out.append(phrase(e.anchor().source()));
+            if(!c.unit().isBlank()&&!e.anchor().source().isEmpty())out.append(" (column unit ").append(c.unit()).append(')');
+            if(c.headerWitness()!=null)anchor(out,refs,c.headerWitness());if(c.rowWitness()!=null)anchor(out,refs,c.rowWitness());anchor(out,refs,e.anchor());out.append('\n');
+        }
+        void render(StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
+            if(values.isEmpty()&&formulas.isEmpty()){
+                out.append("No matching recorded aggregate is established by the selected worksheet source. No detail values were recalculated.\n");
+                if(uncertain||reduced)out.append("Source context or resource coverage is incomplete; further recorded values may exist.\n");return;
+            }
+            if(!values.isEmpty()){
+                if(conflict)out.append("Different or conflicting recorded aggregate values; no unique total is established.\n");
+                else if(values.size()>1||groups.size()>1)out.append("Multiple matching recorded aggregate rows; their scopes are not assumed to be identical.\n");
+                else if(uncertain||reduced)out.append("Recorded aggregate evidence is incomplete; no unique total is established.\n");
+                else out.append("Recorded aggregate (not recalculated):\n");
+                for(Evidence row:values)citeRecorded(out,refs,row);
+            }
+            if(values.isEmpty()&&!formulas.isEmpty())out.append("No cached recorded aggregate value is present for the matching formula-only rows.\n");
+            for(Evidence formula:formulas){Cell c=formula.cell();if(coordinates.containsKey(new CellIdentity(c.table(),c.row(),c.column())))continue;
+                out.append("Stored aggregate formula (not evaluated):\n");citeRecorded(out,refs,formula);}
+            if(uncertain)out.append("Some aggregate source addresses or text coverage are incomplete.\n");
+            if(reduced)out.append("Recorded aggregate witnesses were reduced to the current resource grant; ").append(matched).append(" matching value observations were encountered, and further distinct values or conflicts may exist.\n");
+            out.append("These are original recorded entries, not a recalculated or independently verified total.\n");
+        }
+    }
     private static final class Reading implements AutoCloseable {
-        final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;
+        final String question,mode,nativeQuery;final Set<String> wanted,currentWanted,priorWanted;final boolean followup;final Retained relevant,bestBySection,relations;final Amounts amounts;final RecordedAggregates recorded;
         long points,units,uncertain;int sections,previousSection=-1;Fact champion;boolean sectionUncertain;
         final long contextGrant,reportGrant;final PositionEvidence positions;final boolean uncertaintyQuestion;Anchor contextStart,contextEnd;final StringBuilder contextLiteral=new StringBuilder();final Set<String> contextWords=new LinkedHashSet<>();
         final Set<String> requiredChoice,observedChoice=new HashSet<>();final NexusDocumentDialogue dialogue;
@@ -506,7 +620,7 @@ final class NexusDocumentComprehensionCore {
             // Native encoding may use the previous *question* as explicitly
             // scoped retrieval context, never as an answer or source fact.
             nativeQuery=followup?"Current question: "+question+"\nPrevious question (context only): "+prior:question;
-            relevant=new Retained(grant/2);bestBySection=new Retained(grant/8);relations=new Retained(grant/8);amounts=new Amounts(grant/8,ledgerFactory,cancellation);}
+            relevant=new Retained(grant/2);bestBySection=new Retained(grant/8);relations=new Retained(grant/8);amounts=new Amounts(grant/8,ledgerFactory,cancellation);recorded=mode.equals("reported_aggregate")?new RecordedAggregates(question,grant/8):null;}
         public void close()throws java.io.IOException{amounts.close();}
         void report(NexusDocumentDialogue.Report report){
             if(question.isBlank())return;
@@ -550,7 +664,9 @@ final class NexusDocumentComprehensionCore {
         void consume(Evidence row){Anchor a=row.anchor();if(a.section()!=previousSection){closeSection();previousSection=a.section();}
             points=Math.addExact(points,a.endCodePoint()-a.startCodePoint());
             if(!Set.of("native_text","certified_rendered_text","empty").contains(a.coverage()))sectionUncertain=true;
-            if(a.coverage().equals("unconfirmed_grid_headers"))amounts.incompleteGrid=true;
+            if(a.coverage().equals("unconfirmed_grid_headers")||a.coverage().equals("unconfirmed_grid_text")){amounts.incompleteGrid=true;if(recorded!=null)recorded.uncertain=true;}
+            if(row.cell()!=null&&row.cell().aggregate()==AggregateRow.AMBIGUOUS&&row.cell().field().equals("value")&&relevance(wanted,terms(row.cell().header()))>0)amounts.ambiguousAggregate=true;
+            if(recorded!=null)recorded.observe(row);
             if(!question.isBlank()&&row.cell()==null)dialogue.accept(a);
             boolean explicitBlank=row.cell()!=null&&Set.of("structured_empty","structured_whitespace","empty_value").contains(row.cell().field());
             if(a.source().isBlank()&&!explicitBlank)return;units++;Fact fact=fact(row);double w=importance(fact);double evidence=score(fact.words());
@@ -601,6 +717,7 @@ final class NexusDocumentComprehensionCore {
     private static boolean arithmeticExact(Reading r,StringBuilder out,LinkedHashMap<Anchor,Integer> refs){
         Amounts a=r.amounts;String m=r.mode;
         if(!Set.of("sum","average","min","max","difference","percent","compare").contains(m))return false;
+        if(a.ambiguousAggregate){out.append("Calculation not established: a matching row may be an aggregate or a distinct detail measurement; its source role is ambiguous.\n");return false;}
         if(a.incompleteGrid){out.append("Calculation not established: one or more selected worksheet contexts could not be verified completely.\n");return false;}
         if(a.resourceLimited){out.append("Calculation not established: the resource grant cannot retain all exact distinct measures or decimal working values. Source statements remain available.\n");return false;}
         if(a.count==0)return false;
@@ -906,7 +1023,7 @@ final class NexusDocumentComprehensionCore {
         // neither verify a number nor improve unit conversion. For natural
         // language questions/summary the observer wraps this same single scan.
         ContextEvidence acquisition;
-        if(context==null||Set.of("sum","average","min","max","percent").contains(r.mode)){scan.scan(projection);acquisition=ContextEvidence.empty();}
+        if(context==null||Set.of("sum","average","min","max","percent","reported_aggregate").contains(r.mode)){scan.scan(projection);acquisition=ContextEvidence.empty();}
         else acquisition=context.evidence(r.nativeQuery,scan,projection);
         r.closeSection();r.dialogue.finish();cancellation.run();return finish(r,detail,memory,null,acquisition==null?ContextEvidence.empty():acquisition,cancellation);
         }
@@ -922,6 +1039,7 @@ final class NexusDocumentComprehensionCore {
                 if(acquisition!=null&&!acquisition.claims().isEmpty())method+="; acquired E07 source-bound claims";
             }catch(Exception unavailable){cancellation.run();method+="; acquired E07 source reading unavailable";}
         }
+        else if(r.recorded!=null){r.recorded.render(out,citations);method+="; exact recorded source aggregate";}
         else if(!arithmetic(r,out,citations)){
             List<Candidate> ordered=r.relevant.rows();int responseLimit=detail==Detail.BRIEF?4:detail==Detail.DETAILED?8:Integer.MAX_VALUE;
             long responseBytes=0, responseGrant=Math.max(8192L,memory/4);
@@ -1016,7 +1134,7 @@ final class NexusDocumentComprehensionCore {
             if(!v.limitation().isBlank())out.append(" Resource/edition limitation: ").append(v.limitation()).append('.');
             if(v.parserPoints()<v.readablePoints()||!r.question.isBlank()&&v.encoderPoints()<v.readablePoints())out.append(" Acquired semantic coverage is incomplete; the source projection scan still covers the entire selected extent.");
         }
-        boolean reduced=r.relevant.considered>r.relevant.queue.size()||r.bestBySection.considered>r.bestBySection.queue.size()||r.relations.considered>r.relations.queue.size();
+        boolean reduced=r.relevant.considered>r.relevant.queue.size()||r.bestBySection.considered>r.bestBySection.queue.size()||r.relations.considered>r.relations.queue.size()||r.recorded!=null&&r.recorded.reduced;
         if(r.uncertain>0)out.append("\nCoverage warning: ").append(r.uncertain).append(" section(s) contain OCR or otherwise incomplete textual evidence. Visual diagrams or text not present in the projection may remain unread.");
         out.append("\n\nProcessed ").append(r.sections).append(" section(s), ").append(r.points).append(" Unicode source points.");
         if(reduced)out.append(" The document was scanned across the selected extent; retained evidence was reduced to the response memory grant.");

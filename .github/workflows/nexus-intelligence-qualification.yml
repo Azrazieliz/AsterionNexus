@@ -95,6 +95,7 @@ jobs:
                                   includeTestsMatching '*NexusDocumentComprehensionCoreTest'
                                   includeTestsMatching '*NexusDocumentDialogueTest'
                                   includeTestsMatching '*NexusDocumentMeasureLedgerTest'
+                                  includeTestsMatching '*NexusDocumentRecordedAggregateTest'
                                   includeTestsMatching '*NexusDocumentMeasureCsvScaleTest'
                                   includeTestsMatching '*NexusDocumentComprehensionNativeTest'
                                   includeTestsMatching '*NexusDocumentPassageSelectorTest'

@@ -5,6 +5,26 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NexusSpreadsheetDocumentProjectionTest {
+    @Test public void worksheetRecordedAggregateUsesCachedValueAndNeverExecutesFormula()throws Exception{
+        var page=new NexusSpreadsheetGrid.Page(2,"Accounts",5,1,8,2);
+        var cells=List.of(new NexusSpreadsheetGrid.Cell(5,1,"District",""),new NexusSpreadsheetGrid.Cell(5,2,"Revenue (USD)",""),
+            new NexusSpreadsheetGrid.Cell(6,1,"North",""),new NexusSpreadsheetGrid.Cell(6,2,"40",""),
+            new NexusSpreadsheetGrid.Cell(7,1,"South",""),new NexusSpreadsheetGrid.Cell(7,2,"60",""),
+            new NexusSpreadsheetGrid.Cell(8,1,"Total",""),new NexusSpreadsheetGrid.Cell(8,2,"110","=SUM(B6:B7)"));
+        var recorded=NexusDocumentComprehensionCore.analyze(target->NexusSpreadsheetDocumentProjection.scan(17,page,cells,5,target),
+            "What total revenue is shown?",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,null,()->{});
+        assertTrue(recorded.text(),recorded.text().contains("Recorded aggregate (not recalculated)"));
+        assertTrue(recorded.citations().stream().anyMatch(a->a.title().equals("Accounts · B8")&&a.source().equals("110")));
+        assertFalse(recorded.text().contains("Sum: 100"));assertFalse(recorded.text().contains("=SUM"));
+        var sum=NexusDocumentComprehensionCore.analyze(target->NexusSpreadsheetDocumentProjection.scan(17,page,cells,5,target),
+            "Calculate total revenue",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,null,()->{});
+        assertTrue(sum.text(),sum.text().contains("Sum: 100 USD"));assertFalse(sum.citations().stream().anyMatch(a->a.title().equals("Accounts · B8")));
+        var withoutCache=new ArrayList<>(cells);withoutCache.set(7,new NexusSpreadsheetGrid.Cell(8,2,"","=SUM(B6:B7)"));
+        var formula=NexusDocumentComprehensionCore.analyze(target->NexusSpreadsheetDocumentProjection.scan(17,page,withoutCache,5,target),
+            "What total revenue is shown?",null,NexusDocumentComprehensionCore.Detail.DETAILED,1<<20,null,()->{});
+        assertTrue(formula.text(),formula.text().contains("No cached recorded aggregate value"));assertTrue(formula.text().contains("not evaluated"));
+        assertFalse(formula.text().contains("Sum: 100"));assertTrue(formula.citations().stream().anyMatch(a->a.source().equals("=SUM(B6:B7)")));
+    }
     @Test public void actualViewportFieldsKeepHeaderCoordinateAndCachedValueWithoutExecutingFormula()throws Exception{
         var page=new NexusSpreadsheetGrid.Page(2,"Accounts",5,1,8,2);
         var cells=List.of(new NexusSpreadsheetGrid.Cell(5,1,"District",""),new NexusSpreadsheetGrid.Cell(5,2,"Revenue (USD)",""),

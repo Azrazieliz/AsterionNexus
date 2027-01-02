@@ -36,7 +36,6 @@ final class NexusSpreadsheetDocumentProjection {
         for(var cell:cells){
             var header=cell.row()==firstStoredRow?null:headers.get(cell.col());var label=labels.get(cell.row());
             String metric=header==null?"":header.source().strip();String rowLabel=label==null?"":label.source().strip();
-            if(rowLabel.toLowerCase(Locale.ROOT).matches(".*\\b(total|subtotal|grand total|sum)\\b.*"))metric="";
             String unit=metric.matches("(?i).*\\(USD\\).*")?"USD":metric.matches("(?i).*\\(EUR\\).*")?"EUR":metric.matches("(?i).*\\(GBP\\).*")?"GBP":metric.contains("%")?"%":"";
             emit(section,page,cell,"value",cell.text(),metric,rowLabel,unit,header,label,coverage,consume);
             emit(section,page,cell,"formula",cell.formula(),metric,rowLabel,unit,header,label,coverage,consume);

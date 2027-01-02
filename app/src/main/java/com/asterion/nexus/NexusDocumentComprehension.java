@@ -138,7 +138,7 @@ public final class NexusDocumentComprehension {
          * Group values only under that column, never by arbitrary cell order. */
         void scanGrid(int first,int last,Consumer<NexusDocumentComprehensionCore.Evidence> target)throws IOException{
             final Map<Long,NexusDocumentComprehensionCore.Anchor> headers=new HashMap<>();int sheet=-1;long headerRow=-1,lastRow=-1;String rowLabel="";NexusDocumentComprehensionCore.Anchor rowWitness=null;
-            final long memory=grant()/8;long retained=0;boolean headersComplete=true;int passed=first;
+            final long memory=grant()/8;long retained=0;boolean headersComplete=true,rowLabelComplete=true;int passed=first;
             // Single indexed sequential traversal. Only selected fields plus
             // header cells and row labels needed to understand those fields
             // are read; no per-cell full FTS or directory rescans.
@@ -159,7 +159,7 @@ public final class NexusDocumentComprehension {
                     if(literal==null||literal.length()!=c.getLong(10)||cellStart<1||cellPoints<0||!Set.of("value","formula","empty").contains(field)||NexusSpreadsheetTextIndex.displayedPoints(field,cellStart,cellPoints)!=literal.codePointCount(0,literal.length())||!NexusOriginalStore.sourceKey(literal).equals(c.getString(9)))throw new IOException("Indexed spreadsheet cell changed");
                     long cellOffset=NexusSpreadsheetTextIndex.displayedStart(field,cellStart),cellEnd=Math.addExact(cellOffset,NexusSpreadsheetTextIndex.displayedPoints(field,cellStart,cellPoints));
                     if(table!=sheet){sheet=table;headers.clear();retained=0;headerRow=-1;lastRow=-1;headersComplete=true;}
-                    if(row!=lastRow){lastRow=row;rowLabel="";rowWitness=null;}
+                    if(row!=lastRow){lastRow=row;rowLabel="";rowWitness=null;rowLabelComplete=true;}
                     boolean value=field.equals("value");boolean multipart=part!=0||c.getInt(13)!=0;
                     String title=tableName+" · "+NexusSpreadsheetGrid.column(column)+row;if(field.equals("formula"))title+=" · stored formula";
                     String coverage=c.getString(12);if(coverage==null||coverage.isBlank())coverage="unconfirmed_grid_text";
@@ -168,15 +168,16 @@ public final class NexusDocumentComprehension {
                     if(value&&part==0&&row==headerRow){
                         long size=128L+literal.length()*2L;if(size>memory-retained){headersComplete=false;headers.clear();}
                         else if(headersComplete&&!multipart&&literal.codePoints().anyMatch(Character::isLetter)&&coverage.equals("native_text")){headers.put(column,anchor);retained+=size;}
-                    }else if(value&&part==0&&column==1&&!multipart){rowLabel=literal.strip();rowWitness=anchor;}
+                    }else if(value&&column==1){if(part==0&&!multipart){rowLabel=literal.strip();rowWitness=anchor;}else rowLabelComplete=false;}
                     if(i<first)continue;
                     if(i!=passed++)throw new IOException("Missing selected spreadsheet field");
                     NexusDocumentComprehensionCore.Anchor headerWitness=headersComplete&&row!=headerRow&&!multipart?headers.get(column):null;
                     String header=headerWitness==null?"":headerWitness.source().strip();
-                    // A summary or subtotal row cannot silently double a total.
-                    String lower=rowLabel.toLowerCase(Locale.ROOT);if(lower.matches(".*\\b(total|subtotal|grand total|sum)\\b.*"))header="";
+                    // Keep the true column witness on a recorded aggregate;
+                    // the reducer's explicit source row role excludes it from detail arithmetic.
                     String symbol=header.matches("(?i).*\\(USD\\).*")?"USD":header.matches("(?i).*\\(EUR\\).*")?"EUR":header.matches("(?i).*\\(GBP\\).*")?"GBP":header.contains("%")?"%":"";
-                    if(!headersComplete)anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,cellOffset,cellEnd,"unconfirmed_grid_headers");
+                    if(!headersComplete||!rowLabelComplete)anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,cellOffset,cellEnd,"unconfirmed_grid_headers");
+                    else if(multipart&&value)anchor=new NexusDocumentComprehensionCore.Anchor(i,title,literal,cellOffset,cellEnd,"unconfirmed_grid_text");
                     target.accept(new NexusDocumentComprehensionCore.Evidence(anchor,new NexusDocumentComprehensionCore.Cell(tableName,row,column,field,header,rowLabel,symbol,headerWitness,rowWitness)));
                 }
             }
