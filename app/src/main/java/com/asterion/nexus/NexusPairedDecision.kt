@@ -163,7 +163,9 @@ internal object NexusPairedDecision {
         return JSONObject().put("decision",result).put("coverage",coverage).put("regressions",adverse)
             .put("critical",veto).put("gains",gains).put("novelWins",qualified.size).put("intervals",trace).apply{
                 if(writerRefresh)put("writerControllerDocumentGain",documentGain?:JSONObject.NULL).put("unchangedEntailmentErrors",preservation)
-                if(corrective!=null)put("correctiveCoverage",corrected).put("correctiveNovelWins",JSONObject(correctiveWins.mapValues{(_,cases)->JSONArray(cases.sorted())}))
+                if(corrective!=null){put("correctiveCoverage",corrected).put("correctiveNovelWins",JSONObject(correctiveWins.mapValues{(_,cases)->JSONArray(cases.sorted())}))
+                    if(corrective.unresolved.isNotEmpty())put("correctiveUnaddressed",JSONArray(corrective.unresolved.sorted()))
+                }
             }
     }
     private fun payload(report:JSONObject)=p.utf8(policy+"/"+NexusComparisonRecord.digest(report,detached=true))

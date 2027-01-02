@@ -270,6 +270,7 @@ def laboratory_required():
 VOICE_PAIR = b"[B[B[B[BLjava/io/File;J[B[B[B[BLjava/io/File;JLjava/security/PublicKey;"
 VOICE_TARGET = b"Ljava/io/File;J" + b"Ljava/lang/String;" * 4
 EXTENDED_INITIAL_PUBLIC = {
+    b"initialDirectCreatorSchema": b"()Ljava/lang/String;",
     b"textFoundationCompatible": b"([B[B)Z",
     b"advanceTextFoundationStored": b"(" + INITIAL_DIR + b"[B[B[B[BLjava/io/File;)[B",
     b"observeRawRecognitionApertures": b"(" + INITIAL_DIR + b"[B[B)[B",

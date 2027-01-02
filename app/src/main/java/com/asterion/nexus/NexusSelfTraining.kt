@@ -187,6 +187,10 @@ internal object NexusSelfTraining {
         // Never start a competing neutral course merely because its prior
         // verified package has not been installed into the local identity.
         if(NexusIntegratedExecutables.hasIndexedGeneralSource(c,profile))return false
+        // A missing current direct E09 ABI is not a failed laboratory.
+        // Leave initial enrollment pending until a compatible artifact is
+        // present rather than stranding the default course in blocked state.
+        if(profile=="E09"&&!NexusCreatorTraining.fullAvailable(profile))return false
         // An already authorized actual owner Library course must own first
         // enrollment before its delayed WorkManager job starts. Otherwise
         // a competing neutral job can acquire the same profile first.

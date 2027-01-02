@@ -159,8 +159,11 @@ final class NexusPdfSession implements AutoCloseable {
                 com.tom_roush.pdfbox.text.PDFTextStripper stripper=new com.tom_roush.pdfbox.text.PDFTextStripper();
                 stripper.setStartPage(index+1);stripper.setEndPage(index+1);stripper.setSortByPosition(true);
                 String body=stripper.getText(protectedDocument);
-                if(!body.isBlank())return new TextEvidence(body,"native_text");
                 // The password-opened legacy PDF may contain scans, too.
+                // This parser does not expose the same verified geometric
+                // correspondence as PdfRenderer. Keep known native wording,
+                // but never declare its visual text coverage complete.
+                if(!body.isBlank())return new TextEvidence(body,"native_text_unreconciled_visual");
                 Bitmap bitmap=render(index,2048,false).bitmap;
                 java.io.File staging=java.io.File.createTempFile("pdf-ocr-",".png",context.getCacheDir());
                 try{
@@ -173,12 +176,7 @@ final class NexusPdfSession implements AutoCloseable {
                 }finally{bitmap.recycle();staging.delete();}
             }
             try(PdfRenderer.Page page=renderer.openPage(index)){
-                StringBuilder body=new StringBuilder();
-                if(Build.VERSION.SDK_INT>=35)for(android.graphics.pdf.content.PdfPageTextContent part:page.getTextContents()){
-                    checkOpen();body.append(part.getText()).append('\n');
-                }
-                if(!body.toString().isBlank())return new TextEvidence(body.toString(),"native_text");
-                return ocrEvidence(NexusPdfTextEdition.scan(context,page,null,()->closed.get()||Thread.currentThread().isInterrupted()));
+                return NexusPdfTextEdition.readerEvidence(context,page,index,null,()->closed.get()||Thread.currentThread().isInterrupted());
             }
         }finally{access.unlock();if(closed.get())close();}
     }

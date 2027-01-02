@@ -65,6 +65,13 @@ public final class InitialAcquisition {
         return "asterion.initial-owned-codec-flow/1";
     }
 
+    /** Exact bundled direct Creator lowering contract. The normal signed
+     * lowerFirstStored route does not use InitialResolverBinding. This is
+     * an ABI declaration only, not a learned or accepted edition. */
+    public static String initialDirectCreatorSchema() {
+        return "asterion.initial-owned-direct-creator/1";
+    }
+
     static byte[] checked(byte[] input, byte[] signature, int maximum,
                                   PublicKey key) throws GeneralSecurityException, IOException {
         if (input == null || input.length == 0 || input.length > maximum ||

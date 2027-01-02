@@ -2673,6 +2673,7 @@ object StandaloneRuntime {
         if(correction["original_character"]==true){
             if(slotRows.size!=1||(correction["subject_index"] as? Number)?.toInt()?.let{it!=0}==true||
                 currentOwnerReviewSource(db,ticket)!=source)return null
+            CoreOwnerArtworkEvidence.withdrawOriginalIdentityLearning(db,source.sha256!!,slotRows[0].getString("group"),retained.proof)
             resolutionStore.markOriginalSubject(ticket.imageId,0)
             NexusCharacterNeeds.recordOriginalCorrection(db,ticket.imageId,source.sha256!!,revision,retained.proof)
             db.delete("fusion_native_series_membership","image_id=? AND source_sha=?",arrayOf(ticket.imageId.toString(),source.sha256!!))
@@ -2702,6 +2703,7 @@ object StandaloneRuntime {
         for((index,id) in indices.zip(identities)){
             CoreOwnerArtworkEvidence.putSeriesMembership(db,ticket.imageId,revision,source.sha256!!,index,id,retained.proof,true)
             CoreOwnerArtworkEvidence.teachExactNativeIdentity(db,ref,ticket.imageId,revision,retained,index,id.id)
+            CoreOwnerArtworkEvidence.correctPriorIdentityVerdict(db,ref,source.sha256!!,slotRows[index].getString("group"),id.id,true,retained.proof,slotRows.size==1)
         }
         val resolved=resolutionStore.currentResolvedSubjectIdentities(ticket.imageId)
         val all=resolved.keys==slotRows.indices.toSet()
@@ -2741,6 +2743,7 @@ object StandaloneRuntime {
                 if(!proposed||ownerArtworkAnalysis?.reviewedIdentities(approval.ref,listOf(identity))?.singleOrNull()?.id!=identity||
                     currentOwnerReviewSource(this,ticket)!=source)return@transaction false
                 CoreOwnerArtworkEvidence.teachExactNativeIdentity(this,approval.ref,ticket.imageId,revision,retained,index,identity,false)
+                CoreOwnerArtworkEvidence.correctPriorIdentityVerdict(this,approval.ref,source.sha256!!,slot.getString("group"),identity,false,retained.proof,body.getJSONArray("nativeSubjectSlots").length()==1)
                 // Clear only the actually rejected current identity.
                 val changed=update("fusion_image_subjects",ContentValues().apply{
                     putNull("resolved_character_id");put("resolution_confidence",0.0);put("status","unresolved")

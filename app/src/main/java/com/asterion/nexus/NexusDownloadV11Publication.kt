@@ -165,11 +165,12 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         .put("account",r.account).put("path",r.path).put("remoteId",r.remoteId).put("bytes",r.bytes).put("sha256",r.sha256)
         .put("checksum",r.checksum).put("modified",modified).put("name",name).put("mime",mime)
     private fun proofKey(r:NexusDownloadV11Contract.Receipt)=digest("remote\n"+r.account+"\n"+r.remoteId+"\n"+r.sha256)
-    private fun admit(c:Context,cloud:FgTeraboxClient,r:NexusDownloadV11Contract.Receipt,modified:Long,name:String,mime:String){
+    private fun admit(c:Context,cloud:FgTeraboxClient,r:NexusDownloadV11Contract.Receipt,modified:Long,name:String,mime:String,readbackAt:Long){
         com.openlocal.office.core.FgDownloadNetwork.checkCurrentIfScoped()
         require(modified>0)
         cloud.requireScope(r.account)
-        NexusRegistry(c).registerVerifiedRemote(r.sha256,r.account,r.remoteId,r.path,r.bytes,r.checksum,mime,name)
+        val registry=NexusRegistry(c)
+        registry.registerVerifiedRemoteFromReadback(r.sha256,r.account,r.remoteId,r.path,r.bytes,r.checksum,mime,name,readbackAt)
         FgTeraboxSearchIndex(c,cloud,r.account,null).use{it.noteVerifiedFile(r.account,r.path,r.bytes,r.remoteId,r.checksum,modified,null)}
         save(c,proofKey(r),json(r,modified,name,mime))
         // Preserve the existing incremental preview/corpus observers.
@@ -352,7 +353,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                     network.checkCurrent()
                     require(done.fullReadbackVerified&&done.readbackSha256==sha256&&done.path==finalPath)
                     val r=NexusDownloadV11Contract.Receipt(owner.browserScope,done.path,done.fsId,done.size,sha256,checkNotNull(done.remoteMd5).lowercase(java.util.Locale.ROOT))
-                    admit(c,cloud,r,done.remoteModifiedSeconds,requested,output.mime)
+                    admit(c,cloud,r,done.remoteModifiedSeconds,requested,output.mime,done.readbackAt)
                     state.put("receipt",json(r,done.remoteModifiedSeconds,requested,output.mime));state.remove("uploadManifest");save(c,key,state)
                 }
                 val r=receipt(state.getJSONObject("receipt"))
@@ -394,12 +395,40 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
 
     }
 
+    private fun sameReceipt(known:NexusRegistry.RemoteLocation,r:NexusDownloadV11Contract.Receipt)=
+        known.account==r.account&&known.fsId==r.remoteId&&known.sha256==r.sha256&&known.length==r.bytes&&known.md5.equals(r.checksum,true)
+
+    private data class ObservedReceipt(val location:NexusRegistry.RemoteLocation,val row:JSONObject,
+                                       val pin:NexusViewerOriginalPin.Bound)
+    private fun observedReceipt(c:Context,registry:NexusRegistry,cloud:FgTeraboxClient,owner:NduSettings.UploadAccount,
+                                r:NexusDownloadV11Contract.Receipt,known:NexusRegistry.RemoteLocation,stop:()->Boolean):ObservedReceipt{
+        fun guard(){
+            if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Publication stopped")
+            com.openlocal.office.core.FgDownloadNetwork.checkCurrentIfScoped()
+            require(NduSettings.stillAuthorized(c,owner))
+        }
+        // The exact existing provider object may move while the acquisition
+        // is interrupted. Never retry by a same-hash or same-name neighbor.
+        return NexusPublicationReceiptRecovery.read(known,::guard,{location->
+            require(sameReceipt(location,r))
+            val row=cloud.selectedFileMetadata(location.path)
+            val pin=NexusViewerOriginalPin().bind(r.account,location.path,r.bytes,null,row)
+            pin.requireRetained(r.account,location.path,r.remoteId,r.bytes,r.checksum)
+            ObservedReceipt(location,row,pin)
+        },{
+            NexusCloudRegisteredRelocation.recovered(c,registry,known).takeIf{sameReceipt(it,r)}
+        },{before,after->before.path!=after.path})
+    }
+
     override fun canReuse(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output,receipt:NexusDownloadV11Contract.Receipt):Boolean{
         com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c);if(owner.browserScope!=receipt.account)return false
-        val known=NexusRegistry(c).remote(receipt.account,receipt.remoteId)?:return false
-        if(known.sha256!=receipt.sha256||known.length!=receipt.bytes||!known.md5.equals(receipt.checksum,true))return false
+        val registry=NexusRegistry(c)
+        val prior=registry.remote(receipt.account,receipt.remoteId)?:return false
+        if(!sameReceipt(prior,receipt))return false
+        val known=NexusCloudRegisteredRelocation.recovered(c,registry,prior)
+        if(!sameReceipt(known,receipt))return false
         val cloud=FgTeraboxClient.forScope(c,receipt.account)
         val folder=destination(c,owner,cloud,work,output).folder
         val parent=known.path.substringBeforeLast('/').ifEmpty{"/"}
@@ -414,12 +443,12 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         com.openlocal.office.core.FgDownloadNetwork.begin(context).use{network->
         val c=context.applicationContext
         val owner=account(c);require(owner.browserScope==receipt.account)
-        val known=NexusRegistry(c).remote(receipt.account,receipt.remoteId)?:throw IOException("Retained exact cloud binding unavailable")
-        require(known.sha256==receipt.sha256&&known.length==receipt.bytes&&known.md5.equals(receipt.checksum,true))
-        val cloud=FgTeraboxClient.forScope(c,receipt.account);val row=cloud.selectedFileMetadata(known.path)
-        val pin=NexusViewerOriginalPin().bind(receipt.account,known.path,receipt.bytes,null,row)
-        pin.requireRetained(receipt.account,known.path,receipt.remoteId,receipt.bytes,receipt.checksum)
-        val remote=NduRemoteReceipt(known.path,receipt.bytes,receipt.remoteId,receipt.checksum,System.currentTimeMillis(),row.getLong("server_mtime"))
+        val registry=NexusRegistry(c)
+        val known=registry.remote(receipt.account,receipt.remoteId)?:throw IOException("Retained exact cloud binding unavailable")
+        require(sameReceipt(known,receipt))
+        val cloud=FgTeraboxClient.forScope(c,receipt.account)
+        val observed=observedReceipt(c,registry,cloud,owner,receipt,known,stop)
+        val remote=NduRemoteReceipt(observed.location.path,receipt.bytes,receipt.remoteId,receipt.checksum,System.currentTimeMillis(),observed.row.getLong("server_mtime"))
         return NexusCloudPublication.restorePrivateV11(c,receipt.account,remote,receipt.sha256,destination,stop)
         }
 
@@ -431,15 +460,13 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         val owner=account(c);require(owner.browserScope==receipt.account){"Receipt belongs to another account"}
         val cloud=FgTeraboxClient.forScope(c,receipt.account)
         val registry=NexusRegistry(c);val known=registry.remote(receipt.account,receipt.remoteId)?:return false
-        if(known.sha256!=receipt.sha256||known.length!=receipt.bytes||!known.md5.equals(receipt.checksum,true))return false
-        val actual=receipt.copy(path=known.path)
+        if(!sameReceipt(known,receipt))return false
+        val selected=observedReceipt(c,registry,cloud,owner,receipt,known,stop)
+        val actual=receipt.copy(path=selected.location.path)
         val proof=read(c,proofKey(receipt))
-        if(stop())throw java.io.InterruptedIOException("Publication stopped")
         val folder=actual.path.substringBeforeLast('/').ifEmpty{"/"}
-        val observed=cloud.selectedFileMetadata(actual.path)
-        val bound=NexusViewerOriginalPin().bind(receipt.account,actual.path,actual.bytes,null,observed)
-        bound.requireRetained(receipt.account,actual.path,actual.remoteId,actual.bytes,actual.checksum)
-        val modified=com.openlocal.office.core.FgCloudRevision.number(observed,"server_mtime",-1L)
+        val bound=selected.pin
+        val modified=com.openlocal.office.core.FgCloudRevision.number(selected.row,"server_mtime",-1L)
         require(modified>0)
         // The durable receipt and fresh provider revision must identify the
         // exact same original. A malformed/cross-object proof is never a
@@ -454,16 +481,18 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             NexusCloudPublication.forgetPrivateV11(c,actual.account,actual.remoteId,actual.sha256)
             return true
         }
-        if(!sameRevision){
+        val proofAt=if(!sameRevision){
             val remote=NduRemoteReceipt(actual.path,actual.bytes,actual.remoteId,actual.checksum,System.currentTimeMillis(),modified)
             NexusCloudPublication.provePrivateV11(c,actual.account,remote,actual.sha256,stop)
-        }
+        }else registry.verifiedCloudReadbackAt(actual.account,actual.remoteId,actual.path,actual.bytes,actual.checksum,actual.sha256)
         NexusPublicationLock.withFolderLock(c.filesDir,receipt.account,folder,{stop()}){
             val latest=cloud.selectedFileMetadata(actual.path)
             bound.qualifiedRevision().requireDetails(latest)
             check(!stop()&&NduSettings.stillAuthorized(c,owner))
-            admit(c,cloud,actual,modified,proof?.optString("name")?.ifBlank{actual.path.substringAfterLast('/')}?:actual.path.substringAfterLast('/'),
-                proof?.optString("mime")?.ifBlank{"application/octet-stream"}?:"application/octet-stream")
+            val current=registry.remote(actual.account,actual.remoteId)
+            require(current!=null&&sameReceipt(current,actual)&&current.path==actual.path){"Registered original moved during publication verification"}
+            admit(c,cloud,actual,modified,actual.path.substringAfterLast('/'),
+                proof?.optString("mime")?.ifBlank{"application/octet-stream"}?:"application/octet-stream",proofAt)
             NexusCloudPublication.forgetPrivateV11(c,actual.account,actual.remoteId,actual.sha256)
         }
         return true

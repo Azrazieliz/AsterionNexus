@@ -64,6 +64,7 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None, l
         voice = b"[B[B[B[BLjava/io/File;J[B[B[B[BLjava/io/File;JLjava/security/PublicKey;"
         recovery = b"Ljava/io/File;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
         methods.update({
+            b"initialDirectCreatorSchema": b"()Ljava/lang/String;",
             b"textFoundationCompatible": b"([B[B)Z",
             b"advanceTextFoundationStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/io/File;)[B",
             b"observeRawRecognitionApertures": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B)[B",

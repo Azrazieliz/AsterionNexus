@@ -4,17 +4,16 @@ import org.json.JSONObject
  * nonregression and independent qualification remain mandatory. */
 internal object NexusVoiceCorrectiveComparison {
     private val p=NexusCorpusProtocol
-    data class Scope(val required:Set<String>)
+    data class Scope(val required:Set<String>,val unresolved:Set<String> = emptySet())
     fun admit(profile:String,report:JSONObject):Scope?{
-        val row=report.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)?:return null
-        require(profile=="E06"&&row.getString("policy")==NexusVoiceSupervisedCorrection.POLICY&&
+        val row=report.optJSONObject(NexusVoiceCorrectivePlan.FIELD)?:return null
+        require(profile=="E06"&&row.getString("policy") in setOf(NexusVoiceCorrectivePlan.LEGACY,NexusVoiceCorrectivePlan.ADAPTIVE)&&
             row.keys().asSequence().toSet()==setOf("policy","group","parentRequest","parentCheckpoint","producer","witnessId","witnessReceipt","witnessWave","deficiencies"))
         require(listOf("parentRequest","parentCheckpoint","producer","witnessReceipt","witnessWave").all{p.sha.matches(row.getString(it))}&&p.uuid.matches(row.getString("witnessId")))
         require(report.getString("baseline")==row.getString("producer")&&report.getString("parentCheckpoint")==row.getString("parentCheckpoint"))
         val d=row.getJSONObject("deficiencies");val group=row.getString("group")
-        require(group==NexusVoiceSupervisedCorrection.choose(d))
-        val keys=if(group=="performance")setOf("pitched-centre","relative-dynamics")else setOf("saturation")
-        return Scope(keys.filter{d.optLong(it,0)>0}.toSet().also{require(it.isNotEmpty())})
+        val policy=row.getString("policy")
+        return Scope(NexusVoiceCorrectivePlan.required(group,d,policy),if(policy==NexusVoiceCorrectivePlan.ADAPTIVE)NexusVoiceCorrectivePlan.remaining(group,d,policy)else emptySet())
     }
     fun improved(scope:Scope,case:JSONObject,lower:Map<String,Double>):Set<String>{
         if(!case.has(NexusDevelopmentAudio.FIELD))return emptySet()

@@ -68,7 +68,7 @@ internal object CoreOwnerArtworkEvidence {
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,
             aperture TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,embedding TEXT NOT NULL,
             positive INTEGER NOT NULL,proof TEXT NOT NULL,event TEXT NOT NULL,
-            source_support_json TEXT NOT NULL DEFAULT 'null',taxonomy_pin_json TEXT NOT NULL DEFAULT 'null',
+            source_support_json TEXT NOT NULL DEFAULT 'null',taxonomy_pin_json TEXT NOT NULL DEFAULT 'null',label_proof TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(edition,authority,source_sha,aperture,scope,term)
         )""")
         if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
@@ -77,6 +77,17 @@ internal object CoreOwnerArtworkEvidence {
         if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
             var found=false;while(r.moveToNext())if(r.getString(1)=="taxonomy_pin_json")found=true;found
         })db.execSQL("ALTER TABLE fusion_e08_region_teaching ADD COLUMN taxonomy_pin_json TEXT NOT NULL DEFAULT 'null'")
+        if(!db.rawQuery("PRAGMA table_info(fusion_e08_region_teaching)",null).use{r->
+            var found=false;while(r.moveToNext())if(r.getString(1)=="label_proof")found=true;found
+        })db.execSQL("ALTER TABLE fusion_e08_region_teaching ADD COLUMN label_proof TEXT NOT NULL DEFAULT ''")
+        // An explicit original-character correction withdraws only old
+        // positive identity supervision. Preserve the complete prior row
+        // separately; unknown/original is not a new negative training label.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_identity_withdrawn(
+            kind TEXT NOT NULL,edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,aperture TEXT NOT NULL,
+            scope TEXT NOT NULL,term TEXT NOT NULL,embedding TEXT NOT NULL,positive INTEGER NOT NULL,proof TEXT NOT NULL,
+            event TEXT NOT NULL,source_support_json TEXT NOT NULL,taxonomy_pin_json TEXT NOT NULL,label_proof TEXT NOT NULL,
+            withdrawal_proof TEXT NOT NULL,PRIMARY KEY(kind,edition,authority,source_sha,aperture,scope,term,proof,label_proof,withdrawal_proof)) WITHOUT ROWID""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_review_source_links (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,location_key TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,location_key)
@@ -241,6 +252,80 @@ internal object CoreOwnerArtworkEvidence {
             .put("positive",positive).put("embedding",embedding).put("decodedRasterWitness",body.optJSONObject("decodedRasterWitness"))
             .put("taxonomyTermPin",taxonomyPin))
         retainReviewSource(db,ref,source,"core-image:$imageId")
+    }
+    /** Preserve earlier exact feature provenance when a new explicit owner
+     * identity verdict arrives before a fresh feature read is possible. */
+    fun correctPriorIdentityVerdict(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,group:String,term:String,include:Boolean,proof:String,singleSubject:Boolean){
+        check(db.inTransaction());require(source.matches(Regex("[a-f0-9]{64}"))&&proof.matches(Regex("[a-f0-9]{64}"))&&group.isNotBlank()&&term.matches(Regex("CH[0-9]+")))
+        val direct=db.rawQuery("""SELECT 1 FROM fusion_e08_region_teaching WHERE edition=? AND authority=? AND source_sha=? AND aperture=?
+            AND scope='subject' AND term=? AND (positive<>? OR COALESCE(NULLIF(label_proof,''),proof)<>?)""",
+            arrayOf(ref.edition,ref.authority.toString(),source,group,term,if(include)"1" else "0",proof)).use{it.moveToFirst()}
+        var changed=direct
+        if(direct)db.execSQL("""UPDATE fusion_e08_region_teaching SET positive=?,label_proof=? WHERE edition=? AND authority=? AND source_sha=?
+            AND aperture=? AND scope='subject' AND term=?""",arrayOf(if(include)1 else 0,proof,ref.edition,ref.authority,source,group,term))
+        if(include){
+            val others=db.rawQuery("""SELECT 1 FROM fusion_e08_region_teaching WHERE edition=? AND authority=? AND source_sha=? AND aperture=?
+                AND scope='subject' AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND term<>? AND positive=1 LIMIT 1""",
+                arrayOf(ref.edition,ref.authority.toString(),source,group,term)).use{it.moveToFirst()}
+            if(others){
+                db.execSQL("""UPDATE fusion_e08_region_teaching SET positive=0,label_proof=? WHERE edition=? AND authority=? AND source_sha=? AND aperture=?
+                    AND scope='subject' AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND term<>? AND positive=1""",
+                    arrayOf(proof,ref.edition,ref.authority,source,group,term));changed=true
+            }
+        }
+        if(singleSubject){
+            // Legacy rows are eligible only when their original single
+            // subject contract also matches this exact signed subject.
+            val legacy=db.rawQuery("""SELECT 1 FROM fusion_e08_concept_review WHERE edition=? AND authority=? AND source_sha=? AND scope='subject'
+                AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND ((term=? AND (positive<>? OR COALESCE(NULLIF(label_proof,''),proof)<>?)) OR (?='1' AND term<>? AND positive=1)) LIMIT 1""",
+                arrayOf(ref.edition,ref.authority.toString(),source,term,if(include)"1" else "0",proof,if(include)"1" else "0",term)).use{it.moveToFirst()}
+            if(legacy){
+                db.execSQL("""UPDATE fusion_e08_concept_review SET positive=?,label_proof=? WHERE edition=? AND authority=? AND source_sha=? AND scope='subject' AND term=?""",
+                    arrayOf(if(include)1 else 0,proof,ref.edition,ref.authority,source,term))
+                if(include)db.execSQL("""UPDATE fusion_e08_concept_review SET positive=0,label_proof=? WHERE edition=? AND authority=? AND source_sha=? AND scope='subject'
+                    AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND term<>? AND positive=1""",arrayOf(proof,ref.edition,ref.authority,source,term))
+                changed=true
+            }
+        }
+        if(changed){db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1");bank=null}
+    }
+    /** A single exactly signed subject was explicitly declared original by
+     * the owner. Withdraw obsolete positive identity examples, not peer
+     * subjects, actual negative examples, or arbitrary unknown candidates.
+     * Complete historical teaching rows remain recoverable in the archive. */
+    fun withdrawOriginalIdentityLearning(db:SQLiteDatabase,source:String,group:String,proof:String){
+        check(db.inTransaction());require(source.matches(Regex("[a-f0-9]{64}"))&&proof.matches(Regex("[a-f0-9]{64}"))&&group.isNotBlank())
+        db.execSQL("""INSERT OR IGNORE INTO fusion_e08_identity_withdrawn
+            SELECT 'region',edition,authority,source_sha,aperture,scope,term,embedding,positive,proof,event,source_support_json,taxonomy_pin_json,label_proof,?
+            FROM fusion_e08_region_teaching WHERE source_sha=? AND aperture=? AND scope='subject' AND positive=1
+                AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*'""",arrayOf(proof,source,group))
+        val regional=db.delete("fusion_e08_region_teaching","""source_sha=? AND aperture=? AND scope='subject' AND positive=1
+            AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND EXISTS(SELECT 1 FROM fusion_e08_identity_withdrawn h
+                WHERE h.kind='region' AND h.edition=fusion_e08_region_teaching.edition AND h.authority=fusion_e08_region_teaching.authority
+                AND h.source_sha=fusion_e08_region_teaching.source_sha AND h.aperture=fusion_e08_region_teaching.aperture
+                AND h.scope=fusion_e08_region_teaching.scope AND h.term=fusion_e08_region_teaching.term AND h.proof=fusion_e08_region_teaching.proof
+                AND h.label_proof=fusion_e08_region_teaching.label_proof AND h.embedding=fusion_e08_region_teaching.embedding
+                AND h.positive=fusion_e08_region_teaching.positive AND h.event=fusion_e08_region_teaching.event
+                AND h.source_support_json=fusion_e08_region_teaching.source_support_json AND h.taxonomy_pin_json=fusion_e08_region_teaching.taxonomy_pin_json
+                AND h.withdrawal_proof=?)""",arrayOf(source,group,proof))
+        check(!db.rawQuery("""SELECT 1 FROM fusion_e08_region_teaching WHERE source_sha=? AND aperture=? AND scope='subject' AND positive=1
+            AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' LIMIT 1""",arrayOf(source,group)).use{it.moveToFirst()}){"Identity withdrawal archive could not preserve every exact region row"}
+        // Legacy subject teaching was admitted only for an unequivocal
+        // single subject. The owner chose Original for precisely that case.
+        db.execSQL("""INSERT OR IGNORE INTO fusion_e08_identity_withdrawn
+            SELECT 'single',edition,authority,source_sha,'sole-observation',scope,term,embedding,positive,proof,'legacy-review','null',taxonomy_pin_json,label_proof,?
+            FROM fusion_e08_concept_review WHERE source_sha=? AND scope='subject' AND positive=1
+                AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*'""",arrayOf(proof,source))
+        val legacy=db.delete("fusion_e08_concept_review","""source_sha=? AND scope='subject' AND positive=1
+            AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND EXISTS(SELECT 1 FROM fusion_e08_identity_withdrawn h
+                WHERE h.kind='single' AND h.edition=fusion_e08_concept_review.edition AND h.authority=fusion_e08_concept_review.authority
+                AND h.source_sha=fusion_e08_concept_review.source_sha AND h.scope=fusion_e08_concept_review.scope AND h.term=fusion_e08_concept_review.term
+                AND h.proof=fusion_e08_concept_review.proof AND h.label_proof=fusion_e08_concept_review.label_proof
+                AND h.embedding=fusion_e08_concept_review.embedding AND h.positive=fusion_e08_concept_review.positive
+                AND h.taxonomy_pin_json=fusion_e08_concept_review.taxonomy_pin_json AND h.withdrawal_proof=?)""",arrayOf(source,proof))
+        check(!db.rawQuery("""SELECT 1 FROM fusion_e08_concept_review WHERE source_sha=? AND scope='subject' AND positive=1
+            AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' LIMIT 1""",arrayOf(source)).use{it.moveToFirst()}){"Identity withdrawal archive could not preserve every exact legacy row"}
+        if(regional+legacy>0){db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1");bank=null}
     }
     private fun validImageCorrectionPin(pin:JSONObject,term:String):Boolean{
         val family=pin.optString("family")
@@ -599,12 +684,12 @@ internal object CoreOwnerArtworkEvidence {
         }
         val vector=row.getJSONArray("embedding")
         require(vector.length()>0&&(0 until vector.length()).all{vector.getDouble(it).isFinite()})
-        if(row.getBoolean("positive")&&term.matches(Regex("CH[0-9]+")))db.execSQL("""UPDATE fusion_e08_region_teaching SET positive=0,proof=?
-            WHERE edition=? AND authority=? AND source_sha=? AND aperture=? AND scope='subject' AND term GLOB 'CH[0-9]*' AND term<>? AND positive=1""",
+        if(row.getBoolean("positive")&&term.matches(Regex("CH[0-9]+")))db.execSQL("""UPDATE fusion_e08_region_teaching SET positive=0,label_proof=?
+            WHERE edition=? AND authority=? AND source_sha=? AND aperture=? AND scope='subject' AND term GLOB 'CH[0-9]*' AND substr(term,3) NOT GLOB '*[^0-9]*' AND term<>? AND positive=1""",
             arrayOf(proof,ref.edition,ref.authority,source,aperture,term))
         upsert(db,"fusion_e08_region_teaching",ContentValues().apply{
             put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("aperture",aperture)
-            put("scope","subject");put("term",term);put("embedding",vector.toString());put("positive",if(row.getBoolean("positive"))1 else 0);put("proof",proof);put("event",event)
+            put("scope","subject");put("term",term);put("embedding",vector.toString());put("positive",if(row.getBoolean("positive"))1 else 0);put("proof",proof);put("label_proof",proof);put("event",event)
             put("source_support_json",support?.toString()?:"null")
             put("taxonomy_pin_json",taxonomy?.toString()?:"null")
         })

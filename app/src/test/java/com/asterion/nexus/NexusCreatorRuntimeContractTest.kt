@@ -193,7 +193,15 @@ class NexusCreatorRuntimeContractTest {
         if(vendored||consumer.optString("nexusPinnedRuntime")=="d6c1a8a137ec8083833874dce36d94831122c11f")
             assertTrue("The phone runtime must include embedded Creator, not just historical issuance",embedded)
         assertEquals(embedded,NexusGenesisInput.operationalCreatorAvailable())
-        assertEquals(embedded && NexusCreatorTraining.fullAvailable(),NexusCreatorTraining.fullAvailable("E09"))
+        val direct=acquisition?.declaredMethods?.singleOrNull{it.name=="initialDirectCreatorSchema"}
+        if(vendored)assertNotNull("The current runtime must declare standalone Creator lowering",direct)
+        direct?.let{
+            assertEquals(Modifier.PUBLIC or Modifier.STATIC,it.modifiers)
+            assertEquals(String::class.java,it.returnType)
+            assertEquals("asterion.initial-owned-direct-creator/1",it.invoke(null))
+        }
+        assertEquals(genesis&&direct!=null,NexusGenesisInput.directCreatorAvailable())
+        assertEquals(direct!=null&&NexusCreatorTraining.fullAvailable(),NexusCreatorTraining.fullAvailable("E09"))
         if (!component) return
         val bytes = ByteArray::class.java
         val long = java.lang.Long.TYPE

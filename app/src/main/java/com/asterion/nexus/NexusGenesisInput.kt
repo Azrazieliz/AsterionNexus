@@ -57,6 +57,15 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
                 pairWriter()
             }
         }
+        /** Fresh independent Creator journals use lowerFirstStored, not
+         * the historical paired writer. Require the exact admitted artifact
+         * declaration rather than inferring direct support from an older
+         * generic Genesis bridge. Actual lowering still verifies all bytes. */
+        fun directCreatorAvailable()=available()&&supports {
+            val marker=runtime("InitialAcquisition").getDeclaredMethod("initialDirectCreatorSchema")
+            require(marker.modifiers==publicStatic&&marker.returnType==String::class.java&&
+                marker.invoke(null)=="asterion.initial-owned-direct-creator/1")
+        }
         /** The embedded E09 uses a signed operational scope, checked
          * journals and the paired writer. It neither consumes nor produces
          * a first-edition Motion witness. Probe that exact entry point. */

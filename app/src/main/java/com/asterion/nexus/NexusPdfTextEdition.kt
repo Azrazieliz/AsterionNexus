@@ -29,8 +29,7 @@ internal object NexusPdfTextEdition {
     }
     private fun member(i:Int)="EPUB/page-"+i+".xhtml"
 
-    private fun capture(context:Context,page:PdfRenderer.Page,index:Int,language:String,stop:()->Boolean):NexusPdfReflow.Capture {
-        val native=if(Build.VERSION.SDK_INT>=35)page.textContents.mapNotNull{part->
+    private fun nativeBlocks(page:PdfRenderer.Page,stop:()->Boolean)=if(Build.VERSION.SDK_INT>=35)page.textContents.mapNotNull{part->
             active(stop)
             part.text.takeIf{it.isNotBlank()}?.let{
                 NexusPdfReadingOrder.Block(it,part.bounds.map{r->
@@ -38,6 +37,9 @@ internal object NexusPdfTextEdition {
                 })
             }
         }else emptyList()
+    private data class HybridCapture(val capture:NexusPdfReflow.Capture,val confirmed:NexusPdfHybridReading.Result)
+    private fun hybrid(context:Context,page:PdfRenderer.Page,index:Int,language:String?,stop:()->Boolean,
+                       native:List<NexusPdfReadingOrder.Block>,retainObservation:(NexusBookOcr.Result)->Unit={}):HybridCapture {
         fun blocks(result:NexusBookOcr.Result):List<NexusPdfReadingOrder.Block>{
             NexusPdfReflow.scanned(result,index) // validate actual complete OCR region roster
             require(abs(result.sourceWidth.toLong()*page.height-result.sourceHeight.toLong()*page.width)<=
@@ -51,7 +53,7 @@ internal object NexusPdfTextEdition {
         // A selectable header or text overlay does NOT prove that the page
         // has no image-borne dialogue/body. Always compare actual rendered
         // OCR against the native text geometry, retaining distinct regions.
-        val result=scan(context,page,language,stop)
+        val result=scan(context,page,language,stop);retainObservation(result)
         val observed=blocks(result)
         var repeatResult:NexusBookOcr.Result?=null
         val confirmed=NexusPdfHybridReading.confirmed(native,observed,page.width.toDouble(),page.height.toDouble(),stop){
@@ -65,7 +67,30 @@ internal object NexusPdfTextEdition {
         val body=confirmed.parts.joinToString("\n"){it.text}
         require(body.length<=BookArchive.domReadBudget()){"The actual available memory cannot admit this text page."}
         val capture=NexusPdfReflow.scanned(result,index)
-        return capture.copy(text=body,confidence=listOfNotNull(capture.confidence,repeatResult?.regions?.minOfOrNull{it.confidence}).minOrNull())
+        return HybridCapture(capture.copy(text=body,confidence=listOfNotNull(capture.confidence,repeatResult?.regions?.minOfOrNull{it.confidence}).minOrNull()),confirmed)
+    }
+    private fun capture(context:Context,page:PdfRenderer.Page,index:Int,language:String,stop:()->Boolean):NexusPdfReflow.Capture =
+        hybrid(context,page,index,language,stop,nativeBlocks(page,stop)).capture
+
+    /** A normal Gallery question must examine the actual rendered page,
+     * even if its native layer contains selectable text. Reuse strict hybrid
+     * geometry admission without publishing or modifying the PDF. */
+    @JvmStatic fun readerEvidence(context:Context,page:PdfRenderer.Page,index:Int,language:String?,stop:()->Boolean):NexusPdfSession.TextEvidence{
+        active(stop)
+        var observed:NexusBookOcr.Result?=null
+        val native=try{nativeBlocks(page,stop)}catch(e:Exception){
+            active(stop);if(e is android.os.OperationCanceledException||e is InterruptedException||e is InterruptedIOException)throw e
+            val raw=scan(context,page,language,stop)
+            val partial=checkNotNull(NexusPdfDocumentEvidence.fallback("",raw.text,raw.boxesDetected,raw.linesRecognized))
+            return NexusPdfSession.TextEvidence(partial.text,partial.coverage)
+        }
+        val result=try{NexusPdfDocumentEvidence.reconciled(hybrid(context,page,index,language,stop,native){observed=it}.confirmed)}
+        catch(e:Exception){
+            active(stop);if(e is android.os.OperationCanceledException||e is InterruptedException||e is InterruptedIOException)throw e
+            val raw=observed
+            NexusPdfDocumentEvidence.fallback(native.joinToString("\n"){it.text},raw?.text,raw?.boxesDetected,raw?.linesRecognized)?:throw e
+        }
+        return NexusPdfSession.TextEvidence(result.text,result.coverage)
     }
 
     /** The private index shares the same actual scan, not the translation

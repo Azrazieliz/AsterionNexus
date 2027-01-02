@@ -1406,7 +1406,9 @@ internal object NexusCreatorTraining {
      * verifier alone must never expose or enroll a projected learning job. */
     fun fullAvailable(profile: String): Boolean {
         if (NexusFullAcquisition.route(profile) == null || !fullAvailable()) return false
-        if (profile == "E09") return NexusGenesisInput.operationalCreatorAvailable()
+        // Fresh Creator learning is lowered directly. A historical paired
+        // package keeps its own explicit lowerOperationalCreator checks.
+        if (profile == "E09") return NexusGenesisInput.directCreatorAvailable()
         if (profile != "E01" && profile != "E02") return true
         return try {
             val api = Class.forName("org.asterion.runtime.InitialAcquisition", false, javaClass.classLoader)
