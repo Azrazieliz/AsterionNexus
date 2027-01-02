@@ -126,8 +126,8 @@ internal object NexusCreatorWriting {
         require(raw.zip(course.texts).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
         val graph=NexusWritingGraphProfiles.entries.first()
         require(graph.storageEstimate<=maximum){"Not enough available storage for the initial native Writer."}
-        val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,NexusNeutralWritingSource.BOUNDARY,maximum,graph)
-        return Selection(refs,NexusNeutralWritingSource.BOUNDARY,pin)
+        val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,course.boundaries,maximum,graph)
+        return Selection(refs,course.boundaries,pin)
     }
     internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
         require(row.get("schema")==CONTINUATION_SCHEMA&&row.get("profile")=="E07")
@@ -166,7 +166,7 @@ internal object NexusCreatorWriting {
             neutralAuthority:(()->Unit)?=null, progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
         if(neutralAuthority!=null)require(backgroundCampaign==null&&backgroundRequest==null&&choice==null&&
-            selection.boundaries==NexusNeutralWritingSource.BOUNDARY&&selection.libraryTeacher==null)
+            NexusNeutralWritingSource.boundary(selection.boundaries)&&selection.libraryTeacher==null)
         if(choice!=null)require(backgroundCampaign==null && choice.job==selection.job &&
             choice.binding==selection.binding && choice.maximum==selection.maximumStorageBytes)
         fun checkCampaign(){

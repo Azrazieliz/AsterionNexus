@@ -29,10 +29,30 @@ class NexusNeutralWritingSourceTest {
         assertFalse(q.getJSONObject("authority").getBoolean("sealedTruth"))
         exportForNative(q,course)
     }
+    @Test fun exactContrastSourceHasDistinctClaimsForEveryPremiseAndSeparateHeldAuthors(){
+        val contrast=NexusNeutralWritingSource.read(File(dir,NexusNeutralWritingSource.CONTRAST_ASSET).readBytes())
+        val original=course()
+        assertEquals(36,contrast.records);assertEquals(12,contrast.constructionFamilies.size);assertEquals(9,contrast.held.size)
+        assertTrue(contrast.held.none{candidate->original.held.any{it.literal==candidate.literal||it.family==candidate.family.substringBeforeLast('/') }})
+        assertNotEquals(original.digest,contrast.digest)
+        val continuity=contrast.texts[2].split('\n').chunked(3)
+        assertEquals(36,continuity.size)
+        for(group in continuity.groupBy{it[0]}.values){
+            assertEquals(3,group.size);assertEquals(setOf("entailed","contradicted","unknown"),group.map{it[2]}.toSet())
+            assertEquals(3,group.map{it[1]}.distinct().size)
+        }
+        val refs=List(4){"local/contrast-original-$it"};val bytes=contrast.texts.map{it.toByteArray(Charsets.UTF_8)}
+        val pin=NexusWritingIntake.inspect(refs,bytes,contrast.boundaries)
+        assertEquals(contrast.records,pin.records)
+        val q=NexusWritingIntake.request(File(dir,NexusWritingIntake.ASSET).readBytes(),refs,bytes,contrast.boundaries,pin)
+        assertEquals(7*contrast.records,q.getJSONArray("samples").length())
+        for(held in contrast.held+original.held)assertFalse(q.toString().contains(held.literal))
+        exportForNative(q,contrast,"NEXUS_NEUTRAL_WRITING_CONTRAST_EXPORT")
+    }
     /** Explicit CI-only transfer of the exact production-composed source
      * request. No key, owner data or held label is added to its authority. */
-    private fun exportForNative(q:JSONObject,course:NexusNeutralWritingSource.Course){
-        val configured=System.getenv("NEXUS_NEUTRAL_WRITING_EXPORT")?:return
+    private fun exportForNative(q:JSONObject,course:NexusNeutralWritingSource.Course,environment:String="NEXUS_NEUTRAL_WRITING_EXPORT"){
+        val configured=System.getenv(environment)?:return
         val root=File(configured).canonicalFile
         require(root.isAbsolute&&(!root.exists()||root.isDirectory&&root.list()?.isEmpty()==true))
         require(root.mkdirs()||root.isDirectory)
@@ -55,7 +75,7 @@ class NexusNeutralWritingSourceTest {
             .put("profile",q.getString("profile")).put("authority",q.getJSONObject("authority"))
             .put("proposal",q.getJSONObject("proposal")).put("samples",roster)
         File(root,"request.json").writeBytes(NexusSymbolicRequest.encode(staged))
-        File(root,"held.json").writeText(JSONObject().put("sourceCourse",NexusNeutralWritingSource.SHA)
+        File(root,"held.json").writeText(JSONObject().put("sourceCourse",course.digest)
             .put("cases",org.json.JSONArray(course.held.map{case->JSONObject().put("family",case.family)
                 .put("input",case.input()).put("expected",case.label)})).toString(),Charsets.UTF_8)
     }

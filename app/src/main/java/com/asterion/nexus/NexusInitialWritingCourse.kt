@@ -12,10 +12,10 @@ internal object NexusInitialWritingCourse {
     private val store=NexusIntegratedExecutables
 
     fun sourceScheduled(c:Context)=NexusSourceTrainingRecovery.sourceScheduled(c,"E07")
-    private fun source(c:Context)=c.assets.open(NexusNeutralWritingSource.ASSET).use{NexusNeutralWritingSource.read(it.readBytes())}
+    private fun source(c:Context,digest:String)=c.assets.open(NexusNeutralWritingSource.asset(digest)).use{NexusNeutralWritingSource.read(it.readBytes())}
 
-    fun freeze(c:Context,signal:CancellationSignal):JSONObject{
-        val course=source(c)
+    fun freeze(c:Context,signal:CancellationSignal,sourceDigest:String=NexusNeutralWritingSource.SHA):JSONObject{
+        val course=source(c,sourceDigest)
         require(store.acquisition(c,"E07")==null&&store.preparationHead(c,"E07")==null)
         val refs=NexusPrivateWritingOriginals.saveDerivedLesson(c,course.texts,signal).map{it.uri}
         val maximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
@@ -24,15 +24,15 @@ internal object NexusInitialWritingCourse {
         // or budget on resume.
         val selection=NexusCreatorWriting.inspectNeutral(c,refs,course,signal,maximum)
         return JSONObject().put("schema","nexus.initial-writing-course/1")
-            .put("sourceSha256",NexusNeutralWritingSource.SHA)
+            .put("sourceSha256",course.digest)
             .put("selection",selection.continuation())
     }
 
     private fun selection(c:Context,frozen:JSONObject,course:NexusNeutralWritingSource.Course,signal:CancellationSignal):NexusCreatorWriting.Selection{
         require(frozen.getString("schema")=="nexus.initial-writing-course/1"&&
-            frozen.getString("sourceSha256")==NexusNeutralWritingSource.SHA)
+            frozen.getString("sourceSha256")==course.digest)
         val selected=NexusCreatorWriting.restore(c,frozen.getJSONObject("selection"),signal)
-        require(selected.boundaries==NexusNeutralWritingSource.BOUNDARY&&selected.libraryTeacher==null&&
+        require(selected.boundaries==course.boundaries&&selected.libraryTeacher==null&&
             selected.originals.all{NexusPrivateWritingOriginals.owns(c,it)}&&
             selected.hashes==course.texts.map(p::digest))
         return selected
@@ -48,7 +48,7 @@ internal object NexusInitialWritingCourse {
 
     fun learn(c:Context,frozen:JSONObject,signal:CancellationSignal,current:()->Unit,
               progress:(String)->Unit):JSONObject {
-        val course=source(c)
+        val course=source(c,frozen.getString("sourceSha256"))
         val selected=selection(c,frozen,course,signal)
         fun check(){
             current()
@@ -63,7 +63,7 @@ internal object NexusInitialWritingCourse {
      * native invocation. Store observations against the exact checkpoint
      * and file revision; later source editions require their own tests. */
     fun observe(c:Context,frozen:JSONObject,learned:JSONObject,signal:CancellationSignal,current:()->Unit):JSONObject?{
-        val course=source(c)
+        val course=source(c,frozen.getString("sourceSha256"))
         val selected=selection(c,frozen,course,signal)
         require(learned.getString("job")==selected.job&&learned.getBoolean("complete")&&
             learned.getString("approvalBinding")==selected.binding)

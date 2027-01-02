@@ -66,6 +66,7 @@ jobs:
         shell: bash
         env:
           NEXUS_NEUTRAL_WRITING_EXPORT: ${{ runner.temp }}/neutral-writing-source
+          NEXUS_NEUTRAL_WRITING_CONTRAST_EXPORT: ${{ runner.temp }}/neutral-writing-contrast
           NEXUS_CREATOR_METHOD_EXPORT: ${{ runner.temp }}/creator-methodology-source
         run: |
           set -euo pipefail
@@ -184,6 +185,14 @@ jobs:
         with:
           name: neutral-writing-source-${{ github.sha }}
           path: ${{ runner.temp }}/neutral-writing-source/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain exact source-balanced Writer challenger
+        if: github.ref_name == 'dot/nexus-final-consolidation-20270101'
+        uses: actions/upload-artifact@v4
+        with:
+          name: neutral-writing-contrast-${{ github.sha }}
+          path: ${{ runner.temp }}/neutral-writing-contrast/
           if-no-files-found: error
           retention-days: 7
       - name: Retain exact independently held Creator course request
@@ -446,6 +455,20 @@ jobs:
           set -euo pipefail
           python3 scripts/check_neutral_writing_native.py --export "$RUNNER_TEMP/neutral-writing-source" --native-library "$ASTERION_NATIVE_LIBRARY" 2>&1 | tee "$RUNNER_TEMP/nexus-neutral-writing-native.log"
           echo 'PASS: signed neutral E07 native acquisition, restart, exact lowering and independent readback; competence measured, not assumed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retrieve exact source-balanced Writer challenger
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+        uses: actions/download-artifact@v4
+        with:
+          name: neutral-writing-contrast-${{ github.sha }}
+          path: ${{ runner.temp }}/neutral-writing-contrast
+      - name: Compare original and source-balanced Writer on independent fresh authors
+        if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_neutral_writing_native.py --export "$RUNNER_TEMP/neutral-writing-source" --compare-contrast-holdout --native-library "$ASTERION_NATIVE_LIBRARY" 2>&1 | tee "$RUNNER_TEMP/nexus-writer-contrast-baseline.log"
+          python3 scripts/check_neutral_writing_native.py --export "$RUNNER_TEMP/neutral-writing-contrast" --contrast --native-library "$ASTERION_NATIVE_LIBRARY" 2>&1 | tee "$RUNNER_TEMP/nexus-writer-contrast-candidate.log"
+          echo 'Independent native Writer comparison executed. The actual held results determine competence, not successful execution.' >> "$GITHUB_STEP_SUMMARY"
       - name: Retrieve exact independently held Creator source
         if: ${{ !cancelled() && steps.ffi_build.outcome == 'success' && needs.source-verification.result == 'success' && github.ref_name == 'dot/nexus-final-consolidation-20270101' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[intelligence-qualify]')) }}
         uses: actions/download-artifact@v4
@@ -475,6 +498,8 @@ jobs:
             ${{ runner.temp }}/nexus-ffi-checks.log
             ${{ runner.temp }}/nexus-neutral-writing-native.log
             ${{ runner.temp }}/nexus-creator-methodology-native.log
+            ${{ runner.temp }}/nexus-writer-contrast-baseline.log
+            ${{ runner.temp }}/nexus-writer-contrast-candidate.log
           if-no-files-found: ignore
           retention-days: 7
       - name: Keep source and device qualification distinct

@@ -1215,8 +1215,8 @@ internal object NexusCreatorTraining {
         if(independentNeutral){
             require(backgroundRequest==null&&choice==null)
             val root=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-            require(!root.has("libraryDerivedWriting")&&root.getJSONObject("ownedAssets").getJSONObject("initialWriting")
-                .getJSONArray("declaredBoundaries").getString(0)==NexusNeutralWritingSource.BOUNDARY)
+            require(!root.has("libraryDerivedWriting")&&NexusNeutralWritingSource.boundary(root.getJSONObject("ownedAssets").getJSONObject("initialWriting")
+                .getJSONArray("declaredBoundaries").getString(0)))
             val current=NexusIntegratedExecutables.acquisition(c,"E07")
             require(current==null||current.getString("job")==id){"The neutral first Writer cannot replace another acquired edition."}
         }

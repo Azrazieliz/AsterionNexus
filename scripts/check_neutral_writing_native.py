@@ -19,9 +19,13 @@ def load(path): return json.loads(path.read_bytes())
 def need(condition, reason):
     if not condition: raise RuntimeError(reason)
 
-def run(export, library):
+def contrast_cases(source):
+    return [{"family":r["family"]+"/"+c["label"],"input":{"brief":r["literal"],"argument":r["argument"],"statement":c["statement"]},"expected":c["label"]}
+            for r in source["heldOut"] for c in r["contrasts"]]
+
+def run(export, library, contrast=False, compare_contrast_holdout=False):
     assets = ROOT / "app/src/main/assets/asterion"
-    source_bytes = (assets / "writing-neutral-originals-v1.json").read_bytes()
+    source_bytes = (assets / ("writing-neutral-contrast-v2.json" if contrast else "writing-neutral-originals-v1.json")).read_bytes()
     source = json.loads(source_bytes)
     exported_request = (export / "request.json").read_bytes()
     request = json.loads(exported_request)
@@ -34,18 +38,35 @@ def run(export, library):
     need(request["authority"]["partition"]=="construction" and request["authority"]["learningAllowed"] is True and request["authority"]["sealedTruth"] is False, "Unexpected training scope")
     # Verify the exact production composer source and role bytes independently.
     widths = (2,3,3,3)
+    if contrast:
+        labels=["entailed","contradicted","unknown"]
+        rows=[]
+        for round_index in range(3):
+            for index,row in enumerate(source["construction"]):
+                label=labels[(round_index+index)%3]
+                claims={c["label"]:c["statement"] for c in row["contrasts"]}
+                need(set(claims)==set(labels) and len(set(claims.values()))==3,"Contrasts must be distinct claims under one premise")
+                fields=list(row["aligned"]);fields[6]=claims[label];fields[7]=label;rows.append(fields)
+    else:
+        rows=[row["aligned"] for row in source["construction"]]
     documents = []
     offset = 0
     for width in widths:
-        documents.append("\n".join(line for row in source["construction"] for line in row["aligned"][offset:offset+width]))
+        documents.append("\n".join(line for row in rows for line in row[offset:offset+width]))
         offset += width
     need(originals==[sha(text.encode()) for text in documents], "Source role identity changed")
     owned = architecture["source"]["ownedAssets"]["initialWriting"]
     need([owned["studies"][role] for role in ("language","narrative","continuity","revision")]==documents, "Source literals changed")
     need(held["sourceCourse"]==sha(source_bytes), "Held source identity changed")
-    expected = [{"family":r["family"],"input":{"brief":r["literal"],"argument":r["argument"],"statement":r["statement"]},"expected":r["label"]} for r in source["heldOut"]]
+    expected = contrast_cases(source) if contrast else [{"family":r["family"],"input":{"brief":r["literal"],"argument":r["argument"],"statement":r["statement"]},"expected":r["label"]} for r in source["heldOut"]]
     need(held["cases"]==expected and all(r["input"]["brief"].encode() not in exported_request for r in expected), "Heldout contamination or changed test")
-    need(len(request["samples"])==7*len(source["construction"]), "Incomplete role roster")
+    evaluation_source=held["sourceCourse"]
+    if compare_contrast_holdout and not contrast:
+        held_bytes=(assets/"writing-neutral-contrast-v2.json").read_bytes();evaluation_source=sha(held_bytes)
+        fresh=json.loads(held_bytes);expected=contrast_cases(fresh)
+        need(not ({r["author"] for r in source["construction"]}&{r["author"] for r in fresh["heldOut"]}),"Historical baseline comparison author contamination")
+        need(all(c["input"]["brief"].encode() not in exported_request and c["input"]["statement"].encode() not in exported_request for c in expected),"Fresh held source leaked to historical baseline")
+    need(len(request["samples"])==7*len(rows), "Incomplete role roster")
     steps, stride = plan["steps"],plan["checkpoint_every"]
     need(stride>0 and steps>0 and steps%stride==0, "Invalid native schedule")
     slices = steps//stride
@@ -150,7 +171,7 @@ def run(export, library):
                         "predictionDigest":out["predictionDigest"],"outputDigest":out["outputDigest"]}
                     rows.append(row)
                     print(json.dumps({"reopen":attempt,"signedRevision":revision,"modelRevision":registry["modelRevision"],
-                        "sourceCourse":held["sourceCourse"],"caseSha256":sha(json.dumps(case["input"],sort_keys=True).encode()),
+                        "sourceCourse":held["sourceCourse"],"evaluationSource":evaluation_source,"caseSha256":sha(json.dumps(case["input"],sort_keys=True).encode()),
                         "seed":stable_seed,"observation":row},sort_keys=True),flush=True)
             if attempt==0:outcomes=rows
             else:
@@ -161,13 +182,15 @@ def run(export, library):
         ambiguous=sum(row["actual"]=="ambiguous" for row in outcomes)
         print(json.dumps({"scope":"public-domain literal entailment", "actualNative":True,"androidJNIQualified":False,
             "modelRevision":registry["modelRevision"],"signedRevision":revision,"candidateSha256":receipt["candidateSha256"],
-            "learnedValues":parameters,"correct":correctness,"ambiguous":ambiguous,"total":len(outcomes),"observations":outcomes,
+            "sourceCourse":held["sourceCourse"],"evaluationSource":evaluation_source,"learnedValues":parameters,"correct":correctness,"ambiguous":ambiguous,"total":len(outcomes),"observations":outcomes,
             "generalCompetenceQualified":False},sort_keys=True),flush=True)
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export",required=True,type=Path)
     parser.add_argument("--native-library",default=os.environ.get("ASTERION_NATIVE_LIBRARY"))
+    parser.add_argument("--contrast",action="store_true",help="Evaluate the exact source-balanced contrast candidate export")
+    parser.add_argument("--compare-contrast-holdout",action="store_true",help="Evaluate preserved v1 training on the separately pinned fresh contrast held cohort without tuning")
     args=parser.parse_args()
-    need(args.native_library,"Exact current freshly built native FFI library required")
-    run(args.export.resolve(strict=True),args.native_library)
+    need(args.native_library,"Exact native FFI library required")
+    run(args.export.resolve(strict=True),args.native_library,args.contrast,args.compare_contrast_holdout)
