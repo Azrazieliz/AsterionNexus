@@ -119,6 +119,7 @@ jobs:
                                   includeTestsMatching '*NexusCanvasCoverageTest'
                                   includeTestsMatching '*NexusCreatorRuntimeContractTest'
                                   includeTestsMatching '*NexusVoiceCorrectivePlanTest'
+                                  includeTestsMatching '*NexusVoiceSpectralRealizationTest'
                                   includeTestsMatching '*NexusVoiceCorrectiveComparisonTest'
                                   includeTestsMatching '*NexusPdfDocumentEvidenceTest'
                                   includeTestsMatching '*NexusPublicationReceiptRecoveryTest'
@@ -393,6 +394,7 @@ jobs:
               ordered_soft_posterior_uses_exact_sequence_without_observed_region_claim
               literal_readback_binds_actual_native_phone_roster_without_identity_claim
               combined_independent_role_training_preserves_exact_legacy_and_requires_measured_defects
+              residual_uses_same_own_signal_and_preserves_admitted_incumbent_if_unavailable
               projection_and_independent_source_fences_preserve_uncertainty
               ordinary_same_scene_plus_signed_motion_preserves_cubic_nonjoint_ancestor_and_overlapping_joint
               ordinary_original_optics_and_signed_joint_motion_keep_one_exact_clip_and_raw_ordinals

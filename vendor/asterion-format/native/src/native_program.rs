@@ -2204,10 +2204,13 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 if workspace>available||estimate>allowance{
                     voice_spectral_realization::fallback(&request,"insufficient-actual-correction-resources")
                 }else{
-                    self.memory.reserve(workspace)?;self.account_memory_work()?;
+                    let extra=if request["residualPolicy"]==voice_spectral_realization::RESIDUAL_POLICY{voice_spectral_realization::residual_memory(&request)?}else{0};
+                    let refine=extra>0&&workspace.checked_add(extra).is_some_and(|n|n<=available)&&estimate.saturating_mul(3)<=allowance;
+                    let admitted=if refine{workspace.checked_add(extra).ok_or("E_LIMIT: residual spectral workspace")?}else{workspace};
+                    self.memory.reserve(admitted)?;self.account_memory_work()?;
                     let allowance=allowance.min(self.budget.limits.work.saturating_sub(self.budget.work)/2);
                     let used=std::cell::Cell::new(0u64);
-                    let correction=voice_spectral_realization::realize(&request,workspace,&|n|{
+                    let correction=voice_spectral_realization::realize_with_residual(&request,admitted,refine,&|n|{
                         self.budget.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: Voice spectral realization work")?;
                         if next>allowance{return Err("E_RESOURCE_EXHAUSTED: optional Voice spectral realization".into())}
                         used.set(next);Ok(())

@@ -45,7 +45,13 @@ fn own_decoded_route(rows:&[Value],audio:&Value,rate:usize)->Result<bool>{
         let default=json!({"op":"record","fields":{"audio":dry,"proof":constant(Value::Null)}});
         let expected=json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[marker,constant(json!(policy))]},"then":correct,"else":default});
         let expected=if score{crate::native_program::voice_pitch_realization::score_wrapper(dry.clone(),rate as u64,expected)}else{expected};
-        if *actual!=expected{return Ok(false)}
+        if *actual!=expected{
+            // Exactly the new optional residual input is accepted; old signed
+            // spectral wrappers remain unchanged and reopen normally.
+            if name!="spectralRealization"{return Ok(false)}
+            let mut residual=expected.clone();residual["then"]["request"]["fields"]["residualPolicy"]=json!({"op":"get","value":{"op":"input","path":""},"path":"/voiceSpectralResidualPolicy","default":constant(Value::Null)});
+            if *actual!=residual{return Ok(false)}
+        }
         consumer=index;route=dry;
     }
     Ok(*route==json!({"op":"call","name":"voice.crop","args":[named("wave"),get(named("timeline"),"/end")]}))

@@ -650,6 +650,7 @@ impl NativeSession{
             if config["pitchRealizationPolicy"]==pitch_realization::POLICY{result["pitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
             if config["scorePitchRealizationPolicy"]==pitch_realization::SCORE_POLICY{result["scorePitchRealizationPolicy"]=json!(pitch_realization::SCORE_POLICY);}
             if config["spectralRealizationPolicy"]==spectral_realization::POLICY{result["spectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
+            if config["spectralResidualPolicy"]==spectral_realization::RESIDUAL_POLICY{result["spectralResidualPolicy"]=json!(spectral_realization::RESIDUAL_POLICY);}
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
             if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY{result["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);}
             if config["balancedDeliveryClockPolicy"]==delivery_control::BALANCED_CLOCK_POLICY{result["balancedDeliveryClockPolicy"]=json!(delivery_control::BALANCED_CLOCK_POLICY);}
@@ -818,6 +819,10 @@ impl NativeSession{
             config["prosodySpectralProjection"]!=prosody::SPECTRAL_POLICY||q["reviewTransition"]==true||planning||!phones.is_empty()||!notes.is_empty()){
             return Err("E_SCOPE: acquired own-wave Voice spectral realization unavailable".into())
         }
+        let spectral_residual=q["spectralResidualPolicy"]==spectral_realization::RESIDUAL_POLICY;
+        if q.get("spectralResidualPolicy").is_some()&&(!spectral_residual||!realize_spectrum||config["spectralResidualPolicy"]!=spectral_realization::RESIDUAL_POLICY){
+            return Err("E_SCOPE: exact signed own-wave residual realization unavailable".into());
+        }
         let select_pronunciation=q["pronunciationChoicePolicy"]==pronunciation_choice::POLICY;
         if q.get("pronunciationChoicePolicy").is_some()&&(!select_pronunciation||config["pronunciationChoicePolicy"]!=pronunciation_choice::POLICY||
             q["reviewTransition"]==true||!phones.is_empty()||!notes.is_empty()){
@@ -923,6 +928,7 @@ impl NativeSession{
         if realize_pitch{input["voicePitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
         if realize_score_pitch{input["voiceScorePitchRealizationPolicy"]=json!(pitch_realization::SCORE_POLICY);}
         if realize_spectrum{input["voiceSpectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
+        if spectral_residual{input["voiceSpectralResidualPolicy"]=json!(spectral_realization::RESIDUAL_POLICY);}
         if select_pronunciation{input["voicePronunciationChoice"]=json!(pronunciation_choice::POLICY);input["voicePronunciationLanguage"]=json!(locale);}
         if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
         let actual_score=if let Some(source)=q.get("originalSingingSource"){
@@ -1031,7 +1037,9 @@ impl NativeSession{
         if pcm.len()!=end*channels{return Err("E_INCOMPLETE: vocal waveform truncated".into())}
         if realize_pitch{pitch_realization::verify(&payload["pitchRealization"],end,channels)?;}
         if realize_score_pitch{pitch_realization::verify_score(&payload["pitchRealization"],end,channels)?;}
-        if realize_spectrum{spectral_realization::verify(&payload["spectralRealization"],end,channels)?;}
+        if realize_spectrum{spectral_realization::verify(&payload["spectralRealization"],end,channels)?;
+            if spectral_residual&&payload["spectralRealization"]["residualPolicy"]!=spectral_realization::RESIDUAL_POLICY{return Err("E_INTEGRITY: actual own-wave residual receipt missing".into())}
+        }
         let rms=power.into_iter().zip(segments).map(|(x,s)|{
             let frames=s["end"].as_u64().unwrap_or(0)-s["start"].as_u64().unwrap_or(0);
             libm::sqrt(x/(frames as f64*channels as f64))
