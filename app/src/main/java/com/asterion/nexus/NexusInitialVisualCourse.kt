@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import org.json.JSONObject
-import com.openlocal.office.core.FgTeraboxClient
 
 /** First-use source-only visual acquisition. Existing acquired or explicitly
  * approved personal training wins over this independent public course. Its
@@ -13,8 +12,42 @@ internal object NexusInitialVisualCourse {
     private val p=NexusCorpusProtocol
     fun sourceScheduled(c:Context,profile:String):Boolean{
         require(profile in setOf("E01","E02"))
-        val account=FgTeraboxClient.accounts(c).map{it.scope}.distinct().singleOrNull()?:return false
+        val account=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?.account?:return false
         return NexusArtworkLearning.allowed(c,profile)&&NexusArtworkTrainingSetup.hasStandingSourceConsent(c,account,profile)
+    }
+    /** First ordinary use may enroll the already authorized automatic
+     * default before the next charging-idle wake. An exact approved Library
+     * scope keeps priority even if its default scheduler has not yet started. */
+    fun requestInitial(c:Context,profile:String,signal:CancellationSignal){
+        require(profile in setOf("E01","E02"))
+        val existing=NexusIntegratedExecutables.firstUse(c,profile)
+        if(existing.edition||existing.trial||existing.checkpoint||existing.learning!=null)return
+        val retained=NexusSelfTraining.status(c,profile)
+        if(retained==null||NexusFirstVisualProductionProof.legacyPending(retained,profile,false,NexusSelfTraining.future(c,profile))){
+            val source=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
+            if(source!=null)NexusArtworkLearning.adoptApprovedDefault(c,source.account,profile)
+        }
+        if(retained==null)NexusSelfTraining.prepareInitial(c,profile)
+        else resumeLegacyProduction(c,profile,signal)
+    }
+    /** A pre-production-version course may have already independently
+     * qualified its private reconstruction. Resume that same course only;
+     * never replace its population or enroll a failed/retired course. */
+    fun resumeLegacyProduction(c:Context,profile:String,signal:CancellationSignal):Boolean{
+        require(profile in setOf("E01","E02"))
+        val row=NexusSelfTraining.status(c,profile)?:return false
+        val source=sourceScheduled(c,profile);val future=NexusSelfTraining.future(c,profile)
+        if(NexusFirstVisualProductionProof.retainedPending(row,profile,source,future)){
+            NexusSelfTraining.recoverInitialVisualProductionSchedule(c,profile,row)
+            return false // recovery is not a new experiment or a new candidate
+        }
+        if(!NexusFirstVisualProductionProof.legacyPending(row,profile,source,future))return false
+        val existing=NexusIntegratedExecutables.firstUse(c,profile)
+        if(existing.edition||existing.trial||existing.checkpoint||existing.learning!=null||NexusIntegratedExecutables.hasIndexedGeneralSource(c,profile))return false
+        val id=row.getString("nativeJob");val acquisition=NexusNativeAcquisitionJobs.read(c,id)?:return false
+        val observed=row.getJSONObject("neutralVisualObservation")
+        val opening=NexusInitialVisualProduction.checkedOpening(c,row,acquisition,observed,signal)
+        return NexusSelfTraining.resumeInitialVisualProduction(c,profile,row,opening.pin.sha,p.digest(observed))
     }
     fun live(c:Context,profile:String,lab:String):Boolean{
         val row=NexusSelfTraining.status(c,profile)?:return false
@@ -34,7 +67,13 @@ internal object NexusInitialVisualCourse {
     }
     fun step(c:Context,row:JSONObject,signal:CancellationSignal,current:()->Unit,record:(String,String)->Unit):Boolean{
         val profile=row.getString("profile");val id=row.getString("id");require(profile in setOf("E01","E02")&&p.uuid.matches(id));current()
-        fun native()=NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("localLab")==id&&it.optString("targetDerivative")==profile}
+        fun native():JSONObject?{
+            val matches=NexusNativeAcquisitionJobs.records(c).filter{it.optString("localLab")==id&&it.optString("targetDerivative")==profile}
+            val pinned=row.optString("nativeJob").takeIf(p.sha::matches)
+            if(pinned!=null)return checkNotNull(matches.singleOrNull{it.optString("id")==pinned}){"The exact retained public visual acquisition is unavailable."}
+            require(matches.size<=1){"Competing public visual acquisitions cannot be selected implicitly."}
+            return matches.singleOrNull()
+        }
         val existing=native()
         if(sourceScheduled(c,profile)){
             pausePreparation(c,row)
@@ -94,7 +133,20 @@ internal object NexusInitialVisualCourse {
         require(observed.getString("candidate")==candidate.getString("sha256")&&observed.getString("revision")==candidate.getString("revision")&&
             candidate.getBoolean("signedCandidateReopened")&&!observed.getBoolean("generalArtisticQualityEstablished"))
         row.put("neutralVisualObservation",observed).put("candidateRetainedAsNumericalParent",observed.getBoolean("localReconstructionNonRegression"))
-        record("complete",test.getString("message"));return false
+        if(observed.getBoolean("localReconstructionNonRegression")){
+            row.optJSONObject("neutralVisualProductionIntent")?.let{intent->
+                require(intent.getString("schema")==NexusFirstVisualProductionProof.SCHEMA&&intent.getString("job")==nativeId&&
+                    intent.getString("candidate")==candidate.getString("sha256")&&intent.getString("numericalObservation")==p.digest(observed))
+            }
+            // Numerical reconstruction and independent original creation
+            // are separate evidence. Commit the former before the latter;
+            // interruption or refusal cannot erase the qualified predecessor.
+            record("testing","Independent numerical predecessor retained. Testing one genuine unconditioned native original.")
+            val production=NexusInitialVisualProduction.run(c,row,existing,observed,signal,current){message->record("testing",message)}
+            row.put("neutralVisualInitialProduction",production)
+            record("complete","Native original rendered and reopened privately. General artistic competence and activation remain unqualified.")
+        }else record("complete",test.getString("message"))
+        return false
     }
     /** A numerical parent for subsequently approved personal acquisition,
      * only if the independent actual-pixel reconstruction test succeeded.

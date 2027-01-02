@@ -131,11 +131,13 @@ internal object NexusLocalVoiceCurriculum {
         val tier=original.tier?:"studio"
         val template=if(tier=="studio")NexusVoiceLibraryFoundation.template(c)else null
         val parent=db(c){head(it,tier)}
-        if(template!=null&&parent==null&&NexusPhoneBudget.spendable(c.noBackupFilesDir)<NexusVoiceLibraryFoundation.minimumStorage(template))throw NexusCreatorSpans.StorageUnavailable()
         val scope=db(c){checkNotNull(course(it,id)?.second)}
         val binding=p.digest(JSONObject().put("schema",SCHEMA).put("course",id).put("scope",scope).put("source",original.pin()).put("tier",tier).put("parent",parent))
         val job=uuid(binding);val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,job,"E06",parent,signal)
         val maximum=NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,job,NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
+        // Parent reuse reduces retained live bytes, not the cumulative
+        // per-slice native output meter. Check the actual new signed grant.
+        if(template!=null&&maximum<NexusVoiceLibraryFoundation.minimumStorage(template))throw NexusCreatorSpans.StorageUnavailable()
         return db(c){db->transaction(db){
             db.execSQL("UPDATE original SET state='working',tier=?,job=?,binding=?,maximum=?,parent=? WHERE course=? AND ordinal=? AND state='ready'",arrayOf(tier,job,binding,maximum,parent?.toString(),id,original.ordinal));checkNotNull(next(db,id,"working"))
         }}

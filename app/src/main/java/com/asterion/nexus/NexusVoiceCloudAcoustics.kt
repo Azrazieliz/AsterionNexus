@@ -73,11 +73,13 @@ internal object NexusVoiceCloudAcoustics {
         val studioHead=NexusArtworkPartitions.latestVoiceAcousticParent(c,account,studio=true)
         val minimum=NexusVoiceLibraryFoundation.minimumStorage(studioTemplate)
         val spendable=NexusPhoneBudget.spendable(c.noBackupFilesDir)
-        // The extracted parent already owns one immutable parameter/Adam
-        // bank. Actual copy/working-set admission remains native.
-        val currentIncumbent=if(studioHead==null&&spendable>=minimum/2)
+        // The signed output meter is cumulative, even with an existing
+        // immutable parent. Do not select a new studio study from half a
+        // live checkpoint estimate or raw free space before its overhead.
+        val automaticGrant=if(spendable>=NexusCreatorSpans.MIN_BYTES)NexusPhoneBudget.automaticStudyMaximumFrom(spendable)else 0L
+        val studioRoom=automaticGrant>=minimum
+        val currentIncumbent=if(studioHead==null&&studioRoom)
             NexusCreatorTraining.fullVoiceAcousticParent(c,studioTemplate,signal)else null
-        val studioRoom=studioHead!=null||spendable>=minimum||currentIncumbent!=null
         // Reopen an exact old compact or new studio request before choosing
         // a different architecture for subsequent originals. A transient
         // resource change must not supersede a partially acquired batch.
@@ -103,7 +105,7 @@ internal object NexusVoiceCloudAcoustics {
             if(batch.plan==null)return NexusVoiceTraining.Status(batch.message,pending=true)
         }
         if(batch.exhausted){
-            if(!studioRoom&&studioHead==null){
+            if(!studioRoom){
                 // If compact coverage is complete, never report the larger
                 // acoustic foundation as trained on its behalf.
                 val outstanding=NexusArtworkPartitions.voiceAcousticBatch(c,prior,account,signal,studio=true)
@@ -136,6 +138,8 @@ internal object NexusVoiceCloudAcoustics {
         val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,job,"E06",parent,signal)
         val maximum=before?.getLong("maximum")?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,job,
             NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
+        if(before==null&&studio&&maximum<minimum)return NexusVoiceTraining.Status(
+            "Studio spectral acquisition is waiting for its actual per-slice output and recovery allowance.",pending=true)
         val state=JSONObject().put("identity",identity).put("job",job).put("maximum",maximum)
         if(before!=null)require(p.same(before,state))
         check(prefs(c).edit().putString(address,state.toString()).commit())

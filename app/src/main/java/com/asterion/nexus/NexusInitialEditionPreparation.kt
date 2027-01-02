@@ -42,6 +42,7 @@ internal object NexusInitialEditionPreparation {
                 // preparation and private acquisition FFI. A missing historical
                 // Genesis lowering declaration must not block their first study.
                 if(!NexusLocalLearningPolicy.sourcePreparationAvailable(profile,genesis))continue
+                if(profile in setOf("E01","E02")&&NexusInitialVisualCourse.resumeLegacyProduction(c,profile,signal)){progressed=true;continue}
                 if(profile in setOf("E03","E04")&&NexusSelfTraining.prepareExpandedSpatial(c,profile)){progressed=true;continue}
                 val state=store.firstUse(c,profile)
                 val checkpoint=store.acquisition(c,profile)

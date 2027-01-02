@@ -198,6 +198,35 @@ internal object NexusSelfTraining {
         begin(c,profile,future=NexusLocalLearningPolicy.initialContinuation,scheduled=true,initialPreparation=true)
         return true
     }
+    /** Add the missing private native production test to an exact completed
+     * pre-test visual course. The caller has reopened the numerical proof
+     * and live grants; CAS the signed course before changing its frontier.
+     * This never starts another source population or re-enrolls a failure. */
+    @Synchronized internal fun resumeInitialVisualProduction(c:Context,profile:String,expected:JSONObject,candidate:String,observation:String):Boolean{
+        require(profile in setOf("E01","E02")&&p.sha.matches(candidate)&&p.sha.matches(observation))
+        val row=status(c,profile)?:return false
+        if(!p.same(row,expected)||!NexusFirstVisualProductionProof.legacyPending(row,profile,
+                NexusInitialVisualCourse.sourceScheduled(c,profile),future(c,profile)))return false
+        val proof=row.getJSONObject("neutralVisualObservation")
+        require(proof.getString("candidate")==candidate&&p.digest(proof)==observation)
+        row.put("neutralVisualProductionIntent",JSONObject().put("schema",NexusFirstVisualProductionProof.SCHEMA)
+            .put("job",row.getString("nativeJob")).put("candidate",candidate).put("numericalObservation",observation))
+        // Reopening an old completion is an automatic qualification, not an
+        // instruction to consume phone resources immediately in foreground.
+        row.remove("ownerForegroundResume")
+        row.put("phase","testing").put("message","Retained independent reconstruction qualified; its first private native original remains to be tested.")
+        save(c,profile,row)
+        schedule(c,row)
+        return true
+    }
+    @Synchronized internal fun recoverInitialVisualProductionSchedule(c:Context,profile:String,expected:JSONObject){
+        val row=status(c,profile)?:return
+        if(!p.same(row,expected)||!NexusFirstVisualProductionProof.retainedPending(row,profile,
+                NexusInitialVisualCourse.sourceScheduled(c,profile),future(c,profile)))return
+        // The signed intent was committed before enqueue. KEEP only the
+        // same exact active work; blocked/paused/completed is never revived.
+        schedule(c,row)
+    }
     /** A genuinely expanded exact public corpus may continue a previously
      * enabled completed local course once. Its new signed approval owns the
      * new source scope; an old failed candidate is not a serving parent. */
@@ -1400,6 +1429,7 @@ internal object NexusSelfTraining {
         val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E06",prior?.optJSONObject("parent"),s)
         val maximum=row.optLong("maximum").takeIf{it>0}?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,id,
             NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,s).also{
+            if(studioTemplate!=null&&it<NexusVoiceLibraryFoundation.minimumStorage(studioTemplate))throw NexusCreatorSpans.StorageUnavailable()
             row.put("maximum",it);record(c,row,"learning","Exact acoustic training scope retained",s)
         }
         fun live(){current(c,row,s)}

@@ -19,13 +19,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** An ordinary task may reopen a previously approved general edition. It
- * never admits the chosen Knowledge as an edition, prepares learning, or
- * switches a caller-supplied exact producer to the latest head. */
+/** An ordinary task may reopen a previously approved general edition. A
+ * missing first E01/E02 edition can enroll the already authorized neutral
+ * default; that work remains independent of the pending creative request.
+ * It never admits selected Knowledge, a private trial, or a numerical
+ * checkpoint as a general producer. */
 internal object NexusOrdinaryVisualEdition {
     val profiles=setOf("E01","E02","E03","E04")
-    class Unavailable(val missing:Boolean,cause:Throwable?=null):IllegalStateException(
-        if(missing)"No approved edition is ready for this tool. Your Knowledge was not run."
+    class Unavailable(val missing:Boolean,cause:Throwable?=null,message:String?=null):IllegalStateException(
+        message?:if(missing)"No approved edition is ready for this tool. Your Knowledge was not run."
         else "This tool’s approved edition could not be opened. Your Knowledge was not run.",cause)
     fun open(c:Context,profile:String,signal:CancellationSignal):NexusPrivateReviewSource.Binding{
         require(profile in profiles)
@@ -39,7 +41,22 @@ internal object NexusOrdinaryVisualEdition {
         catch(failure:Exception){signal.throwIfCanceled();throw Unavailable(false,failure)}
         catch(failure:LinkageError){signal.throwIfCanceled();throw Unavailable(false,failure)}
         signal.throwIfCanceled()
-        return ready?.binding?:throw Unavailable(true)
+        ready?.binding?.let{return it}
+        if(profile in setOf("E01","E02")){
+            // Enroll once through the same retained automatic course used by
+            // charging-and-idle preparation. An explicitly paused/disabled,
+            // approved Library, or already enrolled study takes precedence.
+            // This does not read personal media or authorize a private edition.
+            try{NexusInitialVisualCourse.requestInitial(c,profile,signal)}
+            catch(cancel:CancellationException){throw cancel}
+            catch(failure:Exception){signal.throwIfCanceled();throw Unavailable(true,failure,"No approved edition is ready. Initial source preparation could not be enrolled: ${failure.message.orEmpty()}")}
+            catch(failure:LinkageError){signal.throwIfCanceled();throw Unavailable(true,failure,"No approved edition is ready. Initial native runtime unavailable.")}
+            signal.throwIfCanceled()
+            val row=NexusSelfTraining.status(c,profile)
+            if(row!=null)throw Unavailable(true,message="No approved edition is ready. ${row.optString("message")} Your Knowledge was not run.")
+            if(NexusInitialVisualCourse.sourceScheduled(c,profile))throw Unavailable(true,message="No approved edition is ready. An approved Library course owns its first acquisition. Your Knowledge was not run.")
+        }
+        throw Unavailable(true)
     }
 }
 

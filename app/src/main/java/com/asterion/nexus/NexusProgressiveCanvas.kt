@@ -482,7 +482,7 @@ internal object NexusProgressiveCanvas {
             privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
             subjectLocalizerDigest:String?=null,originalInitiative:String?=null,originalSelection:String?=null,
             onTechnicalFailure:((JSONObject)->Unit)?=null,subordinateStylePin:JSONObject?=null,
-            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,matchedCoherenceProtocol:String?=null,matchedProjectionTransfer:String?=null,progress:(String)->Unit){
+            ownerReferences:List<E04Original> = emptyList(),ownerReferenceLayout:Boolean=false,matchedCoherenceProtocol:String?=null,matchedProjectionTransfer:String?=null,initialPrivateProduction:Boolean=false,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
         require(ownerReferences.isEmpty()||artwork!=null&&uri==null&&rect==null&&retainedEdit==null&&measurement==null&&signedTask==null&&artwork.renderingProtocol=="coverage-native/2")
         require(!ownerReferenceLayout||ownerReferences.isNotEmpty())
@@ -506,7 +506,12 @@ internal object NexusProgressiveCanvas {
         val artworkCorrection=artwork==null&&pin.profile in setOf("E01","E02")&&approved?.grid?.artworkHead!=null&&
             (uri!=null||retainedEdit!=null)&&rect!=null&&measurement==null&&permit==null
         val artworkRouting=artwork!=null||artworkCorrection
-        val independent=brief.isEmpty()&&artwork!=null&&signedTask==null&&privateReview==null&&originalInitiative==null
+        // Only the independently qualified private first-edition trial may use
+        // the ordinary no-prompt input route without a serving edition.
+        require(!initialPrivateProduction||privateReview!=null&&brief.isEmpty()&&selected.isEmpty()&&
+            ownerReferences.isEmpty()&&artwork?.preference==null&&artwork?.observeLatentPreference==false&&
+            matchedCoherenceProtocol==NexusArtworkCoherence.SCHEMA&&matchedProjectionTransfer==NexusCanvasProjection.LINEAR)
+        val independent=brief.isEmpty()&&artwork!=null&&signedTask==null&&(privateReview==null||initialPrivateProduction)&&originalInitiative==null
         require(pin.profile in setOf("E01","E02")&&(brief.isNotBlank()||independent)&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
@@ -636,6 +641,7 @@ internal object NexusProgressiveCanvas {
             .put("artworkOwnerReferenceCount",ownerReferences.size).put("artworkOwnerReferenceLayoutSelected",ownerReferenceLayout)
             .put("artworkOwnerReferenceProtocol",NexusArtworkOwnerReferences.BANK)
         privateReview?.let{record.put("privateArtworkReviewJob",it.job).put("privateArtworkReviewGrant",it.targetGrantPin)}
+        if(initialPrivateProduction)record.put("initialPrivateProduction",NexusFirstVisualProductionProof.SCHEMA)
         require(matchedProjectionTransfer==null||privateReview!=null&&matchedProjectionTransfer in setOf(NexusCanvasProjection.LINEAR,"encoded/1"))
         if(matchedProjectionTransfer==NexusCanvasProjection.LINEAR)record.put("matchedProjectionTransfer",matchedProjectionTransfer)
         if(matchedCoherenceProtocol==NexusArtworkCoherence.SCHEMA)record.put("matchedArtworkCoherenceProtocol",matchedCoherenceProtocol)

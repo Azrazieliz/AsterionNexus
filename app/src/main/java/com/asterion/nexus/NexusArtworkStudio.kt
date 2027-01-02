@@ -64,6 +64,21 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var versions by remember{mutableStateOf<Map<String,List<NexusArtworkKnowledge.Version>>>(emptyMap())}
     var rows by remember{mutableStateOf<List<JSONObject>?>(null)}
     var status by remember{mutableStateOf("")}
+    var missingEdition by rememberSaveable(profile,project){mutableStateOf(false)}
+    var firstProduction by remember(profile,project){mutableStateOf<JSONObject?>(null)}
+    LaunchedEffect(missingEdition,profile){
+        if(!missingEdition){firstProduction=null;return@LaunchedEffect}
+        while(true){
+            val course=try{withContext(Dispatchers.IO){NexusSelfTraining.status(app,profile)}}catch(cancel:CancellationException){throw cancel}catch(_:Exception){null}
+            if(course==null)break
+            // Current real first-use evidence, not a fictional progress
+            // indicator or a serving-edition assertion.
+            firstProduction=course.optJSONObject("neutralVisualInitialProduction")
+            status="No approved edition is ready. "+course.optString("message")
+            if(course.optString("phase") in setOf("complete","paused","blocked"))break
+            delay(1500L)
+        }
+    }
     var refresh by remember{mutableIntStateOf(0)}
     var jobEpoch by remember{mutableIntStateOf(0)}
     var jobState by remember{mutableStateOf("")}
@@ -165,7 +180,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     BackHandler(enabled=adjusting||picker!=null){if(adjusting)adjusting=false else picker=null}
     fun begin(){
         if(!idle)return
-        val signal=CancellationSignal();busy=signal;status="Preparing artwork";result=null
+        val signal=CancellationSignal();busy=signal;missingEdition=false;status="Preparing artwork";result=null
         val exact=selected.toList()
         val out=NexusArtworkPlan.Format.fromWire(format)
         val seed=UUID.randomUUID().toString()
@@ -195,6 +210,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 // also searches the actual durable job store on first entry.
                 currentJob=id;jobState="queued";jobEpoch++
             }catch(e:CancellationException){signal.cancel();throw e}
+            catch(e:NexusOrdinaryVisualEdition.Unavailable){missingEdition=e.missing;status=e.message?:"Artwork edition unavailable"}
             catch(e:Exception){status=e.message?:"Artwork could not start"}
             catch(_:LinkageError){status="The native Artwork runtime is unavailable"}
             finally{if(busy===signal)busy=null}
@@ -325,6 +341,14 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 color=artworkAccent,style=MaterialTheme.typography.titleLarge)}
         }
         if(status.isNotBlank())Text(status,color=artworkSecondary)
+        firstProduction?.takeIf{missingEdition}?.let{proof->
+            TextButton(enabled=idle,onClick={scope.launch{try{
+                val uri=withContext(Dispatchers.IO){NexusInitialVisualProduction.reopen(app,profile,proof,CancellationSignal())}
+                activity.startActivity(android.content.Intent(activity,NexusArtworkPrivateReviewImageActivity::class.java).setData(uri))
+            }catch(cancel:CancellationException){throw cancel}catch(e:Exception){status=e.message?:"Private first production unavailable"}}}){
+                Text("Inspect private first production",color=artworkAccent)
+            }
+        }
         result?.let{saved->
             val uri=NexusIntegratedResults.uri(app,saved)
             NexusSharedArtworkPreview(uri.toString(),saved.name,Modifier.fillMaxWidth().height(260.dp),ContentScale.Fit,true,null)

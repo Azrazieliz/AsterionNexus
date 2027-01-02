@@ -2973,8 +2973,13 @@ internal object NexusCreatorTraining {
                 // exact spectral objectives: the tiny default work allowance
                 // cannot even finish its first native slice. Use the existing
                 // storage-derived signed ceiling, only on new enrollment.
-                if(NexusSymbolicRequest.studioVoiceComponent(request))
+                if(NexusSymbolicRequest.studioVoiceComponent(request)){
+                    // The native output meter includes every persisted
+                    // intermediate, not merely the live Adam checkpoint.
+                    if(maximum<NexusVoiceLibraryFoundation.minimumStorageForRequest(request))
+                        throw NexusCreatorSpans.StorageUnavailable()
                     NexusLearningExperiment.ensureTextCapacityWork(request,false)
+                }
             }else{
                 // Preserve an orphaned or witnessed request's exact numerical
                 // policy. A new APK cannot silently re-enroll its predecessor.

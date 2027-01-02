@@ -6,11 +6,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusVoiceLibraryFoundationTest{
-    @Test fun storageReservationUsesActualParameterShapes(){
-        val declarations=JSONObject().put("a",JSONObject().put("shape",JSONArray(listOf(8,16))))
-            .put("b",JSONObject().put("shape",JSONArray(listOf(5))))
-        val template=JSONObject().put("architecture",JSONObject().put("parameters",declarations))
-        assertEquals(40L*(8L*16L+5L),NexusVoiceLibraryFoundation.minimumStorage(template))
+    @Test fun storageReservationUsesActualNativeGraphWriteExtents() {
+        val root=listOf(java.io.File("src/main/assets"),java.io.File("app/src/main/assets")).first{it.exists()}
+        val spectral=JSONObject(java.io.File(root,"asterion/voice-studio-spectral-lab.json").readText())
+        val plan=NexusVoiceLibraryFoundation.storagePlan(spectral)
+        assertEquals(42_986_689L,plan.masterValues)
+        assertEquals(42_986_689L,plan.trainableValues)
+        assertEquals(29_178_024L,plan.forwardValues)
+        assertEquals(78_662_475L,plan.reverseValues)
+        assertEquals(16_355L,plan.objectiveValues)
+        assertEquals(0L,plan.aliasMergeValues)
+        assertEquals(859_733_780L,plan.parameterBankBytes)
+        assertEquals(3_438_935_120L,plan.optimizerSliceBytes)
+        assertEquals(7_283_501_524L,plan.immutableSliceBytes)
+        assertEquals(2_517_199_200L,plan.spillPassBytes)
+        assertEquals(67_108_864L,plan.sampleWireBytes)
+        assertEquals(9_867_809_588L,plan.minimumGrant)
+        assertEquals(plan.minimumGrant,NexusVoiceLibraryFoundation.minimumStorage(spectral))
+        // The previous two-bank estimate admitted the exact failing 2 GiB
+        // host output grant; cumulative writes must be screened separately.
+        assertTrue(plan.parameterBankBytes*2<2L.shl(30))
+        assertTrue(plan.minimumGrant>2L.shl(30))
+        val causal=JSONObject(java.io.File(root,"asterion/voice-studio-acoustic-lab.json").readText())
+        assertEquals(9_844_575_124L,NexusVoiceLibraryFoundation.minimumStorage(causal))
     }
     @Test fun exactClockThresholdsMatchTheRetainedComponentTensors(){
         val base=NexusCreatorCurriculum("4b9b7801-45f1-4851-b2aa-e9fb6befa260","E06","b".repeat(64),1)
@@ -31,6 +49,7 @@ class NexusVoiceLibraryFoundationTest{
         course.add(sha){count,emit->course.voiceObserved(sha,frames,projection,count,{}, {i->((i%31)-15)/32f},emit)}
         val request=course.request()
         assertTrue(NexusSymbolicRequest.studioVoiceComponent(request))
+        assertEquals(NexusVoiceLibraryFoundation.minimumStorage(template),NexusVoiceLibraryFoundation.minimumStorageForRequest(request))
         val graph=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
         assertArrayEquals(NexusSymbolicRequest.value(original),NexusSymbolicRequest.value(graph))
         // Same typed writer used by actual runComponent after staging.
