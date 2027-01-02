@@ -2969,6 +2969,12 @@ internal object NexusCreatorTraining {
             val authority=request.getJSONObject("authority")
             if(existing==null){
                 authority.put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
+                // Studio Voice has tens of millions of admitted values and
+                // exact spectral objectives: the tiny default work allowance
+                // cannot even finish its first native slice. Use the existing
+                // storage-derived signed ceiling, only on new enrollment.
+                if(NexusSymbolicRequest.studioVoiceComponent(request))
+                    NexusLearningExperiment.ensureTextCapacityWork(request,false)
             }else{
                 // Preserve an orphaned or witnessed request's exact numerical
                 // policy. A new APK cannot silently re-enroll its predecessor.

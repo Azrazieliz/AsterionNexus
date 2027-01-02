@@ -31,11 +31,14 @@ internal object NexusSymbolicRequest {
      * exact typed literals, just like the already typed Writer/visual
      * enrollments. Do not recode historical signed frames: callers only
      * use this when creating a brand-new enrollment. */
+    fun studioVoiceComponent(request:JSONObject):Boolean {
+        val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        return request.getString("profile")=="E06"&&source.optString("purpose")=="private-component-study"&&
+            source.optString("task")=="voice.waveform-continuation"&&source.optString("voiceCapacityEdition")=="nexus.voice.studio48k.v3"
+    }
     fun encodeComponent(staged:JSONObject,typedTasks:Set<String>):ByteArray {
         val source=staged.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-        val typedStudio=staged.getString("profile")=="E06"&&source.optString("purpose")=="private-component-study"&&
-            source.optString("task")=="voice.waveform-continuation"&&source.optString("voiceCapacityEdition")=="nexus.voice.studio48k.v3"
-        return if(staged.getString("schema")==NexusCreatorSpans.SCHEMA&&(typedStudio||source.optString("task") in typedTasks))
+        return if(staged.getString("schema")==NexusCreatorSpans.SCHEMA&&(studioVoiceComponent(staged)||source.optString("task") in typedTasks))
             encode(staged) else NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(staged))
     }
 

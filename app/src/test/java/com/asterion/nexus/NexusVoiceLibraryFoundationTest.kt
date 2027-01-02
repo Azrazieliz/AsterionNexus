@@ -30,6 +30,7 @@ class NexusVoiceLibraryFoundationTest{
         // Numerical fixture checks only the exact signed graph reproduction.
         course.add(sha){count,emit->course.voiceObserved(sha,frames,projection,count,{}, {i->((i%31)-15)/32f},emit)}
         val request=course.request()
+        assertTrue(NexusSymbolicRequest.studioVoiceComponent(request))
         val graph=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("programs").getJSONObject("voice.waveform-continuation")
         assertArrayEquals(NexusSymbolicRequest.value(original),NexusSymbolicRequest.value(graph))
         // Same typed writer used by actual runComponent after staging.
@@ -43,6 +44,7 @@ class NexusVoiceLibraryFoundationTest{
         assertArrayEquals(NexusSymbolicRequest.value(original),NexusSymbolicRequest.value(signedGraph))
         // Unrelated historical component serialization is deliberately unchanged.
         reopened.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").remove("voiceCapacityEdition")
+        assertFalse(NexusSymbolicRequest.studioVoiceComponent(reopened))
         assertArrayEquals(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(reopened)),NexusSymbolicRequest.encodeComponent(reopened,emptySet()))
     }
     @Test fun selectedPairsCoverNewAcousticPatternsInsteadOfOnlyHighLevel(){

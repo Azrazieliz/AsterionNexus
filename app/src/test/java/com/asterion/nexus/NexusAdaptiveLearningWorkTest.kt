@@ -24,6 +24,22 @@ class NexusAdaptiveLearningWorkTest {
         }
     }
 
+    @Test fun studioVoiceUsesTheActualTwoGiBGrantWithoutReauthorizingOlderJobs() {
+        val maximum=2L shl 30
+        val fresh=request("E06",maximum)
+        NexusLearningExperiment.ensureTextCapacityWork(fresh,false)
+        assertEquals(153_438_953_472L,fresh.getJSONObject("authority").getLong("maximumSliceWork"))
+        val explicit=request("E06",maximum)
+        explicit.getJSONObject("authority").put("maximumSliceWork",17_000_000_000L)
+        val before=explicit.toString()
+        NexusLearningExperiment.ensureTextCapacityWork(explicit,false)
+        assertEquals(before,explicit.toString())
+        val frozen=request("E06",maximum)
+        val frozenBefore=frozen.toString()
+        NexusLearningExperiment.ensureTextCapacityWork(frozen,true)
+        assertEquals(frozenBefore,frozen.toString())
+    }
+
     @Test fun signedAndDeliberatelyChosenCapsRemainImmutable() {
         val frozen=request("E01",128L shl 20)
         NexusLearningExperiment.ensureTextCapacityWork(frozen,true)
